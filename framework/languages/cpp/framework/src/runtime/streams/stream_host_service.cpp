@@ -9,7 +9,6 @@
 #include "runtime/streams/stream_startup_test_probe.hpp"
 #include "runtime/timers/async_delay.hpp"
 #include "runtime/transport/listener_identity.hpp"
-#include "runtime/utils/listener_socket_options.hpp"
 #include "runtime/utils/poll_interval_wait.hpp"
 #include <boost/asio/post.hpp>
 #include <algorithm>
@@ -43,16 +42,6 @@ bool stream_uses_websocket (std::string_view endpoint)
 bool stream_uses_tls (std::string_view endpoint)
 {
     return endpoint.starts_with ("tls://") || stream_uses_wss (endpoint);
-}
-
-std::optional<std::string> socket_endpoint_text (const tcp::endpoint &endpoint)
-{
-    try {
-        return endpoint.address ().to_string () + ":" + std::to_string (endpoint.port ());
-    }
-    catch (const boost::system::system_error &) {
-        return std::nullopt;
-    }
 }
 
 bool stream_trace_enabled ()
@@ -112,7 +101,6 @@ void trace_stream_host_enabled (std::string_view stage,
 namespace zlink::framework::runtime
 {
 
-using stream_host_detail::socket_endpoint_text;
 using stream_host_detail::stream_uses_tls;
 using stream_host_detail::stream_uses_udp;
 using stream_host_detail::stream_uses_wss;
@@ -166,13 +154,6 @@ parsed_tcp_endpoint_t parse_websocket_endpoint (const std::string &endpoint)
     }
     const auto path = endpoint.find ('/', prefix.size ());
     return parse_host_port (endpoint.substr (0, path), prefix);
-}
-
-// The bind endpoint was validated with its scheme (tcp://, ws:// or tls://). Listener status
-// keeps that scheme with the acceptor's actual address and port.
-std::string stream_endpoint_scheme (const std::string &endpoint)
-{
-    return endpoint.substr (0, endpoint.find ("://") + 3);
 }
 
 parsed_tcp_endpoint_t parse_stream_endpoint (const std::string &endpoint)
@@ -251,7 +232,6 @@ stream_host_service_t::listener_t::listener_t (
   std::optional<std::string> advertise_host,
   detail::stream_session_factory_t session_factory,
   service_provider_t &services,
-  detail::delay_owner_t *delay_owner,
   stream_host_service_t &host,
   std::shared_ptr<std::atomic_bool> drain_flag,
   std::stop_token shutdown_cancellation,
@@ -276,7 +256,6 @@ stream_host_service_t::listener_t::listener_t (
     _advertise_host (std::move (advertise_host)),
     _session_factory (std::move (session_factory)),
     _services (&services),
-    _delay_owner (delay_owner),
     _host (host),
     _stop (&host._transport_stop),
     _drain_flag (std::move (drain_flag)),
@@ -288,9 +267,7 @@ stream_host_service_t::listener_t::listener_t (
     _application_jobs (std::move (application_jobs)),
     _ingress (ingress),
     _session_replacement_callback_timeout (session_replacement_callback_timeout),
-    _liveness_io (liveness_io),
-    _acceptor (_io),
-    _accept_retry_timer (_io)
+    _liveness_io (liveness_io)
 {
     if (_monitoring && _monitoring->metric_meter) {
         auto &meter = *_monitoring->metric_meter;
@@ -300,9 +277,8 @@ stream_host_service_t::listener_t::listener_t (
           meter.CreateDoubleUpDownCounter ("zlink.stream.connections.active", "", "{connection}");
         _closed_metric =
           meter.CreateDoubleCounter ("zlink.stream.connections.closed", "", "{connection}");
-        if (stream_uses_udp (_endpoint))
-            _unreliable_drop_metric =
-              meter.CreateDoubleCounter ("zlink.stream.unreliable.dropped", "", "{packet}");
+        _unreliable_drop_metric =
+          meter.CreateDoubleCounter ("zlink.stream.unreliable.dropped", "", "{packet}");
         if (_active_metric)
             _active_metric->Add (0, {{"transport", _metric_transport}});
     }
@@ -320,8 +296,6 @@ bool stream_host_service_t::listener_t::start_ingress ()
     const bool started = _host.with_listeners ([&] (const listeners_t &) {
         if (_host._admission.load (std::memory_order_relaxed) != admission_t::accepting)
             return false;
-        if (!_core_socket)
-            start_boost_accept ();
         return true;
     });
     if (!started)
@@ -333,66 +307,10 @@ bool stream_host_service_t::listener_t::start_ingress ()
     return started;
 }
 
-void stream_host_service_t::listener_t::run ()
-{
-    _receive_scheduler.start ();
-    if (stream_uses_udp (_endpoint)
-        || (!stream_uses_tls (_endpoint) && !stream_uses_websocket (_endpoint))) {
-        run_core_stream ();
-        return;
-    }
-    if (stream_uses_tls (_endpoint)) {
-        configure_tls_context ();
-    }
-    auto endpoint = parse_stream_endpoint (_endpoint);
-    tcp::resolver resolver (_io);
-    boost::system::error_code error;
-    const auto wildcard = endpoint.host == "*";
-    const auto resolve_host = wildcard ? std::string () : endpoint.host;
-    const auto resolve_flags = wildcard ? tcp::resolver::flags::passive : tcp::resolver::flags ();
-    // Port `*` selects a free port as on the Core STREAM path; resolvers take only `0` for it.
-    const auto resolve_port = endpoint.port == "*" ? std::string ("0") : endpoint.port;
-    const auto endpoints = resolver.resolve (resolve_host, resolve_port, resolve_flags, error);
-    if (error || endpoints.begin () == endpoints.end ()) {
-        throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                     "STREAM endpoint address resolution failed: "
-                                       + (error ? error.message () : "no addresses"));
-    }
-    for (const auto &candidate : endpoints) {
-        _acceptor.open (candidate.endpoint ().protocol (), error);
-        if (!error) {
-            apply_listener_address_reuse (_acceptor, error);
-        }
-        if (!error) {
-            _acceptor.bind (candidate.endpoint (), error);
-        }
-        if (!error) {
-            _acceptor.listen (asio::socket_base::max_listen_connections, error);
-        }
-        if (!error) {
-            break;
-        }
-        boost::system::error_code ignored;
-        _acceptor.close (ignored);
-    }
-    if (error) {
-        throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                     "STREAM endpoint bind/listen failed: " + error.message ());
-    }
-    if (const auto endpoint = socket_endpoint_text (_acceptor.local_endpoint ()))
-        _bound_endpoint = stream_endpoint_scheme (_endpoint) + *endpoint;
-    if (!start_ingress ()) {
-        boost::system::error_code ignored;
-        _acceptor.close (ignored);
-    }
-    mark_started ();
-    _io.run ();
-}
-
 void stream_host_service_t::listener_t::run_guarded () noexcept
 {
     try {
-        run ();
+        run_core_stream ();
     }
     catch (const std::exception &error) {
         mark_start_failed (error.what ());
@@ -436,44 +354,6 @@ const std::string &stream_host_service_t::listener_t::name () const noexcept
 void stream_host_service_t::listener_t::request_stop () noexcept
 {
     _core_wake_timer.signal ();
-    _receive_scheduler.request_stop ();
-    asio::post (_io, [this] {
-        boost::system::error_code ignored;
-        _acceptor.close (ignored);
-        try {
-            _accept_retry_timer.cancel ();
-        }
-        catch (const boost::system::system_error &) {
-        }
-    });
-}
-
-void stream_host_service_t::listener_t::stop_connections () noexcept
-{
-    trace_stream_host ("stop-connections-begin", _stream);
-    std::vector<std::function<void ()>> cancellers;
-    {
-        const std::lock_guard<std::mutex> lock (_sockets_mutex);
-        cancellers.reserve (_sockets.size ());
-        for (const auto &entry : _sockets) {
-            cancellers.push_back (entry.second);
-        }
-    }
-    for (auto &cancel : cancellers) {
-        cancel ();
-    }
-    _receive_scheduler.stop ();
-    std::vector<std::thread> workers;
-    {
-        const std::lock_guard<std::mutex> lock (_workers_mutex);
-        workers.swap (_workers);
-    }
-    trace_stream_host ("stop-connections-join-workers", _stream);
-    for (auto &worker : workers) {
-        if (worker.joinable ())
-            worker.join ();
-    }
-    trace_stream_host ("stop-connections-end", _stream);
 }
 
 void stream_host_service_t::listener_t::mark_started ()
@@ -651,7 +531,7 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
             const auto start_listener = [&] (bool fallback) {
                 auto listener = std::make_shared<listener_t> (
                   _runtime, registration, fallback, verification, advertise_host,
-                  factory->second, services, _delay_owner,
+                  factory->second, services,
                   *this, _drain_flag, _shutdown_cancellation, _monitoring, _runtime_failures,
                   _mesh_node, _core_context, _application_jobs, *_ingress,
                   _session_replacement_callback_timeout, _liveness_io);
@@ -828,21 +708,17 @@ void stream_host_service_t::stop_listeners (admission_t next) noexcept
     auto listeners = request_listener_stop (next);
     if (_liveness_thread.joinable ())
         _runtime_failures->capture ([&] { _liveness_thread.join (); });
-    for (const auto &listener : listeners)
-        _runtime_failures->capture ([&] { listener->stop_connections (); });
     for (auto &thread : _threads)
         if (thread.joinable ())
             _runtime_failures->capture ([&] { thread.join (); });
     std::erase_if (_threads, [] (auto &thread) { return !thread.joinable (); });
     std::erase_if (listeners, [&] (const auto &listener) {
-        const bool connections_closed =
-          _runtime_failures->capture ([&] { listener->stop_connections (); });
         const bool resources_closed =
           _runtime_failures->capture ([&] { listener->close_core_resources (); });
         if (_listener_statuses)
             _runtime_failures->capture (
               [&] { _listener_statuses->remove (listener_kind_t::stream, listener->name ()); });
-        return connections_closed && resources_closed;
+        return resources_closed;
     });
     with_listeners ([&] (listeners_t &owned) { owned.swap (listeners); });
 }

@@ -441,7 +441,6 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/streams/stream_host_core.cpp
   framework/src/runtime/streams/stream_host_service.cpp
   framework/src/runtime/streams/stream_host_session.cpp
-  framework/src/runtime/streams/stream_host_transport.cpp
   framework/src/runtime/timers/timer_runtime.cpp
   framework/src/runtime/utils/uuid.cpp
   framework/src/runtime/transport/endpoint.cpp)
@@ -518,8 +517,7 @@ foreach(M6ObjectTarget IN ITEMS
 endforeach()
 target_link_libraries(zlink_framework PUBLIC nlohmann_json::nlohmann_json)
 target_compile_definitions(zlink_framework PRIVATE
-  ZLINK_FRAMEWORK_HTTP_WITH_OPENSSL
-  ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL)
+  ZLINK_FRAMEWORK_HTTP_WITH_OPENSSL)
 target_link_libraries(zlink_framework PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 
 # The UDP issuer (core/udp) is neither part of Core's packages nor of zlink_cpp:
@@ -4078,10 +4076,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_link_libraries(test_cpp_framework_stream_liveness_under_ingress_pressure PRIVATE
     zlink::framework opentelemetry-cpp::metrics)
   foreach(_liveness_transport IN ITEMS tcp websocket core)
-    foreach(_liveness_case IN ITEMS
-        unsaturated below_timeout at_timeout above_timeout silent_after_release idle_after_release)
-      # Plain TCP runs on the Core path; its silent_after_release assertions are the core
-      # variant's, and the partial-frame form of them is the websocket variant's.
+    set(_liveness_cases unsaturated below_timeout at_timeout above_timeout
+      silent_after_release idle_after_release)
+    if(_liveness_transport STREQUAL "websocket")
+      list(APPEND _liveness_cases silent_after_release_complete)
+    endif()
+    foreach(_liveness_case IN LISTS _liveness_cases)
+      # Plain TCP and the Core fixture share the same packet reader.
       if(_liveness_transport STREQUAL "tcp" AND _liveness_case STREQUAL "silent_after_release")
         continue()
       endif()
