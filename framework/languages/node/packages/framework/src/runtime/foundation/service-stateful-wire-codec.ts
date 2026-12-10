@@ -1442,20 +1442,23 @@ export function encodeBoundSessionSendRecord(
   payload: Parameters<typeof encodeBoundSessionSendCommand>[0]['payload'],
   channel?: number
 ): readonly Uint8Array[] {
-  return encodeBoundSessionSendCommand({
-    command: 'boundSessionSend',
-    flags: channel === undefined ? 0 : M6bServiceWireFlag.unreliable,
-    actor: {
-      actor: { actorId: actor.actor.actorId, objectGeneration: actor.actor.generation },
-      targetNodeRid: toGeneratedRoutingId(actor.actor.nodeRid, 'targetNodeRid'),
-      targetNodeGeneration: actor.targetNodeGeneration,
-      expectedAuthorityOwnerGeneration: actor.authorityOwnerGeneration,
-      expectedOwnerLeaseGeneration: actor.ownerLeaseGeneration
+  return encodeBoundSessionSendCommand(
+    {
+      command: 'boundSessionSend',
+      flags: channel === undefined ? 0 : M6bServiceWireFlag.unreliable,
+      actor: {
+        actor: { actorId: actor.actor.actorId, objectGeneration: actor.actor.generation },
+        targetNodeRid: toGeneratedRoutingId(actor.actor.nodeRid, 'targetNodeRid'),
+        targetNodeGeneration: actor.targetNodeGeneration,
+        expectedAuthorityOwnerGeneration: actor.authorityOwnerGeneration,
+        expectedOwnerLeaseGeneration: actor.ownerLeaseGeneration
+      },
+      expectedBindingGeneration,
+      payload,
+      channel
     },
-    expectedBindingGeneration,
-    payload,
-    channel
-  }, STATEFUL_MESSAGE_CONTEXT);
+    STATEFUL_MESSAGE_CONTEXT
+  );
 }
 
 export function encodeBoundSessionBindHeader(

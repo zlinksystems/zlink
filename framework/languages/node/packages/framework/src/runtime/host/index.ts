@@ -805,7 +805,7 @@ export class ZLinkFrameworkRuntimeHost
       authorityStore: () => this.locationOwner.currentStores?.locationStore,
       flowCreationEnabled: () => this.flowCreationEnabled(),
       destroyedActorRefs: this.destroyedActorRefs,
-      errorSink: () => this.errorSink ?? this.preStartErrorSink,
+      errorSink: () => this.errorSink ?? this.preStartErrorSink
     });
     this.entryActorRuntime = new ZLinkEntryActorRuntimeService({
       actorManager: () => this.actorManager,

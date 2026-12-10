@@ -359,7 +359,9 @@ export interface ServiceSessionDelivery {
    * been validated. The stream adapter owns multipart decoding at that point.
    */
   readonly deliver: (
-    sessionRid: string, payload: Uint8Array, unreliableChannel?: number
+    sessionRid: string,
+    payload: Uint8Array,
+    unreliableChannel?: number
   ) => Promise<boolean>;
   readonly close?: () => Promise<void>;
   /** Enqueues the replacement lifecycle callback on the owning STREAM session. */
@@ -2510,7 +2512,11 @@ export class ServiceStatefulRuntime {
     }
     if (routingIdsEqual(binding.sessionOwnerNodeRid, this.nodeRid)) {
       return this.submitCurrentBoundSession(
-        actor, expectedBindingGeneration, payload.payload, unreliableChannel, undefined
+        actor,
+        expectedBindingGeneration,
+        payload.payload,
+        unreliableChannel,
+        undefined
       );
     }
     const actorFence = this.tryActorFence(actor);
@@ -4674,9 +4680,16 @@ export class ServiceStatefulRuntime {
     // The binding key is ActorId and ObjectGeneration. Only the Session owner
     // compares the expected binding generation before admitting to its FIFO.
     const delivery = this.sessionDeliveries.get(actorKey(actor));
-    if (delivery === undefined || delivery.binding.bindingGeneration !== expectedBindingGeneration) {
-      this.traceRejectedBoundSessionSend(actor.actorId, sourceRid, undefined,
-        ZLinkDispatchErrorReason.StaleTarget);
+    if (
+      delivery === undefined ||
+      delivery.binding.bindingGeneration !== expectedBindingGeneration
+    ) {
+      this.traceRejectedBoundSessionSend(
+        actor.actorId,
+        sourceRid,
+        undefined,
+        ZLinkDispatchErrorReason.StaleTarget
+      );
       return SubmitResult.NotFound;
     }
 
@@ -4688,8 +4701,12 @@ export class ServiceStatefulRuntime {
         return delivery.deliver(sessionRid, payload, channel);
       });
       if (submitted) return SubmitResult.Ok;
-      this.traceRejectedBoundSessionSend(actor.actorId, sourceRid, sessionRid,
-        ZLinkDispatchErrorReason.StaleTarget);
+      this.traceRejectedBoundSessionSend(
+        actor.actorId,
+        sourceRid,
+        sessionRid,
+        ZLinkDispatchErrorReason.StaleTarget
+      );
       return SubmitResult.NotFound;
     } catch (error) {
       const result =
@@ -4698,7 +4715,11 @@ export class ServiceStatefulRuntime {
       // Local callers receive those same exceptions directly.
       if (result === undefined) throw error;
       this.traceRejectedBoundSessionSend(
-        actor.actorId, sourceRid, sessionRid, submitResultReason(result), error
+        actor.actorId,
+        sourceRid,
+        sessionRid,
+        submitResultReason(result),
+        error
       );
       return result;
     } finally {

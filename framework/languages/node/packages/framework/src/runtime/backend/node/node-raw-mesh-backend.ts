@@ -59,7 +59,11 @@ import type {
   ServiceMailboxRecord
 } from '../../foundation/service-mailbox';
 import { encodeServiceMetadataFrame } from '../../foundation/service-metadata-codec';
-import { decodeStreamFrame, decodeStreamHeader, ZLinkStreamHeaderFlags } from '../../streams/protocol';
+import {
+  decodeStreamFrame,
+  decodeStreamHeader,
+  ZLinkStreamHeaderFlags
+} from '../../streams/protocol';
 import {
   type MeshOperationId,
   type MeshPeerEntry,
@@ -2606,9 +2610,14 @@ class RawStreamSessionService implements StreamSessionService {
         if ((flags & ZLinkStreamHeaderFlags.PayloadCompressed) !== 0) {
           throw new ServiceWireProtocolError('Invalid unreliable STREAM push frame.');
         }
-        return (await ingress?.submitUnreliableInTurn?.(
-          actorId, target, parts[0]!, unreliableChannel
-        )) ?? false;
+        return (
+          (await ingress?.submitUnreliableInTurn?.(
+            actorId,
+            target,
+            parts[0]!,
+            unreliableChannel
+          )) ?? false
+        );
       }
       const actorSlot = await ingress?.actorSlot(actorId, target);
       if (actorSlot === undefined) return false;
@@ -2623,7 +2632,8 @@ class RawStreamSessionService implements StreamSessionService {
       if (
         !(error instanceof SubmitError) &&
         !(isZLinkBackendResultError(error) && error.operation === 'submit')
-      ) throw error;
+      )
+        throw error;
       switch (error.result) {
         case SubmitResult.NotConnected:
         case SubmitResult.NotFound:

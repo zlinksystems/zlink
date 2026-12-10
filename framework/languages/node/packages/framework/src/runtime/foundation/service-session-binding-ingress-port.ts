@@ -10,7 +10,10 @@ import { ServiceWireProtocolError } from './service-wire-m6a-codec';
 export interface ServiceSessionBindingIngressPort {
   actorSlot(actorId: string, sessionRid: RoutingId): Promise<number | undefined>;
   submitUnreliableInTurn?(
-    actorId: string, sessionRid: RoutingId, frame: Uint8Array, channel: number
+    actorId: string,
+    sessionRid: RoutingId,
+    frame: Uint8Array,
+    channel: number
   ): Promise<boolean>;
 }
 
