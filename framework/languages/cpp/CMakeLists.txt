@@ -228,21 +228,31 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/diagnostics/runtime_observation.cpp
   framework/src/runtime/diagnostics/logging.cpp
   framework/src/runtime/diagnostics/monitoring_runtime.cpp
+  framework/src/runtime/protocol/actor_join_recovery_codec.cpp
   framework/src/runtime/protocol/service_wire_codec.cpp
   framework/src/runtime/protocol/relocation_envelope_codec.cpp
+  framework/src/runtime/mesh/raw_mesh_node_receive.cpp
+  framework/src/runtime/mesh/raw_mesh_node_peers.cpp
   framework/src/runtime/mesh/raw_mesh_node_owner.cpp
+  framework/src/runtime/mesh/raw_mesh_node_multicast.cpp
+  framework/src/runtime/mesh/raw_mesh_node_replies.cpp
   framework/src/runtime/mesh/service_liveness_registry.cpp
   framework/src/runtime/mesh/service_mailbox.cpp
   framework/src/runtime/mesh/service_topology_registry.cpp
   framework/src/runtime/locations/relocation_completion_store.cpp
   framework/src/runtime/locations/location_store_format.cpp
+  framework/src/runtime/locations/location_runtime.cpp
+  framework/src/runtime/locations/location_runtime_resolvers.cpp
   framework/src/runtime/locations/provider_location_repository.cpp
+  framework/src/runtime/locations/provider_location_repository_aggregate.cpp
   framework/src/runtime/locations/service_descriptor_registry.cpp
   framework/src/runtime/fanout/raw_fanout_owner.cpp
   framework/src/runtime/fanout/fanout_subscription.cpp
   framework/src/runtime/fanout/fanout_location_runtime.cpp
   framework/src/runtime/client_server/raw_client_server_owner.cpp
   framework/src/runtime/client_server/client_server_location_runtime.cpp
+  framework/src/runtime/client_server/client_server_location_runtime_dispatch.cpp
+  framework/src/runtime/client_server/client_server_location_runtime_worker.cpp
   framework/src/runtime/channels/channel_reply_writer.cpp
   framework/src/runtime/messaging/client_call_codec.cpp
   framework/src/runtime/messaging/envelope_codec.cpp
@@ -254,17 +264,21 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
 set(ZLINK_FRAMEWORK_CPP_M6B_RUNTIME_SOURCES
   framework/src/runtime/stateful/public_host_runtime.cpp
   framework/src/runtime/stateful/public_host_runtime_authority.cpp
+  framework/src/runtime/stateful/public_host_runtime_authority_spot_close.cpp
   framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp
   framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp
   framework/src/runtime/stateful/public_host_runtime_authority_recovery.cpp
   framework/src/runtime/stateful/public_host_runtime_messaging.cpp
   framework/src/runtime/stateful/public_host_runtime_relocation.cpp
+  framework/src/runtime/stateful/public_host_runtime_relocation_records.cpp
+  framework/src/runtime/stateful/public_host_runtime_relocation_target_authority.cpp
   framework/src/runtime/stateful/public_host_runtime_relocation_restore.cpp
   framework/src/runtime/stateful/public_host_runtime_relocation_finish.cpp
   framework/src/runtime/stateful/public_host_runtime_relocation_finalize.cpp
   framework/src/runtime/stateful/public_host_runtime_relocation_assembly.cpp
   framework/src/runtime/stateful/raw_stateful_dispatch.cpp
   framework/src/runtime/stateful/stateful_object_runtime.cpp
+  framework/src/runtime/stateful/stateful_object_runtime_relocation.cpp
   framework/src/runtime/stateful/stream_session_registry.cpp)
 
 set(ZLINK_FRAMEWORK_CPP_M6C_RUNTIME_SOURCES
@@ -358,9 +372,31 @@ target_link_libraries(zlink_framework_m6c_runtime PUBLIC
 
 set(ZLINK_FRAMEWORK_CPP_SPOT_RUNTIME_SOURCES
   framework/src/runtime/spots/spot_runtime.cpp
+  framework/src/runtime/spots/spot_runtime_close.cpp
+  framework/src/runtime/spots/spot_runtime_context.cpp
+  framework/src/runtime/spots/spot_runtime_handlers.cpp
+  framework/src/runtime/spots/spot_runtime_create.cpp
   framework/src/runtime/spots/spot_runtime_activation.cpp
+  framework/src/runtime/spots/spot_runtime_builder.cpp
+  framework/src/runtime/spots/spot_runtime_actor_join_admission.cpp
+  framework/src/runtime/spots/spot_runtime_actor_join_authority.cpp
+  framework/src/runtime/spots/spot_runtime_actor_join_completion.cpp
+  framework/src/runtime/spots/spot_runtime_actor_join_expiration.cpp
+  framework/src/runtime/spots/spot_runtime_actor_join_finalize.cpp
+  framework/src/runtime/spots/spot_runtime_actor_join_local_commit.cpp
+  framework/src/runtime/spots/spot_runtime_actor_join_source.cpp
+  framework/src/runtime/spots/spot_runtime_actor_join_source_leave.cpp
+  framework/src/runtime/spots/spot_runtime_actor_join_source_completion.cpp
   framework/src/runtime/spots/spot_runtime_actor_join.cpp
+  framework/src/runtime/spots/spot_runtime_mesh_dispatch.cpp
   framework/src/runtime/spots/spot_runtime_ingress.cpp
+  framework/src/runtime/spots/spot_runtime_ingress_dispatch.cpp
+  framework/src/runtime/spots/spot_runtime_relocation_actor_lifecycle.cpp
+  framework/src/runtime/spots/spot_runtime_relocation_capture.cpp
+  framework/src/runtime/spots/spot_runtime_relocation_commit.cpp
+  framework/src/runtime/spots/spot_runtime_relocation_materialize.cpp
+  framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
+  framework/src/runtime/spots/spot_runtime_relocation_recovery.cpp
   framework/src/runtime/spots/spot_runtime_relocation.cpp)
 
 add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
@@ -377,6 +413,7 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/channels/channel_runtime_bundle.cpp
   framework/src/runtime/channels/channel_runtime_manager.cpp
   framework/src/runtime/channels/channel_runtime.cpp
+  framework/src/runtime/channels/channel_runtime_configuration.cpp
   framework/src/runtime/channels/route_channel_registration.cpp
   framework/src/runtime/channels/route_channel_runtime.cpp
   framework/src/runtime/channels/route_connection_set.cpp
@@ -384,8 +421,11 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/channels/route_handler_registry.cpp
   framework/src/runtime/channels/route_internal_packet_dispatcher.cpp
   framework/src/runtime/channels/route_packet_dispatcher.cpp
+  framework/src/runtime/actors/actor_gateway_session_manager.cpp
   framework/src/runtime/actors/actor_gateway_runtime.cpp
+  framework/src/runtime/actors/actor_gateway_routes.cpp
   framework/src/runtime/actors/actor_client.cpp
+  framework/src/runtime/actors/actor_client_manager.cpp
   framework/src/runtime/configuration/builders/configuration_builder.cpp
   framework/src/runtime/configuration/endpoint_connections.cpp
   framework/src/runtime/configuration/services.cpp
@@ -395,7 +435,18 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/dispatch/projection.cpp
   framework/src/runtime/host/app.cpp
   framework/src/runtime/host/app_actor_gateway.cpp
+  framework/src/runtime/host/app_actor_gateway_bind.cpp
+  framework/src/runtime/host/app_runtime_status.cpp
   framework/src/runtime/host/app_framework_assembly.cpp
+  framework/src/runtime/host/app_framework_assembly_setup.cpp
+  framework/src/runtime/host/app_framework_assembly_location_services.cpp
+  framework/src/runtime/host/app_framework_assembly_mesh.cpp
+  framework/src/runtime/host/app_framework_assembly_mesh_callbacks.cpp
+  framework/src/runtime/host/app_framework_assembly_mesh_transport.cpp
+  framework/src/runtime/host/app_framework_assembly_gateway.cpp
+  framework/src/runtime/host/app_framework_assembly_transports.cpp
+  framework/src/runtime/host/app_framework_assembly_support.cpp
+  framework/src/runtime/host/app_framework_options.cpp
   framework/src/runtime/host/app_instance_spot.cpp
   framework/src/runtime/host/app_maintenance.cpp
   framework/src/runtime/host/app_store_repositories.cpp
@@ -406,15 +457,21 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/locations/in_memory_location_store.cpp
   framework/src/runtime/mesh/mesh_metadata_codec.cpp
   framework/src/runtime/mesh/mesh_node_host_service.cpp
+  framework/src/runtime/mesh/mesh_node_host_service_start.cpp
+  framework/src/runtime/mesh/mesh_node_host_service_start_receive.cpp
   framework/src/runtime/mesh/mesh_node_host_actor_creation_completion.cpp
   framework/src/runtime/mesh/mesh_node_host_actor_creation_target.cpp
   framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
   framework/src/runtime/mesh/mesh_node_host_descriptors.cpp
   framework/src/runtime/mesh/mesh_node_host_dispatch.cpp
+  framework/src/runtime/mesh/mesh_node_actor_creation_codec.cpp
   framework/src/runtime/mesh/mesh_node_host_operations.cpp
+  framework/src/runtime/mesh/mesh_node_host_actor_creation_local.cpp
   framework/src/runtime/mesh/mesh_node_host_placement.cpp
   framework/src/runtime/mesh/mesh_node_host_user_spot.cpp
   framework/src/runtime/mesh/mesh_node_runtime.cpp
+  framework/src/runtime/mesh/mesh_node_runtime_start.cpp
+  framework/src/runtime/mesh/mesh_node_runtime_actor_join_admission.cpp
   framework/src/runtime/mesh/mesh_node_runtime_actor_join.cpp
   framework/src/runtime/mesh/mesh_node_runtime_actor_sessions.cpp
   framework/src/runtime/mesh/mesh_node_runtime_configuration.cpp
@@ -4243,6 +4300,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/Zlink.Framework.UnitTests/test_cpp_framework_raw_send_sync.cpp
       "framework-unit;framework-regression;messaging;resource")
     target_sources(test_cpp_framework_raw_send_sync PRIVATE
+      framework/src/runtime/mesh/raw_mesh_node_multicast.cpp
+      framework/src/runtime/mesh/raw_mesh_node_replies.cpp
+      framework/src/runtime/mesh/raw_mesh_node_receive.cpp
+      framework/src/runtime/mesh/raw_mesh_node_peers.cpp
       framework/src/runtime/mesh/raw_mesh_node_owner.cpp)
     target_include_directories(test_cpp_framework_raw_send_sync PRIVATE
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)

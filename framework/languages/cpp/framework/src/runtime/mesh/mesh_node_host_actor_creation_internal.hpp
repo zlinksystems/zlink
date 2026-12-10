@@ -4,7 +4,7 @@
 #include "runtime/locations/location_repository.hpp"
 #include "runtime/actors/actor_ref_access.hpp"
 
-#include <service_wire_codec.hpp>
+#include <service_wire_codec_types.hpp>
 
 #include <zlink/framework/contracts/messaging/message.hpp>
 

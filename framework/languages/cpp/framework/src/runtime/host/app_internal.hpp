@@ -48,6 +48,9 @@ struct app_state_access_t
 
 class app_state_t
 {
+    friend class zlink::framework::app_t;
+    class framework_assembly_t;
+
   public:
     app_state_t ();
     ~app_state_t ();

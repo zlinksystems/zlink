@@ -1,0 +1,1557 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+
+#include "actor_gateway_routes_internal.hpp"
+#include "actor_ref_access.hpp"
+
+#include "runtime/streams/connect_token_verification.hpp"
+#include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/message_flow_tracer.hpp"
+#include "runtime/dispatch/coroutine_executor.hpp"
+#include "runtime/execution/task_result.hpp"
+#include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/messaging/client_call_codec.hpp"
+#include "runtime/stateful/public_host_runtime.hpp"
+#include "runtime/stateful/stream_session_registry.hpp"
+#include "runtime/streams/stream_runtime.hpp"
+#include "runtime/streams/stream_header_encoder.hpp"
+
+#include "runtime/messaging/failure_origin_wire.hpp"
+#include "runtime/messaging/request_failure_mapper.hpp"
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+
+namespace zlink::framework::detail
+{
+
+using namespace actor_gateway_detail;
+
+namespace
+{
+
+bool same_bound_session_binding_identity (const actor_bound_session_route_t &left,
+                                          const actor_bound_session_route_t &right) noexcept
+{
+    return left.session_rid == right.session_rid
+           && left.binding_generation == right.binding_generation
+           && left.binding_token == right.binding_token;
+}
+
+bool same_physical_bound_session (const actor_bound_session_route_t &left,
+                                  const actor_bound_session_route_t &right)
+{
+    // Actor authority changes on relocation while the physical Session and
+    // its binding generation remain current. Only a physical identity change
+    // retires the existing stream binding.
+    return left.is_same_physical_session (right)
+           && left.object_generation == right.object_generation
+           && left.binding_generation == right.binding_generation
+           && left.binding_token == right.binding_token;
+}
+
+actor_bound_session_route_t
+merge_bound_session_route_fence (const actor_bound_session_route_t &current,
+                                 actor_bound_session_route_t next)
+{
+    if (next.binding_token == 0)
+        next.binding_token = current.binding_token;
+    // An authority update preserves a known physical Session baseline. A new
+    // target without a carried high-water learns it from its first exact relay.
+    if (!next.session_sequence_baseline_unknown
+        || (current.authority_owner_generation == next.authority_owner_generation
+            && current.owner_lease_generation == next.owner_lease_generation)) {
+        next.session_sequence = std::max (current.session_sequence, next.session_sequence);
+        next.session_sequence_baseline_unknown =
+          next.session_sequence_baseline_unknown && current.session_sequence_baseline_unknown;
+    }
+    return next;
+}
+
+std::shared_ptr<bound_session_sink_t>
+make_session_owner_sink (std::weak_ptr<actor_gateway_state_t> weak_state,
+                         actor_ref_t staged_actor,
+                         actor_bound_session_route_t staged_route)
+{
+    const auto actor_id = std::string (staged_actor.actor_id ().value ());
+    return std::make_shared<bound_session_sink_t> (
+      [weak_state = std::move (weak_state), staged_actor = std::move (staged_actor),
+       staged_route = std::move (staged_route),
+       actor_id] (std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,
+                  std::optional<std::uint8_t>) mutable {
+          const auto state = weak_state.lock ();
+          if (!state) {
+              return task_t<void> (result_t<void>::failure (
+                framework_error_kind_t::shutting_down, "bound Session route owner was released"));
+          }
+          actor_gateway_state_t::bound_session_sender_t sender;
+          auto current_actor = staged_actor;
+          std::uint64_t binding_generation = 0;
+          const auto sender_snapshot = state->sync ([&] {
+              const auto found = state->actors_by_id.find (actor_id);
+              if (found == state->actors_by_id.end () || !found->second.bound
+                  || found->second.disconnected || !found->second.bound_session_route
+                  || !same_bound_session_binding_identity (*found->second.bound_session_route,
+                                                           staged_route)) {
+                  //  spec 26 Detailed diagnostics: name the exact reason a
+                  //  bound-session push was refused so a silent drop at the
+                  //  application layer stays attributable.
+                  const auto describe = [] (const actor_bound_session_route_t &fence) {
+                      return fence.node_rid.to_hex ()
+                             + "/bg=" + std::to_string (fence.binding_generation)
+                             + "/bt=" + std::to_string (fence.binding_token)
+                             + "/og=" + std::to_string (fence.object_generation)
+                             + "/ng=" + std::to_string (fence.node_generation)
+                             + "/ag=" + std::to_string (fence.authority_owner_generation)
+                             + "/lg=" + std::to_string (fence.owner_lease_generation);
+                  };
+                  detail::message_flow_tracer_t (state->dispatch)
+                    .trace (message_flow_log_mode_t::detailed, message_flow_outcome_t::dropped,
+                            [&] {
+                                auto event =
+                                  message_flow_event_t{message_flow_outcome_t::dropped,
+                                                       dispatch_error_surface_t::stream_session,
+                                                       dispatch_message_kind_t::send,
+                                                       std::string ("bound_session_push")};
+                                event.detail_stage = "route_fence";
+                                event.detail_result =
+                                  found == state->actors_by_id.end ()
+                                    ? std::string ("reason=actor-missing")
+                                  : !found->second.bound       ? std::string ("reason=not-bound")
+                                  : found->second.disconnected ? std::string ("reason=disconnected")
+                                  : !found->second.bound_session_route
+                                    ? std::string ("reason=no-route")
+                                    : "live=" + describe (*found->second.bound_session_route)
+                                        + " staged=" + describe (staged_route);
+                                event.actor_id = actor_id;
+                                if (staged_route.session_rid)
+                                    event.stream_session_id = staged_route.session_rid->to_hex ();
+                                event.reason = message_flow_reason_t::stale_target;
+                                return event;
+                            });
+                  return false;
+              }
+              /* The staged route proves only the binding identity. Owner and
+               * Actor lifecycle fields can advance while that binding remains
+               * current, so transmission consumes the live registry record. */
+              sender = state->bound_session_sender;
+              current_actor = found->second.ref;
+              binding_generation = found->second.bound_session_route->binding_generation;
+              return true;
+          });
+          if (!sender_snapshot) {
+              return task_t<void> (
+                result_t<void>::failure (framework_error_kind_t::not_configured,
+                                         "bound Session route fence changed before send"));
+          }
+          if (!sender) {
+              return task_t<void> (
+                result_t<void>::failure (framework_error_kind_t::not_configured,
+                                         "bound Session route sender is not configured"));
+          }
+          try {
+              const stream_header_t header (stream_message_kind_t::send, codec,
+                                            stream_header_flags_t::none, std::nullopt,
+                                            std::move (packet_name));
+              auto sent = sender (current_actor, binding_generation, header, payload);
+              return [] (task_t<result_t<void>> pending) -> task_t<void> {
+                  const auto result = co_await pending;
+                  if (!result) {
+                      throw result.error ()
+                        ? *result.error ()
+                        : framework_exception_t (framework_error_kind_t::internal_failure,
+                                                 "bound Session route send failed");
+                  }
+              }(std::move (sent));
+          }
+          catch (const framework_exception_t &error) {
+              return task_t<void> (result_access_t::failure<void> (error));
+          }
+          catch (const std::exception &error) {
+              return task_t<void> (
+                result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ()));
+          }
+      });
+}
+
+result_t<actor_bound_session_route_t *>
+exact_session_relay_route (actor_gateway_state_t &state,
+                           const actor_ref_t &actor_ref,
+                           const zlink::routing_id_t &source_node_rid,
+                           const zlink::routing_id_t &session_rid,
+                           std::uint64_t binding_generation,
+                           const runtime::protocol::actor_route_fence_t *target_route = nullptr)
+{
+    const auto found = state.actors_by_id.find (std::string (actor_ref.actor_id ().value ()));
+    if (found == state.actors_by_id.end () || !found->second.bound_session_route) {
+        return result_t<actor_bound_session_route_t *>::failure (
+          framework_error_kind_t::not_configured, "bound Session relay route is not registered");
+    }
+    auto &route = *found->second.bound_session_route;
+    if (found->second.ref.object_generation () != actor_ref.object_generation ()
+        || route.node_rid.to_hex () != source_node_rid.to_hex () || !route.session_rid
+        || route.session_rid->to_hex () != session_rid.to_hex ()
+        || route.binding_generation != binding_generation) {
+        return result_t<actor_bound_session_route_t *>::failure (
+          framework_error_kind_t::invalid_operation, "bound Session relay source fence is stale");
+    }
+    (void) target_route;
+    return result_t<actor_bound_session_route_t *>::success (&route);
+}
+
+result_t<void>
+admit_session_relay_unlocked (actor_gateway_state_t &state,
+                              const actor_ref_t &actor_ref,
+                              const zlink::routing_id_t &source_node_rid,
+                              const zlink::routing_id_t &session_rid,
+                              std::uint64_t binding_generation,
+                              std::uint64_t session_sequence,
+                              const runtime::protocol::actor_route_fence_t *target_route)
+{
+    const auto exact = exact_session_relay_route (state, actor_ref, source_node_rid, session_rid,
+                                                  binding_generation, target_route);
+    if (!exact)
+        return detail::propagate_failure<void> (exact, "bound Session relay admission failed");
+    auto &route = *exact.value ();
+    if (route.session_sequence_baseline_unknown) {
+        // Relocation-target routes learn the source's relay high-water from
+        // the first sequence admitted on the exact route (spec 20 keeps
+        // command 43/44 free of numeric high-water); afterwards each admitted
+        // sequence must increase.
+        route.session_sequence = session_sequence;
+        route.session_sequence_baseline_unknown = false;
+        return result_t<void>::success ();
+    }
+    if (session_sequence <= route.session_sequence) {
+        return result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                        "bound Session relay sequence does not increase");
+    }
+    route.session_sequence = session_sequence;
+    return result_t<void>::success ();
+}
+
+result_t<void> admit_bound_session_registration (const actor_bound_session_route_t &current,
+                                                 actor_bound_session_route_t &candidate)
+{
+    if (current.node_rid != candidate.node_rid
+        || current.node_generation != candidate.node_generation)
+        return result_t<void>::success ();
+    if (current.session_rid == candidate.session_rid
+        && current.binding_generation == candidate.binding_generation) {
+        candidate.binding_token = current.binding_token;
+        candidate.session_owner_id = current.session_owner_id;
+        candidate.session_owner_lease_generation = current.session_owner_lease_generation;
+        return result_t<void>::success ();
+    }
+    if (candidate.binding_generation <= current.binding_generation)
+        return result_t<void>::failure (framework_error_kind_t::unavailable,
+                                        "bound Session registration is stale");
+    return result_t<void>::success ();
+}
+
+result_t<void> bind_session_components (
+  const std::shared_ptr<actor_gateway_state_t> &state,
+  actor_ref_t actor_ref,
+  bound_session_reliable_sink_t sink,
+  stream_codec_t codec,
+  bool replace_existing,
+  std::optional<actor_bound_session_route_t> route,
+  actor_bound_session_transition_t *transition = nullptr,
+  const std::function<bool (const actor_bound_session_route_t &)> &before_publish = {})
+{
+    const auto reliable_sink = [&] {
+        return std::make_shared<bound_session_sink_t> (
+          [sink = std::move (sink)] (std::string name, stream_codec_t codec,
+                                     const zlink::message_t &payload, std::optional<std::uint8_t>) {
+              return sink (std::move (name), codec, payload);
+          });
+    };
+    const auto actor_id = std::string (actor_ref.actor_id ().value ());
+    return state->sync ([&] {
+        auto found = state->actors_by_id.find (actor_id);
+        bool keep_existing_sink = false;
+        if (found == state->actors_by_id.end ()) {
+            if (before_publish && !before_publish (*route)) {
+                return result_t<void>::failure (framework_error_kind_t::internal_failure,
+                                                "bound Session terminal reply was not submitted");
+            }
+            actor_record_t record{actor_ref, true, {}, codec};
+            if (route) {
+                route->object_generation = actor_ref.object_generation ();
+                record.bound_session_route = route;
+                if (transition != nullptr) {
+                    transition->current = *route;
+                    transition->changed = true;
+                }
+            }
+            state->actors_by_id.emplace (actor_id, std::move (record));
+        } else {
+            if (!actor_types_compatible (found->second.ref, actor_ref)) {
+                return result_t<void>::failure (framework_error_kind_t::type_mismatch,
+                                                "actor id is already bound to another type");
+            }
+            if (found->second.ref.object_generation () != actor_ref.object_generation ()) {
+                return result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                                "actor generation is stale");
+            }
+            const auto existing_sink = state->bound_session_sinks.find (actor_id);
+            if (route && !replace_existing && found->second.bound && !found->second.disconnected
+                && existing_sink != state->bound_session_sinks.end ()) {
+                /* A non-replacing route bind must preserve the complete existing
+             * sink/fence pair. Updating only the route would make later sends
+             * advance a new fence through the old sink. */
+                return result_t<void>::success ();
+            }
+            if (route && route->binding_generation == 0)
+                route->binding_generation = found->second.source_binding_generation;
+            if (route && found->second.bound_session_route) {
+                const auto admitted =
+                  admit_bound_session_registration (*found->second.bound_session_route, *route);
+                if (!admitted)
+                    return admitted;
+            }
+            if (before_publish && !before_publish (*route)) {
+                return result_t<void>::failure (framework_error_kind_t::internal_failure,
+                                                "bound Session terminal reply was not submitted");
+            }
+            /* A replacing bind owns the route and its delivery capability as one
+         * atomic value.  Preserving a direct STREAM sink while publishing a
+         * different physical route leaves Actor pushes targeting the retired
+         * connection even though the route fence reports the successor. */
+            keep_existing_sink = !replace_existing && found->second.bound
+                                 && !found->second.disconnected
+                                 && existing_sink != state->bound_session_sinks.end ();
+            actor_ref = merge_actor_type (actor_ref, found->second.ref);
+            found->second.ref = actor_ref;
+            found->second.bound = true;
+            found->second.disconnected.reset ();
+            found->second.bound_session_codec = codec;
+            if (route) {
+                if (route->binding_token == 0) {
+                    route->binding_token =
+                      found->second.bound_session_stream_sink && found->second.binding_token != 0
+                        ? found->second.binding_token
+                      : found->second.bound_session_route
+                        ? found->second.bound_session_route->binding_token
+                        : 0;
+                }
+                route->object_generation = actor_ref.object_generation ();
+                if (found->second.bound_session_route
+                    && same_physical_bound_session (*found->second.bound_session_route, *route)) {
+                    /* Relocation can refresh authority for the same physical
+                     * Session. Its already-attached direct writer remains the
+                     * delivery capability; remote sinks follow the new authority. */
+                    keep_existing_sink = found->second.bound_session_stream_sink
+                                         && existing_sink != state->bound_session_sinks.end ();
+                    *route = merge_bound_session_route_fence (*found->second.bound_session_route,
+                                                              std::move (*route));
+                    found->second.bound_session_route = *route;
+                    if (!keep_existing_sink) {
+                        found->second.bound_session_stream_sink = false;
+                        state->bound_session_sinks[actor_id] = reliable_sink ();
+                    }
+                    if (transition != nullptr) {
+                        transition->current = *route;
+                        transition->changed = false;
+                    }
+                    return result_t<void>::success ();
+                }
+                if (transition != nullptr) {
+                    transition->previous = found->second.bound_session_route;
+                    transition->current = *route;
+                    transition->changed = true;
+                }
+                found->second.bound_session_route = route;
+            }
+        }
+        if (!keep_existing_sink) {
+            const auto current = state->actors_by_id.find (actor_id);
+            if (current != state->actors_by_id.end ())
+                current->second.bound_session_stream_sink = false;
+            state->bound_session_sinks[actor_id] = reliable_sink ();
+        }
+        return result_t<void>::success ();
+    });
+}
+
+} // namespace
+
+actor_gateway_runtime_t::actor_gateway_runtime_t () :
+    _state (std::make_shared<actor_gateway_state_t> ())
+{
+}
+
+actor_gateway_runtime_t::actor_gateway_runtime_t (std::shared_ptr<actor_gateway_state_t> state) :
+    _state (std::move (state))
+{
+}
+
+session_actor_manager_t actor_gateway_runtime_t::manager () const
+{
+    return session_actor_manager_t (_state);
+}
+
+std::vector<relayed_frame_t> actor_gateway_runtime_t::relayed_frames () const
+{
+    return _state->sync ([this] { return _state->relayed_frames; });
+}
+
+std::vector<relayed_frame_t> actor_gateway_runtime_t::bound_session_pushes () const
+{
+    return _state->sync ([this] { return _state->bound_session_pushes; });
+}
+
+task_t<std::optional<actor_bound_session_route_t>>
+actor_gateway_runtime_t::bound_session_route_async (actor_ref_t actor_ref) const
+{
+    return _state->lane.run_task ([state = _state, actor_ref = std::move (actor_ref)] ()
+                                    -> std::optional<actor_bound_session_route_t> {
+        const auto found = state->actors_by_id.find (std::string (actor_ref.actor_id ().value ()));
+        if (found == state->actors_by_id.end () || !found->second.bound
+            || !actor_types_compatible (found->second.ref, actor_ref)
+            || found->second.ref.object_generation () != actor_ref.object_generation ()
+            || (found->second.bound_session_route
+                && found->second.bound_session_route->object_generation
+                     != actor_ref.object_generation ())) {
+            return std::nullopt;
+        }
+        return found->second.bound_session_route;
+    });
+}
+
+std::optional<actor_bound_session_route_t>
+actor_gateway_runtime_t::resolve_bound_session_push_route (
+  const actor_ref_t &actor_ref, const actor_bound_session_route_t &staged_route) const
+{
+    const auto actor_id = std::string (actor_ref.actor_id ().value ());
+    std::optional<actor_bound_session_route_t> current;
+    _state->sync ([&] {
+        const auto found = _state->actors_by_id.find (actor_id);
+        if (found != _state->actors_by_id.end () && found->second.bound
+            && !found->second.disconnected && actor_types_compatible (found->second.ref, actor_ref)
+            && found->second.ref.object_generation () == actor_ref.object_generation ()
+            && found->second.bound_session_route
+            && found->second.bound_session_route->object_generation
+                 == actor_ref.object_generation ()) {
+            current = *found->second.bound_session_route;
+        }
+    });
+
+    if (trace_bound_session_send_stage_enabled ()) {
+        trace_bound_session_send_stage (
+          actor_id, "actor_owner_push_target",
+          [&] {
+              const auto describe = [] (const std::optional<actor_bound_session_route_t> &route) {
+                  if (!route)
+                      return std::string ("none");
+                  return "session_rid="
+                         + (route->session_rid ? route->session_rid->to_hex ()
+                                               : std::string ("none"))
+                         + "/bg=" + std::to_string (route->binding_generation);
+              };
+              return "current=" + describe (current) + " staged=" + describe (staged_route);
+          },
+          staged_route.session_rid ? &*staged_route.session_rid : nullptr);
+    }
+    return current;
+}
+
+bool actor_gateway_runtime_t::actor_bound (std::string actor_id) const
+{
+    return _state->sync ([&] {
+        const auto found = _state->actors_by_id.find (actor_id);
+        return found != _state->actors_by_id.end () && found->second.bound;
+    });
+}
+
+bool actor_gateway_runtime_t::actor_disconnected (std::string actor_id) const
+{
+    return _state->sync ([&] {
+        const auto found = _state->actors_by_id.find (actor_id);
+        return found != _state->actors_by_id.end () && found->second.disconnected;
+    });
+}
+
+actor_context_t
+actor_gateway_runtime_t::actor_context (const actor_ref_t &actor_ref,
+                                        std::uint64_t source_binding_generation) const
+{
+    return _state->sync ([this, &actor_ref, source_binding_generation] {
+        const auto found = _state->actors_by_id.find (std::string (actor_ref.actor_id ().value ()));
+        if (found == _state->actors_by_id.end ())
+            return actor_context_t (_state, actor_ref, source_binding_generation);
+        if (source_binding_generation != 0)
+            found->second.source_binding_generation = source_binding_generation;
+        return actor_context_t (_state, actor_ref, found->second.source_binding_generation);
+    });
+}
+
+bool actor_gateway_runtime_t::same_context_source_fence (
+  const actor_context_t &left, const actor_context_t &right) const noexcept
+{
+    return left.has_same_source_fence (right);
+}
+
+result_t<void> actor_gateway_runtime_t::update_actor_ref (const actor_ref_t &actor_ref)
+{
+    return _state->sync ([this, &actor_ref] {
+        if (::zlink::framework::detail::actor_ref_access_t::empty (actor_ref)) {
+            return result_t<void>::failure (framework_error_kind_t::not_found,
+                                            "actor ref is empty");
+        }
+        const auto found = _state->actors_by_id.find (std::string (actor_ref.actor_id ().value ()));
+        if (found == _state->actors_by_id.end ()) {
+            return result_t<void>::success ();
+        }
+        if (!actor_types_compatible (found->second.ref, actor_ref)) {
+            return result_t<void>::failure (framework_error_kind_t::type_mismatch,
+                                            "actor id is already bound to another type");
+        }
+        if (found->second.ref.object_generation () != actor_ref.object_generation ()) {
+            return result_t<void>::failure (
+              framework_error_kind_t::invalid_operation,
+              "actor generation is stale. actor=" + std::string (actor_ref.actor_id ().value ())
+                + ", current=" + std::to_string (found->second.ref.object_generation ())
+                + ", received=" + std::to_string (actor_ref.object_generation ()));
+        }
+        if (found->second.bound && !found->second.disconnected
+            && found->second.ref.node_rid ().value () != actor_ref.node_rid ().value ()) {
+            /* The Session route transaction publishes the ActorRef and its
+         * authority fence together. A target materialization callback can
+         * arrive before command 44 reaches the Session owner; retaining the
+         * previous ref here prevents that callback from exposing a mixed
+         * old-Session/new-Actor route. */
+            return result_t<void>::success ();
+        }
+        found->second.ref = merge_actor_type (actor_ref, found->second.ref);
+        return result_t<void>::success ();
+    });
+}
+
+result_t<void> actor_gateway_runtime_t::destroy_actor (const actor_ref_t &actor_ref)
+{
+    return _state->sync ([&] { return destroy_actor_on_lane (actor_ref); });
+}
+
+task_t<result_t<void>> actor_gateway_runtime_t::destroy_actor_async (actor_ref_t actor_ref)
+{
+    co_return co_await _state->lane.run_task (
+      [this, actor_ref] { return destroy_actor_on_lane (actor_ref); });
+}
+
+result_t<void> actor_gateway_runtime_t::destroy_actor_on_lane (const actor_ref_t &actor_ref)
+{
+    if (::zlink::framework::detail::actor_ref_access_t::empty (actor_ref)) {
+        return result_t<void>::failure (framework_error_kind_t::not_found, "actor ref is empty");
+    }
+    const auto found = _state->actors_by_id.find (std::string (actor_ref.actor_id ().value ()));
+    if (found == _state->actors_by_id.end ()) {
+        return result_t<void>::success ();
+    }
+    if (!actor_types_compatible (found->second.ref, actor_ref)) {
+        return result_t<void>::failure (framework_error_kind_t::type_mismatch,
+                                        "actor id is already bound to another type");
+    }
+    if (found->second.ref.object_generation () != actor_ref.object_generation ()) {
+        return result_t<void>::success ();
+    }
+    _state->bound_session_sinks.erase (std::string (actor_ref.actor_id ().value ()));
+    _state->actors_by_id.erase (found);
+    return result_t<void>::success ();
+}
+
+prepared_session_stream_t actor_gateway_runtime_t::prepare_session_stream_on_lane (
+  const std::shared_ptr<actor_gateway_state_t> &state,
+  const std::string &actor_id,
+  stream_t stream,
+  stream_codec_t codec,
+  const std::string &session_id,
+  std::uint64_t binding_token,
+  const std::optional<actor_ref_t> &actor_ref,
+  std::uint16_t actor_slot)
+{
+    prepared_session_stream_t prepared;
+    prepared.previous =
+      bind_session_stream_owned (state, actor_id, std::move (stream), codec, session_id,
+                                 binding_token, actor_ref, actor_slot, {});
+    prepared.actor = state->actors_by_id.at (actor_id).ref;
+    prepared.registrar = state->bound_session_registrar;
+    return prepared;
+}
+
+actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_owned (
+  const std::shared_ptr<actor_gateway_state_t> &state,
+  const std::string &actor_id,
+  stream_t stream,
+  stream_codec_t codec,
+  const std::string &session_id,
+  std::uint64_t binding_token,
+  const std::optional<actor_ref_t> &actor_ref,
+  std::uint16_t actor_slot,
+  const std::function<void ()> &publish)
+{
+    assert (state->lane.is_on_lane ());
+    actor_session_binding_snapshot_t previous;
+
+    auto found = state->actors_by_id.find (actor_id);
+    if (found != state->actors_by_id.end ()) {
+        previous.record = found->second;
+    }
+    if (const auto sink = state->bound_session_sinks.find (actor_id);
+        sink != state->bound_session_sinks.end ()) {
+        previous.sink = sink->second;
+    }
+    if (found == state->actors_by_id.end ()) {
+        if (!actor_ref || ::zlink::framework::detail::actor_ref_access_t::empty (*actor_ref)) {
+            throw framework_exception_t (framework_error_kind_t::not_found,
+                                         "actor record is missing during Session binding");
+        }
+        found = state->actors_by_id
+                  .emplace (actor_id, actor_record_t{.ref = *actor_ref,
+                                                     .bound = false,
+                                                     .disconnected = actor_disconnect_terminal ()})
+                  .first;
+    } else if (actor_ref) {
+        if (!actor_types_compatible (found->second.ref, *actor_ref)) {
+            throw framework_exception_t (framework_error_kind_t::type_mismatch,
+                                         "actor id is already bound to another type");
+        }
+        if (found->second.ref.object_generation () != actor_ref->object_generation ()) {
+            throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                         "actor generation changed during Session binding");
+        }
+        found->second.ref = merge_actor_type (*actor_ref, found->second.ref);
+    }
+    if (found->second.bound_session_route)
+        found->second.bound_session_route->binding_token = binding_token;
+
+    try {
+        if (publish)
+            publish ();
+    }
+    catch (...) {
+        if (previous.record)
+            found->second = *previous.record;
+        else
+            state->actors_by_id.erase (found);
+        throw;
+    }
+    found->second.bound = true;
+    found->second.disconnected.reset ();
+    found->second.bound_session_codec = codec;
+    found->second.bound_session_stream_sink = true;
+    found->second.binding_session_id = session_id;
+    found->second.binding_token = binding_token;
+    found->second.next_session_relay_sequence = 1;
+    found->second.actor_slot = actor_slot;
+    found->second.bound_stream = stream;
+    state->bound_session_sinks[actor_id] = std::make_shared<detail::bound_session_sink_t> (
+      [stream = std::move (stream),
+       actor_slot] (std::string packet_name, stream_codec_t payload_codec,
+                    const zlink::message_t &payload, std::optional<std::uint8_t> channel) mutable {
+          stream_header_t header (stream_message_kind_t::send, payload_codec,
+                                  stream_header_flags_t::none, std::nullopt,
+                                  std::move (packet_name));
+          if (actor_slot != 0)
+              header.with_actor_slot (actor_slot);
+          if (channel) {
+              const std::uint16_t generation =
+                actor_slot != 0 ? actor_binding_generation : detail::no_actor_binding_generation;
+              header.unreliable = stream_unreliable_t{*channel, generation};
+          }
+          return stream.write_packet_with_header (std::move (header), payload).async ();
+      });
+
+    return previous;
+}
+
+actor_session_binding_snapshot_t
+actor_gateway_runtime_t::bind_session_stream (std::string actor_id,
+                                              stream_t stream,
+                                              stream_codec_t codec,
+                                              std::string session_id,
+                                              std::uint64_t binding_token,
+                                              std::optional<actor_ref_t> actor_ref,
+                                              std::uint16_t actor_slot)
+{
+    auto prepared = _state->sync ([&] {
+        return prepare_session_stream_on_lane (_state, actor_id, std::move (stream), codec,
+                                               session_id, binding_token, actor_ref, actor_slot);
+    });
+    if (prepared.registrar && prepared.actor && !actor_ref_access_t::empty (*prepared.actor)) {
+        auto registered = prepared.registrar (*prepared.actor);
+        if (!registered) {
+            restore_session_stream (actor_id, session_id, binding_token,
+                                    std::move (prepared.previous));
+            throw framework_exception_t (registered.error_kind (),
+                                         registered.error ()
+                                           ? registered.error ()->what ()
+                                           : "bound session route registration failed");
+        }
+    }
+    return std::move (prepared.previous);
+}
+
+result_t<void> actor_gateway_runtime_t::bind_session_route (
+  actor_ref_t actor_ref,
+  std::shared_ptr<runtime::host::public_host_runtime_t> node,
+  serializer_registry_t &serializers,
+  std::string route_channel_name,
+  zlink::routing_id_t target_node_rid,
+  stream_codec_t codec,
+  bool replace_existing,
+  std::optional<zlink::routing_id_t> session_rid)
+{
+    const auto actor_id = std::string (actor_ref.actor_id ().value ());
+    actor_bound_session_route_t route{target_node_rid, std::move (session_rid),
+                                      actor_ref.object_generation ()};
+    return bind_session_components (
+      _state, std::move (actor_ref),
+      [weak_state = std::weak_ptr (_state), actor_id, weak_node = std::weak_ptr (node),
+       serializers = &serializers, route_channel_name = std::move (route_channel_name),
+       target_node_rid =
+         std::move (target_node_rid)] (std::string packet_name, stream_codec_t payload_codec,
+                                       const zlink::message_t &payload) -> task_t<void> {
+          // Both dispatch paths retain the registry until this sink reaches its terminal.
+          const auto state = weak_state.lock ();
+          const auto current_actor_ref = state->sync ([&] () -> std::optional<actor_ref_t> {
+              const auto found = state->actors_by_id.find (actor_id);
+              if (found == state->actors_by_id.end () || !found->second.bound) {
+                  return std::nullopt;
+              }
+              return found->second.ref;
+          });
+          if (!current_actor_ref) {
+              throw framework_exception_t (framework_error_kind_t::not_configured,
+                                           "actor session is not bound");
+          }
+          const auto node = weak_node.lock ();
+          if (!node)
+              throw framework_exception_t (framework_error_kind_t::not_configured,
+                                           "actor session transport is not configured");
+          const message_flow_tracer_t flow (state->dispatch);
+          auto submit_flow = runtime::flow_context_t::enter_current_or_create (
+            flow_origin_t::application, flow.mode ());
+          runtime::messaging::client_call_codec_t codec;
+          auto parts = codec.encode_node_send_parts (
+            route_channel_name, actor_bound_session_route_request_t::packet_name, target_node_rid,
+            {}, state->dispatch, *serializers, [&] (serializer_registry_t &registry) {
+                return registry.get<actor_bound_session_route_request_t> ()
+                  .serialize_with_content_type (make_actor_bound_session_route_request (
+                    *current_actor_ref, packet_name, payload_codec, payload));
+            });
+          const auto sent =
+            co_await node->send_to_node (target_node_rid, std::move (parts).take_items ());
+          if (sent != zlink::submit_result_t::ok)
+              throw framework_exception_t (runtime::messaging::map_submit_result_error_kind (sent),
+                                           "actor session send failed");
+          co_return;
+      },
+      codec, replace_existing, std::move (route));
+}
+
+result_t<void> actor_gateway_runtime_t::bind_session_sink (
+  actor_ref_t actor_ref,
+  std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &)> sink,
+  stream_codec_t codec,
+  bool replace_existing)
+{
+    return bind_session_components (_state, std::move (actor_ref), std::move (sink), codec,
+                                    replace_existing, std::nullopt);
+}
+
+result_t<void> actor_gateway_runtime_t::bind_session_route (
+  actor_ref_t actor_ref,
+  std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &)> sink,
+  actor_bound_session_route_t route,
+  stream_codec_t codec,
+  bool replace_existing)
+{
+    return bind_session_components (_state, std::move (actor_ref), std::move (sink), codec,
+                                    replace_existing, std::move (route));
+}
+
+result_t<actor_bound_session_transition_t> actor_gateway_runtime_t::replace_session_route (
+  actor_ref_t actor_ref,
+  bound_session_reliable_sink_t sink,
+  actor_bound_session_route_t route,
+  stream_codec_t codec,
+  std::function<bool (const actor_bound_session_route_t &)> before_publish)
+{
+    actor_bound_session_transition_t transition;
+    const auto bound =
+      bind_session_components (_state, std::move (actor_ref), std::move (sink), codec, true,
+                               std::move (route), &transition, before_publish);
+    if (!bound) {
+        return result_t<actor_bound_session_transition_t>::failure (
+          bound.error_kind (),
+          bound.error () ? bound.error ()->what () : "bound Session route replacement failed");
+    }
+    return result_t<actor_bound_session_transition_t>::success (std::move (transition));
+}
+
+result_t<void>
+actor_gateway_runtime_t::record_bound_session_route (const actor_ref_t &actor_ref,
+                                                     zlink::routing_id_t node_rid,
+                                                     std::optional<zlink::routing_id_t> session_rid,
+                                                     std::uint64_t node_generation,
+                                                     std::uint64_t authority_owner_generation,
+                                                     std::uint64_t owner_lease_generation,
+                                                     std::uint64_t binding_generation,
+                                                     std::uint64_t binding_token,
+                                                     std::uint64_t session_sequence,
+                                                     bool session_sequence_baseline_unknown,
+                                                     std::string session_owner_id,
+                                                     std::uint64_t session_owner_lease_generation)
+{
+    auto transition = record_bound_session_route_transition (
+      actor_ref,
+      actor_bound_session_route_t{
+        std::move (node_rid), std::move (session_rid), actor_ref.object_generation (),
+        node_generation, authority_owner_generation, owner_lease_generation, binding_generation,
+        binding_token, session_sequence, session_sequence_baseline_unknown,
+        std::move (session_owner_id), session_owner_lease_generation});
+    if (!transition) {
+        return result_t<void>::failure (transition.error_kind (),
+                                        transition.error ()
+                                          ? transition.error ()->what ()
+                                          : "bound Session route registration failed");
+    }
+    return result_t<void>::success ();
+}
+
+namespace
+{
+result_t<actor_bound_session_transition_t>
+record_bound_session_route_on_lane (const std::shared_ptr<actor_gateway_state_t> &state,
+                                    const actor_ref_t &actor_ref,
+                                    actor_bound_session_route_t route,
+                                    std::function<void ()> publish)
+{
+    const auto actor_id = std::string (actor_ref.actor_id ().value ());
+    auto found = state->actors_by_id.find (actor_id);
+    if (found != state->actors_by_id.end ()) {
+        if (!publish && !actor_types_compatible (found->second.ref, actor_ref))
+            return result_t<actor_bound_session_transition_t>::failure (
+              framework_error_kind_t::type_mismatch, "actor id is already bound to another type");
+        if (!publish && found->second.ref.object_generation () != actor_ref.object_generation ())
+            return result_t<actor_bound_session_transition_t>::failure (
+              framework_error_kind_t::invalid_operation, "actor generation is stale");
+        if (route.binding_generation == 0)
+            route.binding_generation = found->second.source_binding_generation;
+        if (found->second.bound_session_route) {
+            const auto admitted =
+              admit_bound_session_registration (*found->second.bound_session_route, route);
+            if (!admitted)
+                return result_t<actor_bound_session_transition_t>::failure (
+                  admitted.error_kind (), admitted.error ()->what ());
+        }
+    }
+    if (publish && (!route.session_rid || route.binding_generation == 0))
+        return result_t<actor_bound_session_transition_t>::failure (
+          framework_error_kind_t::invalid_operation, "bound Session publication fence is invalid");
+    auto current_ref = found != state->actors_by_id.end ()
+                         ? merge_actor_type (actor_ref, found->second.ref)
+                         : actor_ref;
+    if (found != state->actors_by_id.end () && route.binding_token == 0)
+        route.binding_token =
+          found->second.bound_session_stream_sink && found->second.binding_token != 0
+            ? found->second.binding_token
+          : found->second.bound_session_route ? found->second.bound_session_route->binding_token
+                                              : 0;
+    route.object_generation = actor_ref.object_generation ();
+    actor_bound_session_transition_t transition;
+    if (found != state->actors_by_id.end () && found->second.bound_session_route
+        && same_physical_bound_session (*found->second.bound_session_route, route)) {
+        if (!publish)
+            route = merge_bound_session_route_fence (*found->second.bound_session_route,
+                                                     std::move (route));
+    } else {
+        if (found != state->actors_by_id.end ())
+            transition.previous = found->second.bound_session_route;
+        transition.changed = true;
+    }
+    auto relay_source = route.session_rid;
+    auto sink =
+      state->bound_session_sender
+          && (found == state->actors_by_id.end () || !found->second.bound_session_stream_sink)
+        ? make_session_owner_sink (state, actor_ref, route)
+        : std::shared_ptr<bound_session_sink_t>{};
+    const auto existing = found;
+    if (found == state->actors_by_id.end ())
+        found = state->actors_by_id.emplace (actor_id, actor_record_t{.ref = actor_ref}).first;
+    const auto previous_sink = state->bound_session_sinks.find (actor_id);
+    if (sink && previous_sink == state->bound_session_sinks.end ())
+        state->bound_session_sinks.emplace (actor_id, nullptr);
+    try {
+        if (publish)
+            publish ();
+    }
+    catch (...) {
+        if (existing == state->actors_by_id.end ())
+            state->actors_by_id.erase (found);
+        if (sink && previous_sink == state->bound_session_sinks.end ())
+            state->bound_session_sinks.erase (actor_id);
+        throw;
+    }
+    found->second.ref = std::move (current_ref);
+    found->second.bound = true;
+    found->second.disconnected.reset ();
+    found->second.bound_session_route = std::move (route);
+    if (sink && !found->second.bound_session_stream_sink)
+        state->bound_session_sinks.at (actor_id) = std::move (sink);
+    if (found->second.bound_session_stream_sink)
+        found->second.bound_session_route->binding_token = found->second.binding_token;
+    transition.current = *found->second.bound_session_route;
+    if (publish) {
+        found->second.source_session_rid = std::move (relay_source);
+        found->second.source_binding_generation =
+          found->second.bound_session_route->binding_generation;
+        found->second.next_session_relay_sequence = 1;
+    }
+    return result_t<actor_bound_session_transition_t>::success (std::move (transition));
+}
+} // namespace
+
+result_t<actor_bound_session_transition_t>
+actor_gateway_runtime_t::record_bound_session_route_transition (const actor_ref_t &actor_ref,
+                                                                actor_bound_session_route_t route,
+                                                                std::function<void ()> publish)
+{
+    return _state->sync (
+      [this, &actor_ref, route = std::move (route), publish = std::move (publish)] () mutable {
+          return record_bound_session_route_on_lane (_state, actor_ref, std::move (route),
+                                                     std::move (publish));
+      });
+}
+
+result_t<void> actor_gateway_runtime_t::record_session_relay_source (
+  const actor_ref_t &actor_ref, zlink::routing_id_t session_rid, std::uint64_t binding_generation)
+{
+    if (binding_generation == 0 || session_rid.to_bytes ().empty ()) {
+        return result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                        "bound Session relay source fence is invalid");
+    }
+    return _state->sync ([this, &actor_ref, session_rid = std::move (session_rid),
+                          binding_generation] () mutable {
+        const auto found = _state->actors_by_id.find (std::string (actor_ref.actor_id ().value ()));
+        if (found == _state->actors_by_id.end ()
+            || found->second.ref.object_generation () != actor_ref.object_generation ()) {
+            return result_t<void>::failure (framework_error_kind_t::not_found,
+                                            "bound Session relay actor is not current");
+        }
+        found->second.source_session_rid = std::move (session_rid);
+        found->second.source_binding_generation = binding_generation;
+        found->second.next_session_relay_sequence = 1;
+        return result_t<void>::success ();
+    });
+}
+
+result_t<void> actor_gateway_runtime_t::admit_session_relay (
+  const actor_ref_t &actor_ref,
+  const zlink::routing_id_t &source_node_rid,
+  const zlink::routing_id_t &session_rid,
+  std::uint64_t binding_generation,
+  std::uint64_t session_sequence,
+  const runtime::protocol::actor_route_fence_t *target_route)
+{
+    if (binding_generation == 0 || session_sequence == 0) {
+        return result_t<void>::failure (framework_error_kind_t::protocol_error,
+                                        "bound Session relay sequence fence is invalid");
+    }
+    return _state->sync ([this, &actor_ref, &source_node_rid, &session_rid, binding_generation,
+                          session_sequence, target_route] {
+        return admit_session_relay_unlocked (*_state, actor_ref, source_node_rid, session_rid,
+                                             binding_generation, session_sequence, target_route);
+    });
+}
+
+result_t<actor_context_t> actor_gateway_runtime_t::admit_session_relay_context (
+  const actor_ref_t &actor_ref,
+  const zlink::routing_id_t &source_node_rid,
+  const zlink::routing_id_t &session_rid,
+  std::uint64_t binding_generation,
+  std::uint64_t session_sequence,
+  const runtime::protocol::actor_route_fence_t *target_route)
+{
+    if (binding_generation == 0 || session_sequence == 0) {
+        return result_t<actor_context_t>::failure (framework_error_kind_t::protocol_error,
+                                                   "bound Session relay sequence fence is invalid");
+    }
+    return _state->sync ([this, &actor_ref, &source_node_rid, &session_rid, binding_generation,
+                          session_sequence, target_route] {
+        const auto admitted =
+          admit_session_relay_unlocked (*_state, actor_ref, source_node_rid, session_rid,
+                                        binding_generation, session_sequence, target_route);
+        if (!admitted) {
+            return detail::propagate_failure<actor_context_t> (
+              admitted, "bound Session relay admission failed");
+        }
+        const auto found = _state->actors_by_id.find (std::string (actor_ref.actor_id ().value ()));
+        if (found == _state->actors_by_id.end ()) {
+            return result_t<actor_context_t>::failure (framework_error_kind_t::not_found,
+                                                       "bound Session relay actor is not current");
+        }
+        found->second.source_binding_generation = binding_generation;
+        return result_t<actor_context_t>::success (
+          actor_context_t (_state, actor_ref, found->second.source_binding_generation));
+    });
+}
+
+result_t<void>
+actor_gateway_runtime_t::retire_bound_session_route (const actor_ref_t &actor_ref,
+                                                     const zlink::routing_id_t &session_owner_node,
+                                                     const zlink::routing_id_t &session_rid,
+                                                     std::uint64_t retired_binding_generation)
+{
+    const auto actor_id = std::string (actor_ref.actor_id ().value ());
+    return _state->sync ([&] {
+        const auto found = _state->actors_by_id.find (actor_id);
+        if (found == _state->actors_by_id.end ()
+            || found->second.ref.object_generation () != actor_ref.object_generation ()
+            || !found->second.bound_session_route) {
+            return result_t<void>::failure (framework_error_kind_t::not_found,
+                                            "bound Session route is not current");
+        }
+        const auto &route = *found->second.bound_session_route;
+        if (route.node_rid.to_hex () != session_owner_node.to_hex () || !route.session_rid
+            || route.session_rid->to_hex () != session_rid.to_hex ()
+            || route.binding_generation != retired_binding_generation) {
+            return result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                            "bound Session route fence is stale");
+        }
+        found->second.bound_session_route.reset ();
+        found->second.bound = false;
+        found->second.disconnected = actor_disconnect_terminal (found->second.disconnected);
+        _state->bound_session_sinks.erase (actor_id);
+        return result_t<void>::success ();
+    });
+}
+
+bool actor_gateway_runtime_t::commit_session_relocation_route (
+  const runtime::protocol::session_relocation_route_t &route,
+  const runtime::stateful::stream_binding_t &previous,
+  const runtime::stateful::stream_binding_t &target)
+{
+    // Project the Session owner's accepted binding; target CAS owns Actor authority (§8).
+    if (route.route.action != runtime::protocol::session_relocation_route_action_t::commit
+        || previous.connection != target.connection
+        || previous.binding_generation != target.binding_generation
+        || previous.binding_generation != route.binding_generation
+        || previous.actor.kind != runtime::stateful::object_kind_t::actor
+        || target.actor.kind != runtime::stateful::object_kind_t::actor
+        || previous.actor.key != route.actor.actor_id || target.actor.key != route.actor.actor_id
+        || previous.actor.object_generation != route.actor.object_generation
+        || target.actor.object_generation != route.actor.object_generation)
+        return false;
+
+    const auto actor_id = route.actor.actor_id;
+    return _state->sync ([&] {
+        const auto found = _state->actors_by_id.find (actor_id);
+        if (found == _state->actors_by_id.end () || !found->second.bound
+            || found->second.disconnected
+            || found->second.ref.object_generation () != route.actor.object_generation
+            || !found->second.bound_session_route)
+            return false;
+        auto &gateway_route = *found->second.bound_session_route;
+        const auto session_rid = zlink::routing_id_t::from (route.session_routing_id);
+        if (!gateway_route.session_rid
+            || gateway_route.session_rid->to_bytes () != session_rid.to_bytes ()
+            || gateway_route.node_rid.to_bytes () != route.session_owner_node_routing_id
+            || gateway_route.node_generation != route.session_owner_node_generation
+            || gateway_route.object_generation != route.actor.object_generation
+            || gateway_route.binding_generation != route.binding_generation)
+            return false;
+
+        found->second.ref = actor_ref_access_t::make (
+          node_rid_t::from_string (target.actor.node_id),
+          std::string (actor_ref_access_t::actor_type (found->second.ref)), actor_id,
+          route.actor.object_generation);
+        gateway_route.authority_owner_generation = target.actor.authority_owner_generation;
+        gateway_route.owner_lease_generation = target.owner_lease_generation;
+        return true;
+    });
+}
+
+bool actor_gateway_runtime_t::prepare_session_relocation_target_route (
+  const runtime::protocol::session_relocation_route_t &route,
+  std::uint64_t target_owner_lease_generation)
+{
+    if (route.route.action != runtime::protocol::session_relocation_route_action_t::commit
+        || route.sender_role != runtime::protocol::relocation_role_t::target
+        || !is_valid_actor_id (route.actor.actor_id) || route.actor.object_generation == 0
+        || route.session_owner_node_routing_id.empty () || route.session_routing_id.empty ()
+        || route.session_owner_node_routing_id.size () > runtime::protocol::ridBytes
+        || route.session_routing_id.size () > runtime::protocol::ridBytes
+        || route.route.target_node_routing_id.size () > runtime::protocol::ridBytes
+        || route.session_owner_node_generation == 0 || route.binding_generation == 0
+        || route.route.previous_authority_owner_generation == 0
+        || route.route.target_authority_owner_generation
+             <= route.route.previous_authority_owner_generation
+        || route.route.target_node_routing_id.empty () || route.route.target_node_generation == 0
+        || target_owner_lease_generation == 0) {
+        return false;
+    }
+
+    const auto target_node = zlink::routing_id_t::from (route.route.target_node_routing_id);
+    const auto session_owner = zlink::routing_id_t::from (route.session_owner_node_routing_id);
+    const auto session_rid = zlink::routing_id_t::from (route.session_routing_id);
+    return _state->sync ([&] {
+        const auto found = _state->actors_by_id.find (route.actor.actor_id);
+        if (found != _state->actors_by_id.end ()) {
+            if (found->second.ref.object_generation () != route.actor.object_generation)
+                return false;
+            if (found->second.bound_session_route) {
+                const auto &current = *found->second.bound_session_route;
+                const bool already_prepared =
+                  found->second.ref.node_rid ().value () == target_node.to_string ()
+                  && current.authority_owner_generation
+                       == route.route.target_authority_owner_generation
+                  && current.owner_lease_generation == target_owner_lease_generation;
+                // The Store-confirmed Actor tenure fences this cache update.
+                // Binding replacement belongs to the common installation path.
+                if (!already_prepared
+                    && current.authority_owner_generation
+                         > route.route.previous_authority_owner_generation)
+                    return false;
+            }
+        }
+        const auto target_actor = actor_ref_access_t::make (
+          node_rid_t::from_string (target_node.to_string ()),
+          found != _state->actors_by_id.end ()
+            ? std::string (actor_ref_access_t::actor_type (found->second.ref))
+            : std::string{},
+          route.actor.actor_id, route.actor.object_generation);
+        return static_cast<bool> (record_bound_session_route_on_lane (
+          _state, target_actor,
+          actor_bound_session_route_t{
+            session_owner, session_rid, route.actor.object_generation,
+            route.session_owner_node_generation, route.route.target_authority_owner_generation,
+            target_owner_lease_generation, route.binding_generation, 0, 0, true,
+            route.session_owner_id, route.session_owner_lease_generation},
+          {}));
+    });
+}
+
+void actor_gateway_runtime_t::unbind_session_stream (std::string actor_id,
+                                                     std::string session_id,
+                                                     std::uint64_t binding_token)
+{
+    std::optional<stream_t> stream;
+    std::uint16_t actor_slot = 0;
+    std::optional<task_t<void>> submitted;
+    _state->sync ([&] {
+        auto found = _state->actors_by_id.find (actor_id);
+        if (found != _state->actors_by_id.end ()) {
+            if (binding_token != 0
+                && (found->second.binding_token != binding_token
+                    || (!session_id.empty () && found->second.binding_session_id != session_id))) {
+                return;
+            }
+            stream = found->second.bound_stream;
+            actor_slot = found->second.actor_slot;
+            found->second.bound_session_stream_sink = false;
+            found->second.bound_session_route.reset ();
+            found->second.binding_session_id.clear ();
+            found->second.binding_token = 0;
+            found->second.actor_slot = 0;
+            found->second.bound_stream.reset ();
+            found->second.bound = false;
+            found->second.disconnected = actor_disconnect_terminal (found->second.disconnected);
+        }
+        _state->bound_session_sinks.erase (actor_id);
+        if (stream && actor_slot != 0 && !stream->_state->closed.stop_requested ()) {
+            const auto payload = stream_runtime_t::encode_actor_unbound_payload (actor_slot);
+            stream_header_t header (stream_message_kind_t::control, stream_codec_t::raw,
+                                    stream_header_flags_t::none, std::nullopt,
+                                    "$zlink.actor.unbound", {});
+            submitted.emplace (stream
+                                 ->write_packet_with_header (std::move (header),
+                                                             zlink::message_t::from (std::string (
+                                                               payload.begin (), payload.end ())))
+                                 .async ());
+        }
+    });
+    if (submitted)
+        observe_bound_session_write (_state, actor_id, std::move (*submitted));
+}
+
+void restore_session_stream_on_lane (const std::shared_ptr<actor_gateway_state_t> &state,
+                                     const std::string &actor_id,
+                                     const std::string &session_id,
+                                     std::uint64_t binding_token,
+                                     actor_session_binding_snapshot_t snapshot)
+{
+    const auto current = state->actors_by_id.find (actor_id);
+    if (current == state->actors_by_id.end () || current->second.binding_token != binding_token
+        || current->second.binding_session_id != session_id)
+        return;
+    if (snapshot.record)
+        current->second = std::move (*snapshot.record);
+    else
+        state->actors_by_id.erase (current);
+    if (snapshot.sink)
+        state->bound_session_sinks[actor_id] = std::move (snapshot.sink);
+    else
+        state->bound_session_sinks.erase (actor_id);
+}
+
+void actor_gateway_runtime_t::restore_session_stream (std::string actor_id,
+                                                      const std::string &session_id,
+                                                      std::uint64_t binding_token,
+                                                      actor_session_binding_snapshot_t snapshot)
+{
+    _state->sync ([&] {
+        restore_session_stream_on_lane (_state, actor_id, session_id, binding_token,
+                                        std::move (snapshot));
+    });
+}
+
+result_t<void>
+actor_gateway_runtime_t::dispatch_bound_session_send (const actor_ref_t &actor_ref,
+                                                      std::string packet_name,
+                                                      stream_codec_t codec,
+                                                      const zlink::message_t &payload) const
+{
+    std::shared_ptr<detail::bound_session_sink_t> sink;
+    std::optional<task_t<void>> submitted;
+    const auto admitted = _state->sync ([&] () -> result_t<void> {
+        const auto actor_id = std::string (actor_ref.actor_id ().value ());
+        const auto found = _state->actors_by_id.find (actor_id);
+        if (found == _state->actors_by_id.end () || !found->second.bound) {
+            return result_t<void>::failure (framework_error_kind_t::not_configured,
+                                            "actor session is not bound");
+        }
+        if (!actor_types_compatible (found->second.ref, actor_ref)) {
+            return result_t<void>::failure (framework_error_kind_t::type_mismatch,
+                                            "actor id is already bound to another type");
+        }
+        if (found->second.ref.object_generation () != actor_ref.object_generation ()) {
+            return result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                            "actor generation is stale");
+        }
+        if (found->second.bound_session_route) {
+            auto &route = *found->second.bound_session_route;
+            if (route.object_generation != actor_ref.object_generation ()
+                || (route.binding_generation != 0 && found->second.source_binding_generation != 0
+                    && route.binding_generation != found->second.source_binding_generation)
+                || (route.binding_token != 0 && found->second.binding_token != 0
+                    && route.binding_token != found->second.binding_token)) {
+                return result_t<void>::failure (framework_error_kind_t::not_configured,
+                                                "actor bound session route fence is stale");
+            }
+        }
+        const auto found_sink = _state->bound_session_sinks.find (actor_id);
+        if (found_sink == _state->bound_session_sinks.end ()) {
+            return result_t<void>::failure (framework_error_kind_t::not_configured,
+                                            "actor session stream is not bound");
+        }
+        sink = found_sink->second;
+        if (found->second.bound_session_stream_sink || !found->second.bound_session_route)
+            submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
+        return result_t<void>::success ();
+    });
+    if (!admitted)
+        return admitted;
+    if (!submitted)
+        submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
+    auto sent = detail::task_result_access_t::read (*submitted);
+    if (!sent) {
+        return result_t<void>::failure (sent.error_kind (),
+                                        sent.error () ? sent.error ()->what ()
+                                                      : "actor bound session dispatch failed");
+    }
+    return result_t<void>::success ();
+}
+
+std::optional<actor_gateway_runtime_t::admitted_bound_session_delivery_t>
+actor_gateway_runtime_t::admit_bound_session_delivery (const actor_ref_t &actor_ref,
+                                                       std::uint64_t binding_generation) const
+{
+    std::shared_ptr<detail::bound_session_sink_t> sink;
+    const auto actor_id = std::string (actor_ref.actor_id ().value ());
+    /* The resolution string exists only for tracing. Build it exclusively
+     * while tracing can emit (spec 26 §4: off pays no allocation), and never
+     * pay the concatenations under the lock on the silent hot path. */
+    const bool trace_resolution =
+      detail::message_flow_tracer_t (_state->dispatch).capture_enabled ();
+    std::string resolution;
+    std::optional<zlink::routing_id_t> traced_session_rid;
+    std::optional<zlink::routing_id_t> admitted_session_rid;
+    std::uint64_t binding_token = 0;
+    _state->sync ([&] {
+        const auto found_sink = _state->bound_session_sinks.find (actor_id);
+        if (found_sink != _state->bound_session_sinks.end ())
+            sink = found_sink->second;
+        const auto actor = _state->actors_by_id.find (actor_id);
+        if (actor != _state->actors_by_id.end () && actor->second.bound_session_route) {
+            admitted_session_rid = actor->second.bound_session_route->session_rid;
+            if (trace_resolution)
+                traced_session_rid = admitted_session_rid;
+        }
+        if (sink && actor != _state->actors_by_id.end ()) {
+            binding_token = actor->second.binding_token;
+        }
+        if (trace_resolution)
+            resolution = "owner_admitted=true expected_binding_generation="
+                         + std::to_string (binding_generation)
+                         + " sink_present=" + (sink ? "true" : "false");
+    });
+    if (trace_bound_session_send_stage_enabled ()) {
+        trace_bound_session_send_stage (
+          actor_id, "session_node_binding_resolve", [&] { return resolution; },
+          traced_session_rid ? &*traced_session_rid : nullptr);
+    }
+    if (!sink) {
+        if (trace_resolution) {
+            trace_detached_bound_session_send_failure (
+              _state, actor_id, "session_node_binding_resolve " + resolution,
+              message_flow_reason_t::target_closed,
+              traced_session_rid ? &*traced_session_rid : nullptr, nullptr);
+        }
+        return std::nullopt;
+    }
+    return admitted_bound_session_delivery_t{[actor_gateway = *this, state = _state, actor_id,
+                                              sink = std::move (sink),
+                                              admitted_session_rid =
+                                                std::move (admitted_session_rid),
+                                              binding_token] (
+                                               std::string packet_name, stream_codec_t codec,
+                                               const zlink::message_t &payload) -> task_t<void> {
+        std::optional<task_t<void>> submitted;
+        const auto admitted = state->sync ([&] () -> result_t<void> {
+            const auto current = state->actors_by_id.find (actor_id);
+            if (current == state->actors_by_id.end () || !current->second.bound
+                || current->second.binding_token != binding_token)
+                return detail::boundary_failure<void> (detail::boundary_error_t::disconnected,
+                                                       "actor session is disconnected");
+            if (actor_gateway.trace_bound_session_send_stage_enabled ()) {
+                actor_gateway.trace_bound_session_send_stage (
+                  actor_id, "session_node_stream_write_submit", [] { return "begin"; },
+                  admitted_session_rid ? &*admitted_session_rid : nullptr);
+            }
+            if (current->second.bound_session_stream_sink || !current->second.bound_session_route)
+                submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
+            return result_t<void>::success ();
+        });
+        if (!admitted)
+            return task_t<void> (admitted);
+        if (!submitted)
+            submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
+        std::function<void (const result_t<void> &)> observe;
+        if (detail::message_flow_tracer_t (state->dispatch).capture_enabled ()) {
+            observe = [actor_gateway, state, actor_id,
+                       admitted_session_rid] (const result_t<void> &terminal) {
+                const auto *session_rid = admitted_session_rid ? &*admitted_session_rid : nullptr;
+                if (actor_gateway.trace_bound_session_send_stage_enabled ()) {
+                    actor_gateway.trace_bound_session_send_stage (
+                      actor_id, "session_node_stream_write_terminal",
+                      [&] () -> std::string {
+                          //  The error kind alone does not name a site: `unavailable` is returned from several
+                          //  places in the STREAM host. Carry the message so a trace identifies which one.
+                          if (terminal)
+                              return "ok";
+                          return "failed error_kind="
+                                 + std::to_string (static_cast<int> (terminal.error_kind ()))
+                                 + " error="
+                                 + (terminal.error () ? terminal.error ()->what () : "none");
+                      },
+                      session_rid);
+                }
+                if (!terminal)
+                    trace_detached_bound_session_send_failure (
+                      state, actor_id, "session_node_stream_write_terminal failed",
+                      message_flow_reason_t::target_closed, session_rid, nullptr);
+            };
+        }
+        // The task owns the invoked callable until its admission terminal.
+        return detail::project_task_terminal<void> (
+          *submitted, [sink, observe = std::move (observe)] (const result_t<void> &terminal) {
+              if (observe)
+                  observe (terminal);
+              return terminal;
+          });
+    }};
+}
+
+std::shared_ptr<bound_session_replacement_handler_t>
+actor_gateway_runtime_t::register_bound_session_replacement_handler (
+  const zlink::routing_id_t &session_rid, bound_session_replacement_handler_t handler)
+{
+    if (!handler)
+        throw std::invalid_argument ("bound Session replacement handler is empty");
+    auto registered = std::make_shared<bound_session_replacement_handler_t> (std::move (handler));
+    _state->sync ([&] {
+        _state->bound_session_replacement_handlers[session_rid.to_hex ()].push_back (registered);
+    });
+    return registered;
+}
+
+void actor_gateway_runtime_t::unregister_bound_session_replacement_handler (
+  const zlink::routing_id_t &session_rid,
+  const std::shared_ptr<bound_session_replacement_handler_t> &handler)
+{
+    _state->sync ([&] {
+        const auto found = _state->bound_session_replacement_handlers.find (session_rid.to_hex ());
+        if (found != _state->bound_session_replacement_handlers.end ()) {
+            std::erase (found->second, handler);
+            if (found->second.empty ())
+                _state->bound_session_replacement_handlers.erase (found);
+        }
+    });
+}
+
+bool actor_gateway_runtime_t::dispatch_bound_session_replaced (
+  const runtime::protocol::bound_session_replaced_t &replacement) const
+{
+    std::vector<std::shared_ptr<bound_session_replacement_handler_t>> handlers;
+    const auto found_handlers = _state->sync ([&] {
+        const auto session_rid =
+          zlink::routing_id_t::from (replacement.retired_session.session_routing_id);
+        const auto found = _state->bound_session_replacement_handlers.find (session_rid.to_hex ());
+        if (found == _state->bound_session_replacement_handlers.end ())
+            return std::vector<std::shared_ptr<bound_session_replacement_handler_t>>{};
+        return found->second;
+    });
+    if (found_handlers.empty ())
+        return false;
+    handlers = found_handlers;
+    for (const auto &handler : handlers) {
+        if ((*handler) (replacement))
+            return true;
+    }
+    return false;
+}
+
+void actor_gateway_runtime_t::on_join_spot (
+  actor_gateway_state_t::join_spot_dispatcher_t dispatcher)
+{
+    _state->sync ([this, dispatcher = std::move (dispatcher)] () mutable {
+        _state->join_spot_dispatcher = std::move (dispatcher);
+    });
+}
+
+void actor_gateway_runtime_t::on_create (actor_gateway_state_t::create_dispatcher_t dispatcher)
+{
+    _state->sync ([this, dispatcher = std::move (dispatcher)] () mutable {
+        _state->create_dispatcher = std::move (dispatcher);
+    });
+}
+
+void actor_gateway_runtime_t::on_join_entry_spot (
+  actor_gateway_state_t::join_entry_spot_dispatcher_t dispatcher)
+{
+    _state->sync ([this, dispatcher = std::move (dispatcher)] () mutable {
+        _state->join_entry_spot_dispatcher = std::move (dispatcher);
+    });
+}
+
+void actor_gateway_runtime_t::on_relay (actor_gateway_state_t::relay_dispatcher_t dispatcher)
+{
+    _state->sync ([this, dispatcher = std::move (dispatcher)] () mutable {
+        _state->relay_dispatcher = std::move (dispatcher);
+    });
+}
+
+void actor_gateway_runtime_t::offload_session_relay (bool enabled)
+{
+    _state->sync ([this, enabled] { _state->offload_session_relay = enabled; });
+}
+
+void actor_gateway_runtime_t::on_disconnect (
+  actor_gateway_state_t::disconnect_dispatcher_t dispatcher)
+{
+    _state->sync ([this, dispatcher = std::move (dispatcher)] () mutable {
+        _state->disconnect_dispatcher = std::move (dispatcher);
+    });
+}
+
+void actor_gateway_runtime_t::on_bound_session (
+  actor_gateway_state_t::bound_session_registrar_t registrar)
+{
+    _state->sync ([this, registrar = std::move (registrar)] () mutable {
+        _state->bound_session_registrar = std::move (registrar);
+    });
+}
+
+void actor_gateway_runtime_t::on_bound_session_close (
+  actor_gateway_state_t::bound_session_closer_t close)
+{
+    _state->sync ([this, close = std::move (close)] () mutable {
+        _state->bound_session_closer = std::move (close);
+    });
+}
+
+void actor_gateway_runtime_t::on_bound_session_send (
+  actor_gateway_state_t::bound_session_sender_t sender)
+{
+    _state->sync ([this, sender = std::move (sender)] () mutable {
+        _state->bound_session_sender = std::move (sender);
+    });
+}
+
+std::shared_ptr<detail::bound_session_delivery_fence_t>
+actor_gateway_runtime_t::begin_join_completion_delivery_fence (const actor_ref_t &actor_ref)
+{
+    auto fence = std::make_shared<detail::bound_session_delivery_fence_t> (_state);
+    _state->sync ([&] {
+        _state->join_completion_delivery_fences.insert_or_assign (
+          join_completion_delivery_key (actor_ref), fence);
+    });
+    return fence;
+}
+
+void actor_gateway_runtime_t::settle_join_completion_delivery_fence (
+  const actor_ref_t &actor_ref,
+  const std::shared_ptr<detail::bound_session_delivery_fence_t> &fence,
+  result_t<void> callback_result,
+  std::function<void (result_t<void>)> settled)
+{
+    _state->sync ([&] {
+        const auto key = join_completion_delivery_key (actor_ref);
+        const auto found = _state->join_completion_delivery_fences.find (key);
+        if (found != _state->join_completion_delivery_fences.end ()
+            && found->second.lock () == fence) {
+            _state->join_completion_delivery_fences.erase (found);
+        }
+    });
+    fence->seal (std::move (callback_result), std::move (settled));
+}
+
+void actor_gateway_runtime_t::on_membership (actor_gateway_state_t::membership_query_t query)
+{
+    _state->sync ([this, query = std::move (query)] () mutable {
+        _state->membership_query = std::move (query);
+    });
+}
+
+void actor_gateway_runtime_t::on_join_barrier (
+  actor_gateway_state_t::join_barrier_reserver_t reserver)
+{
+    _state->sync ([this, reserver = std::move (reserver)] () mutable {
+        _state->join_barrier_reserver = std::move (reserver);
+    });
+}
+
+void actor_gateway_runtime_t::bind_serializers (serializer_registry_t &serializers)
+{
+    _state->sync ([this, &serializers] { _state->serializers = &serializers; });
+}
+
+bool actor_gateway_runtime_t::trace_bound_session_send_stage_enabled () const
+{
+    return message_flow_tracer_t (_state->dispatch).enabled (message_flow_log_mode_t::detailed);
+}
+
+void actor_gateway_runtime_t::set_dispatch (dispatch_options_t options)
+{
+    _state->sync (
+      [this, options = std::move (options)] () mutable { _state->dispatch = std::move (options); });
+}
+
+} // namespace zlink::framework::detail

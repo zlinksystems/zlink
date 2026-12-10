@@ -9,7 +9,7 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
-#include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/mesh/service_mailbox.hpp"
 #include "runtime/spots/spot_runtime.hpp"
