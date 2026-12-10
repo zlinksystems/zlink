@@ -27,137 +27,137 @@ namespace Zlink.Experiments.ServiceWire.V1 {
             "ChZzZXJ2aWNlX2NvbW1hbmRzLnByb3RvEht6bGluay5leHBlcmltZW50LnNl",
             "cnZpY2UudjEiNwoIQWN0b3JSZWYSEAoIYWN0b3JfaWQYASABKAkSGQoRb2Jq",
             "ZWN0X2dlbmVyYXRpb24YAiABKAQiNQoHU3BvdFJlZhIPCgdzcG90X2lkGAEg",
-            "ASgJEhkKEW9iamVjdF9nZW5lcmF0aW9uGAIgASgEItYBCg9BY3RvclJvdXRl",
-            "RmVuY2USNAoFYWN0b3IYASABKAsyJS56bGluay5leHBlcmltZW50LnNlcnZp",
-            "Y2UudjEuQWN0b3JSZWYSFwoPdGFyZ2V0X25vZGVfcmlkGAIgASgMEh4KFnRh",
-            "cmdldF9ub2RlX2dlbmVyYXRpb24YAyABKAYSKwojZXhwZWN0ZWRfYXV0aG9y",
-            "aXR5X293bmVyX2dlbmVyYXRpb24YBCABKAQSJwofZXhwZWN0ZWRfb3duZXJf",
-            "bGVhc2VfZ2VuZXJhdGlvbhgFIAEoBCLTAQoOU3BvdFJvdXRlRmVuY2USMgoE",
-            "c3BvdBgBIAEoCzIkLnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52MS5TcG90",
-            "UmVmEhcKD3RhcmdldF9ub2RlX3JpZBgCIAEoDBIeChZ0YXJnZXRfbm9kZV9n",
-            "ZW5lcmF0aW9uGAMgASgGEisKI2V4cGVjdGVkX2F1dGhvcml0eV9vd25lcl9n",
-            "ZW5lcmF0aW9uGAQgASgEEicKH2V4cGVjdGVkX293bmVyX2xlYXNlX2dlbmVy",
-            "YXRpb24YBSABKAQivQEKCUFjdG9ySm9pbhITCgtjb3JyZWxhdGlvbhgBIAEo",
-            "BBI7CgVhY3RvchgCIAEoCzIsLnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52",
-            "MS5BY3RvclJvdXRlRmVuY2USEgoFZW50cnkYAyABKAhIAIgBARJACgt0YXJn",
-            "ZXRfc3BvdBgEIAEoCzIrLnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52MS5T",
-            "cG90Um91dGVGZW5jZUIICgZfZW50cnkiRAoMUmVsb2NhdGlvbklkEhEKBGhp",
-            "Z2gYASABKAZIAIgBARIQCgNsb3cYAiABKAZIAYgBAUIHCgVfaGlnaEIGCgRf",
-            "bG93Is0BChpSZWxvY2F0aW9uQ29vcmRpbmF0b3JGZW5jZRIcChRjb29yZGlu",
-            "YXRvcl9vd25lcl9pZBgBIAEoCRIkChxjb29yZGluYXRvcl9sZWFzZV9nZW5l",
-            "cmF0aW9uGAIgASgEEhwKFGNvb3JkaW5hdG9yX25vZGVfcmlkGAMgASgMEiMK",
-            "G2Nvb3JkaW5hdG9yX25vZGVfZ2VuZXJhdGlvbhgEIAEoBhIoCiBleHBlY3Rl",
-            "ZF9hdXRob3JpdHlfc3RvcmVfdmVyc2lvbhgFIAEoCSKQAQoVUmVsb2NhdGlv",
-            "blRhcmdldEZlbmNlEhcKD3RhcmdldF9ub2RlX3JpZBgBIAEoDBIeChZ0YXJn",
-            "ZXRfbm9kZV9nZW5lcmF0aW9uGAIgASgGEhcKD3RhcmdldF9vd25lcl9pZBgD",
-            "IAEoCRIlCh10YXJnZXRfb3duZXJfbGVhc2VfZ2VuZXJhdGlvbhgEIAEoBCK6",
-            "BAoYUmVsb2NhdGlvbk9iamVjdElkZW50aXR5Ek0KBmNhc2VfMRgBIAEoCzI7",
-            "LnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52MS5SZWxvY2F0aW9uT2JqZWN0",
-            "SWRlbnRpdHkuQ2FzZTFIABJNCgZjYXNlXzIYAiABKAsyOy56bGluay5leHBl",
-            "cmltZW50LnNlcnZpY2UudjEuUmVsb2NhdGlvbk9iamVjdElkZW50aXR5LkNh",
-            "c2UySAASTQoGY2FzZV8zGAMgASgLMjsuemxpbmsuZXhwZXJpbWVudC5zZXJ2",
-            "aWNlLnYxLlJlbG9jYXRpb25PYmplY3RJZGVudGl0eS5DYXNlM0gAGmoKBUNh",
-            "c2UxEjQKBWFjdG9yGAEgASgLMiUuemxpbmsuZXhwZXJpbWVudC5zZXJ2aWNl",
-            "LnYxLkFjdG9yUmVmEisKI2V4cGVjdGVkX2F1dGhvcml0eV9vd25lcl9nZW5l",
-            "cmF0aW9uGAIgASgEGmgKBUNhc2UyEjIKBHNwb3QYASABKAsyJC56bGluay5l",
-            "eHBlcmltZW50LnNlcnZpY2UudjEuU3BvdFJlZhIrCiNleHBlY3RlZF9hdXRo",
-            "b3JpdHlfb3duZXJfZ2VuZXJhdGlvbhgCIAEoBBpKCgVDYXNlMxIVCg1pbnN0",
-            "YW5jZV90eXBlGAEgASgJEg8KB3Nwb3RfaWQYAiABKAkSGQoRb2JqZWN0X2dl",
-            "bmVyYXRpb24YAyABKARCDwoNc2VsZWN0ZWRfY2FzZSLYBQoRUmVsb2NhdGlv",
-            "blByZXBhcmUSPQoKcmVsb2NhdGlvbhgBIAEoCzIpLnpsaW5rLmV4cGVyaW1l",
-            "bnQuc2VydmljZS52MS5SZWxvY2F0aW9uSWQSIQoZdGFyZ2V0X2F0dGVtcHRf",
-            "Z2VuZXJhdGlvbhgCIAEoBBJMCgtjb29yZGluYXRvchgDIAEoCzI3LnpsaW5r",
-            "LmV4cGVyaW1lbnQuc2VydmljZS52MS5SZWxvY2F0aW9uQ29vcmRpbmF0b3JG",
-            "ZW5jZRJCCgZ0YXJnZXQYBCABKAsyMi56bGluay5leHBlcmltZW50LnNlcnZp",
-            "Y2UudjEuUmVsb2NhdGlvblRhcmdldEZlbmNlEkMKDmluaXRpYXRvcl9yb2xl",
-            "GAUgASgOMisuemxpbmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYxLlJlbG9jYXRp",
-            "b25Sb2xlEkUKBm9iamVjdBgGIAEoCzI1LnpsaW5rLmV4cGVyaW1lbnQuc2Vy",
-            "dmljZS52MS5SZWxvY2F0aW9uT2JqZWN0SWRlbnRpdHkSFwoPc291cmNlX25v",
-            "ZGVfcmlkGAcgASgMEh4KFnNvdXJjZV9ub2RlX2dlbmVyYXRpb24YCCABKAYS",
-            "IQoUcGF5bG9hZF90b3RhbF9sZW5ndGgYCSABKARIAIgBARIgChNwYXlsb2Fk",
-            "X2NodW5rX2NvdW50GAogASgNSAGIAQESJAoXcGF5bG9hZF9jaGVja3N1bV9j",
-            "cmMzMmMYCyABKAdIAogBARIgChNhcHBsaWNhdGlvbl92ZXJzaW9uGAwgASgS",
-            "SAOIAQESGAoQZGVhZGxpbmVfdW5peF9tcxgNIAEoBEIXChVfcGF5bG9hZF90",
-            "b3RhbF9sZW5ndGhCFgoUX3BheWxvYWRfY2h1bmtfY291bnRCGgoYX3BheWxv",
-            "YWRfY2hlY2tzdW1fY3JjMzJjQhYKFF9hcHBsaWNhdGlvbl92ZXJzaW9uIqgB",
-            "CgVIZWxsbxJFCgpyb3V0ZV9tZXNoGAEgASgLMi8uemxpbmsuZXhwZXJpbWVu",
-            "dC5zZXJ2aWNlLnYxLlJvdXRlTWVzaEFkbWlzc2lvbkgAEksKDWNsaWVudF9z",
-            "ZXJ2ZXIYAiABKAsyMi56bGluay5leHBlcmltZW50LnNlcnZpY2UudjEuQ2xp",
-            "ZW50U2VydmVyQWRtaXNzaW9uSABCCwoJYWRtaXNzaW9uIpwCChJSb3V0ZU1l",
-            "c2hBZG1pc3Npb24SEQoJbWVzaF9uYW1lGAEgASgJEhkKEXNlY3VyaXR5X2lk",
-            "ZW50aXR5GAIgASgJEhwKFGxpZmVjeWNsZV9nZW5lcmF0aW9uGAMgASgGEhsK",
-            "E2Rlc2NyaXB0b3JfcmV2aXNpb24YBCABKAYSGwoTYWR2ZXJ0aXNlZF9lbmRw",
-            "b2ludBgFIAEoCRI7CghjaGFubmVscxgGIAMoCzIpLnpsaW5rLmV4cGVyaW1l",
-            "bnQuc2VydmljZS52MS5DaGFubmVsRW50cnkSQwoJZXh0ZW5zaW9uGAcgASgL",
-            "MjAuemxpbmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYxLkRlc2NyaXB0b3JFeHRl",
-            "bnNpb24inwEKFUNsaWVudFNlcnZlckFkbWlzc2lvbhI+CgZjbGllbnQYASAB",
-            "KAsyLC56bGluay5leHBlcmltZW50LnNlcnZpY2UudjEuQ2xpZW50QWRtaXNz",
-            "aW9uSAASPgoGc2VydmVyGAIgASgLMiwuemxpbmsuZXhwZXJpbWVudC5zZXJ2",
-            "aWNlLnYxLlNlcnZlckFkbWlzc2lvbkgAQgYKBHJvbGUicgoPQ2xpZW50QWRt",
-            "aXNzaW9uEhQKDGNoYW5uZWxfbmFtZRgBIAEoCRIZChFzZWN1cml0eV9pZGVu",
-            "dGl0eRgCIAEoCRIuCiZub3JtYWxpemVkX2VmZmVjdGl2ZV9tYXhfbWVzc2Fn",
-            "ZV9ieXRlcxgDIAEoDSKFAgoPU2VydmVyQWRtaXNzaW9uEhQKDGNoYW5uZWxf",
-            "bmFtZRgBIAEoCRISCgpzZXJ2ZXJfcmlkGAIgASgMEhwKFGxpZmVjeWNsZV9n",
-            "ZW5lcmF0aW9uGAMgASgGEhsKE2Rlc2NyaXB0b3JfcmV2aXNpb24YBCABKAYS",
-            "DgoGd2VpZ2h0GAUgASgNEhUKDXJ1bnRpbWVfc3RhdGUYBiABKA0SGQoRc2Vj",
-            "dXJpdHlfaWRlbnRpdHkYByABKAkSLgombm9ybWFsaXplZF9lZmZlY3RpdmVf",
-            "bWF4X21lc3NhZ2VfYnl0ZXMYCCABKA0SGwoTYWR2ZXJ0aXNlZF9lbmRwb2lu",
-            "dBgJIAEoCSI0CgxDaGFubmVsRW50cnkSFAoMY2hhbm5lbF9uYW1lGAEgASgJ",
-            "Eg4KBndlaWdodBgCIAEoDSIaCghUZXh0TGlzdBIOCgZ2YWx1ZXMYASADKAki",
-            "WQoWU3RhdGVmdWxDYXBhYmlsaXR5TGlzdBI/CgZ2YWx1ZXMYASADKAsyLy56",
-            "bGluay5leHBlcmltZW50LnNlcnZpY2UudjEuU3RhdGVmdWxDYXBhYmlsaXR5",
-            "IsIBChJTdGF0ZWZ1bENhcGFiaWxpdHkSEwoLb2JqZWN0X2tpbmQYASABKA0S",
-            "DAoEdHlwZRgCIAEoCRIZChFyZWxvY2F0aW9uX3BvbGljeRgDIAEoDRIdChVh",
-            "Y3RpdmVfY2FwYWNpdHlfbGltaXQYBCABKA0SHgoWcGVuZGluZ19jYXBhY2l0",
-            "eV9saW1pdBgFIAEoDRIcChRoYXNfc25hcHNob3RfYWRhcHRlchgGIAEoCBIR",
-            "CglhdmFpbGFibGUYByABKAYi1gMKE0Rlc2NyaXB0b3JFeHRlbnNpb24SFQoN",
-            "cnVudGltZV9zdGF0ZRgBIAEoDRIbChNhcHBsaWNhdGlvbl92ZXJzaW9uGAIg",
-            "ASgEEjkKCnNwb3RfdHlwZXMYAyABKAsyJS56bGluay5leHBlcmltZW50LnNl",
-            "cnZpY2UudjEuVGV4dExpc3QSUgoVc3RhdGVmdWxfY2FwYWJpbGl0aWVzGAQg",
-            "ASgLMjMuemxpbmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYxLlN0YXRlZnVsQ2Fw",
-            "YWJpbGl0eUxpc3QSHQoQbWFpbnRlbmFuY2Vfd2F2ZRgFIAEoCUgAiAEBEh0K",
-            "FXByb3RvY29sX2NhcGFiaWxpdGllcxgGIAMoCRITCgtvYmplY3Rfcm9sZRgH",
-            "IAEoDRIYChBwbGFjZW1lbnRfd2VpZ2h0GAggASgNEh0KFWFjdGl2ZV9jYXBh",
-            "Y2l0eV9saW1pdBgJIAEoDRIeChZwZW5kaW5nX2NhcGFjaXR5X2xpbWl0GAog",
-            "ASgNEhwKFGFjdGl2ZV9jYXBhY2l0eV91c2VkGAsgASgNEh0KFXBlbmRpbmdf",
-            "Y2FwYWNpdHlfdXNlZBgMIAEoDUITChFfbWFpbnRlbmFuY2Vfd2F2ZSK7AQoK",
-            "Um91dGVGZW5jZRIKCgJpZBgBIAEoCRISCgpnZW5lcmF0aW9uGAIgASgGEhcK",
-            "D3RhcmdldF9ub2RlX3JpZBgDIAEoDBIeChZ0YXJnZXRfbm9kZV9nZW5lcmF0",
-            "aW9uGAQgASgGEisKI2V4cGVjdGVkX2F1dGhvcml0eV9vd25lcl9nZW5lcmF0",
-            "aW9uGAUgASgGEicKH2V4cGVjdGVkX293bmVyX2xlYXNlX2dlbmVyYXRpb24Y",
-            "BiABKAYiUAoSQXBwbGljYXRpb25QYXlsb2FkEhMKC3BhY2tldF9uYW1lGAEg",
-            "ASgJEhQKDGNvbnRlbnRfdHlwZRgCIAEoCRIPCgdwYXlsb2FkGAMgASgMIokB",
-            "ChBDb29yZGluYXRvckZlbmNlEhAKCG93bmVyX2lkGAEgASgJEhgKEGxlYXNl",
-            "X2dlbmVyYXRpb24YAiABKAYSEAoIbm9kZV9yaWQYAyABKAwSFwoPbm9kZV9n",
-            "ZW5lcmF0aW9uGAQgASgGEh4KFmV4cGVjdGVkX3N0b3JlX3ZlcnNpb24YBSAB",
-            "KAkiagoLVGFyZ2V0RmVuY2USEAoIbm9kZV9yaWQYASABKAwSFwoPbm9kZV9n",
-            "ZW5lcmF0aW9uGAIgASgGEhAKCG93bmVyX2lkGAMgASgJEh4KFm93bmVyX2xl",
-            "YXNlX2dlbmVyYXRpb24YBCABKAYiYQoLT3duZWRPYmplY3QSCgoCaWQYASAB",
-            "KAkSGQoRb2JqZWN0X2dlbmVyYXRpb24YAiABKAYSKwojZXhwZWN0ZWRfYXV0",
-            "aG9yaXR5X293bmVyX2dlbmVyYXRpb24YAyABKAYiUQoMSW5zdGFuY2VTcG90",
-            "EhUKDWluc3RhbmNlX3R5cGUYASABKAkSDwoHc3BvdF9pZBgCIAEoCRIZChFv",
-            "YmplY3RfZ2VuZXJhdGlvbhgDIAEoBiLWAQoOT2JqZWN0SWRlbnRpdHkSOQoF",
-            "YWN0b3IYASABKAsyKC56bGluay5leHBlcmltZW50LnNlcnZpY2UudjEuT3du",
-            "ZWRPYmplY3RIABI9Cgl1c2VyX3Nwb3QYAiABKAsyKC56bGluay5leHBlcmlt",
-            "ZW50LnNlcnZpY2UudjEuT3duZWRPYmplY3RIABJCCg1pbnN0YW5jZV9zcG90",
-            "GAMgASgLMikuemxpbmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYxLkluc3RhbmNl",
-            "U3BvdEgAQgYKBGtpbmQqigEKDlJlbG9jYXRpb25Sb2xlEh8KG1JFTE9DQVRJ",
-            "T05fUk9MRV9VTlNQRUNJRklFRBAAEhoKFlJFTE9DQVRJT05fUk9MRV9TT1VS",
-            "Q0UQAhIaChZSRUxPQ0FUSU9OX1JPTEVfVEFSR0VUEAMSHwobUkVMT0NBVElP",
-            "Tl9ST0xFX0NPT1JESU5BVE9SEARCI6oCIFpsaW5rLkV4cGVyaW1lbnRzLlNl",
-            "cnZpY2VXaXJlLlYxYgZwcm90bzM="));
+            "ASgJEhkKEW9iamVjdF9nZW5lcmF0aW9uGAIgASgEItMBCg9BY3RvclJvdXRl",
+            "RmVuY2USEAoIYWN0b3JfaWQYBiABKAkSHwoXYWN0b3Jfb2JqZWN0X2dlbmVy",
+            "YXRpb24YByABKAQSFwoPdGFyZ2V0X25vZGVfcmlkGAIgASgMEh4KFnRhcmdl",
+            "dF9ub2RlX2dlbmVyYXRpb24YAyABKAYSKwojZXhwZWN0ZWRfYXV0aG9yaXR5",
+            "X293bmVyX2dlbmVyYXRpb24YBCABKAQSJwofZXhwZWN0ZWRfb3duZXJfbGVh",
+            "c2VfZ2VuZXJhdGlvbhgFIAEoBCLQAQoOU3BvdFJvdXRlRmVuY2USDwoHc3Bv",
+            "dF9pZBgGIAEoCRIeChZzcG90X29iamVjdF9nZW5lcmF0aW9uGAcgASgEEhcK",
+            "D3RhcmdldF9ub2RlX3JpZBgCIAEoDBIeChZ0YXJnZXRfbm9kZV9nZW5lcmF0",
+            "aW9uGAMgASgGEisKI2V4cGVjdGVkX2F1dGhvcml0eV9vd25lcl9nZW5lcmF0",
+            "aW9uGAQgASgEEicKH2V4cGVjdGVkX293bmVyX2xlYXNlX2dlbmVyYXRpb24Y",
+            "BSABKAQivQEKCUFjdG9ySm9pbhITCgtjb3JyZWxhdGlvbhgBIAEoBBI7CgVh",
+            "Y3RvchgCIAEoCzIsLnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52MS5BY3Rv",
+            "clJvdXRlRmVuY2USEgoFZW50cnkYAyABKAhIAIgBARJACgt0YXJnZXRfc3Bv",
+            "dBgEIAEoCzIrLnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52MS5TcG90Um91",
+            "dGVGZW5jZUIICgZfZW50cnkiRAoMUmVsb2NhdGlvbklkEhEKBGhpZ2gYASAB",
+            "KAZIAIgBARIQCgNsb3cYAiABKAZIAYgBAUIHCgVfaGlnaEIGCgRfbG93Is0B",
+            "ChpSZWxvY2F0aW9uQ29vcmRpbmF0b3JGZW5jZRIcChRjb29yZGluYXRvcl9v",
+            "d25lcl9pZBgBIAEoCRIkChxjb29yZGluYXRvcl9sZWFzZV9nZW5lcmF0aW9u",
+            "GAIgASgEEhwKFGNvb3JkaW5hdG9yX25vZGVfcmlkGAMgASgMEiMKG2Nvb3Jk",
+            "aW5hdG9yX25vZGVfZ2VuZXJhdGlvbhgEIAEoBhIoCiBleHBlY3RlZF9hdXRo",
+            "b3JpdHlfc3RvcmVfdmVyc2lvbhgFIAEoCSKQAQoVUmVsb2NhdGlvblRhcmdl",
+            "dEZlbmNlEhcKD3RhcmdldF9ub2RlX3JpZBgBIAEoDBIeChZ0YXJnZXRfbm9k",
+            "ZV9nZW5lcmF0aW9uGAIgASgGEhcKD3RhcmdldF9vd25lcl9pZBgDIAEoCRIl",
+            "Ch10YXJnZXRfb3duZXJfbGVhc2VfZ2VuZXJhdGlvbhgEIAEoBCK3BAoYUmVs",
+            "b2NhdGlvbk9iamVjdElkZW50aXR5Ek0KBmNhc2VfMRgBIAEoCzI7LnpsaW5r",
+            "LmV4cGVyaW1lbnQuc2VydmljZS52MS5SZWxvY2F0aW9uT2JqZWN0SWRlbnRp",
+            "dHkuQ2FzZTFIABJNCgZjYXNlXzIYAiABKAsyOy56bGluay5leHBlcmltZW50",
+            "LnNlcnZpY2UudjEuUmVsb2NhdGlvbk9iamVjdElkZW50aXR5LkNhc2UySAAS",
+            "TQoGY2FzZV8zGAMgASgLMjsuemxpbmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYx",
+            "LlJlbG9jYXRpb25PYmplY3RJZGVudGl0eS5DYXNlM0gAGmcKBUNhc2UxEhAK",
+            "CGFjdG9yX2lkGAMgASgJEh8KF2FjdG9yX29iamVjdF9nZW5lcmF0aW9uGAQg",
+            "ASgEEisKI2V4cGVjdGVkX2F1dGhvcml0eV9vd25lcl9nZW5lcmF0aW9uGAIg",
+            "ASgEGmgKBUNhc2UyEjIKBHNwb3QYASABKAsyJC56bGluay5leHBlcmltZW50",
+            "LnNlcnZpY2UudjEuU3BvdFJlZhIrCiNleHBlY3RlZF9hdXRob3JpdHlfb3du",
+            "ZXJfZ2VuZXJhdGlvbhgCIAEoBBpKCgVDYXNlMxIVCg1pbnN0YW5jZV90eXBl",
+            "GAEgASgJEg8KB3Nwb3RfaWQYAiABKAkSGQoRb2JqZWN0X2dlbmVyYXRpb24Y",
+            "AyABKARCDwoNc2VsZWN0ZWRfY2FzZSLYBQoRUmVsb2NhdGlvblByZXBhcmUS",
+            "PQoKcmVsb2NhdGlvbhgBIAEoCzIpLnpsaW5rLmV4cGVyaW1lbnQuc2Vydmlj",
+            "ZS52MS5SZWxvY2F0aW9uSWQSIQoZdGFyZ2V0X2F0dGVtcHRfZ2VuZXJhdGlv",
+            "bhgCIAEoBBJMCgtjb29yZGluYXRvchgDIAEoCzI3LnpsaW5rLmV4cGVyaW1l",
+            "bnQuc2VydmljZS52MS5SZWxvY2F0aW9uQ29vcmRpbmF0b3JGZW5jZRJCCgZ0",
+            "YXJnZXQYBCABKAsyMi56bGluay5leHBlcmltZW50LnNlcnZpY2UudjEuUmVs",
+            "b2NhdGlvblRhcmdldEZlbmNlEkMKDmluaXRpYXRvcl9yb2xlGAUgASgOMisu",
+            "emxpbmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYxLlJlbG9jYXRpb25Sb2xlEkUK",
+            "Bm9iamVjdBgGIAEoCzI1LnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52MS5S",
+            "ZWxvY2F0aW9uT2JqZWN0SWRlbnRpdHkSFwoPc291cmNlX25vZGVfcmlkGAcg",
+            "ASgMEh4KFnNvdXJjZV9ub2RlX2dlbmVyYXRpb24YCCABKAYSIQoUcGF5bG9h",
+            "ZF90b3RhbF9sZW5ndGgYCSABKARIAIgBARIgChNwYXlsb2FkX2NodW5rX2Nv",
+            "dW50GAogASgNSAGIAQESJAoXcGF5bG9hZF9jaGVja3N1bV9jcmMzMmMYCyAB",
+            "KAdIAogBARIgChNhcHBsaWNhdGlvbl92ZXJzaW9uGAwgASgSSAOIAQESGAoQ",
+            "ZGVhZGxpbmVfdW5peF9tcxgNIAEoBEIXChVfcGF5bG9hZF90b3RhbF9sZW5n",
+            "dGhCFgoUX3BheWxvYWRfY2h1bmtfY291bnRCGgoYX3BheWxvYWRfY2hlY2tz",
+            "dW1fY3JjMzJjQhYKFF9hcHBsaWNhdGlvbl92ZXJzaW9uIqgBCgVIZWxsbxJF",
+            "Cgpyb3V0ZV9tZXNoGAEgASgLMi8uemxpbmsuZXhwZXJpbWVudC5zZXJ2aWNl",
+            "LnYxLlJvdXRlTWVzaEFkbWlzc2lvbkgAEksKDWNsaWVudF9zZXJ2ZXIYAiAB",
+            "KAsyMi56bGluay5leHBlcmltZW50LnNlcnZpY2UudjEuQ2xpZW50U2VydmVy",
+            "QWRtaXNzaW9uSABCCwoJYWRtaXNzaW9uIpwCChJSb3V0ZU1lc2hBZG1pc3Np",
+            "b24SEQoJbWVzaF9uYW1lGAEgASgJEhkKEXNlY3VyaXR5X2lkZW50aXR5GAIg",
+            "ASgJEhwKFGxpZmVjeWNsZV9nZW5lcmF0aW9uGAMgASgGEhsKE2Rlc2NyaXB0",
+            "b3JfcmV2aXNpb24YBCABKAYSGwoTYWR2ZXJ0aXNlZF9lbmRwb2ludBgFIAEo",
+            "CRI7CghjaGFubmVscxgGIAMoCzIpLnpsaW5rLmV4cGVyaW1lbnQuc2Vydmlj",
+            "ZS52MS5DaGFubmVsRW50cnkSQwoJZXh0ZW5zaW9uGAcgASgLMjAuemxpbmsu",
+            "ZXhwZXJpbWVudC5zZXJ2aWNlLnYxLkRlc2NyaXB0b3JFeHRlbnNpb24inwEK",
+            "FUNsaWVudFNlcnZlckFkbWlzc2lvbhI+CgZjbGllbnQYASABKAsyLC56bGlu",
+            "ay5leHBlcmltZW50LnNlcnZpY2UudjEuQ2xpZW50QWRtaXNzaW9uSAASPgoG",
+            "c2VydmVyGAIgASgLMiwuemxpbmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYxLlNl",
+            "cnZlckFkbWlzc2lvbkgAQgYKBHJvbGUicgoPQ2xpZW50QWRtaXNzaW9uEhQK",
+            "DGNoYW5uZWxfbmFtZRgBIAEoCRIZChFzZWN1cml0eV9pZGVudGl0eRgCIAEo",
+            "CRIuCiZub3JtYWxpemVkX2VmZmVjdGl2ZV9tYXhfbWVzc2FnZV9ieXRlcxgD",
+            "IAEoDSKFAgoPU2VydmVyQWRtaXNzaW9uEhQKDGNoYW5uZWxfbmFtZRgBIAEo",
+            "CRISCgpzZXJ2ZXJfcmlkGAIgASgMEhwKFGxpZmVjeWNsZV9nZW5lcmF0aW9u",
+            "GAMgASgGEhsKE2Rlc2NyaXB0b3JfcmV2aXNpb24YBCABKAYSDgoGd2VpZ2h0",
+            "GAUgASgNEhUKDXJ1bnRpbWVfc3RhdGUYBiABKA0SGQoRc2VjdXJpdHlfaWRl",
+            "bnRpdHkYByABKAkSLgombm9ybWFsaXplZF9lZmZlY3RpdmVfbWF4X21lc3Nh",
+            "Z2VfYnl0ZXMYCCABKA0SGwoTYWR2ZXJ0aXNlZF9lbmRwb2ludBgJIAEoCSI0",
+            "CgxDaGFubmVsRW50cnkSFAoMY2hhbm5lbF9uYW1lGAEgASgJEg4KBndlaWdo",
+            "dBgCIAEoDSIaCghUZXh0TGlzdBIOCgZ2YWx1ZXMYASADKAkiWQoWU3RhdGVm",
+            "dWxDYXBhYmlsaXR5TGlzdBI/CgZ2YWx1ZXMYASADKAsyLy56bGluay5leHBl",
+            "cmltZW50LnNlcnZpY2UudjEuU3RhdGVmdWxDYXBhYmlsaXR5IsIBChJTdGF0",
+            "ZWZ1bENhcGFiaWxpdHkSEwoLb2JqZWN0X2tpbmQYASABKA0SDAoEdHlwZRgC",
+            "IAEoCRIZChFyZWxvY2F0aW9uX3BvbGljeRgDIAEoDRIdChVhY3RpdmVfY2Fw",
+            "YWNpdHlfbGltaXQYBCABKA0SHgoWcGVuZGluZ19jYXBhY2l0eV9saW1pdBgF",
+            "IAEoDRIcChRoYXNfc25hcHNob3RfYWRhcHRlchgGIAEoCBIRCglhdmFpbGFi",
+            "bGUYByABKAYi1gMKE0Rlc2NyaXB0b3JFeHRlbnNpb24SFQoNcnVudGltZV9z",
+            "dGF0ZRgBIAEoDRIbChNhcHBsaWNhdGlvbl92ZXJzaW9uGAIgASgEEjkKCnNw",
+            "b3RfdHlwZXMYAyABKAsyJS56bGluay5leHBlcmltZW50LnNlcnZpY2UudjEu",
+            "VGV4dExpc3QSUgoVc3RhdGVmdWxfY2FwYWJpbGl0aWVzGAQgASgLMjMuemxp",
+            "bmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYxLlN0YXRlZnVsQ2FwYWJpbGl0eUxp",
+            "c3QSHQoQbWFpbnRlbmFuY2Vfd2F2ZRgFIAEoCUgAiAEBEh0KFXByb3RvY29s",
+            "X2NhcGFiaWxpdGllcxgGIAMoCRITCgtvYmplY3Rfcm9sZRgHIAEoDRIYChBw",
+            "bGFjZW1lbnRfd2VpZ2h0GAggASgNEh0KFWFjdGl2ZV9jYXBhY2l0eV9saW1p",
+            "dBgJIAEoDRIeChZwZW5kaW5nX2NhcGFjaXR5X2xpbWl0GAogASgNEhwKFGFj",
+            "dGl2ZV9jYXBhY2l0eV91c2VkGAsgASgNEh0KFXBlbmRpbmdfY2FwYWNpdHlf",
+            "dXNlZBgMIAEoDUITChFfbWFpbnRlbmFuY2Vfd2F2ZSK7AQoKUm91dGVGZW5j",
+            "ZRIKCgJpZBgBIAEoCRISCgpnZW5lcmF0aW9uGAIgASgGEhcKD3RhcmdldF9u",
+            "b2RlX3JpZBgDIAEoDBIeChZ0YXJnZXRfbm9kZV9nZW5lcmF0aW9uGAQgASgG",
+            "EisKI2V4cGVjdGVkX2F1dGhvcml0eV9vd25lcl9nZW5lcmF0aW9uGAUgASgG",
+            "EicKH2V4cGVjdGVkX293bmVyX2xlYXNlX2dlbmVyYXRpb24YBiABKAYiUAoS",
+            "QXBwbGljYXRpb25QYXlsb2FkEhMKC3BhY2tldF9uYW1lGAEgASgJEhQKDGNv",
+            "bnRlbnRfdHlwZRgCIAEoCRIPCgdwYXlsb2FkGAMgASgMIokBChBDb29yZGlu",
+            "YXRvckZlbmNlEhAKCG93bmVyX2lkGAEgASgJEhgKEGxlYXNlX2dlbmVyYXRp",
+            "b24YAiABKAYSEAoIbm9kZV9yaWQYAyABKAwSFwoPbm9kZV9nZW5lcmF0aW9u",
+            "GAQgASgGEh4KFmV4cGVjdGVkX3N0b3JlX3ZlcnNpb24YBSABKAkiagoLVGFy",
+            "Z2V0RmVuY2USEAoIbm9kZV9yaWQYASABKAwSFwoPbm9kZV9nZW5lcmF0aW9u",
+            "GAIgASgGEhAKCG93bmVyX2lkGAMgASgJEh4KFm93bmVyX2xlYXNlX2dlbmVy",
+            "YXRpb24YBCABKAYiYQoLT3duZWRPYmplY3QSCgoCaWQYASABKAkSGQoRb2Jq",
+            "ZWN0X2dlbmVyYXRpb24YAiABKAYSKwojZXhwZWN0ZWRfYXV0aG9yaXR5X293",
+            "bmVyX2dlbmVyYXRpb24YAyABKAYiUQoMSW5zdGFuY2VTcG90EhUKDWluc3Rh",
+            "bmNlX3R5cGUYASABKAkSDwoHc3BvdF9pZBgCIAEoCRIZChFvYmplY3RfZ2Vu",
+            "ZXJhdGlvbhgDIAEoBiLWAQoOT2JqZWN0SWRlbnRpdHkSOQoFYWN0b3IYASAB",
+            "KAsyKC56bGluay5leHBlcmltZW50LnNlcnZpY2UudjEuT3duZWRPYmplY3RI",
+            "ABI9Cgl1c2VyX3Nwb3QYAiABKAsyKC56bGluay5leHBlcmltZW50LnNlcnZp",
+            "Y2UudjEuT3duZWRPYmplY3RIABJCCg1pbnN0YW5jZV9zcG90GAMgASgLMiku",
+            "emxpbmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYxLkluc3RhbmNlU3BvdEgAQgYK",
+            "BGtpbmQqigEKDlJlbG9jYXRpb25Sb2xlEh8KG1JFTE9DQVRJT05fUk9MRV9V",
+            "TlNQRUNJRklFRBAAEhoKFlJFTE9DQVRJT05fUk9MRV9TT1VSQ0UQAhIaChZS",
+            "RUxPQ0FUSU9OX1JPTEVfVEFSR0VUEAMSHwobUkVMT0NBVElPTl9ST0xFX0NP",
+            "T1JESU5BVE9SEARCI6oCIFpsaW5rLkV4cGVyaW1lbnRzLlNlcnZpY2VXaXJl",
+            "LlYxYgZwcm90bzM="));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { },
           new pbr::GeneratedClrTypeInfo(new[] {typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationRole), }, null, new pbr::GeneratedClrTypeInfo[] {
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.ActorRef), global::Zlink.Experiments.ServiceWire.V1.ActorRef.Parser, new[]{ "ActorId", "ObjectGeneration" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.SpotRef), global::Zlink.Experiments.ServiceWire.V1.SpotRef.Parser, new[]{ "SpotId", "ObjectGeneration" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.ActorRouteFence), global::Zlink.Experiments.ServiceWire.V1.ActorRouteFence.Parser, new[]{ "Actor", "TargetNodeRid", "TargetNodeGeneration", "ExpectedAuthorityOwnerGeneration", "ExpectedOwnerLeaseGeneration" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.SpotRouteFence), global::Zlink.Experiments.ServiceWire.V1.SpotRouteFence.Parser, new[]{ "Spot", "TargetNodeRid", "TargetNodeGeneration", "ExpectedAuthorityOwnerGeneration", "ExpectedOwnerLeaseGeneration" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.ActorRouteFence), global::Zlink.Experiments.ServiceWire.V1.ActorRouteFence.Parser, new[]{ "ActorId", "ActorObjectGeneration", "TargetNodeRid", "TargetNodeGeneration", "ExpectedAuthorityOwnerGeneration", "ExpectedOwnerLeaseGeneration" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.SpotRouteFence), global::Zlink.Experiments.ServiceWire.V1.SpotRouteFence.Parser, new[]{ "SpotId", "SpotObjectGeneration", "TargetNodeRid", "TargetNodeGeneration", "ExpectedAuthorityOwnerGeneration", "ExpectedOwnerLeaseGeneration" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.ActorJoin), global::Zlink.Experiments.ServiceWire.V1.ActorJoin.Parser, new[]{ "Correlation", "Actor", "Entry", "TargetSpot" }, new[]{ "Entry" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationId), global::Zlink.Experiments.ServiceWire.V1.RelocationId.Parser, new[]{ "High", "Low" }, new[]{ "High", "Low" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationCoordinatorFence), global::Zlink.Experiments.ServiceWire.V1.RelocationCoordinatorFence.Parser, new[]{ "CoordinatorOwnerId", "CoordinatorLeaseGeneration", "CoordinatorNodeRid", "CoordinatorNodeGeneration", "ExpectedAuthorityStoreVersion" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationTargetFence), global::Zlink.Experiments.ServiceWire.V1.RelocationTargetFence.Parser, new[]{ "TargetNodeRid", "TargetNodeGeneration", "TargetOwnerId", "TargetOwnerLeaseGeneration" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationObjectIdentity), global::Zlink.Experiments.ServiceWire.V1.RelocationObjectIdentity.Parser, new[]{ "Case1", "Case2", "Case3" }, new[]{ "SelectedCase" }, null, null, new pbr::GeneratedClrTypeInfo[] { new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationObjectIdentity.Types.Case1), global::Zlink.Experiments.ServiceWire.V1.RelocationObjectIdentity.Types.Case1.Parser, new[]{ "Actor", "ExpectedAuthorityOwnerGeneration" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationObjectIdentity), global::Zlink.Experiments.ServiceWire.V1.RelocationObjectIdentity.Parser, new[]{ "Case1", "Case2", "Case3" }, new[]{ "SelectedCase" }, null, null, new pbr::GeneratedClrTypeInfo[] { new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationObjectIdentity.Types.Case1), global::Zlink.Experiments.ServiceWire.V1.RelocationObjectIdentity.Types.Case1.Parser, new[]{ "ActorId", "ActorObjectGeneration", "ExpectedAuthorityOwnerGeneration" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationObjectIdentity.Types.Case2), global::Zlink.Experiments.ServiceWire.V1.RelocationObjectIdentity.Types.Case2.Parser, new[]{ "Spot", "ExpectedAuthorityOwnerGeneration" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationObjectIdentity.Types.Case3), global::Zlink.Experiments.ServiceWire.V1.RelocationObjectIdentity.Types.Case3.Parser, new[]{ "InstanceType", "SpotId", "ObjectGeneration" }, null, null, null, null)}),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationPrepare), global::Zlink.Experiments.ServiceWire.V1.RelocationPrepare.Parser, new[]{ "Relocation", "TargetAttemptGeneration", "Coordinator", "Target", "InitiatorRole", "Object", "SourceNodeRid", "SourceNodeGeneration", "PayloadTotalLength", "PayloadChunkCount", "PayloadChecksumCrc32C", "ApplicationVersion", "DeadlineUnixMs" }, new[]{ "PayloadTotalLength", "PayloadChunkCount", "PayloadChecksumCrc32C", "ApplicationVersion" }, null, null, null),
@@ -709,7 +709,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ActorRouteFence(ActorRouteFence other) : this() {
-      actor_ = other.actor_ != null ? other.actor_.Clone() : null;
+      actorId_ = other.actorId_;
+      actorObjectGeneration_ = other.actorObjectGeneration_;
       targetNodeRid_ = other.targetNodeRid_;
       targetNodeGeneration_ = other.targetNodeGeneration_;
       expectedAuthorityOwnerGeneration_ = other.expectedAuthorityOwnerGeneration_;
@@ -723,18 +724,30 @@ namespace Zlink.Experiments.ServiceWire.V1 {
       return new ActorRouteFence(this);
     }
 
-    /// <summary>Field number for the "actor" field.</summary>
-    public const int ActorFieldNumber = 1;
-    private global::Zlink.Experiments.ServiceWire.V1.ActorRef actor_;
+    /// <summary>Field number for the "actor_id" field.</summary>
+    public const int ActorIdFieldNumber = 6;
+    private string actorId_ = "";
     /// <summary>
     /// actor-ref; /types/92/fields/0
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public global::Zlink.Experiments.ServiceWire.V1.ActorRef Actor {
-      get { return actor_; }
+    public string ActorId {
+      get { return actorId_; }
       set {
-        actor_ = value;
+        actorId_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "actor_object_generation" field.</summary>
+    public const int ActorObjectGenerationFieldNumber = 7;
+    private ulong actorObjectGeneration_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong ActorObjectGeneration {
+      get { return actorObjectGeneration_; }
+      set {
+        actorObjectGeneration_ = value;
       }
     }
 
@@ -813,7 +826,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
       if (ReferenceEquals(other, this)) {
         return true;
       }
-      if (!object.Equals(Actor, other.Actor)) return false;
+      if (ActorId != other.ActorId) return false;
+      if (ActorObjectGeneration != other.ActorObjectGeneration) return false;
       if (TargetNodeRid != other.TargetNodeRid) return false;
       if (TargetNodeGeneration != other.TargetNodeGeneration) return false;
       if (ExpectedAuthorityOwnerGeneration != other.ExpectedAuthorityOwnerGeneration) return false;
@@ -825,7 +839,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override int GetHashCode() {
       int hash = 1;
-      if (actor_ != null) hash ^= Actor.GetHashCode();
+      if (ActorId.Length != 0) hash ^= ActorId.GetHashCode();
+      if (ActorObjectGeneration != 0UL) hash ^= ActorObjectGeneration.GetHashCode();
       if (TargetNodeRid.Length != 0) hash ^= TargetNodeRid.GetHashCode();
       if (TargetNodeGeneration != 0UL) hash ^= TargetNodeGeneration.GetHashCode();
       if (ExpectedAuthorityOwnerGeneration != 0UL) hash ^= ExpectedAuthorityOwnerGeneration.GetHashCode();
@@ -848,10 +863,6 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       output.WriteRawMessage(this);
     #else
-      if (actor_ != null) {
-        output.WriteRawTag(10);
-        output.WriteMessage(Actor);
-      }
       if (TargetNodeRid.Length != 0) {
         output.WriteRawTag(18);
         output.WriteBytes(TargetNodeRid);
@@ -867,6 +878,14 @@ namespace Zlink.Experiments.ServiceWire.V1 {
       if (ExpectedOwnerLeaseGeneration != 0UL) {
         output.WriteRawTag(40);
         output.WriteUInt64(ExpectedOwnerLeaseGeneration);
+      }
+      if (ActorId.Length != 0) {
+        output.WriteRawTag(50);
+        output.WriteString(ActorId);
+      }
+      if (ActorObjectGeneration != 0UL) {
+        output.WriteRawTag(56);
+        output.WriteUInt64(ActorObjectGeneration);
       }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
@@ -878,10 +897,6 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
-      if (actor_ != null) {
-        output.WriteRawTag(10);
-        output.WriteMessage(Actor);
-      }
       if (TargetNodeRid.Length != 0) {
         output.WriteRawTag(18);
         output.WriteBytes(TargetNodeRid);
@@ -898,6 +913,14 @@ namespace Zlink.Experiments.ServiceWire.V1 {
         output.WriteRawTag(40);
         output.WriteUInt64(ExpectedOwnerLeaseGeneration);
       }
+      if (ActorId.Length != 0) {
+        output.WriteRawTag(50);
+        output.WriteString(ActorId);
+      }
+      if (ActorObjectGeneration != 0UL) {
+        output.WriteRawTag(56);
+        output.WriteUInt64(ActorObjectGeneration);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -908,8 +931,11 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public int CalculateSize() {
       int size = 0;
-      if (actor_ != null) {
-        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Actor);
+      if (ActorId.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(ActorId);
+      }
+      if (ActorObjectGeneration != 0UL) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt64Size(ActorObjectGeneration);
       }
       if (TargetNodeRid.Length != 0) {
         size += 1 + pb::CodedOutputStream.ComputeBytesSize(TargetNodeRid);
@@ -935,11 +961,11 @@ namespace Zlink.Experiments.ServiceWire.V1 {
       if (other == null) {
         return;
       }
-      if (other.actor_ != null) {
-        if (actor_ == null) {
-          Actor = new global::Zlink.Experiments.ServiceWire.V1.ActorRef();
-        }
-        Actor.MergeFrom(other.Actor);
+      if (other.ActorId.Length != 0) {
+        ActorId = other.ActorId;
+      }
+      if (other.ActorObjectGeneration != 0UL) {
+        ActorObjectGeneration = other.ActorObjectGeneration;
       }
       if (other.TargetNodeRid.Length != 0) {
         TargetNodeRid = other.TargetNodeRid;
@@ -968,13 +994,6 @@ namespace Zlink.Experiments.ServiceWire.V1 {
           default:
             _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
             break;
-          case 10: {
-            if (actor_ == null) {
-              Actor = new global::Zlink.Experiments.ServiceWire.V1.ActorRef();
-            }
-            input.ReadMessage(Actor);
-            break;
-          }
           case 18: {
             TargetNodeRid = input.ReadBytes();
             break;
@@ -989,6 +1008,14 @@ namespace Zlink.Experiments.ServiceWire.V1 {
           }
           case 40: {
             ExpectedOwnerLeaseGeneration = input.ReadUInt64();
+            break;
+          }
+          case 50: {
+            ActorId = input.ReadString();
+            break;
+          }
+          case 56: {
+            ActorObjectGeneration = input.ReadUInt64();
             break;
           }
         }
@@ -1006,13 +1033,6 @@ namespace Zlink.Experiments.ServiceWire.V1 {
           default:
             _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
             break;
-          case 10: {
-            if (actor_ == null) {
-              Actor = new global::Zlink.Experiments.ServiceWire.V1.ActorRef();
-            }
-            input.ReadMessage(Actor);
-            break;
-          }
           case 18: {
             TargetNodeRid = input.ReadBytes();
             break;
@@ -1027,6 +1047,14 @@ namespace Zlink.Experiments.ServiceWire.V1 {
           }
           case 40: {
             ExpectedOwnerLeaseGeneration = input.ReadUInt64();
+            break;
+          }
+          case 50: {
+            ActorId = input.ReadString();
+            break;
+          }
+          case 56: {
+            ActorObjectGeneration = input.ReadUInt64();
             break;
           }
         }
@@ -1071,7 +1099,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public SpotRouteFence(SpotRouteFence other) : this() {
-      spot_ = other.spot_ != null ? other.spot_.Clone() : null;
+      spotId_ = other.spotId_;
+      spotObjectGeneration_ = other.spotObjectGeneration_;
       targetNodeRid_ = other.targetNodeRid_;
       targetNodeGeneration_ = other.targetNodeGeneration_;
       expectedAuthorityOwnerGeneration_ = other.expectedAuthorityOwnerGeneration_;
@@ -1085,18 +1114,30 @@ namespace Zlink.Experiments.ServiceWire.V1 {
       return new SpotRouteFence(this);
     }
 
-    /// <summary>Field number for the "spot" field.</summary>
-    public const int SpotFieldNumber = 1;
-    private global::Zlink.Experiments.ServiceWire.V1.SpotRef spot_;
+    /// <summary>Field number for the "spot_id" field.</summary>
+    public const int SpotIdFieldNumber = 6;
+    private string spotId_ = "";
     /// <summary>
     /// spot-ref; /types/93/fields/0
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public global::Zlink.Experiments.ServiceWire.V1.SpotRef Spot {
-      get { return spot_; }
+    public string SpotId {
+      get { return spotId_; }
       set {
-        spot_ = value;
+        spotId_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "spot_object_generation" field.</summary>
+    public const int SpotObjectGenerationFieldNumber = 7;
+    private ulong spotObjectGeneration_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong SpotObjectGeneration {
+      get { return spotObjectGeneration_; }
+      set {
+        spotObjectGeneration_ = value;
       }
     }
 
@@ -1175,7 +1216,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
       if (ReferenceEquals(other, this)) {
         return true;
       }
-      if (!object.Equals(Spot, other.Spot)) return false;
+      if (SpotId != other.SpotId) return false;
+      if (SpotObjectGeneration != other.SpotObjectGeneration) return false;
       if (TargetNodeRid != other.TargetNodeRid) return false;
       if (TargetNodeGeneration != other.TargetNodeGeneration) return false;
       if (ExpectedAuthorityOwnerGeneration != other.ExpectedAuthorityOwnerGeneration) return false;
@@ -1187,7 +1229,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override int GetHashCode() {
       int hash = 1;
-      if (spot_ != null) hash ^= Spot.GetHashCode();
+      if (SpotId.Length != 0) hash ^= SpotId.GetHashCode();
+      if (SpotObjectGeneration != 0UL) hash ^= SpotObjectGeneration.GetHashCode();
       if (TargetNodeRid.Length != 0) hash ^= TargetNodeRid.GetHashCode();
       if (TargetNodeGeneration != 0UL) hash ^= TargetNodeGeneration.GetHashCode();
       if (ExpectedAuthorityOwnerGeneration != 0UL) hash ^= ExpectedAuthorityOwnerGeneration.GetHashCode();
@@ -1210,10 +1253,6 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       output.WriteRawMessage(this);
     #else
-      if (spot_ != null) {
-        output.WriteRawTag(10);
-        output.WriteMessage(Spot);
-      }
       if (TargetNodeRid.Length != 0) {
         output.WriteRawTag(18);
         output.WriteBytes(TargetNodeRid);
@@ -1229,6 +1268,14 @@ namespace Zlink.Experiments.ServiceWire.V1 {
       if (ExpectedOwnerLeaseGeneration != 0UL) {
         output.WriteRawTag(40);
         output.WriteUInt64(ExpectedOwnerLeaseGeneration);
+      }
+      if (SpotId.Length != 0) {
+        output.WriteRawTag(50);
+        output.WriteString(SpotId);
+      }
+      if (SpotObjectGeneration != 0UL) {
+        output.WriteRawTag(56);
+        output.WriteUInt64(SpotObjectGeneration);
       }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
@@ -1240,10 +1287,6 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
-      if (spot_ != null) {
-        output.WriteRawTag(10);
-        output.WriteMessage(Spot);
-      }
       if (TargetNodeRid.Length != 0) {
         output.WriteRawTag(18);
         output.WriteBytes(TargetNodeRid);
@@ -1260,6 +1303,14 @@ namespace Zlink.Experiments.ServiceWire.V1 {
         output.WriteRawTag(40);
         output.WriteUInt64(ExpectedOwnerLeaseGeneration);
       }
+      if (SpotId.Length != 0) {
+        output.WriteRawTag(50);
+        output.WriteString(SpotId);
+      }
+      if (SpotObjectGeneration != 0UL) {
+        output.WriteRawTag(56);
+        output.WriteUInt64(SpotObjectGeneration);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -1270,8 +1321,11 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public int CalculateSize() {
       int size = 0;
-      if (spot_ != null) {
-        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Spot);
+      if (SpotId.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(SpotId);
+      }
+      if (SpotObjectGeneration != 0UL) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt64Size(SpotObjectGeneration);
       }
       if (TargetNodeRid.Length != 0) {
         size += 1 + pb::CodedOutputStream.ComputeBytesSize(TargetNodeRid);
@@ -1297,11 +1351,11 @@ namespace Zlink.Experiments.ServiceWire.V1 {
       if (other == null) {
         return;
       }
-      if (other.spot_ != null) {
-        if (spot_ == null) {
-          Spot = new global::Zlink.Experiments.ServiceWire.V1.SpotRef();
-        }
-        Spot.MergeFrom(other.Spot);
+      if (other.SpotId.Length != 0) {
+        SpotId = other.SpotId;
+      }
+      if (other.SpotObjectGeneration != 0UL) {
+        SpotObjectGeneration = other.SpotObjectGeneration;
       }
       if (other.TargetNodeRid.Length != 0) {
         TargetNodeRid = other.TargetNodeRid;
@@ -1330,13 +1384,6 @@ namespace Zlink.Experiments.ServiceWire.V1 {
           default:
             _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
             break;
-          case 10: {
-            if (spot_ == null) {
-              Spot = new global::Zlink.Experiments.ServiceWire.V1.SpotRef();
-            }
-            input.ReadMessage(Spot);
-            break;
-          }
           case 18: {
             TargetNodeRid = input.ReadBytes();
             break;
@@ -1351,6 +1398,14 @@ namespace Zlink.Experiments.ServiceWire.V1 {
           }
           case 40: {
             ExpectedOwnerLeaseGeneration = input.ReadUInt64();
+            break;
+          }
+          case 50: {
+            SpotId = input.ReadString();
+            break;
+          }
+          case 56: {
+            SpotObjectGeneration = input.ReadUInt64();
             break;
           }
         }
@@ -1368,13 +1423,6 @@ namespace Zlink.Experiments.ServiceWire.V1 {
           default:
             _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
             break;
-          case 10: {
-            if (spot_ == null) {
-              Spot = new global::Zlink.Experiments.ServiceWire.V1.SpotRef();
-            }
-            input.ReadMessage(Spot);
-            break;
-          }
           case 18: {
             TargetNodeRid = input.ReadBytes();
             break;
@@ -1389,6 +1437,14 @@ namespace Zlink.Experiments.ServiceWire.V1 {
           }
           case 40: {
             ExpectedOwnerLeaseGeneration = input.ReadUInt64();
+            break;
+          }
+          case 50: {
+            SpotId = input.ReadString();
+            break;
+          }
+          case 56: {
+            SpotObjectGeneration = input.ReadUInt64();
             break;
           }
         }
@@ -3058,7 +3114,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
         [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
         public Case1(Case1 other) : this() {
-          actor_ = other.actor_ != null ? other.actor_.Clone() : null;
+          actorId_ = other.actorId_;
+          actorObjectGeneration_ = other.actorObjectGeneration_;
           expectedAuthorityOwnerGeneration_ = other.expectedAuthorityOwnerGeneration_;
           _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
         }
@@ -3069,18 +3126,30 @@ namespace Zlink.Experiments.ServiceWire.V1 {
           return new Case1(this);
         }
 
-        /// <summary>Field number for the "actor" field.</summary>
-        public const int ActorFieldNumber = 1;
-        private global::Zlink.Experiments.ServiceWire.V1.ActorRef actor_;
+        /// <summary>Field number for the "actor_id" field.</summary>
+        public const int ActorIdFieldNumber = 3;
+        private string actorId_ = "";
         /// <summary>
         /// actor-ref; /types/97/cases/0/fields/0
         /// </summary>
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
         [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-        public global::Zlink.Experiments.ServiceWire.V1.ActorRef Actor {
-          get { return actor_; }
+        public string ActorId {
+          get { return actorId_; }
           set {
-            actor_ = value;
+            actorId_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+          }
+        }
+
+        /// <summary>Field number for the "actor_object_generation" field.</summary>
+        public const int ActorObjectGenerationFieldNumber = 4;
+        private ulong actorObjectGeneration_;
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+        [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+        public ulong ActorObjectGeneration {
+          get { return actorObjectGeneration_; }
+          set {
+            actorObjectGeneration_ = value;
           }
         }
 
@@ -3114,7 +3183,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
           if (ReferenceEquals(other, this)) {
             return true;
           }
-          if (!object.Equals(Actor, other.Actor)) return false;
+          if (ActorId != other.ActorId) return false;
+          if (ActorObjectGeneration != other.ActorObjectGeneration) return false;
           if (ExpectedAuthorityOwnerGeneration != other.ExpectedAuthorityOwnerGeneration) return false;
           return Equals(_unknownFields, other._unknownFields);
         }
@@ -3123,7 +3193,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
         [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
         public override int GetHashCode() {
           int hash = 1;
-          if (actor_ != null) hash ^= Actor.GetHashCode();
+          if (ActorId.Length != 0) hash ^= ActorId.GetHashCode();
+          if (ActorObjectGeneration != 0UL) hash ^= ActorObjectGeneration.GetHashCode();
           if (ExpectedAuthorityOwnerGeneration != 0UL) hash ^= ExpectedAuthorityOwnerGeneration.GetHashCode();
           if (_unknownFields != null) {
             hash ^= _unknownFields.GetHashCode();
@@ -3143,13 +3214,17 @@ namespace Zlink.Experiments.ServiceWire.V1 {
         #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
           output.WriteRawMessage(this);
         #else
-          if (actor_ != null) {
-            output.WriteRawTag(10);
-            output.WriteMessage(Actor);
-          }
           if (ExpectedAuthorityOwnerGeneration != 0UL) {
             output.WriteRawTag(16);
             output.WriteUInt64(ExpectedAuthorityOwnerGeneration);
+          }
+          if (ActorId.Length != 0) {
+            output.WriteRawTag(26);
+            output.WriteString(ActorId);
+          }
+          if (ActorObjectGeneration != 0UL) {
+            output.WriteRawTag(32);
+            output.WriteUInt64(ActorObjectGeneration);
           }
           if (_unknownFields != null) {
             _unknownFields.WriteTo(output);
@@ -3161,13 +3236,17 @@ namespace Zlink.Experiments.ServiceWire.V1 {
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
         [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
         void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
-          if (actor_ != null) {
-            output.WriteRawTag(10);
-            output.WriteMessage(Actor);
-          }
           if (ExpectedAuthorityOwnerGeneration != 0UL) {
             output.WriteRawTag(16);
             output.WriteUInt64(ExpectedAuthorityOwnerGeneration);
+          }
+          if (ActorId.Length != 0) {
+            output.WriteRawTag(26);
+            output.WriteString(ActorId);
+          }
+          if (ActorObjectGeneration != 0UL) {
+            output.WriteRawTag(32);
+            output.WriteUInt64(ActorObjectGeneration);
           }
           if (_unknownFields != null) {
             _unknownFields.WriteTo(ref output);
@@ -3179,8 +3258,11 @@ namespace Zlink.Experiments.ServiceWire.V1 {
         [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
         public int CalculateSize() {
           int size = 0;
-          if (actor_ != null) {
-            size += 1 + pb::CodedOutputStream.ComputeMessageSize(Actor);
+          if (ActorId.Length != 0) {
+            size += 1 + pb::CodedOutputStream.ComputeStringSize(ActorId);
+          }
+          if (ActorObjectGeneration != 0UL) {
+            size += 1 + pb::CodedOutputStream.ComputeUInt64Size(ActorObjectGeneration);
           }
           if (ExpectedAuthorityOwnerGeneration != 0UL) {
             size += 1 + pb::CodedOutputStream.ComputeUInt64Size(ExpectedAuthorityOwnerGeneration);
@@ -3197,11 +3279,11 @@ namespace Zlink.Experiments.ServiceWire.V1 {
           if (other == null) {
             return;
           }
-          if (other.actor_ != null) {
-            if (actor_ == null) {
-              Actor = new global::Zlink.Experiments.ServiceWire.V1.ActorRef();
-            }
-            Actor.MergeFrom(other.Actor);
+          if (other.ActorId.Length != 0) {
+            ActorId = other.ActorId;
+          }
+          if (other.ActorObjectGeneration != 0UL) {
+            ActorObjectGeneration = other.ActorObjectGeneration;
           }
           if (other.ExpectedAuthorityOwnerGeneration != 0UL) {
             ExpectedAuthorityOwnerGeneration = other.ExpectedAuthorityOwnerGeneration;
@@ -3221,15 +3303,16 @@ namespace Zlink.Experiments.ServiceWire.V1 {
               default:
                 _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
                 break;
-              case 10: {
-                if (actor_ == null) {
-                  Actor = new global::Zlink.Experiments.ServiceWire.V1.ActorRef();
-                }
-                input.ReadMessage(Actor);
-                break;
-              }
               case 16: {
                 ExpectedAuthorityOwnerGeneration = input.ReadUInt64();
+                break;
+              }
+              case 26: {
+                ActorId = input.ReadString();
+                break;
+              }
+              case 32: {
+                ActorObjectGeneration = input.ReadUInt64();
                 break;
               }
             }
@@ -3247,15 +3330,16 @@ namespace Zlink.Experiments.ServiceWire.V1 {
               default:
                 _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
                 break;
-              case 10: {
-                if (actor_ == null) {
-                  Actor = new global::Zlink.Experiments.ServiceWire.V1.ActorRef();
-                }
-                input.ReadMessage(Actor);
-                break;
-              }
               case 16: {
                 ExpectedAuthorityOwnerGeneration = input.ReadUInt64();
+                break;
+              }
+              case 26: {
+                ActorId = input.ReadString();
+                break;
+              }
+              case 32: {
+                ActorObjectGeneration = input.ReadUInt64();
                 break;
               }
             }

@@ -279,7 +279,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         actorId_ = s;
@@ -299,7 +299,7 @@ public final class ServiceCommands {
         getActorIdBytes() {
       java.lang.Object ref = actorId_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         actorId_ = b;
@@ -681,7 +681,7 @@ public final class ServiceCommands {
           getActorIdBytes() {
         java.lang.Object ref = actorId_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           actorId_ = b;
@@ -924,7 +924,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         spotId_ = s;
@@ -944,7 +944,7 @@ public final class ServiceCommands {
         getSpotIdBytes() {
       java.lang.Object ref = spotId_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         spotId_ = b;
@@ -1320,7 +1320,7 @@ public final class ServiceCommands {
           getSpotIdBytes() {
         java.lang.Object ref = spotId_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           spotId_ = b;
@@ -1483,27 +1483,26 @@ public final class ServiceCommands {
      * actor-ref; /types/92/fields/0
      * </pre>
      *
-     * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-     * @return Whether the actor field is set.
+     * <code>string actor_id = 6;</code>
+     * @return The actorId.
      */
-    boolean hasActor();
+    java.lang.String getActorId();
     /**
      * <pre>
      * actor-ref; /types/92/fields/0
      * </pre>
      *
-     * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-     * @return The actor.
+     * <code>string actor_id = 6;</code>
+     * @return The bytes for actorId.
      */
-    zlink.experiment.service.v1.ServiceCommands.ActorRef getActor();
+    com.google.protobuf.ByteString
+        getActorIdBytes();
+
     /**
-     * <pre>
-     * actor-ref; /types/92/fields/0
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+     * <code>uint64 actor_object_generation = 7;</code>
+     * @return The actorObjectGeneration.
      */
-    zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder getActorOrBuilder();
+    long getActorObjectGeneration();
 
     /**
      * <pre>
@@ -1567,6 +1566,7 @@ public final class ServiceCommands {
       super(builder);
     }
     private ActorRouteFence() {
+      actorId_ = "";
       targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
     }
 
@@ -1583,43 +1583,62 @@ public final class ServiceCommands {
               zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.class, zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.Builder.class);
     }
 
-    private int bitField0_;
-    public static final int ACTOR_FIELD_NUMBER = 1;
-    private zlink.experiment.service.v1.ServiceCommands.ActorRef actor_;
+    public static final int ACTOR_ID_FIELD_NUMBER = 6;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object actorId_ = "";
     /**
      * <pre>
      * actor-ref; /types/92/fields/0
      * </pre>
      *
-     * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-     * @return Whether the actor field is set.
+     * <code>string actor_id = 6;</code>
+     * @return The actorId.
      */
     @java.lang.Override
-    public boolean hasActor() {
-      return ((bitField0_ & 0x00000001) != 0);
+    public java.lang.String getActorId() {
+      java.lang.Object ref = actorId_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs =
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        actorId_ = s;
+        return s;
+      }
     }
     /**
      * <pre>
      * actor-ref; /types/92/fields/0
      * </pre>
      *
-     * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-     * @return The actor.
+     * <code>string actor_id = 6;</code>
+     * @return The bytes for actorId.
      */
     @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.ActorRef getActor() {
-      return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+    public com.google.protobuf.ByteString
+        getActorIdBytes() {
+      java.lang.Object ref = actorId_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b =
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        actorId_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
     }
+
+    public static final int ACTOR_OBJECT_GENERATION_FIELD_NUMBER = 7;
+    private long actorObjectGeneration_ = 0L;
     /**
-     * <pre>
-     * actor-ref; /types/92/fields/0
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+     * <code>uint64 actor_object_generation = 7;</code>
+     * @return The actorObjectGeneration.
      */
     @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder getActorOrBuilder() {
-      return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+    public long getActorObjectGeneration() {
+      return actorObjectGeneration_;
     }
 
     public static final int TARGET_NODE_RID_FIELD_NUMBER = 2;
@@ -1696,9 +1715,6 @@ public final class ServiceCommands {
     @java.lang.Override
     public void writeTo(com.google.protobuf.CodedOutputStream output)
                         throws java.io.IOException {
-      if (((bitField0_ & 0x00000001) != 0)) {
-        output.writeMessage(1, getActor());
-      }
       if (!targetNodeRid_.isEmpty()) {
         output.writeBytes(2, targetNodeRid_);
       }
@@ -1711,6 +1727,12 @@ public final class ServiceCommands {
       if (expectedOwnerLeaseGeneration_ != 0L) {
         output.writeUInt64(5, expectedOwnerLeaseGeneration_);
       }
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(actorId_)) {
+        com.google.protobuf.GeneratedMessage.writeString(output, 6, actorId_);
+      }
+      if (actorObjectGeneration_ != 0L) {
+        output.writeUInt64(7, actorObjectGeneration_);
+      }
       getUnknownFields().writeTo(output);
     }
 
@@ -1720,10 +1742,6 @@ public final class ServiceCommands {
       if (size != -1) return size;
 
       size = 0;
-      if (((bitField0_ & 0x00000001) != 0)) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeMessageSize(1, getActor());
-      }
       if (!targetNodeRid_.isEmpty()) {
         size += com.google.protobuf.CodedOutputStream
           .computeBytesSize(2, targetNodeRid_);
@@ -1740,6 +1758,13 @@ public final class ServiceCommands {
         size += com.google.protobuf.CodedOutputStream
           .computeUInt64Size(5, expectedOwnerLeaseGeneration_);
       }
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(actorId_)) {
+        size += com.google.protobuf.GeneratedMessage.computeStringSize(6, actorId_);
+      }
+      if (actorObjectGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(7, actorObjectGeneration_);
+      }
       size += getUnknownFields().getSerializedSize();
       memoizedSize = size;
       return size;
@@ -1755,11 +1780,10 @@ public final class ServiceCommands {
       }
       zlink.experiment.service.v1.ServiceCommands.ActorRouteFence other = (zlink.experiment.service.v1.ServiceCommands.ActorRouteFence) obj;
 
-      if (hasActor() != other.hasActor()) return false;
-      if (hasActor()) {
-        if (!getActor()
-            .equals(other.getActor())) return false;
-      }
+      if (!getActorId()
+          .equals(other.getActorId())) return false;
+      if (getActorObjectGeneration()
+          != other.getActorObjectGeneration()) return false;
       if (!getTargetNodeRid()
           .equals(other.getTargetNodeRid())) return false;
       if (getTargetNodeGeneration()
@@ -1779,10 +1803,11 @@ public final class ServiceCommands {
       }
       int hash = 41;
       hash = (19 * hash) + getDescriptor().hashCode();
-      if (hasActor()) {
-        hash = (37 * hash) + ACTOR_FIELD_NUMBER;
-        hash = (53 * hash) + getActor().hashCode();
-      }
+      hash = (37 * hash) + ACTOR_ID_FIELD_NUMBER;
+      hash = (53 * hash) + getActorId().hashCode();
+      hash = (37 * hash) + ACTOR_OBJECT_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getActorObjectGeneration());
       hash = (37 * hash) + TARGET_NODE_RID_FIELD_NUMBER;
       hash = (53 * hash) + getTargetNodeRid().hashCode();
       hash = (37 * hash) + TARGET_NODE_GENERATION_FIELD_NUMBER;
@@ -1913,29 +1938,20 @@ public final class ServiceCommands {
 
       // Construct using zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.newBuilder()
       private Builder() {
-        maybeForceBuilderInitialization();
+
       }
 
       private Builder(
           com.google.protobuf.GeneratedMessage.BuilderParent parent) {
         super(parent);
-        maybeForceBuilderInitialization();
-      }
-      private void maybeForceBuilderInitialization() {
-        if (com.google.protobuf.GeneratedMessage
-                .alwaysUseFieldBuilders) {
-          internalGetActorFieldBuilder();
-        }
+
       }
       @java.lang.Override
       public Builder clear() {
         super.clear();
         bitField0_ = 0;
-        actor_ = null;
-        if (actorBuilder_ != null) {
-          actorBuilder_.dispose();
-          actorBuilder_ = null;
-        }
+        actorId_ = "";
+        actorObjectGeneration_ = 0L;
         targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
         targetNodeGeneration_ = 0L;
         expectedAuthorityOwnerGeneration_ = 0L;
@@ -1973,26 +1989,24 @@ public final class ServiceCommands {
 
       private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.ActorRouteFence result) {
         int from_bitField0_ = bitField0_;
-        int to_bitField0_ = 0;
         if (((from_bitField0_ & 0x00000001) != 0)) {
-          result.actor_ = actorBuilder_ == null
-              ? actor_
-              : actorBuilder_.build();
-          to_bitField0_ |= 0x00000001;
+          result.actorId_ = actorId_;
         }
         if (((from_bitField0_ & 0x00000002) != 0)) {
-          result.targetNodeRid_ = targetNodeRid_;
+          result.actorObjectGeneration_ = actorObjectGeneration_;
         }
         if (((from_bitField0_ & 0x00000004) != 0)) {
-          result.targetNodeGeneration_ = targetNodeGeneration_;
+          result.targetNodeRid_ = targetNodeRid_;
         }
         if (((from_bitField0_ & 0x00000008) != 0)) {
-          result.expectedAuthorityOwnerGeneration_ = expectedAuthorityOwnerGeneration_;
+          result.targetNodeGeneration_ = targetNodeGeneration_;
         }
         if (((from_bitField0_ & 0x00000010) != 0)) {
+          result.expectedAuthorityOwnerGeneration_ = expectedAuthorityOwnerGeneration_;
+        }
+        if (((from_bitField0_ & 0x00000020) != 0)) {
           result.expectedOwnerLeaseGeneration_ = expectedOwnerLeaseGeneration_;
         }
-        result.bitField0_ |= to_bitField0_;
       }
 
       @java.lang.Override
@@ -2007,8 +2021,13 @@ public final class ServiceCommands {
 
       public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.ActorRouteFence other) {
         if (other == zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.getDefaultInstance()) return this;
-        if (other.hasActor()) {
-          mergeActor(other.getActor());
+        if (!other.getActorId().isEmpty()) {
+          actorId_ = other.actorId_;
+          bitField0_ |= 0x00000001;
+          onChanged();
+        }
+        if (other.getActorObjectGeneration() != 0L) {
+          setActorObjectGeneration(other.getActorObjectGeneration());
         }
         if (!other.getTargetNodeRid().isEmpty()) {
           setTargetNodeRid(other.getTargetNodeRid());
@@ -2048,33 +2067,36 @@ public final class ServiceCommands {
               case 0:
                 done = true;
                 break;
-              case 10: {
-                input.readMessage(
-                    internalGetActorFieldBuilder().getBuilder(),
-                    extensionRegistry);
-                bitField0_ |= 0x00000001;
-                break;
-              } // case 10
               case 18: {
                 targetNodeRid_ = input.readBytes();
-                bitField0_ |= 0x00000002;
+                bitField0_ |= 0x00000004;
                 break;
               } // case 18
               case 25: {
                 targetNodeGeneration_ = input.readFixed64();
-                bitField0_ |= 0x00000004;
+                bitField0_ |= 0x00000008;
                 break;
               } // case 25
               case 32: {
                 expectedAuthorityOwnerGeneration_ = input.readUInt64();
-                bitField0_ |= 0x00000008;
+                bitField0_ |= 0x00000010;
                 break;
               } // case 32
               case 40: {
                 expectedOwnerLeaseGeneration_ = input.readUInt64();
-                bitField0_ |= 0x00000010;
+                bitField0_ |= 0x00000020;
                 break;
               } // case 40
+              case 50: {
+                actorId_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 50
+              case 56: {
+                actorObjectGeneration_ = input.readUInt64();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 56
               default: {
                 if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                   done = true; // was an endgroup tag
@@ -2092,33 +2114,25 @@ public final class ServiceCommands {
       }
       private int bitField0_;
 
-      private zlink.experiment.service.v1.ServiceCommands.ActorRef actor_;
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.ActorRef, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder> actorBuilder_;
+      private java.lang.Object actorId_ = "";
       /**
        * <pre>
        * actor-ref; /types/92/fields/0
        * </pre>
        *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-       * @return Whether the actor field is set.
+       * <code>string actor_id = 6;</code>
+       * @return The actorId.
        */
-      public boolean hasActor() {
-        return ((bitField0_ & 0x00000001) != 0);
-      }
-      /**
-       * <pre>
-       * actor-ref; /types/92/fields/0
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-       * @return The actor.
-       */
-      public zlink.experiment.service.v1.ServiceCommands.ActorRef getActor() {
-        if (actorBuilder_ == null) {
-          return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+      public java.lang.String getActorId() {
+        java.lang.Object ref = actorId_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          actorId_ = s;
+          return s;
         } else {
-          return actorBuilder_.getMessage();
+          return (java.lang.String) ref;
         }
       }
       /**
@@ -2126,17 +2140,35 @@ public final class ServiceCommands {
        * actor-ref; /types/92/fields/0
        * </pre>
        *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * <code>string actor_id = 6;</code>
+       * @return The bytes for actorId.
        */
-      public Builder setActor(zlink.experiment.service.v1.ServiceCommands.ActorRef value) {
-        if (actorBuilder_ == null) {
-          if (value == null) {
-            throw new NullPointerException();
-          }
-          actor_ = value;
+      public com.google.protobuf.ByteString
+          getActorIdBytes() {
+        java.lang.Object ref = actorId_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b =
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          actorId_ = b;
+          return b;
         } else {
-          actorBuilder_.setMessage(value);
+          return (com.google.protobuf.ByteString) ref;
         }
+      }
+      /**
+       * <pre>
+       * actor-ref; /types/92/fields/0
+       * </pre>
+       *
+       * <code>string actor_id = 6;</code>
+       * @param value The actorId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setActorId(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        actorId_ = value;
         bitField0_ |= 0x00000001;
         onChanged();
         return this;
@@ -2146,58 +2178,12 @@ public final class ServiceCommands {
        * actor-ref; /types/92/fields/0
        * </pre>
        *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * <code>string actor_id = 6;</code>
+       * @return This builder for chaining.
        */
-      public Builder setActor(
-          zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder builderForValue) {
-        if (actorBuilder_ == null) {
-          actor_ = builderForValue.build();
-        } else {
-          actorBuilder_.setMessage(builderForValue.build());
-        }
-        bitField0_ |= 0x00000001;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * actor-ref; /types/92/fields/0
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-       */
-      public Builder mergeActor(zlink.experiment.service.v1.ServiceCommands.ActorRef value) {
-        if (actorBuilder_ == null) {
-          if (((bitField0_ & 0x00000001) != 0) &&
-            actor_ != null &&
-            actor_ != zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance()) {
-            getActorBuilder().mergeFrom(value);
-          } else {
-            actor_ = value;
-          }
-        } else {
-          actorBuilder_.mergeFrom(value);
-        }
-        if (actor_ != null) {
-          bitField0_ |= 0x00000001;
-          onChanged();
-        }
-        return this;
-      }
-      /**
-       * <pre>
-       * actor-ref; /types/92/fields/0
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-       */
-      public Builder clearActor() {
+      public Builder clearActorId() {
+        actorId_ = getDefaultInstance().getActorId();
         bitField0_ = (bitField0_ & ~0x00000001);
-        actor_ = null;
-        if (actorBuilder_ != null) {
-          actorBuilder_.dispose();
-          actorBuilder_ = null;
-        }
         onChanged();
         return this;
       }
@@ -2206,47 +2192,50 @@ public final class ServiceCommands {
        * actor-ref; /types/92/fields/0
        * </pre>
        *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * <code>string actor_id = 6;</code>
+       * @param value The bytes for actorId to set.
+       * @return This builder for chaining.
        */
-      public zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder getActorBuilder() {
+      public Builder setActorIdBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        actorId_ = value;
         bitField0_ |= 0x00000001;
         onChanged();
-        return internalGetActorFieldBuilder().getBuilder();
+        return this;
+      }
+
+      private long actorObjectGeneration_ ;
+      /**
+       * <code>uint64 actor_object_generation = 7;</code>
+       * @return The actorObjectGeneration.
+       */
+      @java.lang.Override
+      public long getActorObjectGeneration() {
+        return actorObjectGeneration_;
       }
       /**
-       * <pre>
-       * actor-ref; /types/92/fields/0
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * <code>uint64 actor_object_generation = 7;</code>
+       * @param value The actorObjectGeneration to set.
+       * @return This builder for chaining.
        */
-      public zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder getActorOrBuilder() {
-        if (actorBuilder_ != null) {
-          return actorBuilder_.getMessageOrBuilder();
-        } else {
-          return actor_ == null ?
-              zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
-        }
+      public Builder setActorObjectGeneration(long value) {
+
+        actorObjectGeneration_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
       }
       /**
-       * <pre>
-       * actor-ref; /types/92/fields/0
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * <code>uint64 actor_object_generation = 7;</code>
+       * @return This builder for chaining.
        */
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.ActorRef, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder> 
-          internalGetActorFieldBuilder() {
-        if (actorBuilder_ == null) {
-          actorBuilder_ = new com.google.protobuf.SingleFieldBuilder<
-              zlink.experiment.service.v1.ServiceCommands.ActorRef, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder>(
-                  getActor(),
-                  getParentForChildren(),
-                  isClean());
-          actor_ = null;
-        }
-        return actorBuilder_;
+      public Builder clearActorObjectGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        actorObjectGeneration_ = 0L;
+        onChanged();
+        return this;
       }
 
       private com.google.protobuf.ByteString targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
@@ -2274,7 +2263,7 @@ public final class ServiceCommands {
       public Builder setTargetNodeRid(com.google.protobuf.ByteString value) {
         if (value == null) { throw new NullPointerException(); }
         targetNodeRid_ = value;
-        bitField0_ |= 0x00000002;
+        bitField0_ |= 0x00000004;
         onChanged();
         return this;
       }
@@ -2287,7 +2276,7 @@ public final class ServiceCommands {
        * @return This builder for chaining.
        */
       public Builder clearTargetNodeRid() {
-        bitField0_ = (bitField0_ & ~0x00000002);
+        bitField0_ = (bitField0_ & ~0x00000004);
         targetNodeRid_ = getDefaultInstance().getTargetNodeRid();
         onChanged();
         return this;
@@ -2318,7 +2307,7 @@ public final class ServiceCommands {
       public Builder setTargetNodeGeneration(long value) {
 
         targetNodeGeneration_ = value;
-        bitField0_ |= 0x00000004;
+        bitField0_ |= 0x00000008;
         onChanged();
         return this;
       }
@@ -2331,7 +2320,7 @@ public final class ServiceCommands {
        * @return This builder for chaining.
        */
       public Builder clearTargetNodeGeneration() {
-        bitField0_ = (bitField0_ & ~0x00000004);
+        bitField0_ = (bitField0_ & ~0x00000008);
         targetNodeGeneration_ = 0L;
         onChanged();
         return this;
@@ -2362,7 +2351,7 @@ public final class ServiceCommands {
       public Builder setExpectedAuthorityOwnerGeneration(long value) {
 
         expectedAuthorityOwnerGeneration_ = value;
-        bitField0_ |= 0x00000008;
+        bitField0_ |= 0x00000010;
         onChanged();
         return this;
       }
@@ -2375,7 +2364,7 @@ public final class ServiceCommands {
        * @return This builder for chaining.
        */
       public Builder clearExpectedAuthorityOwnerGeneration() {
-        bitField0_ = (bitField0_ & ~0x00000008);
+        bitField0_ = (bitField0_ & ~0x00000010);
         expectedAuthorityOwnerGeneration_ = 0L;
         onChanged();
         return this;
@@ -2406,7 +2395,7 @@ public final class ServiceCommands {
       public Builder setExpectedOwnerLeaseGeneration(long value) {
 
         expectedOwnerLeaseGeneration_ = value;
-        bitField0_ |= 0x00000010;
+        bitField0_ |= 0x00000020;
         onChanged();
         return this;
       }
@@ -2419,7 +2408,7 @@ public final class ServiceCommands {
        * @return This builder for chaining.
        */
       public Builder clearExpectedOwnerLeaseGeneration() {
-        bitField0_ = (bitField0_ & ~0x00000010);
+        bitField0_ = (bitField0_ & ~0x00000020);
         expectedOwnerLeaseGeneration_ = 0L;
         onChanged();
         return this;
@@ -2485,27 +2474,26 @@ public final class ServiceCommands {
      * spot-ref; /types/93/fields/0
      * </pre>
      *
-     * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
-     * @return Whether the spot field is set.
+     * <code>string spot_id = 6;</code>
+     * @return The spotId.
      */
-    boolean hasSpot();
+    java.lang.String getSpotId();
     /**
      * <pre>
      * spot-ref; /types/93/fields/0
      * </pre>
      *
-     * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
-     * @return The spot.
+     * <code>string spot_id = 6;</code>
+     * @return The bytes for spotId.
      */
-    zlink.experiment.service.v1.ServiceCommands.SpotRef getSpot();
+    com.google.protobuf.ByteString
+        getSpotIdBytes();
+
     /**
-     * <pre>
-     * spot-ref; /types/93/fields/0
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+     * <code>uint64 spot_object_generation = 7;</code>
+     * @return The spotObjectGeneration.
      */
-    zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder getSpotOrBuilder();
+    long getSpotObjectGeneration();
 
     /**
      * <pre>
@@ -2569,6 +2557,7 @@ public final class ServiceCommands {
       super(builder);
     }
     private SpotRouteFence() {
+      spotId_ = "";
       targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
     }
 
@@ -2585,43 +2574,62 @@ public final class ServiceCommands {
               zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.class, zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.Builder.class);
     }
 
-    private int bitField0_;
-    public static final int SPOT_FIELD_NUMBER = 1;
-    private zlink.experiment.service.v1.ServiceCommands.SpotRef spot_;
+    public static final int SPOT_ID_FIELD_NUMBER = 6;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object spotId_ = "";
     /**
      * <pre>
      * spot-ref; /types/93/fields/0
      * </pre>
      *
-     * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
-     * @return Whether the spot field is set.
+     * <code>string spot_id = 6;</code>
+     * @return The spotId.
      */
     @java.lang.Override
-    public boolean hasSpot() {
-      return ((bitField0_ & 0x00000001) != 0);
+    public java.lang.String getSpotId() {
+      java.lang.Object ref = spotId_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs =
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        spotId_ = s;
+        return s;
+      }
     }
     /**
      * <pre>
      * spot-ref; /types/93/fields/0
      * </pre>
      *
-     * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
-     * @return The spot.
+     * <code>string spot_id = 6;</code>
+     * @return The bytes for spotId.
      */
     @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.SpotRef getSpot() {
-      return spot_ == null ? zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance() : spot_;
+    public com.google.protobuf.ByteString
+        getSpotIdBytes() {
+      java.lang.Object ref = spotId_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b =
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        spotId_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
     }
+
+    public static final int SPOT_OBJECT_GENERATION_FIELD_NUMBER = 7;
+    private long spotObjectGeneration_ = 0L;
     /**
-     * <pre>
-     * spot-ref; /types/93/fields/0
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+     * <code>uint64 spot_object_generation = 7;</code>
+     * @return The spotObjectGeneration.
      */
     @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder getSpotOrBuilder() {
-      return spot_ == null ? zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance() : spot_;
+    public long getSpotObjectGeneration() {
+      return spotObjectGeneration_;
     }
 
     public static final int TARGET_NODE_RID_FIELD_NUMBER = 2;
@@ -2698,9 +2706,6 @@ public final class ServiceCommands {
     @java.lang.Override
     public void writeTo(com.google.protobuf.CodedOutputStream output)
                         throws java.io.IOException {
-      if (((bitField0_ & 0x00000001) != 0)) {
-        output.writeMessage(1, getSpot());
-      }
       if (!targetNodeRid_.isEmpty()) {
         output.writeBytes(2, targetNodeRid_);
       }
@@ -2713,6 +2718,12 @@ public final class ServiceCommands {
       if (expectedOwnerLeaseGeneration_ != 0L) {
         output.writeUInt64(5, expectedOwnerLeaseGeneration_);
       }
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(spotId_)) {
+        com.google.protobuf.GeneratedMessage.writeString(output, 6, spotId_);
+      }
+      if (spotObjectGeneration_ != 0L) {
+        output.writeUInt64(7, spotObjectGeneration_);
+      }
       getUnknownFields().writeTo(output);
     }
 
@@ -2722,10 +2733,6 @@ public final class ServiceCommands {
       if (size != -1) return size;
 
       size = 0;
-      if (((bitField0_ & 0x00000001) != 0)) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeMessageSize(1, getSpot());
-      }
       if (!targetNodeRid_.isEmpty()) {
         size += com.google.protobuf.CodedOutputStream
           .computeBytesSize(2, targetNodeRid_);
@@ -2742,6 +2749,13 @@ public final class ServiceCommands {
         size += com.google.protobuf.CodedOutputStream
           .computeUInt64Size(5, expectedOwnerLeaseGeneration_);
       }
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(spotId_)) {
+        size += com.google.protobuf.GeneratedMessage.computeStringSize(6, spotId_);
+      }
+      if (spotObjectGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(7, spotObjectGeneration_);
+      }
       size += getUnknownFields().getSerializedSize();
       memoizedSize = size;
       return size;
@@ -2757,11 +2771,10 @@ public final class ServiceCommands {
       }
       zlink.experiment.service.v1.ServiceCommands.SpotRouteFence other = (zlink.experiment.service.v1.ServiceCommands.SpotRouteFence) obj;
 
-      if (hasSpot() != other.hasSpot()) return false;
-      if (hasSpot()) {
-        if (!getSpot()
-            .equals(other.getSpot())) return false;
-      }
+      if (!getSpotId()
+          .equals(other.getSpotId())) return false;
+      if (getSpotObjectGeneration()
+          != other.getSpotObjectGeneration()) return false;
       if (!getTargetNodeRid()
           .equals(other.getTargetNodeRid())) return false;
       if (getTargetNodeGeneration()
@@ -2781,10 +2794,11 @@ public final class ServiceCommands {
       }
       int hash = 41;
       hash = (19 * hash) + getDescriptor().hashCode();
-      if (hasSpot()) {
-        hash = (37 * hash) + SPOT_FIELD_NUMBER;
-        hash = (53 * hash) + getSpot().hashCode();
-      }
+      hash = (37 * hash) + SPOT_ID_FIELD_NUMBER;
+      hash = (53 * hash) + getSpotId().hashCode();
+      hash = (37 * hash) + SPOT_OBJECT_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getSpotObjectGeneration());
       hash = (37 * hash) + TARGET_NODE_RID_FIELD_NUMBER;
       hash = (53 * hash) + getTargetNodeRid().hashCode();
       hash = (37 * hash) + TARGET_NODE_GENERATION_FIELD_NUMBER;
@@ -2915,29 +2929,20 @@ public final class ServiceCommands {
 
       // Construct using zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.newBuilder()
       private Builder() {
-        maybeForceBuilderInitialization();
+
       }
 
       private Builder(
           com.google.protobuf.GeneratedMessage.BuilderParent parent) {
         super(parent);
-        maybeForceBuilderInitialization();
-      }
-      private void maybeForceBuilderInitialization() {
-        if (com.google.protobuf.GeneratedMessage
-                .alwaysUseFieldBuilders) {
-          internalGetSpotFieldBuilder();
-        }
+
       }
       @java.lang.Override
       public Builder clear() {
         super.clear();
         bitField0_ = 0;
-        spot_ = null;
-        if (spotBuilder_ != null) {
-          spotBuilder_.dispose();
-          spotBuilder_ = null;
-        }
+        spotId_ = "";
+        spotObjectGeneration_ = 0L;
         targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
         targetNodeGeneration_ = 0L;
         expectedAuthorityOwnerGeneration_ = 0L;
@@ -2975,26 +2980,24 @@ public final class ServiceCommands {
 
       private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.SpotRouteFence result) {
         int from_bitField0_ = bitField0_;
-        int to_bitField0_ = 0;
         if (((from_bitField0_ & 0x00000001) != 0)) {
-          result.spot_ = spotBuilder_ == null
-              ? spot_
-              : spotBuilder_.build();
-          to_bitField0_ |= 0x00000001;
+          result.spotId_ = spotId_;
         }
         if (((from_bitField0_ & 0x00000002) != 0)) {
-          result.targetNodeRid_ = targetNodeRid_;
+          result.spotObjectGeneration_ = spotObjectGeneration_;
         }
         if (((from_bitField0_ & 0x00000004) != 0)) {
-          result.targetNodeGeneration_ = targetNodeGeneration_;
+          result.targetNodeRid_ = targetNodeRid_;
         }
         if (((from_bitField0_ & 0x00000008) != 0)) {
-          result.expectedAuthorityOwnerGeneration_ = expectedAuthorityOwnerGeneration_;
+          result.targetNodeGeneration_ = targetNodeGeneration_;
         }
         if (((from_bitField0_ & 0x00000010) != 0)) {
+          result.expectedAuthorityOwnerGeneration_ = expectedAuthorityOwnerGeneration_;
+        }
+        if (((from_bitField0_ & 0x00000020) != 0)) {
           result.expectedOwnerLeaseGeneration_ = expectedOwnerLeaseGeneration_;
         }
-        result.bitField0_ |= to_bitField0_;
       }
 
       @java.lang.Override
@@ -3009,8 +3012,13 @@ public final class ServiceCommands {
 
       public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.SpotRouteFence other) {
         if (other == zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.getDefaultInstance()) return this;
-        if (other.hasSpot()) {
-          mergeSpot(other.getSpot());
+        if (!other.getSpotId().isEmpty()) {
+          spotId_ = other.spotId_;
+          bitField0_ |= 0x00000001;
+          onChanged();
+        }
+        if (other.getSpotObjectGeneration() != 0L) {
+          setSpotObjectGeneration(other.getSpotObjectGeneration());
         }
         if (!other.getTargetNodeRid().isEmpty()) {
           setTargetNodeRid(other.getTargetNodeRid());
@@ -3050,33 +3058,36 @@ public final class ServiceCommands {
               case 0:
                 done = true;
                 break;
-              case 10: {
-                input.readMessage(
-                    internalGetSpotFieldBuilder().getBuilder(),
-                    extensionRegistry);
-                bitField0_ |= 0x00000001;
-                break;
-              } // case 10
               case 18: {
                 targetNodeRid_ = input.readBytes();
-                bitField0_ |= 0x00000002;
+                bitField0_ |= 0x00000004;
                 break;
               } // case 18
               case 25: {
                 targetNodeGeneration_ = input.readFixed64();
-                bitField0_ |= 0x00000004;
+                bitField0_ |= 0x00000008;
                 break;
               } // case 25
               case 32: {
                 expectedAuthorityOwnerGeneration_ = input.readUInt64();
-                bitField0_ |= 0x00000008;
+                bitField0_ |= 0x00000010;
                 break;
               } // case 32
               case 40: {
                 expectedOwnerLeaseGeneration_ = input.readUInt64();
-                bitField0_ |= 0x00000010;
+                bitField0_ |= 0x00000020;
                 break;
               } // case 40
+              case 50: {
+                spotId_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 50
+              case 56: {
+                spotObjectGeneration_ = input.readUInt64();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 56
               default: {
                 if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                   done = true; // was an endgroup tag
@@ -3094,33 +3105,25 @@ public final class ServiceCommands {
       }
       private int bitField0_;
 
-      private zlink.experiment.service.v1.ServiceCommands.SpotRef spot_;
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.SpotRef, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder> spotBuilder_;
+      private java.lang.Object spotId_ = "";
       /**
        * <pre>
        * spot-ref; /types/93/fields/0
        * </pre>
        *
-       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
-       * @return Whether the spot field is set.
+       * <code>string spot_id = 6;</code>
+       * @return The spotId.
        */
-      public boolean hasSpot() {
-        return ((bitField0_ & 0x00000001) != 0);
-      }
-      /**
-       * <pre>
-       * spot-ref; /types/93/fields/0
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
-       * @return The spot.
-       */
-      public zlink.experiment.service.v1.ServiceCommands.SpotRef getSpot() {
-        if (spotBuilder_ == null) {
-          return spot_ == null ? zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance() : spot_;
+      public java.lang.String getSpotId() {
+        java.lang.Object ref = spotId_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          spotId_ = s;
+          return s;
         } else {
-          return spotBuilder_.getMessage();
+          return (java.lang.String) ref;
         }
       }
       /**
@@ -3128,17 +3131,35 @@ public final class ServiceCommands {
        * spot-ref; /types/93/fields/0
        * </pre>
        *
-       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       * <code>string spot_id = 6;</code>
+       * @return The bytes for spotId.
        */
-      public Builder setSpot(zlink.experiment.service.v1.ServiceCommands.SpotRef value) {
-        if (spotBuilder_ == null) {
-          if (value == null) {
-            throw new NullPointerException();
-          }
-          spot_ = value;
+      public com.google.protobuf.ByteString
+          getSpotIdBytes() {
+        java.lang.Object ref = spotId_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b =
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          spotId_ = b;
+          return b;
         } else {
-          spotBuilder_.setMessage(value);
+          return (com.google.protobuf.ByteString) ref;
         }
+      }
+      /**
+       * <pre>
+       * spot-ref; /types/93/fields/0
+       * </pre>
+       *
+       * <code>string spot_id = 6;</code>
+       * @param value The spotId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setSpotId(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        spotId_ = value;
         bitField0_ |= 0x00000001;
         onChanged();
         return this;
@@ -3148,58 +3169,12 @@ public final class ServiceCommands {
        * spot-ref; /types/93/fields/0
        * </pre>
        *
-       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       * <code>string spot_id = 6;</code>
+       * @return This builder for chaining.
        */
-      public Builder setSpot(
-          zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder builderForValue) {
-        if (spotBuilder_ == null) {
-          spot_ = builderForValue.build();
-        } else {
-          spotBuilder_.setMessage(builderForValue.build());
-        }
-        bitField0_ |= 0x00000001;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * spot-ref; /types/93/fields/0
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
-       */
-      public Builder mergeSpot(zlink.experiment.service.v1.ServiceCommands.SpotRef value) {
-        if (spotBuilder_ == null) {
-          if (((bitField0_ & 0x00000001) != 0) &&
-            spot_ != null &&
-            spot_ != zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance()) {
-            getSpotBuilder().mergeFrom(value);
-          } else {
-            spot_ = value;
-          }
-        } else {
-          spotBuilder_.mergeFrom(value);
-        }
-        if (spot_ != null) {
-          bitField0_ |= 0x00000001;
-          onChanged();
-        }
-        return this;
-      }
-      /**
-       * <pre>
-       * spot-ref; /types/93/fields/0
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
-       */
-      public Builder clearSpot() {
+      public Builder clearSpotId() {
+        spotId_ = getDefaultInstance().getSpotId();
         bitField0_ = (bitField0_ & ~0x00000001);
-        spot_ = null;
-        if (spotBuilder_ != null) {
-          spotBuilder_.dispose();
-          spotBuilder_ = null;
-        }
         onChanged();
         return this;
       }
@@ -3208,47 +3183,50 @@ public final class ServiceCommands {
        * spot-ref; /types/93/fields/0
        * </pre>
        *
-       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       * <code>string spot_id = 6;</code>
+       * @param value The bytes for spotId to set.
+       * @return This builder for chaining.
        */
-      public zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder getSpotBuilder() {
+      public Builder setSpotIdBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        spotId_ = value;
         bitField0_ |= 0x00000001;
         onChanged();
-        return internalGetSpotFieldBuilder().getBuilder();
+        return this;
+      }
+
+      private long spotObjectGeneration_ ;
+      /**
+       * <code>uint64 spot_object_generation = 7;</code>
+       * @return The spotObjectGeneration.
+       */
+      @java.lang.Override
+      public long getSpotObjectGeneration() {
+        return spotObjectGeneration_;
       }
       /**
-       * <pre>
-       * spot-ref; /types/93/fields/0
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       * <code>uint64 spot_object_generation = 7;</code>
+       * @param value The spotObjectGeneration to set.
+       * @return This builder for chaining.
        */
-      public zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder getSpotOrBuilder() {
-        if (spotBuilder_ != null) {
-          return spotBuilder_.getMessageOrBuilder();
-        } else {
-          return spot_ == null ?
-              zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance() : spot_;
-        }
+      public Builder setSpotObjectGeneration(long value) {
+
+        spotObjectGeneration_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
       }
       /**
-       * <pre>
-       * spot-ref; /types/93/fields/0
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       * <code>uint64 spot_object_generation = 7;</code>
+       * @return This builder for chaining.
        */
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.SpotRef, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder> 
-          internalGetSpotFieldBuilder() {
-        if (spotBuilder_ == null) {
-          spotBuilder_ = new com.google.protobuf.SingleFieldBuilder<
-              zlink.experiment.service.v1.ServiceCommands.SpotRef, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder>(
-                  getSpot(),
-                  getParentForChildren(),
-                  isClean());
-          spot_ = null;
-        }
-        return spotBuilder_;
+      public Builder clearSpotObjectGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        spotObjectGeneration_ = 0L;
+        onChanged();
+        return this;
       }
 
       private com.google.protobuf.ByteString targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
@@ -3276,7 +3254,7 @@ public final class ServiceCommands {
       public Builder setTargetNodeRid(com.google.protobuf.ByteString value) {
         if (value == null) { throw new NullPointerException(); }
         targetNodeRid_ = value;
-        bitField0_ |= 0x00000002;
+        bitField0_ |= 0x00000004;
         onChanged();
         return this;
       }
@@ -3289,7 +3267,7 @@ public final class ServiceCommands {
        * @return This builder for chaining.
        */
       public Builder clearTargetNodeRid() {
-        bitField0_ = (bitField0_ & ~0x00000002);
+        bitField0_ = (bitField0_ & ~0x00000004);
         targetNodeRid_ = getDefaultInstance().getTargetNodeRid();
         onChanged();
         return this;
@@ -3320,7 +3298,7 @@ public final class ServiceCommands {
       public Builder setTargetNodeGeneration(long value) {
 
         targetNodeGeneration_ = value;
-        bitField0_ |= 0x00000004;
+        bitField0_ |= 0x00000008;
         onChanged();
         return this;
       }
@@ -3333,7 +3311,7 @@ public final class ServiceCommands {
        * @return This builder for chaining.
        */
       public Builder clearTargetNodeGeneration() {
-        bitField0_ = (bitField0_ & ~0x00000004);
+        bitField0_ = (bitField0_ & ~0x00000008);
         targetNodeGeneration_ = 0L;
         onChanged();
         return this;
@@ -3364,7 +3342,7 @@ public final class ServiceCommands {
       public Builder setExpectedAuthorityOwnerGeneration(long value) {
 
         expectedAuthorityOwnerGeneration_ = value;
-        bitField0_ |= 0x00000008;
+        bitField0_ |= 0x00000010;
         onChanged();
         return this;
       }
@@ -3377,7 +3355,7 @@ public final class ServiceCommands {
        * @return This builder for chaining.
        */
       public Builder clearExpectedAuthorityOwnerGeneration() {
-        bitField0_ = (bitField0_ & ~0x00000008);
+        bitField0_ = (bitField0_ & ~0x00000010);
         expectedAuthorityOwnerGeneration_ = 0L;
         onChanged();
         return this;
@@ -3408,7 +3386,7 @@ public final class ServiceCommands {
       public Builder setExpectedOwnerLeaseGeneration(long value) {
 
         expectedOwnerLeaseGeneration_ = value;
-        bitField0_ |= 0x00000010;
+        bitField0_ |= 0x00000020;
         onChanged();
         return this;
       }
@@ -3421,7 +3399,7 @@ public final class ServiceCommands {
        * @return This builder for chaining.
        */
       public Builder clearExpectedOwnerLeaseGeneration() {
-        bitField0_ = (bitField0_ & ~0x00000010);
+        bitField0_ = (bitField0_ & ~0x00000020);
         expectedOwnerLeaseGeneration_ = 0L;
         onChanged();
         return this;
@@ -4320,7 +4298,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.ActorRouteFence, zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRouteFenceOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.ActorRouteFence, zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRouteFenceOrBuilder>
           internalGetActorFieldBuilder() {
         if (actorBuilder_ == null) {
           actorBuilder_ = new com.google.protobuf.SingleFieldBuilder<
@@ -4537,7 +4515,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.SpotRouteFence, zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRouteFenceOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.SpotRouteFence, zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRouteFenceOrBuilder>
           internalGetTargetSpotFieldBuilder() {
         if (targetSpotBuilder_ == null) {
           targetSpotBuilder_ = new com.google.protobuf.SingleFieldBuilder<
@@ -5361,7 +5339,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         coordinatorOwnerId_ = s;
@@ -5381,7 +5359,7 @@ public final class ServiceCommands {
         getCoordinatorOwnerIdBytes() {
       java.lang.Object ref = coordinatorOwnerId_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         coordinatorOwnerId_ = b;
@@ -5453,7 +5431,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         expectedAuthorityStoreVersion_ = s;
@@ -5473,7 +5451,7 @@ public final class ServiceCommands {
         getExpectedAuthorityStoreVersionBytes() {
       java.lang.Object ref = expectedAuthorityStoreVersion_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         expectedAuthorityStoreVersion_ = b;
@@ -5905,7 +5883,7 @@ public final class ServiceCommands {
           getCoordinatorOwnerIdBytes() {
         java.lang.Object ref = coordinatorOwnerId_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           coordinatorOwnerId_ = b;
@@ -6129,7 +6107,7 @@ public final class ServiceCommands {
           getExpectedAuthorityStoreVersionBytes() {
         java.lang.Object ref = expectedAuthorityStoreVersion_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           expectedAuthorityStoreVersion_ = b;
@@ -6379,7 +6357,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         targetOwnerId_ = s;
@@ -6399,7 +6377,7 @@ public final class ServiceCommands {
         getTargetOwnerIdBytes() {
       java.lang.Object ref = targetOwnerId_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         targetOwnerId_ = b;
@@ -6910,7 +6888,7 @@ public final class ServiceCommands {
           getTargetOwnerIdBytes() {
         java.lang.Object ref = targetOwnerId_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           targetOwnerId_ = b;
@@ -7161,27 +7139,26 @@ public final class ServiceCommands {
        * actor-ref; /types/97/cases/0/fields/0
        * </pre>
        *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-       * @return Whether the actor field is set.
+       * <code>string actor_id = 3;</code>
+       * @return The actorId.
        */
-      boolean hasActor();
+      java.lang.String getActorId();
       /**
        * <pre>
        * actor-ref; /types/97/cases/0/fields/0
        * </pre>
        *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-       * @return The actor.
+       * <code>string actor_id = 3;</code>
+       * @return The bytes for actorId.
        */
-      zlink.experiment.service.v1.ServiceCommands.ActorRef getActor();
+      com.google.protobuf.ByteString
+          getActorIdBytes();
+
       /**
-       * <pre>
-       * actor-ref; /types/97/cases/0/fields/0
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * <code>uint64 actor_object_generation = 4;</code>
+       * @return The actorObjectGeneration.
        */
-      zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder getActorOrBuilder();
+      long getActorObjectGeneration();
 
       /**
        * <pre>
@@ -7219,6 +7196,7 @@ public final class ServiceCommands {
         super(builder);
       }
       private Case1() {
+        actorId_ = "";
       }
 
       public static final com.google.protobuf.Descriptors.Descriptor
@@ -7234,43 +7212,62 @@ public final class ServiceCommands {
                 zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.class, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.Builder.class);
       }
 
-      private int bitField0_;
-      public static final int ACTOR_FIELD_NUMBER = 1;
-      private zlink.experiment.service.v1.ServiceCommands.ActorRef actor_;
+      public static final int ACTOR_ID_FIELD_NUMBER = 3;
+      @SuppressWarnings("serial")
+      private volatile java.lang.Object actorId_ = "";
       /**
        * <pre>
        * actor-ref; /types/97/cases/0/fields/0
        * </pre>
        *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-       * @return Whether the actor field is set.
+       * <code>string actor_id = 3;</code>
+       * @return The actorId.
        */
       @java.lang.Override
-      public boolean hasActor() {
-        return ((bitField0_ & 0x00000001) != 0);
+      public java.lang.String getActorId() {
+        java.lang.Object ref = actorId_;
+        if (ref instanceof java.lang.String) {
+          return (java.lang.String) ref;
+        } else {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          actorId_ = s;
+          return s;
+        }
       }
       /**
        * <pre>
        * actor-ref; /types/97/cases/0/fields/0
        * </pre>
        *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-       * @return The actor.
+       * <code>string actor_id = 3;</code>
+       * @return The bytes for actorId.
        */
       @java.lang.Override
-      public zlink.experiment.service.v1.ServiceCommands.ActorRef getActor() {
-        return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+      public com.google.protobuf.ByteString
+          getActorIdBytes() {
+        java.lang.Object ref = actorId_;
+        if (ref instanceof java.lang.String) {
+          com.google.protobuf.ByteString b =
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          actorId_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
       }
+
+      public static final int ACTOR_OBJECT_GENERATION_FIELD_NUMBER = 4;
+      private long actorObjectGeneration_ = 0L;
       /**
-       * <pre>
-       * actor-ref; /types/97/cases/0/fields/0
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * <code>uint64 actor_object_generation = 4;</code>
+       * @return The actorObjectGeneration.
        */
       @java.lang.Override
-      public zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder getActorOrBuilder() {
-        return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+      public long getActorObjectGeneration() {
+        return actorObjectGeneration_;
       }
 
       public static final int EXPECTED_AUTHORITY_OWNER_GENERATION_FIELD_NUMBER = 2;
@@ -7302,11 +7299,14 @@ public final class ServiceCommands {
       @java.lang.Override
       public void writeTo(com.google.protobuf.CodedOutputStream output)
                           throws java.io.IOException {
-        if (((bitField0_ & 0x00000001) != 0)) {
-          output.writeMessage(1, getActor());
-        }
         if (expectedAuthorityOwnerGeneration_ != 0L) {
           output.writeUInt64(2, expectedAuthorityOwnerGeneration_);
+        }
+        if (!com.google.protobuf.GeneratedMessage.isStringEmpty(actorId_)) {
+          com.google.protobuf.GeneratedMessage.writeString(output, 3, actorId_);
+        }
+        if (actorObjectGeneration_ != 0L) {
+          output.writeUInt64(4, actorObjectGeneration_);
         }
         getUnknownFields().writeTo(output);
       }
@@ -7317,13 +7317,16 @@ public final class ServiceCommands {
         if (size != -1) return size;
 
         size = 0;
-        if (((bitField0_ & 0x00000001) != 0)) {
-          size += com.google.protobuf.CodedOutputStream
-            .computeMessageSize(1, getActor());
-        }
         if (expectedAuthorityOwnerGeneration_ != 0L) {
           size += com.google.protobuf.CodedOutputStream
             .computeUInt64Size(2, expectedAuthorityOwnerGeneration_);
+        }
+        if (!com.google.protobuf.GeneratedMessage.isStringEmpty(actorId_)) {
+          size += com.google.protobuf.GeneratedMessage.computeStringSize(3, actorId_);
+        }
+        if (actorObjectGeneration_ != 0L) {
+          size += com.google.protobuf.CodedOutputStream
+            .computeUInt64Size(4, actorObjectGeneration_);
         }
         size += getUnknownFields().getSerializedSize();
         memoizedSize = size;
@@ -7340,11 +7343,10 @@ public final class ServiceCommands {
         }
         zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 other = (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1) obj;
 
-        if (hasActor() != other.hasActor()) return false;
-        if (hasActor()) {
-          if (!getActor()
-              .equals(other.getActor())) return false;
-        }
+        if (!getActorId()
+            .equals(other.getActorId())) return false;
+        if (getActorObjectGeneration()
+            != other.getActorObjectGeneration()) return false;
         if (getExpectedAuthorityOwnerGeneration()
             != other.getExpectedAuthorityOwnerGeneration()) return false;
         if (!getUnknownFields().equals(other.getUnknownFields())) return false;
@@ -7358,10 +7360,11 @@ public final class ServiceCommands {
         }
         int hash = 41;
         hash = (19 * hash) + getDescriptor().hashCode();
-        if (hasActor()) {
-          hash = (37 * hash) + ACTOR_FIELD_NUMBER;
-          hash = (53 * hash) + getActor().hashCode();
-        }
+        hash = (37 * hash) + ACTOR_ID_FIELD_NUMBER;
+        hash = (53 * hash) + getActorId().hashCode();
+        hash = (37 * hash) + ACTOR_OBJECT_GENERATION_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getActorObjectGeneration());
         hash = (37 * hash) + EXPECTED_AUTHORITY_OWNER_GENERATION_FIELD_NUMBER;
         hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
             getExpectedAuthorityOwnerGeneration());
@@ -7488,29 +7491,20 @@ public final class ServiceCommands {
 
         // Construct using zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.newBuilder()
         private Builder() {
-          maybeForceBuilderInitialization();
+
         }
 
         private Builder(
             com.google.protobuf.GeneratedMessage.BuilderParent parent) {
           super(parent);
-          maybeForceBuilderInitialization();
-        }
-        private void maybeForceBuilderInitialization() {
-          if (com.google.protobuf.GeneratedMessage
-                  .alwaysUseFieldBuilders) {
-            internalGetActorFieldBuilder();
-          }
+
         }
         @java.lang.Override
         public Builder clear() {
           super.clear();
           bitField0_ = 0;
-          actor_ = null;
-          if (actorBuilder_ != null) {
-            actorBuilder_.dispose();
-            actorBuilder_ = null;
-          }
+          actorId_ = "";
+          actorObjectGeneration_ = 0L;
           expectedAuthorityOwnerGeneration_ = 0L;
           return this;
         }
@@ -7545,17 +7539,15 @@ public final class ServiceCommands {
 
         private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 result) {
           int from_bitField0_ = bitField0_;
-          int to_bitField0_ = 0;
           if (((from_bitField0_ & 0x00000001) != 0)) {
-            result.actor_ = actorBuilder_ == null
-                ? actor_
-                : actorBuilder_.build();
-            to_bitField0_ |= 0x00000001;
+            result.actorId_ = actorId_;
           }
           if (((from_bitField0_ & 0x00000002) != 0)) {
+            result.actorObjectGeneration_ = actorObjectGeneration_;
+          }
+          if (((from_bitField0_ & 0x00000004) != 0)) {
             result.expectedAuthorityOwnerGeneration_ = expectedAuthorityOwnerGeneration_;
           }
-          result.bitField0_ |= to_bitField0_;
         }
 
         @java.lang.Override
@@ -7570,8 +7562,13 @@ public final class ServiceCommands {
 
         public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 other) {
           if (other == zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.getDefaultInstance()) return this;
-          if (other.hasActor()) {
-            mergeActor(other.getActor());
+          if (!other.getActorId().isEmpty()) {
+            actorId_ = other.actorId_;
+            bitField0_ |= 0x00000001;
+            onChanged();
+          }
+          if (other.getActorObjectGeneration() != 0L) {
+            setActorObjectGeneration(other.getActorObjectGeneration());
           }
           if (other.getExpectedAuthorityOwnerGeneration() != 0L) {
             setExpectedAuthorityOwnerGeneration(other.getExpectedAuthorityOwnerGeneration());
@@ -7602,18 +7599,21 @@ public final class ServiceCommands {
                 case 0:
                   done = true;
                   break;
-                case 10: {
-                  input.readMessage(
-                      internalGetActorFieldBuilder().getBuilder(),
-                      extensionRegistry);
-                  bitField0_ |= 0x00000001;
-                  break;
-                } // case 10
                 case 16: {
                   expectedAuthorityOwnerGeneration_ = input.readUInt64();
-                  bitField0_ |= 0x00000002;
+                  bitField0_ |= 0x00000004;
                   break;
                 } // case 16
+                case 26: {
+                  actorId_ = input.readStringRequireUtf8();
+                  bitField0_ |= 0x00000001;
+                  break;
+                } // case 26
+                case 32: {
+                  actorObjectGeneration_ = input.readUInt64();
+                  bitField0_ |= 0x00000002;
+                  break;
+                } // case 32
                 default: {
                   if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                     done = true; // was an endgroup tag
@@ -7631,33 +7631,25 @@ public final class ServiceCommands {
         }
         private int bitField0_;
 
-        private zlink.experiment.service.v1.ServiceCommands.ActorRef actor_;
-        private com.google.protobuf.SingleFieldBuilder<
-            zlink.experiment.service.v1.ServiceCommands.ActorRef, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder> actorBuilder_;
+        private java.lang.Object actorId_ = "";
         /**
          * <pre>
          * actor-ref; /types/97/cases/0/fields/0
          * </pre>
          *
-         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-         * @return Whether the actor field is set.
+         * <code>string actor_id = 3;</code>
+         * @return The actorId.
          */
-        public boolean hasActor() {
-          return ((bitField0_ & 0x00000001) != 0);
-        }
-        /**
-         * <pre>
-         * actor-ref; /types/97/cases/0/fields/0
-         * </pre>
-         *
-         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-         * @return The actor.
-         */
-        public zlink.experiment.service.v1.ServiceCommands.ActorRef getActor() {
-          if (actorBuilder_ == null) {
-            return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+        public java.lang.String getActorId() {
+          java.lang.Object ref = actorId_;
+          if (!(ref instanceof java.lang.String)) {
+            com.google.protobuf.ByteString bs =
+                (com.google.protobuf.ByteString) ref;
+            java.lang.String s = bs.toStringUtf8();
+            actorId_ = s;
+            return s;
           } else {
-            return actorBuilder_.getMessage();
+            return (java.lang.String) ref;
           }
         }
         /**
@@ -7665,17 +7657,35 @@ public final class ServiceCommands {
          * actor-ref; /types/97/cases/0/fields/0
          * </pre>
          *
-         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         * <code>string actor_id = 3;</code>
+         * @return The bytes for actorId.
          */
-        public Builder setActor(zlink.experiment.service.v1.ServiceCommands.ActorRef value) {
-          if (actorBuilder_ == null) {
-            if (value == null) {
-              throw new NullPointerException();
-            }
-            actor_ = value;
+        public com.google.protobuf.ByteString
+            getActorIdBytes() {
+          java.lang.Object ref = actorId_;
+          if (ref instanceof String) {
+            com.google.protobuf.ByteString b =
+                com.google.protobuf.ByteString.copyFromUtf8(
+                    (java.lang.String) ref);
+            actorId_ = b;
+            return b;
           } else {
-            actorBuilder_.setMessage(value);
+            return (com.google.protobuf.ByteString) ref;
           }
+        }
+        /**
+         * <pre>
+         * actor-ref; /types/97/cases/0/fields/0
+         * </pre>
+         *
+         * <code>string actor_id = 3;</code>
+         * @param value The actorId to set.
+         * @return This builder for chaining.
+         */
+        public Builder setActorId(
+            java.lang.String value) {
+          if (value == null) { throw new NullPointerException(); }
+          actorId_ = value;
           bitField0_ |= 0x00000001;
           onChanged();
           return this;
@@ -7685,58 +7695,12 @@ public final class ServiceCommands {
          * actor-ref; /types/97/cases/0/fields/0
          * </pre>
          *
-         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         * <code>string actor_id = 3;</code>
+         * @return This builder for chaining.
          */
-        public Builder setActor(
-            zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder builderForValue) {
-          if (actorBuilder_ == null) {
-            actor_ = builderForValue.build();
-          } else {
-            actorBuilder_.setMessage(builderForValue.build());
-          }
-          bitField0_ |= 0x00000001;
-          onChanged();
-          return this;
-        }
-        /**
-         * <pre>
-         * actor-ref; /types/97/cases/0/fields/0
-         * </pre>
-         *
-         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-         */
-        public Builder mergeActor(zlink.experiment.service.v1.ServiceCommands.ActorRef value) {
-          if (actorBuilder_ == null) {
-            if (((bitField0_ & 0x00000001) != 0) &&
-              actor_ != null &&
-              actor_ != zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance()) {
-              getActorBuilder().mergeFrom(value);
-            } else {
-              actor_ = value;
-            }
-          } else {
-            actorBuilder_.mergeFrom(value);
-          }
-          if (actor_ != null) {
-            bitField0_ |= 0x00000001;
-            onChanged();
-          }
-          return this;
-        }
-        /**
-         * <pre>
-         * actor-ref; /types/97/cases/0/fields/0
-         * </pre>
-         *
-         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
-         */
-        public Builder clearActor() {
+        public Builder clearActorId() {
+          actorId_ = getDefaultInstance().getActorId();
           bitField0_ = (bitField0_ & ~0x00000001);
-          actor_ = null;
-          if (actorBuilder_ != null) {
-            actorBuilder_.dispose();
-            actorBuilder_ = null;
-          }
           onChanged();
           return this;
         }
@@ -7745,47 +7709,50 @@ public final class ServiceCommands {
          * actor-ref; /types/97/cases/0/fields/0
          * </pre>
          *
-         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         * <code>string actor_id = 3;</code>
+         * @param value The bytes for actorId to set.
+         * @return This builder for chaining.
          */
-        public zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder getActorBuilder() {
+        public Builder setActorIdBytes(
+            com.google.protobuf.ByteString value) {
+          if (value == null) { throw new NullPointerException(); }
+          checkByteStringIsUtf8(value);
+          actorId_ = value;
           bitField0_ |= 0x00000001;
           onChanged();
-          return internalGetActorFieldBuilder().getBuilder();
+          return this;
+        }
+
+        private long actorObjectGeneration_ ;
+        /**
+         * <code>uint64 actor_object_generation = 4;</code>
+         * @return The actorObjectGeneration.
+         */
+        @java.lang.Override
+        public long getActorObjectGeneration() {
+          return actorObjectGeneration_;
         }
         /**
-         * <pre>
-         * actor-ref; /types/97/cases/0/fields/0
-         * </pre>
-         *
-         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         * <code>uint64 actor_object_generation = 4;</code>
+         * @param value The actorObjectGeneration to set.
+         * @return This builder for chaining.
          */
-        public zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder getActorOrBuilder() {
-          if (actorBuilder_ != null) {
-            return actorBuilder_.getMessageOrBuilder();
-          } else {
-            return actor_ == null ?
-                zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
-          }
+        public Builder setActorObjectGeneration(long value) {
+
+          actorObjectGeneration_ = value;
+          bitField0_ |= 0x00000002;
+          onChanged();
+          return this;
         }
         /**
-         * <pre>
-         * actor-ref; /types/97/cases/0/fields/0
-         * </pre>
-         *
-         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         * <code>uint64 actor_object_generation = 4;</code>
+         * @return This builder for chaining.
          */
-        private com.google.protobuf.SingleFieldBuilder<
-            zlink.experiment.service.v1.ServiceCommands.ActorRef, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder> 
-            internalGetActorFieldBuilder() {
-          if (actorBuilder_ == null) {
-            actorBuilder_ = new com.google.protobuf.SingleFieldBuilder<
-                zlink.experiment.service.v1.ServiceCommands.ActorRef, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder>(
-                    getActor(),
-                    getParentForChildren(),
-                    isClean());
-            actor_ = null;
-          }
-          return actorBuilder_;
+        public Builder clearActorObjectGeneration() {
+          bitField0_ = (bitField0_ & ~0x00000002);
+          actorObjectGeneration_ = 0L;
+          onChanged();
+          return this;
         }
 
         private long expectedAuthorityOwnerGeneration_ ;
@@ -7813,7 +7780,7 @@ public final class ServiceCommands {
         public Builder setExpectedAuthorityOwnerGeneration(long value) {
 
           expectedAuthorityOwnerGeneration_ = value;
-          bitField0_ |= 0x00000002;
+          bitField0_ |= 0x00000004;
           onChanged();
           return this;
         }
@@ -7826,7 +7793,7 @@ public final class ServiceCommands {
          * @return This builder for chaining.
          */
         public Builder clearExpectedAuthorityOwnerGeneration() {
-          bitField0_ = (bitField0_ & ~0x00000002);
+          bitField0_ = (bitField0_ & ~0x00000004);
           expectedAuthorityOwnerGeneration_ = 0L;
           onChanged();
           return this;
@@ -8506,7 +8473,7 @@ public final class ServiceCommands {
          * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
          */
         private com.google.protobuf.SingleFieldBuilder<
-            zlink.experiment.service.v1.ServiceCommands.SpotRef, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder> 
+            zlink.experiment.service.v1.ServiceCommands.SpotRef, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder>
             internalGetSpotFieldBuilder() {
           if (spotBuilder_ == null) {
             spotBuilder_ = new com.google.protobuf.SingleFieldBuilder<
@@ -8728,7 +8695,7 @@ public final class ServiceCommands {
         if (ref instanceof java.lang.String) {
           return (java.lang.String) ref;
         } else {
-          com.google.protobuf.ByteString bs = 
+          com.google.protobuf.ByteString bs =
               (com.google.protobuf.ByteString) ref;
           java.lang.String s = bs.toStringUtf8();
           instanceType_ = s;
@@ -8748,7 +8715,7 @@ public final class ServiceCommands {
           getInstanceTypeBytes() {
         java.lang.Object ref = instanceType_;
         if (ref instanceof java.lang.String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           instanceType_ = b;
@@ -8775,7 +8742,7 @@ public final class ServiceCommands {
         if (ref instanceof java.lang.String) {
           return (java.lang.String) ref;
         } else {
-          com.google.protobuf.ByteString bs = 
+          com.google.protobuf.ByteString bs =
               (com.google.protobuf.ByteString) ref;
           java.lang.String s = bs.toStringUtf8();
           spotId_ = s;
@@ -8795,7 +8762,7 @@ public final class ServiceCommands {
           getSpotIdBytes() {
         java.lang.Object ref = spotId_;
         if (ref instanceof java.lang.String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           spotId_ = b;
@@ -9199,7 +9166,7 @@ public final class ServiceCommands {
             getInstanceTypeBytes() {
           java.lang.Object ref = instanceType_;
           if (ref instanceof String) {
-            com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString b =
                 com.google.protobuf.ByteString.copyFromUtf8(
                     (java.lang.String) ref);
             instanceType_ = b;
@@ -9291,7 +9258,7 @@ public final class ServiceCommands {
             getSpotIdBytes() {
           java.lang.Object ref = spotId_;
           if (ref instanceof String) {
-            com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString b =
                 com.google.protobuf.ByteString.copyFromUtf8(
                     (java.lang.String) ref);
             spotId_ = b;
@@ -10112,7 +10079,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1OrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1OrBuilder>
           internalGetCase1FieldBuilder() {
         if (case1Builder_ == null) {
           if (!(selectedCaseCase_ == 1)) {
@@ -10254,7 +10221,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2OrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2OrBuilder>
           internalGetCase2FieldBuilder() {
         if (case2Builder_ == null) {
           if (!(selectedCaseCase_ == 2)) {
@@ -10396,7 +10363,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3OrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3OrBuilder>
           internalGetCase3FieldBuilder() {
         if (case3Builder_ == null) {
           if (!(selectedCaseCase_ == 3)) {
@@ -11906,7 +11873,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RelocationId, zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.RelocationId, zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder>
           internalGetRelocationFieldBuilder() {
         if (relocationBuilder_ == null) {
           relocationBuilder_ = new com.google.protobuf.SingleFieldBuilder<
@@ -12107,7 +12074,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence, zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFenceOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence, zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFenceOrBuilder>
           internalGetCoordinatorFieldBuilder() {
         if (coordinatorBuilder_ == null) {
           coordinatorBuilder_ = new com.google.protobuf.SingleFieldBuilder<
@@ -12264,7 +12231,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence, zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationTargetFenceOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence, zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationTargetFenceOrBuilder>
           internalGetTargetFieldBuilder() {
         if (targetBuilder_ == null) {
           targetBuilder_ = new com.google.protobuf.SingleFieldBuilder<
@@ -12494,7 +12461,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentityOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentityOrBuilder>
           internalGetObjectFieldBuilder() {
         if (objectBuilder_ == null) {
           objectBuilder_ = new com.google.protobuf.SingleFieldBuilder<
@@ -13672,7 +13639,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.RouteMeshAdmission route_mesh = 1;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RouteMeshAdmission, zlink.experiment.service.v1.ServiceCommands.RouteMeshAdmission.Builder, zlink.experiment.service.v1.ServiceCommands.RouteMeshAdmissionOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.RouteMeshAdmission, zlink.experiment.service.v1.ServiceCommands.RouteMeshAdmission.Builder, zlink.experiment.service.v1.ServiceCommands.RouteMeshAdmissionOrBuilder>
           internalGetRouteMeshFieldBuilder() {
         if (routeMeshBuilder_ == null) {
           if (!(admissionCase_ == 1)) {
@@ -13850,7 +13817,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.ClientServerAdmission client_server = 2;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.ClientServerAdmission, zlink.experiment.service.v1.ServiceCommands.ClientServerAdmission.Builder, zlink.experiment.service.v1.ServiceCommands.ClientServerAdmissionOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.ClientServerAdmission, zlink.experiment.service.v1.ServiceCommands.ClientServerAdmission.Builder, zlink.experiment.service.v1.ServiceCommands.ClientServerAdmissionOrBuilder>
           internalGetClientServerFieldBuilder() {
         if (clientServerBuilder_ == null) {
           if (!(admissionCase_ == 2)) {
@@ -14010,7 +13977,7 @@ public final class ServiceCommands {
      *
      * <code>repeated .zlink.experiment.service.v1.ChannelEntry channels = 6;</code>
      */
-    java.util.List<zlink.experiment.service.v1.ServiceCommands.ChannelEntry> 
+    java.util.List<zlink.experiment.service.v1.ServiceCommands.ChannelEntry>
         getChannelsList();
     /**
      * <pre>
@@ -14035,7 +14002,7 @@ public final class ServiceCommands {
      *
      * <code>repeated .zlink.experiment.service.v1.ChannelEntry channels = 6;</code>
      */
-    java.util.List<? extends zlink.experiment.service.v1.ServiceCommands.ChannelEntryOrBuilder> 
+    java.util.List<? extends zlink.experiment.service.v1.ServiceCommands.ChannelEntryOrBuilder>
         getChannelsOrBuilderList();
     /**
      * <pre>
@@ -14133,7 +14100,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         meshName_ = s;
@@ -14153,7 +14120,7 @@ public final class ServiceCommands {
         getMeshNameBytes() {
       java.lang.Object ref = meshName_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         meshName_ = b;
@@ -14180,7 +14147,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         securityIdentity_ = s;
@@ -14200,7 +14167,7 @@ public final class ServiceCommands {
         getSecurityIdentityBytes() {
       java.lang.Object ref = securityIdentity_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         securityIdentity_ = b;
@@ -14257,7 +14224,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         advertisedEndpoint_ = s;
@@ -14277,7 +14244,7 @@ public final class ServiceCommands {
         getAdvertisedEndpointBytes() {
       java.lang.Object ref = advertisedEndpoint_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         advertisedEndpoint_ = b;
@@ -14309,7 +14276,7 @@ public final class ServiceCommands {
      * <code>repeated .zlink.experiment.service.v1.ChannelEntry channels = 6;</code>
      */
     @java.lang.Override
-    public java.util.List<? extends zlink.experiment.service.v1.ServiceCommands.ChannelEntryOrBuilder> 
+    public java.util.List<? extends zlink.experiment.service.v1.ServiceCommands.ChannelEntryOrBuilder>
         getChannelsOrBuilderList() {
       return channels_;
     }
@@ -14795,7 +14762,7 @@ public final class ServiceCommands {
               channelsBuilder_ = null;
               channels_ = other.channels_;
               bitField0_ = (bitField0_ & ~0x00000020);
-              channelsBuilder_ = 
+              channelsBuilder_ =
                 com.google.protobuf.GeneratedMessage.alwaysUseFieldBuilders ?
                    internalGetChannelsFieldBuilder() : null;
             } else {
@@ -14927,7 +14894,7 @@ public final class ServiceCommands {
           getMeshNameBytes() {
         java.lang.Object ref = meshName_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           meshName_ = b;
@@ -15019,7 +14986,7 @@ public final class ServiceCommands {
           getSecurityIdentityBytes() {
         java.lang.Object ref = securityIdentity_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           securityIdentity_ = b;
@@ -15199,7 +15166,7 @@ public final class ServiceCommands {
           getAdvertisedEndpointBytes() {
         java.lang.Object ref = advertisedEndpoint_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           advertisedEndpoint_ = b;
@@ -15513,7 +15480,7 @@ public final class ServiceCommands {
        *
        * <code>repeated .zlink.experiment.service.v1.ChannelEntry channels = 6;</code>
        */
-      public java.util.List<? extends zlink.experiment.service.v1.ServiceCommands.ChannelEntryOrBuilder> 
+      public java.util.List<? extends zlink.experiment.service.v1.ServiceCommands.ChannelEntryOrBuilder>
            getChannelsOrBuilderList() {
         if (channelsBuilder_ != null) {
           return channelsBuilder_.getMessageOrBuilderList();
@@ -15551,12 +15518,12 @@ public final class ServiceCommands {
        *
        * <code>repeated .zlink.experiment.service.v1.ChannelEntry channels = 6;</code>
        */
-      public java.util.List<zlink.experiment.service.v1.ServiceCommands.ChannelEntry.Builder> 
+      public java.util.List<zlink.experiment.service.v1.ServiceCommands.ChannelEntry.Builder>
            getChannelsBuilderList() {
         return internalGetChannelsFieldBuilder().getBuilderList();
       }
       private com.google.protobuf.RepeatedFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.ChannelEntry, zlink.experiment.service.v1.ServiceCommands.ChannelEntry.Builder, zlink.experiment.service.v1.ServiceCommands.ChannelEntryOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.ChannelEntry, zlink.experiment.service.v1.ServiceCommands.ChannelEntry.Builder, zlink.experiment.service.v1.ServiceCommands.ChannelEntryOrBuilder>
           internalGetChannelsFieldBuilder() {
         if (channelsBuilder_ == null) {
           channelsBuilder_ = new com.google.protobuf.RepeatedFieldBuilder<
@@ -15714,7 +15681,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.DescriptorExtension extension = 7;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.DescriptorExtension, zlink.experiment.service.v1.ServiceCommands.DescriptorExtension.Builder, zlink.experiment.service.v1.ServiceCommands.DescriptorExtensionOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.DescriptorExtension, zlink.experiment.service.v1.ServiceCommands.DescriptorExtension.Builder, zlink.experiment.service.v1.ServiceCommands.DescriptorExtensionOrBuilder>
           internalGetExtensionFieldBuilder() {
         if (extensionBuilder_ == null) {
           extensionBuilder_ = new com.google.protobuf.SingleFieldBuilder<
@@ -16536,7 +16503,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.ClientAdmission client = 1;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.ClientAdmission, zlink.experiment.service.v1.ServiceCommands.ClientAdmission.Builder, zlink.experiment.service.v1.ServiceCommands.ClientAdmissionOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.ClientAdmission, zlink.experiment.service.v1.ServiceCommands.ClientAdmission.Builder, zlink.experiment.service.v1.ServiceCommands.ClientAdmissionOrBuilder>
           internalGetClientFieldBuilder() {
         if (clientBuilder_ == null) {
           if (!(roleCase_ == 1)) {
@@ -16714,7 +16681,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.ServerAdmission server = 2;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.ServerAdmission, zlink.experiment.service.v1.ServiceCommands.ServerAdmission.Builder, zlink.experiment.service.v1.ServiceCommands.ServerAdmissionOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.ServerAdmission, zlink.experiment.service.v1.ServiceCommands.ServerAdmission.Builder, zlink.experiment.service.v1.ServiceCommands.ServerAdmissionOrBuilder>
           internalGetServerFieldBuilder() {
         if (serverBuilder_ == null) {
           if (!(roleCase_ == 2)) {
@@ -16897,7 +16864,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         channelName_ = s;
@@ -16917,7 +16884,7 @@ public final class ServiceCommands {
         getChannelNameBytes() {
       java.lang.Object ref = channelName_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         channelName_ = b;
@@ -16944,7 +16911,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         securityIdentity_ = s;
@@ -16964,7 +16931,7 @@ public final class ServiceCommands {
         getSecurityIdentityBytes() {
       java.lang.Object ref = securityIdentity_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         securityIdentity_ = b;
@@ -17367,7 +17334,7 @@ public final class ServiceCommands {
           getChannelNameBytes() {
         java.lang.Object ref = channelName_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           channelName_ = b;
@@ -17459,7 +17426,7 @@ public final class ServiceCommands {
           getSecurityIdentityBytes() {
         java.lang.Object ref = securityIdentity_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           securityIdentity_ = b;
@@ -17795,7 +17762,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         channelName_ = s;
@@ -17815,7 +17782,7 @@ public final class ServiceCommands {
         getChannelNameBytes() {
       java.lang.Object ref = channelName_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         channelName_ = b;
@@ -17917,7 +17884,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         securityIdentity_ = s;
@@ -17937,7 +17904,7 @@ public final class ServiceCommands {
         getSecurityIdentityBytes() {
       java.lang.Object ref = securityIdentity_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         securityIdentity_ = b;
@@ -17979,7 +17946,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         advertisedEndpoint_ = s;
@@ -17999,7 +17966,7 @@ public final class ServiceCommands {
         getAdvertisedEndpointBytes() {
       java.lang.Object ref = advertisedEndpoint_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         advertisedEndpoint_ = b;
@@ -18524,7 +18491,7 @@ public final class ServiceCommands {
           getChannelNameBytes() {
         java.lang.Object ref = channelName_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           channelName_ = b;
@@ -18836,7 +18803,7 @@ public final class ServiceCommands {
           getSecurityIdentityBytes() {
         java.lang.Object ref = securityIdentity_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           securityIdentity_ = b;
@@ -18972,7 +18939,7 @@ public final class ServiceCommands {
           getAdvertisedEndpointBytes() {
         java.lang.Object ref = advertisedEndpoint_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           advertisedEndpoint_ = b;
@@ -19171,7 +19138,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         channelName_ = s;
@@ -19191,7 +19158,7 @@ public final class ServiceCommands {
         getChannelNameBytes() {
       java.lang.Object ref = channelName_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         channelName_ = b;
@@ -19566,7 +19533,7 @@ public final class ServiceCommands {
           getChannelNameBytes() {
         java.lang.Object ref = channelName_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           channelName_ = b;
@@ -20375,7 +20342,7 @@ public final class ServiceCommands {
      *
      * <code>repeated .zlink.experiment.service.v1.StatefulCapability values = 1;</code>
      */
-    java.util.List<zlink.experiment.service.v1.ServiceCommands.StatefulCapability> 
+    java.util.List<zlink.experiment.service.v1.ServiceCommands.StatefulCapability>
         getValuesList();
     /**
      * <pre>
@@ -20400,7 +20367,7 @@ public final class ServiceCommands {
      *
      * <code>repeated .zlink.experiment.service.v1.StatefulCapability values = 1;</code>
      */
-    java.util.List<? extends zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityOrBuilder> 
+    java.util.List<? extends zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityOrBuilder>
         getValuesOrBuilderList();
     /**
      * <pre>
@@ -20472,7 +20439,7 @@ public final class ServiceCommands {
      * <code>repeated .zlink.experiment.service.v1.StatefulCapability values = 1;</code>
      */
     @java.lang.Override
-    public java.util.List<? extends zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityOrBuilder> 
+    public java.util.List<? extends zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityOrBuilder>
         getValuesOrBuilderList() {
       return values_;
     }
@@ -20789,7 +20756,7 @@ public final class ServiceCommands {
               valuesBuilder_ = null;
               values_ = other.values_;
               bitField0_ = (bitField0_ & ~0x00000001);
-              valuesBuilder_ = 
+              valuesBuilder_ =
                 com.google.protobuf.GeneratedMessage.alwaysUseFieldBuilders ?
                    internalGetValuesFieldBuilder() : null;
             } else {
@@ -21108,7 +21075,7 @@ public final class ServiceCommands {
        *
        * <code>repeated .zlink.experiment.service.v1.StatefulCapability values = 1;</code>
        */
-      public java.util.List<? extends zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityOrBuilder> 
+      public java.util.List<? extends zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityOrBuilder>
            getValuesOrBuilderList() {
         if (valuesBuilder_ != null) {
           return valuesBuilder_.getMessageOrBuilderList();
@@ -21146,12 +21113,12 @@ public final class ServiceCommands {
        *
        * <code>repeated .zlink.experiment.service.v1.StatefulCapability values = 1;</code>
        */
-      public java.util.List<zlink.experiment.service.v1.ServiceCommands.StatefulCapability.Builder> 
+      public java.util.List<zlink.experiment.service.v1.ServiceCommands.StatefulCapability.Builder>
            getValuesBuilderList() {
         return internalGetValuesFieldBuilder().getBuilderList();
       }
       private com.google.protobuf.RepeatedFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.StatefulCapability, zlink.experiment.service.v1.ServiceCommands.StatefulCapability.Builder, zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.StatefulCapability, zlink.experiment.service.v1.ServiceCommands.StatefulCapability.Builder, zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityOrBuilder>
           internalGetValuesFieldBuilder() {
         if (valuesBuilder_ == null) {
           valuesBuilder_ = new com.google.protobuf.RepeatedFieldBuilder<
@@ -21370,7 +21337,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         type_ = s;
@@ -21390,7 +21357,7 @@ public final class ServiceCommands {
         getTypeBytes() {
       java.lang.Object ref = type_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         type_ = b;
@@ -21986,7 +21953,7 @@ public final class ServiceCommands {
           getTypeBytes() {
         java.lang.Object ref = type_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           type_ = b;
@@ -22700,7 +22667,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         maintenanceWave_ = s;
@@ -22720,7 +22687,7 @@ public final class ServiceCommands {
         getMaintenanceWaveBytes() {
       java.lang.Object ref = maintenanceWave_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         maintenanceWave_ = b;
@@ -23712,7 +23679,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.TextList spot_types = 3;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.TextList, zlink.experiment.service.v1.ServiceCommands.TextList.Builder, zlink.experiment.service.v1.ServiceCommands.TextListOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.TextList, zlink.experiment.service.v1.ServiceCommands.TextList.Builder, zlink.experiment.service.v1.ServiceCommands.TextListOrBuilder>
           internalGetSpotTypesFieldBuilder() {
         if (spotTypesBuilder_ == null) {
           spotTypesBuilder_ = new com.google.protobuf.SingleFieldBuilder<
@@ -23869,7 +23836,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.StatefulCapabilityList stateful_capabilities = 4;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityList, zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityList.Builder, zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityListOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityList, zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityList.Builder, zlink.experiment.service.v1.ServiceCommands.StatefulCapabilityListOrBuilder>
           internalGetStatefulCapabilitiesFieldBuilder() {
         if (statefulCapabilitiesBuilder_ == null) {
           statefulCapabilitiesBuilder_ = new com.google.protobuf.SingleFieldBuilder<
@@ -23926,7 +23893,7 @@ public final class ServiceCommands {
           getMaintenanceWaveBytes() {
         java.lang.Object ref = maintenanceWave_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           maintenanceWave_ = b;
@@ -24577,7 +24544,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         id_ = s;
@@ -24597,7 +24564,7 @@ public final class ServiceCommands {
         getIdBytes() {
       java.lang.Object ref = id_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         id_ = b;
@@ -25128,7 +25095,7 @@ public final class ServiceCommands {
           getIdBytes() {
         java.lang.Object ref = id_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           id_ = b;
@@ -25569,7 +25536,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         packetName_ = s;
@@ -25589,7 +25556,7 @@ public final class ServiceCommands {
         getPacketNameBytes() {
       java.lang.Object ref = packetName_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         packetName_ = b;
@@ -25616,7 +25583,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         contentType_ = s;
@@ -25636,7 +25603,7 @@ public final class ServiceCommands {
         getContentTypeBytes() {
       java.lang.Object ref = contentType_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         contentType_ = b;
@@ -26035,7 +26002,7 @@ public final class ServiceCommands {
           getPacketNameBytes() {
         java.lang.Object ref = packetName_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           packetName_ = b;
@@ -26127,7 +26094,7 @@ public final class ServiceCommands {
           getContentTypeBytes() {
         java.lang.Object ref = contentType_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           contentType_ = b;
@@ -26412,7 +26379,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         ownerId_ = s;
@@ -26432,7 +26399,7 @@ public final class ServiceCommands {
         getOwnerIdBytes() {
       java.lang.Object ref = ownerId_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         ownerId_ = b;
@@ -26504,7 +26471,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         expectedStoreVersion_ = s;
@@ -26524,7 +26491,7 @@ public final class ServiceCommands {
         getExpectedStoreVersionBytes() {
       java.lang.Object ref = expectedStoreVersion_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         expectedStoreVersion_ = b;
@@ -26956,7 +26923,7 @@ public final class ServiceCommands {
           getOwnerIdBytes() {
         java.lang.Object ref = ownerId_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           ownerId_ = b;
@@ -27180,7 +27147,7 @@ public final class ServiceCommands {
           getExpectedStoreVersionBytes() {
         java.lang.Object ref = expectedStoreVersion_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           expectedStoreVersion_ = b;
@@ -27430,7 +27397,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         ownerId_ = s;
@@ -27450,7 +27417,7 @@ public final class ServiceCommands {
         getOwnerIdBytes() {
       java.lang.Object ref = ownerId_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         ownerId_ = b;
@@ -27961,7 +27928,7 @@ public final class ServiceCommands {
           getOwnerIdBytes() {
         java.lang.Object ref = ownerId_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           ownerId_ = b;
@@ -28214,7 +28181,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         id_ = s;
@@ -28234,7 +28201,7 @@ public final class ServiceCommands {
         getIdBytes() {
       java.lang.Object ref = id_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         id_ = b;
@@ -28649,7 +28616,7 @@ public final class ServiceCommands {
           getIdBytes() {
         java.lang.Object ref = id_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           id_ = b;
@@ -28957,7 +28924,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         instanceType_ = s;
@@ -28977,7 +28944,7 @@ public final class ServiceCommands {
         getInstanceTypeBytes() {
       java.lang.Object ref = instanceType_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         instanceType_ = b;
@@ -29004,7 +28971,7 @@ public final class ServiceCommands {
       if (ref instanceof java.lang.String) {
         return (java.lang.String) ref;
       } else {
-        com.google.protobuf.ByteString bs = 
+        com.google.protobuf.ByteString bs =
             (com.google.protobuf.ByteString) ref;
         java.lang.String s = bs.toStringUtf8();
         spotId_ = s;
@@ -29024,7 +28991,7 @@ public final class ServiceCommands {
         getSpotIdBytes() {
       java.lang.Object ref = spotId_;
       if (ref instanceof java.lang.String) {
-        com.google.protobuf.ByteString b = 
+        com.google.protobuf.ByteString b =
             com.google.protobuf.ByteString.copyFromUtf8(
                 (java.lang.String) ref);
         spotId_ = b;
@@ -29424,7 +29391,7 @@ public final class ServiceCommands {
           getInstanceTypeBytes() {
         java.lang.Object ref = instanceType_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           instanceType_ = b;
@@ -29516,7 +29483,7 @@ public final class ServiceCommands {
           getSpotIdBytes() {
         java.lang.Object ref = spotId_;
         if (ref instanceof String) {
-          com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString b =
               com.google.protobuf.ByteString.copyFromUtf8(
                   (java.lang.String) ref);
           spotId_ = b;
@@ -30533,7 +30500,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.OwnedObject actor = 1;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.OwnedObject, zlink.experiment.service.v1.ServiceCommands.OwnedObject.Builder, zlink.experiment.service.v1.ServiceCommands.OwnedObjectOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.OwnedObject, zlink.experiment.service.v1.ServiceCommands.OwnedObject.Builder, zlink.experiment.service.v1.ServiceCommands.OwnedObjectOrBuilder>
           internalGetActorFieldBuilder() {
         if (actorBuilder_ == null) {
           if (!(kindCase_ == 1)) {
@@ -30711,7 +30678,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.OwnedObject user_spot = 2;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.OwnedObject, zlink.experiment.service.v1.ServiceCommands.OwnedObject.Builder, zlink.experiment.service.v1.ServiceCommands.OwnedObjectOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.OwnedObject, zlink.experiment.service.v1.ServiceCommands.OwnedObject.Builder, zlink.experiment.service.v1.ServiceCommands.OwnedObjectOrBuilder>
           internalGetUserSpotFieldBuilder() {
         if (userSpotBuilder_ == null) {
           if (!(kindCase_ == 2)) {
@@ -30889,7 +30856,7 @@ public final class ServiceCommands {
        * <code>.zlink.experiment.service.v1.InstanceSpot instance_spot = 3;</code>
        */
       private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.InstanceSpot, zlink.experiment.service.v1.ServiceCommands.InstanceSpot.Builder, zlink.experiment.service.v1.ServiceCommands.InstanceSpotOrBuilder> 
+          zlink.experiment.service.v1.ServiceCommands.InstanceSpot, zlink.experiment.service.v1.ServiceCommands.InstanceSpot.Builder, zlink.experiment.service.v1.ServiceCommands.InstanceSpotOrBuilder>
           internalGetInstanceSpotFieldBuilder() {
         if (instanceSpotBuilder_ == null) {
           if (!(kindCase_ == 3)) {
@@ -30960,152 +30927,152 @@ public final class ServiceCommands {
 
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_ActorRef_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_ActorRef_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_SpotRef_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_SpotRef_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_ActorRouteFence_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_ActorRouteFence_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_SpotRouteFence_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_SpotRouteFence_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_ActorJoin_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_ActorJoin_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_RelocationId_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_RelocationId_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_RelocationCoordinatorFence_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_RelocationCoordinatorFence_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_RelocationTargetFence_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_RelocationTargetFence_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case3_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case3_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_RelocationPrepare_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_Hello_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_Hello_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_RouteMeshAdmission_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_RouteMeshAdmission_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_ClientServerAdmission_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_ClientServerAdmission_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_ClientAdmission_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_ClientAdmission_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_ServerAdmission_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_ServerAdmission_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_ChannelEntry_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_ChannelEntry_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_TextList_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_TextList_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_StatefulCapabilityList_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_StatefulCapabilityList_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_StatefulCapability_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_StatefulCapability_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_DescriptorExtension_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_DescriptorExtension_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_RouteFence_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_RouteFence_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_ApplicationPayload_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_ApplicationPayload_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_CoordinatorFence_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_CoordinatorFence_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_TargetFence_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_TargetFence_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_OwnedObject_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_OwnedObject_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_InstanceSpot_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_InstanceSpot_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_ObjectIdentity_descriptor;
-  private static final 
+  private static final
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_ObjectIdentity_fieldAccessorTable;
 
@@ -31121,139 +31088,139 @@ public final class ServiceCommands {
       "nt.service.v1\"7\n\010ActorRef\022\020\n\010actor_id\030\001 " +
       "\001(\t\022\031\n\021object_generation\030\002 \001(\004\"5\n\007SpotRe" +
       "f\022\017\n\007spot_id\030\001 \001(\t\022\031\n\021object_generation\030" +
-      "\002 \001(\004\"\326\001\n\017ActorRouteFence\0224\n\005actor\030\001 \001(\013" +
-      "2%.zlink.experiment.service.v1.ActorRef\022" +
-      "\027\n\017target_node_rid\030\002 \001(\014\022\036\n\026target_node_" +
-      "generation\030\003 \001(\006\022+\n#expected_authority_o" +
-      "wner_generation\030\004 \001(\004\022\'\n\037expected_owner_" +
-      "lease_generation\030\005 \001(\004\"\323\001\n\016SpotRouteFenc" +
-      "e\0222\n\004spot\030\001 \001(\0132$.zlink.experiment.servi" +
-      "ce.v1.SpotRef\022\027\n\017target_node_rid\030\002 \001(\014\022\036" +
-      "\n\026target_node_generation\030\003 \001(\006\022+\n#expect" +
-      "ed_authority_owner_generation\030\004 \001(\004\022\'\n\037e" +
-      "xpected_owner_lease_generation\030\005 \001(\004\"\275\001\n" +
-      "\tActorJoin\022\023\n\013correlation\030\001 \001(\004\022;\n\005actor" +
-      "\030\002 \001(\0132,.zlink.experiment.service.v1.Act" +
-      "orRouteFence\022\022\n\005entry\030\003 \001(\010H\000\210\001\001\022@\n\013targ" +
-      "et_spot\030\004 \001(\0132+.zlink.experiment.service" +
-      ".v1.SpotRouteFenceB\010\n\006_entry\"D\n\014Relocati" +
-      "onId\022\021\n\004high\030\001 \001(\006H\000\210\001\001\022\020\n\003low\030\002 \001(\006H\001\210\001" +
-      "\001B\007\n\005_highB\006\n\004_low\"\315\001\n\032RelocationCoordin" +
-      "atorFence\022\034\n\024coordinator_owner_id\030\001 \001(\t\022" +
-      "$\n\034coordinator_lease_generation\030\002 \001(\004\022\034\n" +
-      "\024coordinator_node_rid\030\003 \001(\014\022#\n\033coordinat" +
-      "or_node_generation\030\004 \001(\006\022(\n expected_aut" +
-      "hority_store_version\030\005 \001(\t\"\220\001\n\025Relocatio" +
-      "nTargetFence\022\027\n\017target_node_rid\030\001 \001(\014\022\036\n" +
-      "\026target_node_generation\030\002 \001(\006\022\027\n\017target_" +
-      "owner_id\030\003 \001(\t\022%\n\035target_owner_lease_gen" +
-      "eration\030\004 \001(\004\"\272\004\n\030RelocationObjectIdenti" +
-      "ty\022M\n\006case_1\030\001 \001(\0132;.zlink.experiment.se" +
-      "rvice.v1.RelocationObjectIdentity.Case1H" +
-      "\000\022M\n\006case_2\030\002 \001(\0132;.zlink.experiment.ser" +
-      "vice.v1.RelocationObjectIdentity.Case2H\000" +
-      "\022M\n\006case_3\030\003 \001(\0132;.zlink.experiment.serv" +
-      "ice.v1.RelocationObjectIdentity.Case3H\000\032" +
-      "j\n\005Case1\0224\n\005actor\030\001 \001(\0132%.zlink.experime" +
-      "nt.service.v1.ActorRef\022+\n#expected_autho" +
-      "rity_owner_generation\030\002 \001(\004\032h\n\005Case2\0222\n\004" +
-      "spot\030\001 \001(\0132$.zlink.experiment.service.v1" +
-      ".SpotRef\022+\n#expected_authority_owner_gen" +
-      "eration\030\002 \001(\004\032J\n\005Case3\022\025\n\rinstance_type\030" +
-      "\001 \001(\t\022\017\n\007spot_id\030\002 \001(\t\022\031\n\021object_generat" +
-      "ion\030\003 \001(\004B\017\n\rselected_case\"\330\005\n\021Relocatio" +
-      "nPrepare\022=\n\nrelocation\030\001 \001(\0132).zlink.exp" +
-      "eriment.service.v1.RelocationId\022!\n\031targe" +
-      "t_attempt_generation\030\002 \001(\004\022L\n\013coordinato" +
-      "r\030\003 \001(\01327.zlink.experiment.service.v1.Re" +
-      "locationCoordinatorFence\022B\n\006target\030\004 \001(\013" +
-      "22.zlink.experiment.service.v1.Relocatio" +
-      "nTargetFence\022C\n\016initiator_role\030\005 \001(\0162+.z" +
-      "link.experiment.service.v1.RelocationRol" +
-      "e\022E\n\006object\030\006 \001(\01325.zlink.experiment.ser" +
-      "vice.v1.RelocationObjectIdentity\022\027\n\017sour" +
-      "ce_node_rid\030\007 \001(\014\022\036\n\026source_node_generat" +
-      "ion\030\010 \001(\006\022!\n\024payload_total_length\030\t \001(\004H" +
-      "\000\210\001\001\022 \n\023payload_chunk_count\030\n \001(\rH\001\210\001\001\022$" +
-      "\n\027payload_checksum_crc32c\030\013 \001(\007H\002\210\001\001\022 \n\023" +
-      "application_version\030\014 \001(\022H\003\210\001\001\022\030\n\020deadli" +
-      "ne_unix_ms\030\r \001(\004B\027\n\025_payload_total_lengt" +
-      "hB\026\n\024_payload_chunk_countB\032\n\030_payload_ch" +
-      "ecksum_crc32cB\026\n\024_application_version\"\250\001" +
-      "\n\005Hello\022E\n\nroute_mesh\030\001 \001(\0132/.zlink.expe" +
-      "riment.service.v1.RouteMeshAdmissionH\000\022K" +
-      "\n\rclient_server\030\002 \001(\01322.zlink.experiment" +
-      ".service.v1.ClientServerAdmissionH\000B\013\n\ta" +
-      "dmission\"\234\002\n\022RouteMeshAdmission\022\021\n\tmesh_" +
-      "name\030\001 \001(\t\022\031\n\021security_identity\030\002 \001(\t\022\034\n" +
-      "\024lifecycle_generation\030\003 \001(\006\022\033\n\023descripto" +
-      "r_revision\030\004 \001(\006\022\033\n\023advertised_endpoint\030" +
-      "\005 \001(\t\022;\n\010channels\030\006 \003(\0132).zlink.experime" +
-      "nt.service.v1.ChannelEntry\022C\n\textension\030" +
-      "\007 \001(\01320.zlink.experiment.service.v1.Desc" +
-      "riptorExtension\"\237\001\n\025ClientServerAdmissio" +
-      "n\022>\n\006client\030\001 \001(\0132,.zlink.experiment.ser" +
-      "vice.v1.ClientAdmissionH\000\022>\n\006server\030\002 \001(" +
-      "\0132,.zlink.experiment.service.v1.ServerAd" +
-      "missionH\000B\006\n\004role\"r\n\017ClientAdmission\022\024\n\014" +
-      "channel_name\030\001 \001(\t\022\031\n\021security_identity\030" +
-      "\002 \001(\t\022.\n&normalized_effective_max_messag" +
-      "e_bytes\030\003 \001(\r\"\205\002\n\017ServerAdmission\022\024\n\014cha" +
-      "nnel_name\030\001 \001(\t\022\022\n\nserver_rid\030\002 \001(\014\022\034\n\024l" +
-      "ifecycle_generation\030\003 \001(\006\022\033\n\023descriptor_" +
-      "revision\030\004 \001(\006\022\016\n\006weight\030\005 \001(\r\022\025\n\rruntim" +
-      "e_state\030\006 \001(\r\022\031\n\021security_identity\030\007 \001(\t" +
-      "\022.\n&normalized_effective_max_message_byt" +
-      "es\030\010 \001(\r\022\033\n\023advertised_endpoint\030\t \001(\t\"4\n" +
-      "\014ChannelEntry\022\024\n\014channel_name\030\001 \001(\t\022\016\n\006w" +
-      "eight\030\002 \001(\r\"\032\n\010TextList\022\016\n\006values\030\001 \003(\t\"" +
-      "Y\n\026StatefulCapabilityList\022?\n\006values\030\001 \003(" +
-      "\0132/.zlink.experiment.service.v1.Stateful" +
-      "Capability\"\302\001\n\022StatefulCapability\022\023\n\013obj" +
-      "ect_kind\030\001 \001(\r\022\014\n\004type\030\002 \001(\t\022\031\n\021relocati" +
-      "on_policy\030\003 \001(\r\022\035\n\025active_capacity_limit" +
-      "\030\004 \001(\r\022\036\n\026pending_capacity_limit\030\005 \001(\r\022\034" +
-      "\n\024has_snapshot_adapter\030\006 \001(\010\022\021\n\tavailabl" +
-      "e\030\007 \001(\006\"\326\003\n\023DescriptorExtension\022\025\n\rrunti" +
-      "me_state\030\001 \001(\r\022\033\n\023application_version\030\002 " +
-      "\001(\004\0229\n\nspot_types\030\003 \001(\0132%.zlink.experime" +
-      "nt.service.v1.TextList\022R\n\025stateful_capab" +
-      "ilities\030\004 \001(\01323.zlink.experiment.service" +
-      ".v1.StatefulCapabilityList\022\035\n\020maintenanc" +
-      "e_wave\030\005 \001(\tH\000\210\001\001\022\035\n\025protocol_capabiliti" +
-      "es\030\006 \003(\t\022\023\n\013object_role\030\007 \001(\r\022\030\n\020placeme" +
-      "nt_weight\030\010 \001(\r\022\035\n\025active_capacity_limit" +
-      "\030\t \001(\r\022\036\n\026pending_capacity_limit\030\n \001(\r\022\034" +
-      "\n\024active_capacity_used\030\013 \001(\r\022\035\n\025pending_" +
-      "capacity_used\030\014 \001(\rB\023\n\021_maintenance_wave" +
-      "\"\273\001\n\nRouteFence\022\n\n\002id\030\001 \001(\t\022\022\n\ngeneratio" +
-      "n\030\002 \001(\006\022\027\n\017target_node_rid\030\003 \001(\014\022\036\n\026targ" +
-      "et_node_generation\030\004 \001(\006\022+\n#expected_aut" +
-      "hority_owner_generation\030\005 \001(\006\022\'\n\037expecte" +
-      "d_owner_lease_generation\030\006 \001(\006\"P\n\022Applic" +
-      "ationPayload\022\023\n\013packet_name\030\001 \001(\t\022\024\n\014con" +
-      "tent_type\030\002 \001(\t\022\017\n\007payload\030\003 \001(\014\"\211\001\n\020Coo" +
-      "rdinatorFence\022\020\n\010owner_id\030\001 \001(\t\022\030\n\020lease" +
-      "_generation\030\002 \001(\006\022\020\n\010node_rid\030\003 \001(\014\022\027\n\017n" +
-      "ode_generation\030\004 \001(\006\022\036\n\026expected_store_v" +
-      "ersion\030\005 \001(\t\"j\n\013TargetFence\022\020\n\010node_rid\030" +
-      "\001 \001(\014\022\027\n\017node_generation\030\002 \001(\006\022\020\n\010owner_" +
-      "id\030\003 \001(\t\022\036\n\026owner_lease_generation\030\004 \001(\006" +
-      "\"a\n\013OwnedObject\022\n\n\002id\030\001 \001(\t\022\031\n\021object_ge" +
-      "neration\030\002 \001(\006\022+\n#expected_authority_own" +
-      "er_generation\030\003 \001(\006\"Q\n\014InstanceSpot\022\025\n\ri" +
-      "nstance_type\030\001 \001(\t\022\017\n\007spot_id\030\002 \001(\t\022\031\n\021o" +
-      "bject_generation\030\003 \001(\006\"\326\001\n\016ObjectIdentit" +
-      "y\0229\n\005actor\030\001 \001(\0132(.zlink.experiment.serv" +
-      "ice.v1.OwnedObjectH\000\022=\n\tuser_spot\030\002 \001(\0132" +
-      "(.zlink.experiment.service.v1.OwnedObjec" +
-      "tH\000\022B\n\rinstance_spot\030\003 \001(\0132).zlink.exper" +
-      "iment.service.v1.InstanceSpotH\000B\006\n\004kind*" +
-      "\212\001\n\016RelocationRole\022\037\n\033RELOCATION_ROLE_UN" +
-      "SPECIFIED\020\000\022\032\n\026RELOCATION_ROLE_SOURCE\020\002\022" +
-      "\032\n\026RELOCATION_ROLE_TARGET\020\003\022\037\n\033RELOCATIO" +
-      "N_ROLE_COORDINATOR\020\004B#\252\002 Zlink.Experimen" +
-      "ts.ServiceWire.V1b\006proto3"
+      "\002 \001(\004\"\323\001\n\017ActorRouteFence\022\020\n\010actor_id\030\006 " +
+      "\001(\t\022\037\n\027actor_object_generation\030\007 \001(\004\022\027\n\017" +
+      "target_node_rid\030\002 \001(\014\022\036\n\026target_node_gen" +
+      "eration\030\003 \001(\006\022+\n#expected_authority_owne" +
+      "r_generation\030\004 \001(\004\022\'\n\037expected_owner_lea" +
+      "se_generation\030\005 \001(\004\"\320\001\n\016SpotRouteFence\022\017" +
+      "\n\007spot_id\030\006 \001(\t\022\036\n\026spot_object_generatio" +
+      "n\030\007 \001(\004\022\027\n\017target_node_rid\030\002 \001(\014\022\036\n\026targ" +
+      "et_node_generation\030\003 \001(\006\022+\n#expected_aut" +
+      "hority_owner_generation\030\004 \001(\004\022\'\n\037expecte" +
+      "d_owner_lease_generation\030\005 \001(\004\"\275\001\n\tActor" +
+      "Join\022\023\n\013correlation\030\001 \001(\004\022;\n\005actor\030\002 \001(\013" +
+      "2,.zlink.experiment.service.v1.ActorRout" +
+      "eFence\022\022\n\005entry\030\003 \001(\010H\000\210\001\001\022@\n\013target_spo" +
+      "t\030\004 \001(\0132+.zlink.experiment.service.v1.Sp" +
+      "otRouteFenceB\010\n\006_entry\"D\n\014RelocationId\022\021" +
+      "\n\004high\030\001 \001(\006H\000\210\001\001\022\020\n\003low\030\002 \001(\006H\001\210\001\001B\007\n\005_" +
+      "highB\006\n\004_low\"\315\001\n\032RelocationCoordinatorFe" +
+      "nce\022\034\n\024coordinator_owner_id\030\001 \001(\t\022$\n\034coo" +
+      "rdinator_lease_generation\030\002 \001(\004\022\034\n\024coord" +
+      "inator_node_rid\030\003 \001(\014\022#\n\033coordinator_nod" +
+      "e_generation\030\004 \001(\006\022(\n expected_authority" +
+      "_store_version\030\005 \001(\t\"\220\001\n\025RelocationTarge" +
+      "tFence\022\027\n\017target_node_rid\030\001 \001(\014\022\036\n\026targe" +
+      "t_node_generation\030\002 \001(\006\022\027\n\017target_owner_" +
+      "id\030\003 \001(\t\022%\n\035target_owner_lease_generatio" +
+      "n\030\004 \001(\004\"\267\004\n\030RelocationObjectIdentity\022M\n\006" +
+      "case_1\030\001 \001(\0132;.zlink.experiment.service." +
+      "v1.RelocationObjectIdentity.Case1H\000\022M\n\006c" +
+      "ase_2\030\002 \001(\0132;.zlink.experiment.service.v" +
+      "1.RelocationObjectIdentity.Case2H\000\022M\n\006ca" +
+      "se_3\030\003 \001(\0132;.zlink.experiment.service.v1" +
+      ".RelocationObjectIdentity.Case3H\000\032g\n\005Cas" +
+      "e1\022\020\n\010actor_id\030\003 \001(\t\022\037\n\027actor_object_gen" +
+      "eration\030\004 \001(\004\022+\n#expected_authority_owne" +
+      "r_generation\030\002 \001(\004\032h\n\005Case2\0222\n\004spot\030\001 \001(" +
+      "\0132$.zlink.experiment.service.v1.SpotRef\022" +
+      "+\n#expected_authority_owner_generation\030\002" +
+      " \001(\004\032J\n\005Case3\022\025\n\rinstance_type\030\001 \001(\t\022\017\n\007" +
+      "spot_id\030\002 \001(\t\022\031\n\021object_generation\030\003 \001(\004" +
+      "B\017\n\rselected_case\"\330\005\n\021RelocationPrepare\022" +
+      "=\n\nrelocation\030\001 \001(\0132).zlink.experiment.s" +
+      "ervice.v1.RelocationId\022!\n\031target_attempt" +
+      "_generation\030\002 \001(\004\022L\n\013coordinator\030\003 \001(\01327" +
+      ".zlink.experiment.service.v1.RelocationC" +
+      "oordinatorFence\022B\n\006target\030\004 \001(\01322.zlink." +
+      "experiment.service.v1.RelocationTargetFe" +
+      "nce\022C\n\016initiator_role\030\005 \001(\0162+.zlink.expe" +
+      "riment.service.v1.RelocationRole\022E\n\006obje" +
+      "ct\030\006 \001(\01325.zlink.experiment.service.v1.R" +
+      "elocationObjectIdentity\022\027\n\017source_node_r" +
+      "id\030\007 \001(\014\022\036\n\026source_node_generation\030\010 \001(\006" +
+      "\022!\n\024payload_total_length\030\t \001(\004H\000\210\001\001\022 \n\023p" +
+      "ayload_chunk_count\030\n \001(\rH\001\210\001\001\022$\n\027payload" +
+      "_checksum_crc32c\030\013 \001(\007H\002\210\001\001\022 \n\023applicati" +
+      "on_version\030\014 \001(\022H\003\210\001\001\022\030\n\020deadline_unix_m" +
+      "s\030\r \001(\004B\027\n\025_payload_total_lengthB\026\n\024_pay" +
+      "load_chunk_countB\032\n\030_payload_checksum_cr" +
+      "c32cB\026\n\024_application_version\"\250\001\n\005Hello\022E" +
+      "\n\nroute_mesh\030\001 \001(\0132/.zlink.experiment.se" +
+      "rvice.v1.RouteMeshAdmissionH\000\022K\n\rclient_" +
+      "server\030\002 \001(\01322.zlink.experiment.service." +
+      "v1.ClientServerAdmissionH\000B\013\n\tadmission\"" +
+      "\234\002\n\022RouteMeshAdmission\022\021\n\tmesh_name\030\001 \001(" +
+      "\t\022\031\n\021security_identity\030\002 \001(\t\022\034\n\024lifecycl" +
+      "e_generation\030\003 \001(\006\022\033\n\023descriptor_revisio" +
+      "n\030\004 \001(\006\022\033\n\023advertised_endpoint\030\005 \001(\t\022;\n\010" +
+      "channels\030\006 \003(\0132).zlink.experiment.servic" +
+      "e.v1.ChannelEntry\022C\n\textension\030\007 \001(\01320.z" +
+      "link.experiment.service.v1.DescriptorExt" +
+      "ension\"\237\001\n\025ClientServerAdmission\022>\n\006clie" +
+      "nt\030\001 \001(\0132,.zlink.experiment.service.v1.C" +
+      "lientAdmissionH\000\022>\n\006server\030\002 \001(\0132,.zlink" +
+      ".experiment.service.v1.ServerAdmissionH\000" +
+      "B\006\n\004role\"r\n\017ClientAdmission\022\024\n\014channel_n" +
+      "ame\030\001 \001(\t\022\031\n\021security_identity\030\002 \001(\t\022.\n&" +
+      "normalized_effective_max_message_bytes\030\003" +
+      " \001(\r\"\205\002\n\017ServerAdmission\022\024\n\014channel_name" +
+      "\030\001 \001(\t\022\022\n\nserver_rid\030\002 \001(\014\022\034\n\024lifecycle_" +
+      "generation\030\003 \001(\006\022\033\n\023descriptor_revision\030" +
+      "\004 \001(\006\022\016\n\006weight\030\005 \001(\r\022\025\n\rruntime_state\030\006" +
+      " \001(\r\022\031\n\021security_identity\030\007 \001(\t\022.\n&norma" +
+      "lized_effective_max_message_bytes\030\010 \001(\r\022" +
+      "\033\n\023advertised_endpoint\030\t \001(\t\"4\n\014ChannelE" +
+      "ntry\022\024\n\014channel_name\030\001 \001(\t\022\016\n\006weight\030\002 \001" +
+      "(\r\"\032\n\010TextList\022\016\n\006values\030\001 \003(\t\"Y\n\026Statef" +
+      "ulCapabilityList\022?\n\006values\030\001 \003(\0132/.zlink" +
+      ".experiment.service.v1.StatefulCapabilit" +
+      "y\"\302\001\n\022StatefulCapability\022\023\n\013object_kind\030" +
+      "\001 \001(\r\022\014\n\004type\030\002 \001(\t\022\031\n\021relocation_policy" +
+      "\030\003 \001(\r\022\035\n\025active_capacity_limit\030\004 \001(\r\022\036\n" +
+      "\026pending_capacity_limit\030\005 \001(\r\022\034\n\024has_sna" +
+      "pshot_adapter\030\006 \001(\010\022\021\n\tavailable\030\007 \001(\006\"\326" +
+      "\003\n\023DescriptorExtension\022\025\n\rruntime_state\030" +
+      "\001 \001(\r\022\033\n\023application_version\030\002 \001(\004\0229\n\nsp" +
+      "ot_types\030\003 \001(\0132%.zlink.experiment.servic" +
+      "e.v1.TextList\022R\n\025stateful_capabilities\030\004" +
+      " \001(\01323.zlink.experiment.service.v1.State" +
+      "fulCapabilityList\022\035\n\020maintenance_wave\030\005 " +
+      "\001(\tH\000\210\001\001\022\035\n\025protocol_capabilities\030\006 \003(\t\022" +
+      "\023\n\013object_role\030\007 \001(\r\022\030\n\020placement_weight" +
+      "\030\010 \001(\r\022\035\n\025active_capacity_limit\030\t \001(\r\022\036\n" +
+      "\026pending_capacity_limit\030\n \001(\r\022\034\n\024active_" +
+      "capacity_used\030\013 \001(\r\022\035\n\025pending_capacity_" +
+      "used\030\014 \001(\rB\023\n\021_maintenance_wave\"\273\001\n\nRout" +
+      "eFence\022\n\n\002id\030\001 \001(\t\022\022\n\ngeneration\030\002 \001(\006\022\027" +
+      "\n\017target_node_rid\030\003 \001(\014\022\036\n\026target_node_g" +
+      "eneration\030\004 \001(\006\022+\n#expected_authority_ow" +
+      "ner_generation\030\005 \001(\006\022\'\n\037expected_owner_l" +
+      "ease_generation\030\006 \001(\006\"P\n\022ApplicationPayl" +
+      "oad\022\023\n\013packet_name\030\001 \001(\t\022\024\n\014content_type" +
+      "\030\002 \001(\t\022\017\n\007payload\030\003 \001(\014\"\211\001\n\020CoordinatorF" +
+      "ence\022\020\n\010owner_id\030\001 \001(\t\022\030\n\020lease_generati" +
+      "on\030\002 \001(\006\022\020\n\010node_rid\030\003 \001(\014\022\027\n\017node_gener" +
+      "ation\030\004 \001(\006\022\036\n\026expected_store_version\030\005 " +
+      "\001(\t\"j\n\013TargetFence\022\020\n\010node_rid\030\001 \001(\014\022\027\n\017" +
+      "node_generation\030\002 \001(\006\022\020\n\010owner_id\030\003 \001(\t\022" +
+      "\036\n\026owner_lease_generation\030\004 \001(\006\"a\n\013Owned" +
+      "Object\022\n\n\002id\030\001 \001(\t\022\031\n\021object_generation\030" +
+      "\002 \001(\006\022+\n#expected_authority_owner_genera" +
+      "tion\030\003 \001(\006\"Q\n\014InstanceSpot\022\025\n\rinstance_t" +
+      "ype\030\001 \001(\t\022\017\n\007spot_id\030\002 \001(\t\022\031\n\021object_gen" +
+      "eration\030\003 \001(\006\"\326\001\n\016ObjectIdentity\0229\n\005acto" +
+      "r\030\001 \001(\0132(.zlink.experiment.service.v1.Ow" +
+      "nedObjectH\000\022=\n\tuser_spot\030\002 \001(\0132(.zlink.e" +
+      "xperiment.service.v1.OwnedObjectH\000\022B\n\rin" +
+      "stance_spot\030\003 \001(\0132).zlink.experiment.ser" +
+      "vice.v1.InstanceSpotH\000B\006\n\004kind*\212\001\n\016Reloc" +
+      "ationRole\022\037\n\033RELOCATION_ROLE_UNSPECIFIED" +
+      "\020\000\022\032\n\026RELOCATION_ROLE_SOURCE\020\002\022\032\n\026RELOCA" +
+      "TION_ROLE_TARGET\020\003\022\037\n\033RELOCATION_ROLE_CO" +
+      "ORDINATOR\020\004B#\252\002 Zlink.Experiments.Servic" +
+      "eWire.V1b\006proto3"
     };
     descriptor = com.google.protobuf.Descriptors.FileDescriptor
       .internalBuildGeneratedFileFrom(descriptorData,
@@ -31276,13 +31243,13 @@ public final class ServiceCommands {
     internal_static_zlink_experiment_service_v1_ActorRouteFence_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_ActorRouteFence_descriptor,
-        new java.lang.String[] { "Actor", "TargetNodeRid", "TargetNodeGeneration", "ExpectedAuthorityOwnerGeneration", "ExpectedOwnerLeaseGeneration", });
+        new java.lang.String[] { "ActorId", "ActorObjectGeneration", "TargetNodeRid", "TargetNodeGeneration", "ExpectedAuthorityOwnerGeneration", "ExpectedOwnerLeaseGeneration", });
     internal_static_zlink_experiment_service_v1_SpotRouteFence_descriptor =
       getDescriptor().getMessageTypes().get(3);
     internal_static_zlink_experiment_service_v1_SpotRouteFence_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_SpotRouteFence_descriptor,
-        new java.lang.String[] { "Spot", "TargetNodeRid", "TargetNodeGeneration", "ExpectedAuthorityOwnerGeneration", "ExpectedOwnerLeaseGeneration", });
+        new java.lang.String[] { "SpotId", "SpotObjectGeneration", "TargetNodeRid", "TargetNodeGeneration", "ExpectedAuthorityOwnerGeneration", "ExpectedOwnerLeaseGeneration", });
     internal_static_zlink_experiment_service_v1_ActorJoin_descriptor =
       getDescriptor().getMessageTypes().get(4);
     internal_static_zlink_experiment_service_v1_ActorJoin_fieldAccessorTable = new
@@ -31318,7 +31285,7 @@ public final class ServiceCommands {
     internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_descriptor,
-        new java.lang.String[] { "Actor", "ExpectedAuthorityOwnerGeneration", });
+        new java.lang.String[] { "ActorId", "ActorObjectGeneration", "ExpectedAuthorityOwnerGeneration", });
     internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_descriptor =
       internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_descriptor.getNestedTypes().get(1);
     internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_fieldAccessorTable = new

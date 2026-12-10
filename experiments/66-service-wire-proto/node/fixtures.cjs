@@ -77,8 +77,8 @@ function actorJoin(set) {
     },
     {
       correlation, entry,
-      actor: { actor: { actorId, objectGeneration: generation }, ...fence },
-      targetSpot: { spot: { spotId, objectGeneration: generation }, ...fence },
+      actor: { actorId, actorObjectGeneration: generation, ...fence },
+      targetSpot: { spotId, spotObjectGeneration: generation, ...fence },
     },
   ];
 }
@@ -96,7 +96,7 @@ function relocationPrepare(set) {
     small: [
       { objectKind: 'actor', actor: { actorId: 'actor', objectGeneration: generation },
         expectedAuthorityOwnerGeneration: object.expectedAuthorityOwnerGeneration },
-      { case_1: { actor: { actorId: 'actor', objectGeneration: generation },
+      { case_1: { actorId: 'actor', actorObjectGeneration: generation,
         expectedAuthorityOwnerGeneration: object.expectedAuthorityOwnerGeneration } },
     ],
     'large-id': [

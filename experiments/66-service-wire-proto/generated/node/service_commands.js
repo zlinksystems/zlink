@@ -693,7 +693,8 @@ $root.zlink = (function() {
                     /**
                      * Properties of an ActorRouteFence.
                      * @typedef {Object} zlink.experiment.service.v1.ActorRouteFence.$Properties
-                     * @property {zlink.experiment.service.v1.ActorRef.$Properties|null} [actor] ActorRouteFence actor
+                     * @property {string|null} [actorId] ActorRouteFence actorId
+                     * @property {number|Long|null} [actorObjectGeneration] ActorRouteFence actorObjectGeneration
                      * @property {Uint8Array|null} [targetNodeRid] ActorRouteFence targetNodeRid
                      * @property {number|Long|null} [targetNodeGeneration] ActorRouteFence targetNodeGeneration
                      * @property {number|Long|null} [expectedAuthorityOwnerGeneration] ActorRouteFence expectedAuthorityOwnerGeneration
@@ -730,12 +731,20 @@ $root.zlink = (function() {
                     };
 
                     /**
-                     * ActorRouteFence actor.
-                     * @member {zlink.experiment.service.v1.ActorRef.$Properties|null|undefined} actor
+                     * ActorRouteFence actorId.
+                     * @member {string} actorId
                      * @memberof zlink.experiment.service.v1.ActorRouteFence
                      * @instance
                      */
-                    ActorRouteFence.prototype.actor = null;
+                    ActorRouteFence.prototype.actorId = "";
+
+                    /**
+                     * ActorRouteFence actorObjectGeneration.
+                     * @member {number|Long} actorObjectGeneration
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @instance
+                     */
+                    ActorRouteFence.prototype.actorObjectGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
                     /**
                      * ActorRouteFence targetNodeRid.
@@ -801,8 +810,6 @@ $root.zlink = (function() {
                             _depth = 0;
                         if (_depth > $util.recursionLimit)
                             throw $Error("max depth exceeded");
-                        if (message.actor != null && $Object.hasOwnProperty.call(message, "actor"))
-                            $root.zlink.experiment.service.v1.ActorRef.encode(message.actor, writer.uint32(/* id 1, wireType 2 =*/10).fork(), _depth + 1).ldelim();
                         if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid") && message.targetNodeRid.length)
                             writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.targetNodeRid);
                         if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration") && (typeof message.targetNodeGeneration === "object" ? message.targetNodeGeneration.low || message.targetNodeGeneration.high : message.targetNodeGeneration !== 0))
@@ -811,6 +818,10 @@ $root.zlink = (function() {
                             writer.uint32(/* id 4, wireType 0 =*/32).uint64(message.expectedAuthorityOwnerGeneration);
                         if (message.expectedOwnerLeaseGeneration != null && $Object.hasOwnProperty.call(message, "expectedOwnerLeaseGeneration") && (typeof message.expectedOwnerLeaseGeneration === "object" ? message.expectedOwnerLeaseGeneration.low || message.expectedOwnerLeaseGeneration.high : message.expectedOwnerLeaseGeneration !== 0))
                             writer.uint32(/* id 5, wireType 0 =*/40).uint64(message.expectedOwnerLeaseGeneration);
+                        if (message.actorId != null && $Object.hasOwnProperty.call(message, "actorId") && message.actorId !== "")
+                            writer.uint32(/* id 6, wireType 2 =*/50).string(message.actorId);
+                        if (message.actorObjectGeneration != null && $Object.hasOwnProperty.call(message, "actorObjectGeneration") && (typeof message.actorObjectGeneration === "object" ? message.actorObjectGeneration.low || message.actorObjectGeneration.high : message.actorObjectGeneration !== 0))
+                            writer.uint32(/* id 7, wireType 0 =*/56).uint64(message.actorObjectGeneration);
                         if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
                             for (var i = 0; i < message.$unknowns.length; ++i)
                                 writer.raw(message.$unknowns[i]);
@@ -868,10 +879,22 @@ $root.zlink = (function() {
                             }
                             var wireType = tag & 7;
                             switch (tag >>>= 3) {
-                            case 1: {
+                            case 6: {
                                     if (wireType !== 2)
                                         break;
-                                    message.actor = $root.zlink.experiment.service.v1.ActorRef.decode(reader, reader.size(), $undefined, _depth + 1, message.actor);
+                                    if ((value = reader.stringVerify()).length)
+                                        message.actorId = value;
+                                    else
+                                        delete message.actorId;
+                                    continue;
+                                }
+                            case 7: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.actorObjectGeneration = value;
+                                    else
+                                        delete message.actorObjectGeneration;
                                     continue;
                                 }
                             case 2: {
@@ -958,11 +981,12 @@ $root.zlink = (function() {
                             _depth = 0;
                         if (_depth > $util.recursionLimit)
                             return "max depth exceeded";
-                        if (message.actor != null && $Object.hasOwnProperty.call(message, "actor")) {
-                            var error = $root.zlink.experiment.service.v1.ActorRef.verify(message.actor, _depth + 1);
-                            if (error)
-                                return "actor." + error;
-                        }
+                        if (message.actorId != null && $Object.hasOwnProperty.call(message, "actorId"))
+                            if (!$util.isString(message.actorId))
+                                return "actorId: string expected";
+                        if (message.actorObjectGeneration != null && $Object.hasOwnProperty.call(message, "actorObjectGeneration"))
+                            if (!$util.isInteger(message.actorObjectGeneration) && !(message.actorObjectGeneration && $util.isInteger(message.actorObjectGeneration.low) && $util.isInteger(message.actorObjectGeneration.high)))
+                                return "actorObjectGeneration: integer|Long expected";
                         if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid"))
                             if (!(message.targetNodeRid && typeof message.targetNodeRid.length === "number" || $util.isString(message.targetNodeRid)))
                                 return "targetNodeRid: buffer expected";
@@ -996,11 +1020,19 @@ $root.zlink = (function() {
                         if (_depth > $util.recursionLimit)
                             throw $Error("max depth exceeded");
                         var message = new $root.zlink.experiment.service.v1.ActorRouteFence();
-                        if (object.actor != null) {
-                            if (!$util.isObject(object.actor))
-                                throw $TypeError(".zlink.experiment.service.v1.ActorRouteFence.actor: object expected");
-                            message.actor = $root.zlink.experiment.service.v1.ActorRef.fromObject(object.actor, _depth + 1);
-                        }
+                        if (object.actorId != null)
+                            if (typeof object.actorId !== "string" || object.actorId.length)
+                                message.actorId = $String(object.actorId);
+                        if (object.actorObjectGeneration != null)
+                            if (typeof object.actorObjectGeneration === "object" ? object.actorObjectGeneration.low || object.actorObjectGeneration.high : $Number(object.actorObjectGeneration) !== 0)
+                                if ($util.Long)
+                                    message.actorObjectGeneration = $util.Long.fromValue(object.actorObjectGeneration, true);
+                                else if (typeof object.actorObjectGeneration === "string")
+                                    message.actorObjectGeneration = $parseInt(object.actorObjectGeneration, 10);
+                                else if (typeof object.actorObjectGeneration === "number")
+                                    message.actorObjectGeneration = object.actorObjectGeneration;
+                                else if (typeof object.actorObjectGeneration === "object")
+                                    message.actorObjectGeneration = new $util.LongBits(object.actorObjectGeneration.low >>> 0, object.actorObjectGeneration.high >>> 0).toNumber(true);
                         if (object.targetNodeRid != null)
                             if (object.targetNodeRid.length)
                                 if (typeof object.targetNodeRid === "string")
@@ -1058,7 +1090,6 @@ $root.zlink = (function() {
                             throw $Error("max depth exceeded");
                         var object = {};
                         if (options.defaults) {
-                            object.actor = null;
                             if (options.bytes === $String)
                                 object.targetNodeRid = "";
                             else {
@@ -1081,9 +1112,13 @@ $root.zlink = (function() {
                                 object.expectedOwnerLeaseGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
                             } else
                                 object.expectedOwnerLeaseGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            object.actorId = "";
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.actorObjectGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.actorObjectGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
                         }
-                        if (message.actor != null && $Object.hasOwnProperty.call(message, "actor"))
-                            object.actor = $root.zlink.experiment.service.v1.ActorRef.toObject(message.actor, options, _depth + 1);
                         if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid"))
                             object.targetNodeRid = options.bytes === $String ? $util.base64.encode(message.targetNodeRid, 0, message.targetNodeRid.length) : options.bytes === $Array ? $Array.prototype.slice.call(message.targetNodeRid) : message.targetNodeRid;
                         if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration"))
@@ -1107,6 +1142,15 @@ $root.zlink = (function() {
                                 object.expectedOwnerLeaseGeneration = options.longs === $String ? $String(message.expectedOwnerLeaseGeneration) : message.expectedOwnerLeaseGeneration;
                             else
                                 object.expectedOwnerLeaseGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.expectedOwnerLeaseGeneration) : options.longs === $Number ? new $util.LongBits(message.expectedOwnerLeaseGeneration.low >>> 0, message.expectedOwnerLeaseGeneration.high >>> 0).toNumber(true) : message.expectedOwnerLeaseGeneration;
+                        if (message.actorId != null && $Object.hasOwnProperty.call(message, "actorId"))
+                            object.actorId = message.actorId;
+                        if (message.actorObjectGeneration != null && $Object.hasOwnProperty.call(message, "actorObjectGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.actorObjectGeneration = typeof message.actorObjectGeneration === "number" ? $BigInt(message.actorObjectGeneration) : $util.Long.fromBits(message.actorObjectGeneration.low >>> 0, message.actorObjectGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.actorObjectGeneration === "number")
+                                object.actorObjectGeneration = options.longs === $String ? $String(message.actorObjectGeneration) : message.actorObjectGeneration;
+                            else
+                                object.actorObjectGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.actorObjectGeneration) : options.longs === $Number ? new $util.LongBits(message.actorObjectGeneration.low >>> 0, message.actorObjectGeneration.high >>> 0).toNumber(true) : message.actorObjectGeneration;
                         return object;
                     };
 
@@ -1143,7 +1187,8 @@ $root.zlink = (function() {
                     /**
                      * Properties of a SpotRouteFence.
                      * @typedef {Object} zlink.experiment.service.v1.SpotRouteFence.$Properties
-                     * @property {zlink.experiment.service.v1.SpotRef.$Properties|null} [spot] SpotRouteFence spot
+                     * @property {string|null} [spotId] SpotRouteFence spotId
+                     * @property {number|Long|null} [spotObjectGeneration] SpotRouteFence spotObjectGeneration
                      * @property {Uint8Array|null} [targetNodeRid] SpotRouteFence targetNodeRid
                      * @property {number|Long|null} [targetNodeGeneration] SpotRouteFence targetNodeGeneration
                      * @property {number|Long|null} [expectedAuthorityOwnerGeneration] SpotRouteFence expectedAuthorityOwnerGeneration
@@ -1180,12 +1225,20 @@ $root.zlink = (function() {
                     };
 
                     /**
-                     * SpotRouteFence spot.
-                     * @member {zlink.experiment.service.v1.SpotRef.$Properties|null|undefined} spot
+                     * SpotRouteFence spotId.
+                     * @member {string} spotId
                      * @memberof zlink.experiment.service.v1.SpotRouteFence
                      * @instance
                      */
-                    SpotRouteFence.prototype.spot = null;
+                    SpotRouteFence.prototype.spotId = "";
+
+                    /**
+                     * SpotRouteFence spotObjectGeneration.
+                     * @member {number|Long} spotObjectGeneration
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @instance
+                     */
+                    SpotRouteFence.prototype.spotObjectGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
                     /**
                      * SpotRouteFence targetNodeRid.
@@ -1251,8 +1304,6 @@ $root.zlink = (function() {
                             _depth = 0;
                         if (_depth > $util.recursionLimit)
                             throw $Error("max depth exceeded");
-                        if (message.spot != null && $Object.hasOwnProperty.call(message, "spot"))
-                            $root.zlink.experiment.service.v1.SpotRef.encode(message.spot, writer.uint32(/* id 1, wireType 2 =*/10).fork(), _depth + 1).ldelim();
                         if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid") && message.targetNodeRid.length)
                             writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.targetNodeRid);
                         if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration") && (typeof message.targetNodeGeneration === "object" ? message.targetNodeGeneration.low || message.targetNodeGeneration.high : message.targetNodeGeneration !== 0))
@@ -1261,6 +1312,10 @@ $root.zlink = (function() {
                             writer.uint32(/* id 4, wireType 0 =*/32).uint64(message.expectedAuthorityOwnerGeneration);
                         if (message.expectedOwnerLeaseGeneration != null && $Object.hasOwnProperty.call(message, "expectedOwnerLeaseGeneration") && (typeof message.expectedOwnerLeaseGeneration === "object" ? message.expectedOwnerLeaseGeneration.low || message.expectedOwnerLeaseGeneration.high : message.expectedOwnerLeaseGeneration !== 0))
                             writer.uint32(/* id 5, wireType 0 =*/40).uint64(message.expectedOwnerLeaseGeneration);
+                        if (message.spotId != null && $Object.hasOwnProperty.call(message, "spotId") && message.spotId !== "")
+                            writer.uint32(/* id 6, wireType 2 =*/50).string(message.spotId);
+                        if (message.spotObjectGeneration != null && $Object.hasOwnProperty.call(message, "spotObjectGeneration") && (typeof message.spotObjectGeneration === "object" ? message.spotObjectGeneration.low || message.spotObjectGeneration.high : message.spotObjectGeneration !== 0))
+                            writer.uint32(/* id 7, wireType 0 =*/56).uint64(message.spotObjectGeneration);
                         if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
                             for (var i = 0; i < message.$unknowns.length; ++i)
                                 writer.raw(message.$unknowns[i]);
@@ -1318,10 +1373,22 @@ $root.zlink = (function() {
                             }
                             var wireType = tag & 7;
                             switch (tag >>>= 3) {
-                            case 1: {
+                            case 6: {
                                     if (wireType !== 2)
                                         break;
-                                    message.spot = $root.zlink.experiment.service.v1.SpotRef.decode(reader, reader.size(), $undefined, _depth + 1, message.spot);
+                                    if ((value = reader.stringVerify()).length)
+                                        message.spotId = value;
+                                    else
+                                        delete message.spotId;
+                                    continue;
+                                }
+                            case 7: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.spotObjectGeneration = value;
+                                    else
+                                        delete message.spotObjectGeneration;
                                     continue;
                                 }
                             case 2: {
@@ -1408,11 +1475,12 @@ $root.zlink = (function() {
                             _depth = 0;
                         if (_depth > $util.recursionLimit)
                             return "max depth exceeded";
-                        if (message.spot != null && $Object.hasOwnProperty.call(message, "spot")) {
-                            var error = $root.zlink.experiment.service.v1.SpotRef.verify(message.spot, _depth + 1);
-                            if (error)
-                                return "spot." + error;
-                        }
+                        if (message.spotId != null && $Object.hasOwnProperty.call(message, "spotId"))
+                            if (!$util.isString(message.spotId))
+                                return "spotId: string expected";
+                        if (message.spotObjectGeneration != null && $Object.hasOwnProperty.call(message, "spotObjectGeneration"))
+                            if (!$util.isInteger(message.spotObjectGeneration) && !(message.spotObjectGeneration && $util.isInteger(message.spotObjectGeneration.low) && $util.isInteger(message.spotObjectGeneration.high)))
+                                return "spotObjectGeneration: integer|Long expected";
                         if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid"))
                             if (!(message.targetNodeRid && typeof message.targetNodeRid.length === "number" || $util.isString(message.targetNodeRid)))
                                 return "targetNodeRid: buffer expected";
@@ -1446,11 +1514,19 @@ $root.zlink = (function() {
                         if (_depth > $util.recursionLimit)
                             throw $Error("max depth exceeded");
                         var message = new $root.zlink.experiment.service.v1.SpotRouteFence();
-                        if (object.spot != null) {
-                            if (!$util.isObject(object.spot))
-                                throw $TypeError(".zlink.experiment.service.v1.SpotRouteFence.spot: object expected");
-                            message.spot = $root.zlink.experiment.service.v1.SpotRef.fromObject(object.spot, _depth + 1);
-                        }
+                        if (object.spotId != null)
+                            if (typeof object.spotId !== "string" || object.spotId.length)
+                                message.spotId = $String(object.spotId);
+                        if (object.spotObjectGeneration != null)
+                            if (typeof object.spotObjectGeneration === "object" ? object.spotObjectGeneration.low || object.spotObjectGeneration.high : $Number(object.spotObjectGeneration) !== 0)
+                                if ($util.Long)
+                                    message.spotObjectGeneration = $util.Long.fromValue(object.spotObjectGeneration, true);
+                                else if (typeof object.spotObjectGeneration === "string")
+                                    message.spotObjectGeneration = $parseInt(object.spotObjectGeneration, 10);
+                                else if (typeof object.spotObjectGeneration === "number")
+                                    message.spotObjectGeneration = object.spotObjectGeneration;
+                                else if (typeof object.spotObjectGeneration === "object")
+                                    message.spotObjectGeneration = new $util.LongBits(object.spotObjectGeneration.low >>> 0, object.spotObjectGeneration.high >>> 0).toNumber(true);
                         if (object.targetNodeRid != null)
                             if (object.targetNodeRid.length)
                                 if (typeof object.targetNodeRid === "string")
@@ -1508,7 +1584,6 @@ $root.zlink = (function() {
                             throw $Error("max depth exceeded");
                         var object = {};
                         if (options.defaults) {
-                            object.spot = null;
                             if (options.bytes === $String)
                                 object.targetNodeRid = "";
                             else {
@@ -1531,9 +1606,13 @@ $root.zlink = (function() {
                                 object.expectedOwnerLeaseGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
                             } else
                                 object.expectedOwnerLeaseGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            object.spotId = "";
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.spotObjectGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.spotObjectGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
                         }
-                        if (message.spot != null && $Object.hasOwnProperty.call(message, "spot"))
-                            object.spot = $root.zlink.experiment.service.v1.SpotRef.toObject(message.spot, options, _depth + 1);
                         if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid"))
                             object.targetNodeRid = options.bytes === $String ? $util.base64.encode(message.targetNodeRid, 0, message.targetNodeRid.length) : options.bytes === $Array ? $Array.prototype.slice.call(message.targetNodeRid) : message.targetNodeRid;
                         if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration"))
@@ -1557,6 +1636,15 @@ $root.zlink = (function() {
                                 object.expectedOwnerLeaseGeneration = options.longs === $String ? $String(message.expectedOwnerLeaseGeneration) : message.expectedOwnerLeaseGeneration;
                             else
                                 object.expectedOwnerLeaseGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.expectedOwnerLeaseGeneration) : options.longs === $Number ? new $util.LongBits(message.expectedOwnerLeaseGeneration.low >>> 0, message.expectedOwnerLeaseGeneration.high >>> 0).toNumber(true) : message.expectedOwnerLeaseGeneration;
+                        if (message.spotId != null && $Object.hasOwnProperty.call(message, "spotId"))
+                            object.spotId = message.spotId;
+                        if (message.spotObjectGeneration != null && $Object.hasOwnProperty.call(message, "spotObjectGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.spotObjectGeneration = typeof message.spotObjectGeneration === "number" ? $BigInt(message.spotObjectGeneration) : $util.Long.fromBits(message.spotObjectGeneration.low >>> 0, message.spotObjectGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.spotObjectGeneration === "number")
+                                object.spotObjectGeneration = options.longs === $String ? $String(message.spotObjectGeneration) : message.spotObjectGeneration;
+                            else
+                                object.spotObjectGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.spotObjectGeneration) : options.longs === $Number ? new $util.LongBits(message.spotObjectGeneration.low >>> 0, message.spotObjectGeneration.high >>> 0).toNumber(true) : message.spotObjectGeneration;
                         return object;
                     };
 
@@ -3553,7 +3641,8 @@ $root.zlink = (function() {
                         /**
                          * Properties of a Case1.
                          * @typedef {Object} zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties
-                         * @property {zlink.experiment.service.v1.ActorRef.$Properties|null} [actor] Case1 actor
+                         * @property {string|null} [actorId] Case1 actorId
+                         * @property {number|Long|null} [actorObjectGeneration] Case1 actorObjectGeneration
                          * @property {number|Long|null} [expectedAuthorityOwnerGeneration] Case1 expectedAuthorityOwnerGeneration
                          * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
                          */
@@ -3587,12 +3676,20 @@ $root.zlink = (function() {
                         };
 
                         /**
-                         * Case1 actor.
-                         * @member {zlink.experiment.service.v1.ActorRef.$Properties|null|undefined} actor
+                         * Case1 actorId.
+                         * @member {string} actorId
                          * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
                          * @instance
                          */
-                        Case1.prototype.actor = null;
+                        Case1.prototype.actorId = "";
+
+                        /**
+                         * Case1 actorObjectGeneration.
+                         * @member {number|Long} actorObjectGeneration
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @instance
+                         */
+                        Case1.prototype.actorObjectGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
                         /**
                          * Case1 expectedAuthorityOwnerGeneration.
@@ -3634,10 +3731,12 @@ $root.zlink = (function() {
                                 _depth = 0;
                             if (_depth > $util.recursionLimit)
                                 throw $Error("max depth exceeded");
-                            if (message.actor != null && $Object.hasOwnProperty.call(message, "actor"))
-                                $root.zlink.experiment.service.v1.ActorRef.encode(message.actor, writer.uint32(/* id 1, wireType 2 =*/10).fork(), _depth + 1).ldelim();
                             if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration") && (typeof message.expectedAuthorityOwnerGeneration === "object" ? message.expectedAuthorityOwnerGeneration.low || message.expectedAuthorityOwnerGeneration.high : message.expectedAuthorityOwnerGeneration !== 0))
                                 writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.expectedAuthorityOwnerGeneration);
+                            if (message.actorId != null && $Object.hasOwnProperty.call(message, "actorId") && message.actorId !== "")
+                                writer.uint32(/* id 3, wireType 2 =*/26).string(message.actorId);
+                            if (message.actorObjectGeneration != null && $Object.hasOwnProperty.call(message, "actorObjectGeneration") && (typeof message.actorObjectGeneration === "object" ? message.actorObjectGeneration.low || message.actorObjectGeneration.high : message.actorObjectGeneration !== 0))
+                                writer.uint32(/* id 4, wireType 0 =*/32).uint64(message.actorObjectGeneration);
                             if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
                                 for (var i = 0; i < message.$unknowns.length; ++i)
                                     writer.raw(message.$unknowns[i]);
@@ -3695,10 +3794,22 @@ $root.zlink = (function() {
                                 }
                                 var wireType = tag & 7;
                                 switch (tag >>>= 3) {
-                                case 1: {
+                                case 3: {
                                         if (wireType !== 2)
                                             break;
-                                        message.actor = $root.zlink.experiment.service.v1.ActorRef.decode(reader, reader.size(), $undefined, _depth + 1, message.actor);
+                                        if ((value = reader.stringVerify()).length)
+                                            message.actorId = value;
+                                        else
+                                            delete message.actorId;
+                                        continue;
+                                    }
+                                case 4: {
+                                        if (wireType !== 0)
+                                            break;
+                                        if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                            message.actorObjectGeneration = value;
+                                        else
+                                            delete message.actorObjectGeneration;
                                         continue;
                                     }
                                 case 2: {
@@ -3758,11 +3869,12 @@ $root.zlink = (function() {
                                 _depth = 0;
                             if (_depth > $util.recursionLimit)
                                 return "max depth exceeded";
-                            if (message.actor != null && $Object.hasOwnProperty.call(message, "actor")) {
-                                var error = $root.zlink.experiment.service.v1.ActorRef.verify(message.actor, _depth + 1);
-                                if (error)
-                                    return "actor." + error;
-                            }
+                            if (message.actorId != null && $Object.hasOwnProperty.call(message, "actorId"))
+                                if (!$util.isString(message.actorId))
+                                    return "actorId: string expected";
+                            if (message.actorObjectGeneration != null && $Object.hasOwnProperty.call(message, "actorObjectGeneration"))
+                                if (!$util.isInteger(message.actorObjectGeneration) && !(message.actorObjectGeneration && $util.isInteger(message.actorObjectGeneration.low) && $util.isInteger(message.actorObjectGeneration.high)))
+                                    return "actorObjectGeneration: integer|Long expected";
                             if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration"))
                                 if (!$util.isInteger(message.expectedAuthorityOwnerGeneration) && !(message.expectedAuthorityOwnerGeneration && $util.isInteger(message.expectedAuthorityOwnerGeneration.low) && $util.isInteger(message.expectedAuthorityOwnerGeneration.high)))
                                     return "expectedAuthorityOwnerGeneration: integer|Long expected";
@@ -3787,11 +3899,19 @@ $root.zlink = (function() {
                             if (_depth > $util.recursionLimit)
                                 throw $Error("max depth exceeded");
                             var message = new $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case1();
-                            if (object.actor != null) {
-                                if (!$util.isObject(object.actor))
-                                    throw $TypeError(".zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor: object expected");
-                                message.actor = $root.zlink.experiment.service.v1.ActorRef.fromObject(object.actor, _depth + 1);
-                            }
+                            if (object.actorId != null)
+                                if (typeof object.actorId !== "string" || object.actorId.length)
+                                    message.actorId = $String(object.actorId);
+                            if (object.actorObjectGeneration != null)
+                                if (typeof object.actorObjectGeneration === "object" ? object.actorObjectGeneration.low || object.actorObjectGeneration.high : $Number(object.actorObjectGeneration) !== 0)
+                                    if ($util.Long)
+                                        message.actorObjectGeneration = $util.Long.fromValue(object.actorObjectGeneration, true);
+                                    else if (typeof object.actorObjectGeneration === "string")
+                                        message.actorObjectGeneration = $parseInt(object.actorObjectGeneration, 10);
+                                    else if (typeof object.actorObjectGeneration === "number")
+                                        message.actorObjectGeneration = object.actorObjectGeneration;
+                                    else if (typeof object.actorObjectGeneration === "object")
+                                        message.actorObjectGeneration = new $util.LongBits(object.actorObjectGeneration.low >>> 0, object.actorObjectGeneration.high >>> 0).toNumber(true);
                             if (object.expectedAuthorityOwnerGeneration != null)
                                 if (typeof object.expectedAuthorityOwnerGeneration === "object" ? object.expectedAuthorityOwnerGeneration.low || object.expectedAuthorityOwnerGeneration.high : $Number(object.expectedAuthorityOwnerGeneration) !== 0)
                                     if ($util.Long)
@@ -3823,15 +3943,18 @@ $root.zlink = (function() {
                                 throw $Error("max depth exceeded");
                             var object = {};
                             if (options.defaults) {
-                                object.actor = null;
                                 if ($util.Long) {
                                     var long = new $util.Long(0, 0, true);
                                     object.expectedAuthorityOwnerGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
                                 } else
                                     object.expectedAuthorityOwnerGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                                object.actorId = "";
+                                if ($util.Long) {
+                                    var long = new $util.Long(0, 0, true);
+                                    object.actorObjectGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                                } else
+                                    object.actorObjectGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
                             }
-                            if (message.actor != null && $Object.hasOwnProperty.call(message, "actor"))
-                                object.actor = $root.zlink.experiment.service.v1.ActorRef.toObject(message.actor, options, _depth + 1);
                             if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration"))
                                 if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
                                     object.expectedAuthorityOwnerGeneration = typeof message.expectedAuthorityOwnerGeneration === "number" ? $BigInt(message.expectedAuthorityOwnerGeneration) : $util.Long.fromBits(message.expectedAuthorityOwnerGeneration.low >>> 0, message.expectedAuthorityOwnerGeneration.high >>> 0, true).toBigInt();
@@ -3839,6 +3962,15 @@ $root.zlink = (function() {
                                     object.expectedAuthorityOwnerGeneration = options.longs === $String ? $String(message.expectedAuthorityOwnerGeneration) : message.expectedAuthorityOwnerGeneration;
                                 else
                                     object.expectedAuthorityOwnerGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.expectedAuthorityOwnerGeneration) : options.longs === $Number ? new $util.LongBits(message.expectedAuthorityOwnerGeneration.low >>> 0, message.expectedAuthorityOwnerGeneration.high >>> 0).toNumber(true) : message.expectedAuthorityOwnerGeneration;
+                            if (message.actorId != null && $Object.hasOwnProperty.call(message, "actorId"))
+                                object.actorId = message.actorId;
+                            if (message.actorObjectGeneration != null && $Object.hasOwnProperty.call(message, "actorObjectGeneration"))
+                                if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                    object.actorObjectGeneration = typeof message.actorObjectGeneration === "number" ? $BigInt(message.actorObjectGeneration) : $util.Long.fromBits(message.actorObjectGeneration.low >>> 0, message.actorObjectGeneration.high >>> 0, true).toBigInt();
+                                else if (typeof message.actorObjectGeneration === "number")
+                                    object.actorObjectGeneration = options.longs === $String ? $String(message.actorObjectGeneration) : message.actorObjectGeneration;
+                                else
+                                    object.actorObjectGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.actorObjectGeneration) : options.longs === $Number ? new $util.LongBits(message.actorObjectGeneration.low >>> 0, message.actorObjectGeneration.high >>> 0).toNumber(true) : message.actorObjectGeneration;
                             return object;
                         };
 

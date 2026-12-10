@@ -21,7 +21,8 @@ message SpotRef {
 
 message ActorRouteFence {
   // actor-ref; /types/92/fields/0
-  ActorRef actor = 1;
+  string actor_id = 6;
+  uint64 actor_object_generation = 7;
   // rid; /types/92/fields/1
   bytes target_node_rid = 2;
   // random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
@@ -34,7 +35,8 @@ message ActorRouteFence {
 
 message SpotRouteFence {
   // spot-ref; /types/93/fields/0
-  SpotRef spot = 1;
+  string spot_id = 6;
+  uint64 spot_object_generation = 7;
   // rid; /types/93/fields/1
   bytes target_node_rid = 2;
   // random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
@@ -99,7 +101,8 @@ message RelocationObjectIdentity {
   // Case 1 when {"objectKind":"actor"}; source condition maps to this oneof case; /types/97/cases/0
   message Case1 {
     // actor-ref; /types/97/cases/0/fields/0
-    ActorRef actor = 1;
+    string actor_id = 3;
+    uint64 actor_object_generation = 4;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
     uint64 expected_authority_owner_generation = 2;
   }

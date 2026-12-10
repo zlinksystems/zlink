@@ -278,8 +278,11 @@ export namespace zlink {
                     /** Unknown fields preserved while decoding when enabled */
                     $unknowns?: Uint8Array[];
 
-                    /** ActorRouteFence actor. */
-                    actor?: (zlink.experiment.service.v1.ActorRef.$Properties|null);
+                    /** ActorRouteFence actorId. */
+                    actorId: string;
+
+                    /** ActorRouteFence actorObjectGeneration. */
+                    actorObjectGeneration: (number|Long);
 
                     /** ActorRouteFence targetNodeRid. */
                     targetNodeRid: Uint8Array;
@@ -377,8 +380,11 @@ export namespace zlink {
                     /** Properties of an ActorRouteFence. */
                     interface $Properties {
 
-                        /** ActorRouteFence actor */
-                        actor?: (zlink.experiment.service.v1.ActorRef.$Properties|null);
+                        /** ActorRouteFence actorId */
+                        actorId?: (string|null);
+
+                        /** ActorRouteFence actorObjectGeneration */
+                        actorObjectGeneration?: (number|Long|null);
 
                         /** ActorRouteFence targetNodeRid */
                         targetNodeRid?: (Uint8Array|null);
@@ -419,8 +425,11 @@ export namespace zlink {
                     /** Unknown fields preserved while decoding when enabled */
                     $unknowns?: Uint8Array[];
 
-                    /** SpotRouteFence spot. */
-                    spot?: (zlink.experiment.service.v1.SpotRef.$Properties|null);
+                    /** SpotRouteFence spotId. */
+                    spotId: string;
+
+                    /** SpotRouteFence spotObjectGeneration. */
+                    spotObjectGeneration: (number|Long);
 
                     /** SpotRouteFence targetNodeRid. */
                     targetNodeRid: Uint8Array;
@@ -518,8 +527,11 @@ export namespace zlink {
                     /** Properties of a SpotRouteFence. */
                     interface $Properties {
 
-                        /** SpotRouteFence spot */
-                        spot?: (zlink.experiment.service.v1.SpotRef.$Properties|null);
+                        /** SpotRouteFence spotId */
+                        spotId?: (string|null);
+
+                        /** SpotRouteFence spotObjectGeneration */
+                        spotObjectGeneration?: (number|Long|null);
 
                         /** SpotRouteFence targetNodeRid */
                         targetNodeRid?: (Uint8Array|null);
@@ -1251,8 +1263,11 @@ export namespace zlink {
                         /** Unknown fields preserved while decoding when enabled */
                         $unknowns?: Uint8Array[];
 
-                        /** Case1 actor. */
-                        actor?: (zlink.experiment.service.v1.ActorRef.$Properties|null);
+                        /** Case1 actorId. */
+                        actorId: string;
+
+                        /** Case1 actorObjectGeneration. */
+                        actorObjectGeneration: (number|Long);
 
                         /** Case1 expectedAuthorityOwnerGeneration. */
                         expectedAuthorityOwnerGeneration: (number|Long);
@@ -1341,8 +1356,11 @@ export namespace zlink {
                         /** Properties of a Case1. */
                         interface $Properties {
 
-                            /** Case1 actor */
-                            actor?: (zlink.experiment.service.v1.ActorRef.$Properties|null);
+                            /** Case1 actorId */
+                            actorId?: (string|null);
+
+                            /** Case1 actorObjectGeneration */
+                            actorObjectGeneration?: (number|Long|null);
 
                             /** Case1 expectedAuthorityOwnerGeneration */
                             expectedAuthorityOwnerGeneration?: (number|Long|null);
