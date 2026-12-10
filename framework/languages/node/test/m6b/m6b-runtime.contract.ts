@@ -6532,7 +6532,9 @@ test('production Instance authority adapter writes schema ColdActivating then Re
   const reserve = store.reserve.bind(store);
   store.reserve = async (request, signal) => {
     recordedRequestReference =
-      'requestContentReference' in request.intent ? request.intent.requestContentReference : undefined;
+      'requestContentReference' in request.intent
+        ? request.intent.requestContentReference
+        : undefined;
     return await reserve(request, signal);
   };
   let storedRequest: Uint8Array | undefined;

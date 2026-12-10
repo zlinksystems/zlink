@@ -86,7 +86,10 @@ export function decodeMetadata(bytes: Buffer): Metadata {
     expiresAtMs: decodeClock(bytes.subarray(2, 10)),
     payloadLength: bytes.readUInt32BE(10)
   };
-  if ((!value.hasExpiry && value.expiresAtMs !== 0n) || value.payloadLength > bounds.ZLINK_PROVIDER_MAX_VALUE_BYTES)
+  if (
+    (!value.hasExpiry && value.expiresAtMs !== 0n) ||
+    value.payloadLength > bounds.ZLINK_PROVIDER_MAX_VALUE_BYTES
+  )
     throw new StoreFormatError();
   return value;
 }

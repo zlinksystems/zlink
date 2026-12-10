@@ -8,9 +8,10 @@ import type { ZLinkObjectCreationStore } from './internal-store-contracts';
 
 const RECORD_REFERENCE = 'record-v1';
 
-export function describeCreationRequest(
-  request: ZLinkObjectReserveRequest
-): { content: Omit<ZLinkPendingObjectCreation, 'reservationId'>; bytes?: Uint8Array } {
+export function describeCreationRequest(request: ZLinkObjectReserveRequest): {
+  content: Omit<ZLinkPendingObjectCreation, 'reservationId'>;
+  bytes?: Uint8Array;
+} {
   const { intent } = request;
   if (request.key.kind === 'instance_spot') {
     if ('requestBytes' in intent) {

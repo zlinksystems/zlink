@@ -4545,7 +4545,10 @@ function addCreationRequestDelete(
   mutations: ZLinkStoreWriteRequest['mutations'][number][],
   snapshot: AuthorityRecord['snapshot']
 ): void {
-  if (snapshot.allocation.objectKind !== 'instance_spot' && snapshot.pendingCreation !== undefined) {
+  if (
+    snapshot.allocation.objectKind !== 'instance_spot' &&
+    snapshot.pendingCreation !== undefined
+  ) {
     mutations.push({
       kind: 'delete',
       key: creationRequestKey(snapshot.pendingCreation.reservationId)

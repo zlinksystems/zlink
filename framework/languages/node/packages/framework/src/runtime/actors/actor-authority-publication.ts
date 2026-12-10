@@ -49,7 +49,10 @@ export async function publishInitialActorAuthority(
   const reserved = await store.reserve(
     {
       key: { kind: 'actor', globalId: identity.actor.actorId },
-      intent: { stableType: identity.actorType, requestBytes: identity.requestBytes ?? Buffer.alloc(0) },
+      intent: {
+        stableType: identity.actorType,
+        requestBytes: identity.requestBytes ?? Buffer.alloc(0)
+      },
       target,
       creatingPayload,
       capacity: { actors: 1, spots: 0 }

@@ -898,7 +898,10 @@ export class ZLinkInMemoryAuthorityStore {
   }
 
   private removeCreationRequest(snapshot: StoredSnapshot): void {
-    if (snapshot.allocation.objectKind !== 'instance_spot' && snapshot.pendingCreation !== undefined) {
+    if (
+      snapshot.allocation.objectKind !== 'instance_spot' &&
+      snapshot.pendingCreation !== undefined
+    ) {
       this.creationRequests.delete(snapshot.pendingCreation.reservationId);
     }
   }

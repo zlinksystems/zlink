@@ -2624,7 +2624,10 @@ test('initial Actor authority publication stores a schema creation terminal', as
   let terminalEnvelope: Uint8Array | undefined;
   let terminalOperation: ZLinkCreationOperationIdentity | undefined;
   store.completeCreation = async (request, signal) => {
-    assert.deepEqual(Buffer.from((await store.readCreationRequest(request.reservationId))!), requestBytes);
+    assert.deepEqual(
+      Buffer.from((await store.readCreationRequest(request.reservationId))!),
+      requestBytes
+    );
     terminalEnvelope = request.completion.terminal.terminalEnvelope;
     terminalOperation = request.completion.terminal.operation;
     return await completeCreation(request, signal);

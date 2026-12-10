@@ -3110,7 +3110,13 @@ export class ZLinkFrameworkRuntimeHost
         this.destroyedActorRefs.set(actorId, actorRef),
       invalidateActorRoute: (actorId) =>
         this.actorClientLocationResolver?.invalidateActorRoute(actorId),
-      publishActorAuthority: async (actorType, actorRef, ownerNodeGeneration, requestBytes, signal) => {
+      publishActorAuthority: async (
+        actorType,
+        actorRef,
+        ownerNodeGeneration,
+        requestBytes,
+        signal
+      ) => {
         const store = this.locationOwner.currentStores?.locationStore;
         if (store === undefined) return;
         const owner = this.locationOwner.currentRuntime?.currentOwnerToken;

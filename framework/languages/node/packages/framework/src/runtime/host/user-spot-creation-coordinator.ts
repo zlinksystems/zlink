@@ -598,10 +598,7 @@ export class ZLinkUserSpotCreationCoordinator {
       );
       const cleanupSignal = cleanupDeadline.signal;
       const cleanup = await Promise.allSettled([
-        waitForAbort(
-          this.options.store.abort(reservation, cleanupSignal),
-          cleanupSignal
-        ),
+        waitForAbort(this.options.store.abort(reservation, cleanupSignal), cleanupSignal),
         waitForAbort(discard?.(cleanupSignal) ?? Promise.resolve(), cleanupSignal)
       ]);
       cleanupDeadline.close();
