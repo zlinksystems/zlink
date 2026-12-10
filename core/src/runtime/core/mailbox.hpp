@@ -44,7 +44,10 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
     uint64_t begin_command_wait_observation ();
     void end_command_wait_observation ();
     int wait_for_command_signal (
-      int timeout_, const uint64_t *observed_epoch_ = NULL);
+      int timeout_,
+      const uint64_t *observed_epoch_ = NULL,
+      const std::atomic<uint64_t> *receive_epoch_ = NULL,
+      uint64_t observed_receive_epoch_ = 0);
     //  Returns true once for a command batch that woke an inactive receiver.
     //  Callers use this only as a fast-path hint; recv() remains authoritative.
     bool take_command_pending_hint ();
