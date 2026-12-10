@@ -1,5 +1,11 @@
+extern alias etcdprovider;
+
+using System.Runtime.CompilerServices;
 using Etcdserverpb;
 using Grpc.Core;
+using Grpc.Core.Interceptors;
+using Grpc.Net.Client;
+using ProviderRpc = etcdprovider::Etcdserverpb;
 
 namespace Zlink.Framework.Locations.Etcd.Tests;
 
@@ -98,10 +104,11 @@ public sealed class EtcdProviderTests
         await using var store = server.CreateStore(
             credentials: new() { User = "user", Password = "password" }
         );
+        var deadlines = DeadlineRecorder.Attach(store);
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(new("absent")));
         Assert.Equal(2, server.AuthenticateCount);
         Assert.Equal(2, attempts);
-        AssertSharedDeadline(server);
+        deadlines.AssertSharedDeadline(["Authenticate", "Txn", "Authenticate", "Txn"]);
     }
 
     [Fact]
@@ -213,6 +220,7 @@ public sealed class EtcdProviderTests
             return Task.CompletedTask;
         };
         await using var store = server.CreateStore();
+        var deadlines = DeadlineRecorder.Attach(store);
         Assert.IsType<ZLinkStoreWriteResult.Conflict>(
             await store.WriteAsync(
                 Put("target", 9, new ZLinkStoreCondition.Value(new("condition"), new byte[] { 1 }))
@@ -220,7 +228,7 @@ public sealed class EtcdProviderTests
         );
         Assert.True(compacted);
         Assert.Equal(0, server.WriteCount);
-        AssertSharedDeadline(server);
+        deadlines.AssertSharedDeadline(server.Calls.Select(call => call.Method));
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(new("target")));
     }
 
@@ -245,6 +253,7 @@ public sealed class EtcdProviderTests
             return Task.CompletedTask;
         };
         await using var store = server.CreateStore();
+        var deadlines = DeadlineRecorder.Attach(store);
         Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await store.WriteAsync(
                 Put("target", 9, new ZLinkStoreCondition.Value(new("condition"), new byte[] { 1 }))
@@ -252,7 +261,7 @@ public sealed class EtcdProviderTests
         );
         Assert.True(changed);
         Assert.Equal(1, server.WriteCount);
-        AssertSharedDeadline(server);
+        deadlines.AssertSharedDeadline(server.Calls.Select(call => call.Method));
     }
 
     [Fact]
@@ -561,10 +570,50 @@ public sealed class EtcdProviderTests
         );
     }
 
-    private static void AssertSharedDeadline(FakeEtcdServer server)
+    private sealed class DeadlineRecorder : Interceptor
     {
-        // The wire carries a relative gRPC timeout, reconstructed against the server clock.
-        var deadlines = server.Calls.Select(call => call.Deadline).ToArray();
-        Assert.True(deadlines.Max() - deadlines.Min() < TimeSpan.FromMilliseconds(50));
+        private readonly List<(string Method, DateTime? Deadline)> calls = [];
+
+        internal static DeadlineRecorder Attach(ZLinkEtcdLocationStore store)
+        {
+            var recorder = new DeadlineRecorder();
+            var client = StoreClient(store);
+            // Wrap the unary calls on the store's existing single-endpoint channel.
+            var invoker = Assert.Single(Channels(client)).Intercept(recorder);
+            AuthClients(client)[0] = new ProviderRpc.Auth.AuthClient(invoker);
+            KvClients(client)[0] = new ProviderRpc.KV.KVClient(invoker);
+            return recorder;
+        }
+
+        public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
+            TRequest request,
+            ClientInterceptorContext<TRequest, TResponse> context,
+            AsyncUnaryCallContinuation<TRequest, TResponse> continuation
+        )
+        {
+            calls.Add((context.Method.Name, context.Options.Deadline));
+            return continuation(request, context);
+        }
+
+        internal void AssertSharedDeadline(IEnumerable<string> methods)
+        {
+            Assert.Equal(methods, calls.Select(call => call.Method));
+            Assert.NotEmpty(calls);
+            var deadline = calls[0].Deadline;
+            Assert.NotNull(deadline);
+            Assert.All(calls, call => Assert.Equal(deadline, call.Deadline));
+        }
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "client")]
+        private static extern ref EtcdClient StoreClient(ZLinkEtcdLocationStore store);
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "channels")]
+        private static extern ref GrpcChannel[] Channels(EtcdClient client);
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "auth")]
+        private static extern ref ProviderRpc.Auth.AuthClient[] AuthClients(EtcdClient client);
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "kv")]
+        private static extern ref ProviderRpc.KV.KVClient[] KvClients(EtcdClient client);
     }
 }
