@@ -6,7 +6,7 @@ title: "입력과 스냅샷"
 
 # 입력과 스냅샷
 
-> 이 문서는 client가 서버로 보내는 입력과 서버가 client로 보내는 스냅샷의 처리 규칙을 정한다. 필드 이름과 표기는 [wire v1](../../../../../../plugins/network-sync/protocol/README.md)이 소유하고, 이 문서는 필드의 뜻과 서버·client의 동작만 정한다.
+> 이 문서는 client가 서버로 보내는 입력과 서버가 client로 보내는 스냅샷의 처리 규칙을 정한다. 필드 이름과 표기는 [wire](../../../../../../plugins/network-sync/protocol/README.md)가 소유하고, 이 문서는 필드의 뜻과 서버·client의 동작만 정한다.
 
 ## 1. 입력의 두 종류
 
@@ -17,7 +17,7 @@ client는 입력을 두 패킷으로 나눠 보낸다(UDP 채널 배정은 §6).
 
 행동 패킷에는 `match_id`, `epoch`, `target_tick`과 비어 있지 않은 행동 배열이 들어 있다. 유지 입력 패킷의 `actions`는 늘 빈 배열이다. 비어 있지 않으면 서버는 그 패킷을 decode 오류로 보고 버린다. 행동이 들어오는 경로는 행동 패킷 하나뿐이다(0.36.0, 호환 없음).
 
-입력 패킷에는 현재 `match_id`와 `epoch`, client가 보낸 시각 `t1_us`, 마지막으로 받은 스냅샷의 틱 번호 `last_snapshot_tick`(없을 수 있음)도 들어 있다. 전체 재요청은 이 필드를 `null`로 보낸다([델타 스냅샷 §5](12-delta-snapshot.ko.md#5-client-적용과-복구)).
+입력 패킷에는 현재 `match_id`와 `epoch`, client가 보낸 시각 `t1_us`도 들어 있다.
 
 ## 2. 입력의 수용
 
@@ -72,10 +72,18 @@ wire의 `used_fallback_input`은 바꾸지 않는다. `Held`와 `Missing`이면 
 
 ## 4. 스냅샷
 
-서버는 스냅샷을 보낼 때가 되면 게임이 만든 상태 전체를 한 번 만들고, 같은 상태를 모든 수신자에게 보낸다. 델타는 보내지 않는다. 이것은 게임이 선택 인터페이스를 구현하지 않았을 때의 동작이다. 게임이 수신자별 상태(`INetworkSyncInterest`, [관심 영역](13-area-of-interest.ko.md))나 델타(`INetworkSyncDeltaEncoder`·`INetworkSyncDeltaDecoder`, [델타 스냅샷](12-delta-snapshot.ko.md))를 구현하면 그 문서가 정한 대로 달라진다. 스냅샷(`NetworkSyncSnapshotV1`)에는 아래가 들어 있다.
+게임 상태는 객체의 집합이다. 객체는 게임이 정한 ID(`NetworkSyncObjectId`, 부호 없는 32비트)와 값을 가진다. 점수판 같은 전역 상태도 게임이 정한 고정 ID의 객체로 표현한다.
 
-- `anchor`: [타임라인 앵커](03-timeline-anchor.ko.md)가 정한 기준점이다. `tick`은 이 스냅샷이 담은 상태의 틱이다.
-- `state`: 게임이 만든 상태이다.
+스냅샷 기회(`SnapshotRate`)마다 서버는 `CaptureObjects`를 한 번 불러 그 시점에 존재하는 객체 전부의 (ID, 값)을 받는다. 값은 기회마다 한 번만 인코딩한다. 수신자마다 객체 선택기(§4.1)가 보낼 객체를 골라 조각(§4.2)으로 보낸다. 값은 객체별 절대값이고 델타는 없다([10 §5.1](10-techniques-and-coverage.ko.md#51-델타-스냅샷)).
+
+`CaptureObjects`는 그 시점에 존재하는 객체를 **모두** `Put`한다. 앞선 기회에 `Put`된 ID가 이번에 없으면 그 객체는 삭제된 것이다. 삭제를 알리는 API는 따로 없다. 같은 기회에 같은 ID를 두 번 `Put`하면 `ArgumentException`이다. 삭제를 실은 신뢰 패킷(§4.3)의 송신이 그 시점의 모든 수신자에게 끝나기 전에 같은 ID를 다시 `Put`하면 `ArgumentException`이다. 서버가 기억하는 것은 송신 중인 삭제뿐이며, 송신이 끝난 뒤의 재사용은 client의 객체별 tick 규칙(§4.4)이 새 객체로 적용한다.
+
+스냅샷 패킷(`NetworkSyncObjectsV2`)에는 아래가 들어 있다.
+
+- `anchor`: [타임라인 앵커](03-timeline-anchor.ko.md)가 정한 기준점이다. `tick`은 이 패킷이 담은 값의 틱이다.
+- `fragment`: 그 수신자에게 그 기회에 가는 조각 중 이 조각의 번호(`index`)와 조각 수(`count`)이다.
+- `records`: (객체 ID, 값) 목록이다.
+- `removed`: 삭제된 객체 ID 목록이다. 신뢰 패킷(§4.3)에만 싣는다.
 - `last_action_id`: 스냅샷을 만든 시점에 서버가 이 수신자의 Actor에게서 받아들인 마지막 `action_id`이다. 적용한 번호가 아니라 받아들인 번호이다. 받아들인 행동이 없으면 없음이다.
 - `last_applied_input_tick`: 스냅샷을 만든 시점에 이 수신자의 Actor에게서 받아들인 입력을 마지막으로 적용한 틱이다. 없으면 없음이다.
 - `used_fallback_input`: 스냅샷을 만든 시점에 마지막으로 실행한 틱에서 이 수신자의 입력이 대체 입력이었는지이다.
@@ -83,9 +91,39 @@ wire의 `used_fallback_input`은 바꾸지 않는다. `Held`와 `Missing`이면 
 
 `input_feedback`에는 그 입력의 `target_tick`, `t1_us`, `hold_us`, `arrival_margin_us`, `disposition`이 들어 있다. `hold_us`는 서버가 그 입력을 받은 때부터 스냅샷을 보낼 때까지의 시간이다. `arrival_margin_us`는 목표 틱의 논리 시작 시각에서 도착 시각을 뺀 값이며 마이크로초 단위로 0에서 먼 쪽으로 올린다. 도착 시간을 재지 않았거나 재고도 쓰지 않은 입력(`WrongMatch`, `TooFarAhead` 등)은 0이다.
 
-한 수신자에게 한 번에 보낼 스냅샷은 하나이다. 보낼 스냅샷이 대기 중일 때 새 스냅샷이 만들어지면 대기 중인 것을 새 것으로 바꾼다. 이전에 보낸 패킷의 전송 승인이 끝나지 않았으면 새 스냅샷을 보내지 않고 대기시킨다. `input_feedback`은 스냅샷을 보낼 때 한 번 내보내고 비운다. 시간축을 다시 맞출 때도 비운다. 스냅샷을 보내기 전에 입력이 여러 개 처리되면 마지막으로 처리한 입력의 결과만 나간다.
+`last_action_id`, `last_applied_input_tick`, `used_fallback_input`, `input_feedback`은 그 수신자에게 그 기회에 가는 첫 조각(`index` 0)에만 싣는다. 조각이 여럿이어도 한 번이다.
 
-수신자가 없으면 스냅샷을 만들지 않는다.
+정기 조각은 비신뢰 채널로 보내고 보류하지 않는다. 같은 채널의 뒤 조각이 앞 조각을 교체하는 것은 Core의 채널별 최신 규칙이 정한다([STREAM 소켓](../../../../../../core/doc/spec/core/socket/08-stream.ko.md), UDP 연결마다 채널별 최신 하나). 신뢰 패킷(§4.3)은 수신자별로 보낸 순서대로 간다. `input_feedback`은 첫 조각에 싣고 비운다. 시간축을 다시 맞출 때도 비운다. 첫 조각을 보내기 전에 입력이 여러 개 처리되면 마지막으로 처리한 입력의 결과만 나간다.
+
+수신자가 없으면 `CaptureObjects`를 부르지 않는다.
+
+### 4.1 객체 선택기
+
+수신자 r과 그 수신자에게 보이는 객체 o마다 누적 점수 s(r,o)를 둔다. 매 기회 보이는 o는 s에 우선순위 × 관심 배율을 더한다. 우선순위는 `Put`이 주며 기본 1이다. 관심 배율은 관심 영역([13](13-area-of-interest.ko.md))이 주며, 관심 영역을 구현하지 않으면 모든 객체가 보이고 배율은 1이다. 새로 보이게 된 o는 그 기회에 가장 먼저 담는다. 기회당 조각 예산 K(옵션 `SnapshotFragments`, 기본 4) 안에서 s가 큰 순으로 담고, 담긴 o는 s를 0으로 한다.
+
+s(r,o)는 o가 r에게 처음 보일 때 0으로 생기고, o의 삭제, r의 관심 영역 이탈, r의 퇴장·재접속, epoch 변경 때 지운다. 재접속과 epoch 변경 뒤에는 신뢰 전체 패킷(§4.3)으로 다시 시작한다.
+
+점수 항목 수는 (수신자 수 × 그 수신자에게 보이는 객체 수)를 넘지 않는다. 한 기회의 `Put` 수 상한은 내부 상수 `MaxObjects` = 16,384이고, 넘으면 `Put`이 `InvalidOperationException`을 던진다(틱 처리 오류, [공개 인터페이스 §2.1](11-public-interface.ko.md#21-callback-호출-시점과-계약)). 16,384는 측정한 최대 객체 수 1,000의 16배이고, 수신자 100이면 점수 항목이 약 160만 개 이하로 제한된다. 이 값은 옵션으로 열지 않는다.
+
+### 4.2 조각
+
+조각기는 객체 경계로만 자르고, 조각 하나를 Core 비신뢰 한도 안에 맞춘다. 한도 값은 Core가 소유하며 플러그인은 거부 결과로만 안다. 정기 조각 k(0 ≤ k < K)는 비신뢰 채널 `1 + k`로 간다(§6). 조각은 서로 기다리지 않고 따로 적용된다.
+
+객체 하나가 비신뢰 한도를 넘으면 그 객체는 다음 신뢰 패킷으로 보내고 `zlink.network_sync.objects.too_large`에 1을 더한다.
+
+객체 값 하나의 인코딩이 64 KiB를 넘으면 transport와 상관없이 `Put`이 `ArgumentException`을 던지고 틱 처리 오류 규칙(Spot 닫기)을 따른다. connector는 메시지 크기를 제한하지 않고 물리 한도는 UDP 신뢰 메시지 64 KiB 하나뿐이다([STREAM connector](../stream-connector/32-stream-connector.ko.md), TCP·TLS·WebSocket은 한도 없음, 서버 `MaxMessageSize`는 client→서버 방향만). 한 매치의 수신자가 서로 다른 transport를 쓰므로 플러그인은 가장 작은 물리 한도 64 KiB를 모든 수신자에게 같게 적용해, 같은 게임 상태가 transport에 따라 다르게 실패하지 않게 한다.
+
+### 4.3 신뢰 패킷
+
+아래는 신뢰 `NetworkSyncObjectsV2`로 보낸다. 조각이 여러 개일 수 있다.
+
+- 수신자 입장·재접속·epoch 변경: 그 수신자에게 보이는 객체 전체(초기 상태)
+- 삭제와 관심 영역 이탈: `removed` 목록. 이탈은 그 수신자에게서 사라진 것이므로 client에게는 삭제와 같다. 다시 보이면 입장처럼 절대값을 보낸다.
+- 비신뢰 한도를 넘는 객체(§4.2)
+
+### 4.4 client 적용
+
+client는 객체마다 마지막 (tick, 값) 또는 (삭제 tick)을 기록한다. 받은 레코드나 삭제의 tick이 그 객체의 기록 tick 이하이면 그 항목만 버린다. 조각은 서로 기다리지 않고 따로 적용한다. 그래서 늦게 온 비신뢰 값은 삭제된 객체를 되살리지 못하고, 다시 보이게 된 객체는 더 큰 tick의 절대값으로 적용된다.
 
 ## 6. 전송 채널
 
@@ -94,14 +132,14 @@ STREAM UDP 연결에서 패킷은 아래 경로로 간다(UDP 계약은 [STREAM 
 | 패킷 | 경로 |
 |---|---|
 | 유지 입력(`NetworkSyncInputV1`) | 비신뢰 채널 0 |
-| 정기 스냅샷(전체·델타) | 비신뢰 채널 1 |
+| 정기 스냅샷 조각 k(0 ≤ k < K, §4.2) | 비신뢰 채널 `1 + k` |
 | 행동(`NetworkSyncActionsV1`) | 신뢰 Send |
-| 가입·재접속·epoch 변경 뒤 첫 전체 스냅샷, 기준 복구용 전체 스냅샷([델타 스냅샷 §3](12-delta-snapshot.ko.md#3-델타와-전체-스냅샷의-선택)) | 신뢰 Send |
+| 가입·재접속·epoch 변경 뒤 보이는 객체 전체, 삭제, 관심 영역 이탈, 비신뢰 한도를 넘는 객체(§4.3) | 신뢰 Send |
 | Ping·Pong | 신뢰 Send |
 
 - 유지 입력이 사라지면 서버는 §3의 유지 규칙으로 틱을 채운다. 행동은 신뢰 Send이므로 사라지지 않는다.
-- 정기 스냅샷의 송신 대기는 §4와 같다. 비신뢰 채널이므로 client에 순서가 바뀌거나 겹쳐 도착할 수 있다. client는 현재 epoch에서 이미 받은 틱보다 오래되거나 같은 스냅샷을 버린다.
-- UDP 계층이 비신뢰 패킷을 크기 때문에 거부하면(header와 payload 합이 Core 한도를 넘음, 지금 890바이트) 보내는 쪽은 같은 패킷을 신뢰 Send로 보낸다. 유지 입력(client)과 정기 스냅샷(서버) 모두 같은 규칙이다. 판정은 Core가 돌려준 크기 거부 결과 하나로 하고 한도 값을 따로 비교하지 않는다. 서버는 이때 `zlink.network_sync.snapshots.oversize_reliable`에 1을 더한다.
+- 정기 조각은 비신뢰 채널이므로 client에 순서가 바뀌거나 겹쳐 도착할 수 있다. client는 §4.4의 객체별 tick 규칙으로 오래된 항목만 버린다.
+- UDP 계층이 유지 입력을 크기 때문에 거부하면(header와 payload 합이 Core 한도를 넘음) client는 같은 패킷을 신뢰 Send로 보낸다. 판정은 Core가 돌려준 크기 거부 결과 하나로 하고 한도 값을 따로 비교하지 않는다. 스냅샷은 조각기가 객체 경계로 잘라 한도에 맞추고, 한 객체가 한도를 넘을 때만 신뢰 패킷으로 보낸다(§4.2).
 - 비신뢰 수정자를 일반 Send로 낮춰 처리하는 연결(TCP·TLS·WebSocket, 원격 relay)에서는 모든 패킷이 일반 Send로 간다.
 
 ## 5. 입력과 스냅샷의 한도
@@ -112,14 +150,14 @@ STREAM UDP 연결에서 패킷은 아래 경로로 간다(UDP 계약은 [STREAM 
 
 ## 7. 미정
 
-- 입력 중복 전송, 입력 한도를 게임이 바꾸는 방법은 정하지 않았다. 델타 스냅샷은 [12](12-delta-snapshot.ko.md), 관심 영역은 [13](13-area-of-interest.ko.md)이 정한다.
+- 입력 중복 전송, 입력 한도를 게임이 바꾸는 방법은 정하지 않았다. 델타는 없다([10 §5.1](10-techniques-and-coverage.ko.md#51-델타-스냅샷)). 관심 영역은 [13](13-area-of-interest.ko.md)이 정한다.
 - `InputHold`의 상한과 `⌈ ⌉` 올림이 맞는지는 정하지 않았다(0 이상 검사는 [공개 인터페이스 §3](11-public-interface.ko.md#3-서버-매치-옵션)). 기본 150밀리초는 30틱 기준 4.5틱이어서 올림하면 5틱이다. 60틱에서 9틱이 맞는 동작인지는 측정하지 않았다.
 - `GetMissingInput`을 `MissingInput`으로 이름을 바꾸고 선택으로 만든 변경(abstract에서 virtual)은 [공개 인터페이스 §12](11-public-interface.ko.md#12-바뀐-점0360)에 적는다. `default(TInput)`이 "아무것도 안 누름"인 게임이 대부분인지는 확인하지 않았다(미확인).
 - 입력 크기는 서버 플러그인이 Spot에 넘기기 전 한 곳에서 검사한다. 한도를 게임이 바꾸는 방법은 정하지 않았다.
 
 ## 7. 검증 요구
 
-이 절은 wire v1 패킷과 서버 플러그인·client의 공개 표면만으로 확인한다.
+이 절은 wire 패킷과 서버 플러그인·client의 공개 표면만으로 확인한다.
 
 **수용 순서**
 - 4,097바이트 입력 패킷은 스냅샷의 `input_feedback`에 나타나지 않는다.
@@ -136,7 +174,12 @@ STREAM UDP 연결에서 패킷은 아래 경로로 간다(UDP 계약은 [STREAM 
 - 대체 입력(`Held` 또는 `Missing`)을 쓴 틱 뒤의 스냅샷은 `used_fallback_input`이 참이다.
 
 **스냅샷**
-- 같은 틱의 전체 스냅샷은 모든 수신자에게 같은 `state`를 담는다(관심 영역을 쓰면 예외).
-- 대기 중인 스냅샷이 있는 동안 새 스냅샷을 만들면 새 것만 나간다.
+- 앞선 기회에 `Put`한 ID를 이번 `CaptureObjects`에서 빼면 client에서 그 객체가 삭제된다.
+- 같은 기회에 같은 ID를 두 번 `Put`하면 `ArgumentException`이다.
+- 조각은 서로 기다리지 않고 따로 적용된다(한 조각을 잃어도 다른 조각의 객체는 갱신된다).
+- 삭제 뒤 늦게 도착한 비신뢰 값은 삭제된 객체를 되살리지 못한다.
+- 비신뢰 한도를 넘는 객체는 신뢰 패킷으로 가고 `zlink.network_sync.objects.too_large`가 1 늘어난다.
+- 값 인코딩이 64 KiB를 넘는 객체를 `Put`하면 `ArgumentException`이고 Spot이 닫힌다.
+- `last_action_id`·`last_applied_input_tick`·`used_fallback_input`·`input_feedback`은 첫 조각(`index` 0)에만 있다.
 - 받아들인 행동이 없는 Actor의 스냅샷은 `last_action_id`가 없음이다.
 - 스냅샷을 보내기 전에 입력이 둘 처리되면 나중에 처리한 입력의 결과만 `input_feedback`에 있다.
