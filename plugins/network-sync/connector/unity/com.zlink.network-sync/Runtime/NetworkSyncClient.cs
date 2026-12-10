@@ -55,7 +55,6 @@ namespace Zlink.NetworkSync
         private MatchTimelineAnchor? _predictionAnchor;
         private int _predictionMaxBytes;
         private readonly List<ulong> _snapshots = new(SnapshotCapacity);
-        private ulong _removalRetentionBoundary;
         private readonly PendingSamples _samples = new();
 
         public NetworkSyncObjects<TObject> Objects { get; } = new();
@@ -450,19 +449,17 @@ namespace Zlink.NetworkSync
             var latestAnchorTick = _snapshots.Count == 0 ? anchor.Tick
                 : Math.Max(anchor.Tick, _snapshots[_snapshots.Count - 1]);
             var retentionTicks = (ulong)decimal.Ceiling(InterpolationRetentionUs / anchor.TickUs);
-            var computedBoundary = latestAnchorTick > retentionTicks ? latestAnchorTick - retentionTicks : 0;
-            var retentionBoundary = Math.Max(_removalRetentionBoundary, computedBoundary);
-            _removalRetentionBoundary = retentionBoundary;
+            Objects.UpdateRetentionBoundary(latestAnchorTick, retentionTicks);
             foreach (var (id, value) in records)
-                if ((packet.Reliable || anchor.Tick >= retentionBoundary) && Objects.Apply(anchor.Tick, id, value, false))
+                if (Objects.Apply(anchor.Tick, id, value, removed: false, reliable: packet.Reliable))
                     ObservePredictionObject(anchor, id, value);
             foreach (var removed in packet.Removed)
             {
                 var id = new NetworkSyncObjectId(removed);
-                if (Objects.Apply(anchor.Tick, id, default, true))
+                if (Objects.Apply(anchor.Tick, id, default, removed: true))
                     ObservePredictionObject(anchor, id, default);
             }
-            Objects.PruneRemovalsBefore(retentionBoundary);
+            Objects.PruneExpiredRemovals();
             if (_snapshots.Count == 0 || anchor.Tick > _snapshots[_snapshots.Count - 1])
             {
                 if (_snapshots.Count == SnapshotCapacity)
@@ -584,7 +581,6 @@ namespace Zlink.NetworkSync
         {
             _samples.Clear();
             _snapshots.Clear();
-            _removalRetentionBoundary = 0;
             Objects.Reset();
             _prediction = null;
             _predictionAnchor = null;
