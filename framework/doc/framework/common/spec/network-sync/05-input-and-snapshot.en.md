@@ -84,6 +84,7 @@ The snapshot packet (`NetworkSyncObjectsV2`) contains the following.
 - `fragment`: The number (`index`) of this fragment among the fragments sent to that receiver at that opportunity. Fragments are applied independently, so the fragment count is not carried (Core queues a fragment that fits right away, so the total is unknown when the first fragment is sent).
 - `records`: A list of (object ID, value).
 - `removed`: A list of removed object IDs. Carried only in reliable packets (§4.3).
+- `reliable`: Marks that this packet was sent with a reliable Send. The server sets it only on reliable packets (§4.3), never on unreliable fragments. Connector receive does not report the channel a packet arrived on, so the client uses this mark alone to decide whether the retention-window rule of §4.4 applies. On the wire it is bit 5 of the envelope flags and carries no value field.
 - `last_action_id`: The last `action_id` the server had accepted from this receiver's Actor when the snapshot was built. It is the accepted number, not the applied number. If no action was accepted, it is none.
 - `last_applied_input_tick`: The tick at which the input accepted from this receiver's Actor was last applied when the snapshot was built. If there is none, it is none.
 - `used_fallback_input`: Whether this receiver's input was a substitute input in the last executed tick when the snapshot was built.
@@ -127,7 +128,7 @@ The size bound of reliable packets is the 64 KiB physical limit (UDP reliable me
 
 The client records, for each object, the last (tick, value) or (removal tick). A received record or removal whose tick is at or below that object's recorded tick is dropped, and only that entry. Fragments do not wait for each other and are applied independently. So a late unreliable value cannot revive a removed object, and an object that becomes visible again is applied with an absolute value of a larger tick.
 
-The client drops, regardless of object, records in unreliable fragments whose tick is below (latest received anchor tick − interpolation retention ticks). The interpolation retention ticks are the internal maximum interpolation delay ([Public interface §3](11-public-interface.en.md#3-server-match-options)) rounded up to ticks; older samples are never drawn. So a removal record is deleted once its removal tick is older than that bound — an older unreliable value is dropped first and cannot revive the object. Reliable packets (initial state, removal, leaving) are exempt from this rule, and the records are all cleared on an epoch change or reconnect.
+The client drops, regardless of object, records in unreliable fragments whose tick is below (latest received anchor tick − interpolation retention ticks). The interpolation retention ticks are the internal maximum interpolation delay ([Public interface §3](11-public-interface.en.md#3-server-match-options)) rounded up to ticks; older samples are never drawn. So a removal record is deleted once its removal tick is older than that bound — an older unreliable value is dropped first and cannot revive the object. Packets with the `reliable` mark (initial state, removal, leaving, objects over the limit) are exempt from this rule, and the records are all cleared on an epoch change or reconnect.
 
 ## 6. Transport channels
 
@@ -182,6 +183,7 @@ This section is verified with only wire packets and the public surface of the se
 - `Put`ting the same ID twice at one opportunity is an `ArgumentException`.
 - Fragments are applied independently (losing one fragment still updates the objects in the others).
 - A late unreliable value arriving after removal does not revive the removed object.
+- Only reliable packets carry the `reliable` mark. A late `reliable` initial state that arrives after the latest anchor has moved past the retention window is applied, while an unreliable fragment record with the same tick is dropped.
 - An object over the unreliable limit goes in a reliable packet and `zlink.network_sync.objects.too_large` increases by 1.
 - `Put`ting an object whose value encoding exceeds 60 KiB is an `ArgumentException` and closes the Spot.
 - `last_action_id`, `last_applied_input_tick`, `used_fallback_input`, and `input_feedback` appear only on the first fragment (`index` 0).
