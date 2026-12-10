@@ -44,7 +44,7 @@ from ..options.option_mapping import (
     create_stream_socket_options,
     create_sub_socket_options,
 )
-from ...contracts.core.routing_id import RoutingId
+from ...contracts.core.routing_id import RoutingId, STREAM_ROUTING_ID_SIZE
 from ...contracts.errors.errors import (
     BindError,
     CloseError,
@@ -718,7 +718,7 @@ class _PythonMessageSocket(_Socket):
                     raise SubmitError(SubmitResult.INVALID_ARGUMENT, _errno.EINVAL)
                 if len(parts) != 1:
                     raise SubmitError(SubmitResult.NOT_SUPPORTED, _errno.ENOTSUP)
-                if len(target) != ctypes.sizeof(ctypes.c_uint32):
+                if len(target) != STREAM_ROUTING_ID_SIZE:
                     raise SubmitError(SubmitResult.INVALID_ARGUMENT, _errno.EINVAL)
             for part in parts:
                 if (

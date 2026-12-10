@@ -2146,6 +2146,8 @@ static PyObject *receive_into_impl (unsigned long long handle, int flags,
 }
 
 #define RECV_BATCH_PART_CAPACITY 8
+/* Start small and double as records arrive. */
+#define RECV_BATCH_INITIAL_RECORDS 4
 
 typedef struct {
     received_metadata_t metadata;
@@ -2206,7 +2208,9 @@ static PyObject *py_recv_batch (PyObject *self, PyObject *args)
         PyErr_SetString (PyExc_ValueError, "max_records must be at least 1");
         return NULL;
     }
-    Py_ssize_t capacity = limit < 4 ? limit : 4;
+    Py_ssize_t capacity = limit < RECV_BATCH_INITIAL_RECORDS
+      ? limit : RECV_BATCH_INITIAL_RECORDS;
+    /* malloc-family storage is safe to free after leaving the GIL-free region. */
     recv_batch_record_t *records = calloc ((size_t) capacity, sizeof (*records));
     if (!records)
         return PyErr_NoMemory ();
@@ -3744,16 +3748,9 @@ static PyObject *py_send_batch (PyObject *self, PyObject *args)
                 PyErr_Clear ();
         }
     }
-    if (error_type) {
-        PyObject *accepted_value = PyLong_FromSsize_t (accepted);
-        if (accepted_value) {
-            if (PyObject_SetAttrString (error, "accepted_count", accepted_value) < 0)
-                PyErr_Clear ();
-            Py_DECREF (accepted_value);
-        } else
-            PyErr_Clear ();
+    if (error_type)
         PyErr_Restore (error_type, error, traceback);
-    } else
+    else
         result = Py_BuildValue ("nii", accepted, rc, err);
 done:
     for (Py_ssize_t i = 0; i < length; ++i) {
