@@ -426,7 +426,8 @@
         "etcd-cluster",
         "provider-adapter",
         "raw-kv",
-        "store-manager-process"
+        "store-manager-process",
+        "postgresql-18"
       ],
       "requiresStoreManager": true
     },
@@ -442,7 +443,8 @@
         "etcd-cluster",
         "provider-adapter",
         "raw-kv",
-        "store-manager-process"
+        "store-manager-process",
+        "postgresql-18"
       ],
       "requiresStoreManager": true
     },
@@ -454,7 +456,7 @@
       },
       "expectedObservation": "Condition 하나가 실패하면 모든 mutation과 version 증가가 0이다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "postgresql-18"],
       "requiresStoreManager": false
     },
     {
@@ -469,7 +471,8 @@
         "etcd-cluster",
         "provider-adapter",
         "raw-kv",
-        "store-manager-process"
+        "store-manager-process",
+        "postgresql-18"
       ],
       "requiresStoreManager": true
     },
@@ -485,7 +488,8 @@
         "etcd-cluster",
         "provider-adapter",
         "raw-kv",
-        "store-manager-process"
+        "store-manager-process",
+        "postgresql-18"
       ],
       "requiresStoreManager": true
     },
@@ -497,7 +501,7 @@
       },
       "expectedObservation": "최대 2,048 unique key와 encoded 4 MiB request가 하나의 atomic commit으로 적용된다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "postgresql-18"],
       "requiresStoreManager": false
     },
     {
@@ -508,7 +512,7 @@
       },
       "expectedObservation": "Scan page가 같은 snapshot을 사용하며 snapshot 또는 cursor가 유효하지 않으면 `Expired`를 반환한다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "postgresql-18"],
       "requiresStoreManager": false
     },
     {
@@ -524,7 +528,8 @@
         "provider-adapter",
         "raw-kv",
         "store-manager-process",
-        "host-clock-control"
+        "host-clock-control",
+        "postgresql-18"
       ],
       "requiresStoreManager": true
     },
@@ -536,7 +541,7 @@
       },
       "expectedObservation": "Cursor는 4,096 bytes까지 opaque하게 왕복하고 page는 1,000 item·4 MiB bound를 지킨다.",
       "level": "contract",
-      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv"],
+      "infrastructure": ["etcd-cluster", "provider-adapter", "raw-kv", "postgresql-18"],
       "requiresStoreManager": false
     },
     {
@@ -551,7 +556,8 @@
         "etcd-cluster",
         "provider-adapter",
         "raw-kv",
-        "hold-proxy"
+        "hold-proxy",
+        "postgresql-18"
       ],
       "requiresStoreManager": false
     },
@@ -567,7 +573,9 @@
         "postgresql-18",
         "provider-adapter",
         "dotnet-provider",
-        "store-manager-process"
+        "store-manager-process",
+        "host-clock-control",
+        "hold-proxy"
       ],
       "requiresStoreManager": true
     },
@@ -597,11 +605,9 @@
       "level": "contract",
       "infrastructure": [
         "postgresql-18",
-        "provider-adapter",
-        "dotnet-provider",
-        "store-manager-process"
+        "dotnet-provider"
       ],
-      "requiresStoreManager": true
+      "requiresStoreManager": false
     },
     {
       "id": "postgresql.expiry-at-commit",
@@ -614,10 +620,9 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider",
-        "store-manager-process"
+        "dotnet-provider"
       ],
-      "requiresStoreManager": true
+      "requiresStoreManager": false
     },
     {
       "id": "postgresql.maximum-batch",
@@ -646,10 +651,9 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider",
-        "store-manager-process"
+        "dotnet-provider"
       ],
-      "requiresStoreManager": true
+      "requiresStoreManager": false
     },
     {
       "id": "postgresql.unknown-commit",
@@ -663,9 +667,10 @@
         "postgresql-18",
         "provider-adapter",
         "dotnet-provider",
-        "store-manager-process"
+        "hold-proxy",
+        "member-kill-resume"
       ],
-      "requiresStoreManager": true
+      "requiresStoreManager": false
     },
     {
       "id": "postgresql.readonly-rejection",
@@ -678,10 +683,9 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider",
-        "store-manager-process"
+        "dotnet-provider"
       ],
-      "requiresStoreManager": true
+      "requiresStoreManager": false
     },
     {
       "id": "postgresql.standby-disconnect",
@@ -695,9 +699,9 @@
         "postgresql-18",
         "provider-adapter",
         "dotnet-provider",
-        "store-manager-process"
+        "peer-partition-heal"
       ],
-      "requiresStoreManager": true
+      "requiresStoreManager": false
     },
     {
       "id": "postgresql.snapshot-stability",
@@ -710,10 +714,9 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider",
-        "store-manager-process"
+        "dotnet-provider"
       ],
-      "requiresStoreManager": true
+      "requiresStoreManager": false
     },
     {
       "id": "postgresql.snapshot-limits",
@@ -726,10 +729,9 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider",
-        "store-manager-process"
+        "dotnet-provider"
       ],
-      "requiresStoreManager": true
+      "requiresStoreManager": false
     },
     {
       "id": "postgresql.cursor-bound",
@@ -742,10 +744,9 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider",
-        "store-manager-process"
+        "dotnet-provider"
       ],
-      "requiresStoreManager": true
+      "requiresStoreManager": false
     },
     {
       "id": "postgresql.cleanup",
@@ -754,7 +755,7 @@
         "section": "13"
       },
       "expectedObservation": "만료된 record와 blob은 정리 뒤 사라지고, 정리 직전에 다시 기록된 행은 남는다.",
-      "level": "contract",
+      "level": "fault-injection",
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
@@ -774,10 +775,9 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider",
-        "store-manager-process"
+        "dotnet-provider"
       ],
-      "requiresStoreManager": true
+      "requiresStoreManager": false
     },
     {
       "id": "postgresql.cross-language-version-condition",
@@ -790,10 +790,9 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider",
-        "store-manager-process"
+        "dotnet-provider"
       ],
-      "requiresStoreManager": true
+      "requiresStoreManager": false
     },
     {
       "id": "postgresql.cross-language-counter-lock",
@@ -806,10 +805,9 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider",
-        "store-manager-process"
+        "dotnet-provider"
       ],
-      "requiresStoreManager": true
+      "requiresStoreManager": false
     },
     {
       "id": "relocation.put-identity",
@@ -819,7 +817,7 @@
       },
       "expectedObservation": "같은 reference와 같은 bytes를 다시 `Put`하면 `AlreadyStored`, 다른 bytes를 저장하면 `Conflict`다.",
       "level": "contract",
-      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "infrastructure": ["redis-cluster", "provider-adapter", "postgresql-18"],
       "requiresStoreManager": false
     },
     {
@@ -830,7 +828,7 @@
       },
       "expectedObservation": "64 MiB application data와 23-byte envelope로 구성한 encoded blob, 최대 4,096개 data chunk와 256 GiB 전체 payload 계약을 지원한다.",
       "level": "contract",
-      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "infrastructure": ["redis-cluster", "provider-adapter", "postgresql-18"],
       "requiresStoreManager": false
     },
     {
@@ -841,7 +839,7 @@
       },
       "expectedObservation": "`Put` 결과를 받지 못한 뒤 `Read`나 같은 입력의 `Put`으로 저장 여부를 재구성할 수 있다.",
       "level": "contract",
-      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "infrastructure": ["redis-cluster", "provider-adapter", "postgresql-18"],
       "requiresStoreManager": false
     },
     {
@@ -852,7 +850,7 @@
       },
       "expectedObservation": "Redis operation timeout은 connection 획득과 실제 command를 제한하며, timeout 뒤 완료된 write는 같은 reference와 bytes를 사용한 retry로 `AlreadyStored`임을 확인할 수 있다.",
       "level": "contract",
-      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "infrastructure": ["redis-cluster", "provider-adapter", "postgresql-18"],
       "requiresStoreManager": false
     },
     {
@@ -863,7 +861,7 @@
       },
       "expectedObservation": "`Read`가 반환한 bytes는 consumer가 사용하는 동안 변경되지 않는다.",
       "level": "contract",
-      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "infrastructure": ["redis-cluster", "provider-adapter", "postgresql-18"],
       "requiresStoreManager": false
     },
     {
@@ -874,7 +872,7 @@
       },
       "expectedObservation": "`Renew`와 `Delete`를 다시 실행해도 payload가 달라지지 않으며, expiry는 provider clock으로 계산한다.",
       "level": "contract",
-      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "infrastructure": ["redis-cluster", "provider-adapter", "postgresql-18"],
       "requiresStoreManager": false
     },
     {
@@ -885,7 +883,7 @@
       },
       "expectedObservation": "Location Store 게시 전에 실패한 payload는 retention 만료 뒤 orphan cleanup 대상이 된다.",
       "level": "contract",
-      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "infrastructure": ["redis-cluster", "provider-adapter", "postgresql-18"],
       "requiresStoreManager": false
     }
   ],

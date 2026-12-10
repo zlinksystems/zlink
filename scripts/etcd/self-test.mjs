@@ -23,7 +23,11 @@ import {
   writeJson,
 } from "./common.mjs";
 import { LIMITS } from "./constants.mjs";
-import { validateEtcdFixtures } from "./validate-fixtures.mjs";
+import {
+  requiredSections,
+  specDirectory,
+  validateEtcdFixtures,
+} from "./validate-fixtures.mjs";
 import { rawKV } from "./raw-kv.mjs";
 
 const execute = promisify(execFile);
@@ -87,6 +91,36 @@ test("spec inventory survives inserted paragraphs and rejects changed bullets; t
       await writeJson(goldenPath, invalid);
       await assert.rejects(validateEtcdFixtures({ "golden-file": goldenPath }));
       console.log(`${field} above cap: rejected as expected`);
+    }
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
+test("fixture validation rejects omission of every entry targeting a required section", async () => {
+  const runs = fileURLToPath(new URL("./.runs/", import.meta.url));
+  await mkdir(runs, { recursive: true });
+  const directory = await mkdtemp(join(runs, "fixtures-"));
+  try {
+    const fixture = await readJson(fixturePath);
+    const path = join(directory, "missing-section.json");
+    for (const { name, section } of requiredSections) {
+      const file = `${specDirectory}/${name}`;
+      const targetsAnotherSection = ({ spec }) =>
+        spec.file !== file || spec.section !== section;
+      await writeJson(path, {
+        ...fixture,
+        cases: fixture.cases.filter(targetsAnotherSection),
+        excludedRequirements: fixture.excludedRequirements.filter(
+          targetsAnotherSection,
+        ),
+      });
+      const reference = `${file} section ${section}`;
+      await assert.rejects(validateEtcdFixtures({}, path), {
+        message: new RegExp(reference),
+        actual: 0,
+      });
+      console.log(`omitted spec section: rejected as expected (${reference})`);
     }
   } finally {
     await rm(directory, { recursive: true });
