@@ -9,6 +9,8 @@ on:
     types: [opened, reopened, synchronize]
   merge_group:
     types: [checks_requested]
+  # Daily main verification (Z:/tools/ci/main-verify-dispatch.sh) runs every binding check.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,6 +24,7 @@ jobs:
     name: Select binding checks
     if: >-
       vars.ZLINK_BINDINGS_PR_CHECK_ENABLED == 'true' ||
+        github.event_name == 'workflow_dispatch' ||
         (github.event_name == 'pull_request' &&
           contains(github.event.pull_request.labels.*.name, 'ci-trial'))
     runs-on: ubuntu-24.04
@@ -50,6 +53,10 @@ jobs:
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            printf '%s=true\n' rust go python dotnet cpp c java node docs >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           case "$GITHUB_EVENT_NAME" in
             pull_request) range="$PR_BASE...$PR_HEAD" ;;
             merge_group) range="$GROUP_BASE..$GROUP_HEAD" ;;
