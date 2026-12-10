@@ -81,7 +81,7 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
     void compressedUnreliableSendIsRejectedBeforeAnyRouteIsSubmitted() {
         for (int channel : new int[] {0, 255}) {
             AtomicInteger submits = new AtomicInteger();
-            ZLinkStreamSessionSendCall call =
+            var call =
                     new ZLinkStreamSessionSendCall(
                                     context(
                                             stream(
