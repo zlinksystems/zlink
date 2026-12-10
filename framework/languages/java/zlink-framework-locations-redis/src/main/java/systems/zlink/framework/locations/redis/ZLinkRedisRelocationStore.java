@@ -77,7 +77,8 @@ public final class ZLinkRedisRelocationStore implements ZLinkRelocationStore, Au
                             if not newExpiryMs then return invalidRetention(nowMs) end
                             if live then
                                 if redis.call('GET', KEYS[1]) == ARGV[1] then
-                                    return {'${ALREADY}', nowMs, expiresAtMs}
+                                    redis.call('PEXPIREAT', KEYS[1], newExpiryMs)
+                                    return {'${ALREADY}', nowMs, newExpiryMs}
                                 end
                                 return {'${COLLISION}', nowMs}
                             end

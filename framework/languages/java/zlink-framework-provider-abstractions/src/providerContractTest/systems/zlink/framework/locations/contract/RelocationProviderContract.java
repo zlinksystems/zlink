@@ -120,20 +120,28 @@ public abstract class RelocationProviderContract {
 
     @Test
     void putIdentity() throws Exception {
-        // relocation.put-identity, Relocation SPI §9:290–309
+        // relocation.put-identity, Relocation SPI §4.1
         try (var fixture = openRelocation()) {
             var store = fixture.store();
+            byte[] payload = {1};
             var stored =
                     assertInstanceOf(
                             ZLinkBlobStored.class,
-                            await(store.put(REFERENCE, new byte[] {1}, RETENTION, NEVER)));
+                            await(store.put(REFERENCE, payload, RETENTION.dividedBy(2), NEVER)));
             assertTrue(stored.expiresAt().isAfter(stored.storeNow()));
-            assertInstanceOf(
-                    ZLinkBlobAlreadyStored.class,
-                    await(store.put(REFERENCE, new byte[] {1}, RETENTION, NEVER)));
+            var alreadyStored =
+                    assertInstanceOf(
+                            ZLinkBlobAlreadyStored.class,
+                            await(store.put(REFERENCE, payload, RETENTION, NEVER)));
+            var found = assertInstanceOf(ZLinkBlobFound.class, await(store.read(REFERENCE, NEVER)));
             assertInstanceOf(
                     ZLinkBlobConflict.class,
                     await(store.put(REFERENCE, new byte[] {2}, RETENTION, NEVER)));
+
+            var expectedExpiry = alreadyStored.storeNow().plus(RETENTION);
+            assertAll(
+                    () -> assertEquals(expectedExpiry, alreadyStored.expiresAt()),
+                    () -> assertEquals(expectedExpiry, found.expiresAt()));
         }
     }
 
