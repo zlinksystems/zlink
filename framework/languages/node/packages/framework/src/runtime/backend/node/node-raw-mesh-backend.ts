@@ -2555,9 +2555,10 @@ class RawStreamSessionService implements StreamSessionService {
     const ingress = serviceSessionBindingIngressPortIfRegistered(this);
     try {
       if (unreliableChannel !== undefined) {
-        // 02-session-actor-binding.en.md:331-334 (§5, spec d289ff0ad8): an unreliable (0x10)
+        // 02-session-actor-binding.en.md:331-335 (§5, spec 2d19d784cb): an unreliable (0x10)
         // push carries exactly one STREAM frame, because the STREAM unreliable submit carries
-        // one header and its payload in one datagram; any other frame count is a protocol error.
+        // one header and its payload in one unreliable message (one datagram on UDP); any
+        // other frame count is a protocol error.
         if (parts.length !== 1) {
           throw new ServiceWireProtocolError('An unreliable STREAM push must contain one frame.');
         }
