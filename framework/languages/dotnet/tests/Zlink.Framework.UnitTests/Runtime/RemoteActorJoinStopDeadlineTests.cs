@@ -99,6 +99,22 @@ public sealed class RemoteActorJoinStopDeadlineTests
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
 
+        // The Spot can be published before the configured connection admits the peer.
+        using (var peerReadyDeadline = new CancellationTokenSource(joinTimeout))
+        {
+            await foreach (
+                var observed in source
+                    .Services.GetRequiredService<IZLinkRouteMeshRuntime>()
+                    .ObserveAsync(RelocationBehaviorHost.MeshName, peerReadyDeadline.Token)
+            )
+                if (
+                    observed.Status.Peers.Any(peer =>
+                        peer.NodeRid == spot.Spot.NodeRid && peer.State == ZLinkPeerState.Ready
+                    )
+                )
+                    break;
+        }
+
         Task<ZLinkFrameworkTerminationResult>? shutdown = null;
         try
         {
@@ -108,7 +124,12 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 .RequestToActor(actorId, new BeginBehaviorJoin(spotId, joinTimeout))
                 .Async<BehaviorAck>();
             Assert.Equal("join", ack.Marker);
-            await admissionEntered.Task.WaitAsync(joinTimeout);
+            await WaitForJoinPhaseAsync(
+                admissionEntered.Task,
+                "target admission",
+                trace,
+                joinTimeout
+            );
             Assert.Empty(trace.JoinCompletions);
             var writesBeforeStop = targetStore.Writes;
 
