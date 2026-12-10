@@ -94,7 +94,7 @@ internal static class PackageContractSnapshot
         bool buildContext = false)
     {
         // The repository commit and branch come from the build checkout, not from the package
-        // contract: a merge-queue build records its queue branch, a pull request build records none.
+        // contract: a branch build records its branch, a pull request build records none.
         var values = element.Attributes()
             .Where(attribute => !(buildContext && attribute.Name.LocalName == "branch"))
             .OrderBy(static attribute => attribute.Name.LocalName, StringComparer.Ordinal)

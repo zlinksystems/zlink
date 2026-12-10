@@ -159,9 +159,9 @@ binaries built from source on the runner are not byte-identical between runs.
 ## 8. CI (verification) workflows
 
 Verification runs separately from releases. **Most of them run only on `workflow_dispatch`.** The
-automatic runs are the language workflows' schedule and `mergify/**` batch pushes, the
+automatic runs are the language workflows' schedule, the
 `*-main-cache.yml` main pushes, and `framework-cpp-main-verify.yml`, which runs `framework-cpp.yml`
-once after a main push that changes C++ paths (#6699). Start one with `gh workflow run <file> --ref <branch>`. Framework CI
+once after a main push that changes C++ paths (#6699). Start one with `gh workflow run <file> --ref <branch>`. CI runs only when requested by dispatch, and a person decides to merge after reviewing the results; there is no merge queue or automatic merge. Framework CI
 uses only the published binding packages and Core release archives, and includes only the
 `cross-language` e2e. The seven
 samples (Bingo, DeliveryDispatch, GameQuest, ShoppingMall, SupportChat, TicTacToe, ZoneWorld) are

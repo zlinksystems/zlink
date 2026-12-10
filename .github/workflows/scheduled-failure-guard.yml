@@ -35,7 +35,6 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPOSITORY: ${{ github.repository }}
-      MERGIFY_TOKEN: ${{ secrets.MERGIFY_TOKEN }}
       RUN_ID: ${{ github.event.workflow_run.id }}
       RUN_URL: ${{ github.event.workflow_run.html_url }}
       WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
@@ -54,36 +53,3 @@ jobs:
         id: incident
         shell: bash
         run: bash .github/scripts/scheduled-failure-issue.sh
-
-      # Recovery is manual after the cause is confirmed: run mergify queue unpause
-      # or resume the queue from the Mergify dashboard. This workflow never unpauses.
-      - name: Pause Mergify merge queue
-        if: ${{ env.MERGIFY_TOKEN != '' && steps.incident.outputs.pause_queue == 'true' }}
-        env:
-          ISSUE_URL: ${{ steps.incident.outputs.issue_url }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          reason="Scheduled failure: ${WORKFLOW_NAME} — ${ISSUE_URL}"
-          payload="$(jq -n --arg reason "$reason" '{reason: $reason}')"
-          owner="${GH_REPOSITORY%%/*}"
-          repository="${GH_REPOSITORY#*/}"
-          http_status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-            --request PUT \
-            --header "Authorization: Bearer ${MERGIFY_TOKEN}" \
-            --header 'Content-Type: application/json' \
-            --data "$payload" \
-            "https://api.mergify.com/v1/repos/${owner}/${repository}/merge-queue/pause")"
-          if [[ "$http_status" != 200 ]]; then
-            echo "::error::Mergify merge queue pause failed with HTTP ${http_status}."
-            exit 1
-          fi
-          echo "Mergify merge queue paused. Reason includes ${ISSUE_URL}."
-
-      - name: Warn that Mergify queue was not paused
-        if: ${{ env.MERGIFY_TOKEN == '' && steps.incident.outputs.pause_queue == 'true' }}
-        env:
-          ISSUE_URL: ${{ steps.incident.outputs.issue_url }}
-        shell: bash
-        run: |
-          echo "::warning::MERGIFY_TOKEN is not configured; the failure issue at ${ISSUE_URL} was recorded but the merge queue was not paused."
