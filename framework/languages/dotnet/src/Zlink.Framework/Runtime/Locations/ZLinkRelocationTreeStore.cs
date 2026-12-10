@@ -41,7 +41,6 @@ internal static partial class ZLinkRelocationTreeStore
     private const int ChunkBodyPrefixBytes = 8;
     private const int InventoryDigestBytes = 32;
     private const int MaxManifestBytes = 64 * 1024 * 1024;
-    private const int MaxReferenceBytes = 4096;
     private static readonly TimeSpan RenewThreshold = TimeSpan.FromHours(12);
 
     internal static async ValueTask<ZLinkRelocationTreeStored> PutAsync(

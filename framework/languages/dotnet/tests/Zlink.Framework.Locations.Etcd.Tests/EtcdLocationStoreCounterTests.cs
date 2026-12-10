@@ -1,9 +1,18 @@
 using Etcdserverpb;
+using Zlink.Framework.Tests;
 
 namespace Zlink.Framework.Locations.Etcd.Tests;
 
 public sealed class EtcdLocationStoreCounterTests
 {
+    [Theory]
+    [InlineData("counter.atomicity")]
+    public Task CounterSpi(string id) =>
+        EtcdProviderSpiContractTests.Run(
+            id,
+            test => LocationStoreCounterContract.VerifyAtomicityAsync(test.Store)
+        );
+
     [Fact]
     public async Task CounterRevisionChangeIsReevaluatedInsideProvider()
     {

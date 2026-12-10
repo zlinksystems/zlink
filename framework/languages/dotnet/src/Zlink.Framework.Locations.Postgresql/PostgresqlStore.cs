@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using Npgsql;
 using Zlink.Framework.LocationProvider;
+using static Zlink.Framework.Internal.ZLinkLocationStoreLimits;
 using static Zlink.Framework.Locations.Postgresql.PostgresqlStorageFormat;
 
 namespace Zlink.Framework.Locations.Postgresql;
@@ -92,15 +93,7 @@ internal sealed class PostgresqlStore : IAsyncDisposable
             ? DateTimeOffset.FromUnixTimeMilliseconds(value)
             : throw Failure();
 
-    internal static long Expiry(long now, TimeSpan retention)
-    {
-        var milliseconds = Zlink.Framework.Internal.ZLinkStoreRetention.ToMilliseconds(retention);
-        if (milliseconds > MaxTime - now)
-            throw new ArgumentException("Store expiry exceeds its range.");
-        return now + milliseconds;
-    }
-
-    internal static byte[] Key(string value, int maximum = 1024, bool empty = false)
+    internal static byte[] Key(string value, int maximum = MaximumKeyBytes, bool empty = false)
     {
         if (value is null)
             throw new ArgumentException("Store key is required.");

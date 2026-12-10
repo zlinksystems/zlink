@@ -19,7 +19,6 @@ public sealed partial class ZLinkRedisLocationStore
     private const int MaximumSnapshots = 4096;
     private const int ScanWorkMultiplier = 4;
     private const int MinimumScanWork = 128;
-    private const int ScanItemOverheadBytes = 128;
     private const int Utf8PrefixUpperBoundByte = 0xff;
     private const int RecordKeyPosition = 1;
     private const int RecordValuePosition = 2;
@@ -27,6 +26,7 @@ public sealed partial class ZLinkRedisLocationStore
     private const int RecordExpiryPosition = 4;
     private const int RecordTombstonePosition = 5;
     private const int WriteMutationStride = 6;
+    private const int WriteMutationExpiryOffset = 5;
     private const int ResultOutcomeIndex = 0;
     private const int ResultStoreNowIndex = 1;
     private const int ReadKeyIndex = 2;
@@ -114,6 +114,8 @@ public sealed partial class ZLinkRedisLocationStore
 
     private static readonly string OpaqueWriteScript =
         PruneHistoryHelper
+        + RedisStoreClock.RetentionExpiry
+        + RedisStoreClock.ReadNow
         + $$"""
             if redis.replicate_commands then redis.replicate_commands() end
             local function unpackTagged(raw)
@@ -130,9 +132,9 @@ public sealed partial class ZLinkRedisLocationStore
             local sequenceKey = KEYS[#KEYS - 2]
             local snapshotExpiryKey = KEYS[#KEYS - 1]
             local snapshotBoundaryKey = KEYS[#KEYS]
-            local time = redis.call('TIME')
-            local nowMs = tonumber(time[1]) * 1000
-                + math.floor(tonumber(time[2]) / 1000)
+            if not retentionExpiry(nowMs, tonumber(ARGV[#ARGV])) then
+                return { '{{RedisStoreClock.InvalidRetention}}' }
+            end
 
             local expiredSnapshots = redis.call(
                 'ZRANGEBYSCORE',
@@ -313,10 +315,10 @@ public sealed partial class ZLinkRedisLocationStore
                 local originalKey = ARGV[arg + 2]
                 local value = ARGV[arg + 3]
                 local version = ARGV[arg + 4]
-                local retention = tonumber(ARGV[arg + 5])
                 local redisKey = KEYS[keyIndex]
                 if kind == '{{PutToken}}' or kind == '{{AddToken}}' then
                     if kind == '{{AddToken}}' then value = additions[i] end
+                    local retention = tonumber(ARGV[arg + {{WriteMutationExpiryOffset}}])
                     local expiresAt = 0
                     if retention >= 0 then expiresAt = nowMs + retention end
                     redis.call(
@@ -522,8 +524,7 @@ public sealed partial class ZLinkRedisLocationStore
                             and (expiresAt == 0 or expiresAt > snapshotNow) then
                             local itemBytes = string.len(original)
                                 + string.len(record[{{RecordValuePosition}}])
-                                + string.len(record[{{RecordVersionPosition}}])
-                                + {{ScanItemOverheadBytes}}
+                                + {{PageItemOverheadBytes}}
                             if emitted > 0
                                 and encodedBytes + itemBytes > {{MaximumEncodedPageBytes}} then
                                 examined = examined - 1
@@ -649,6 +650,7 @@ public sealed partial class ZLinkRedisLocationStore
                     break;
             }
         }
+        long longestRetention = 0;
         foreach (var mutation in request.Mutations)
         {
             switch (mutation)
@@ -659,11 +661,11 @@ public sealed partial class ZLinkRedisLocationStore
                     args.Add(put.Key.Value);
                     args.Add(put.Bytes.ToArray());
                     args.Add(Guid.NewGuid().ToString(UuidFormat));
-                    args.Add(
-                        put.Retention is { } retention
-                            ? Zlink.Framework.Internal.ZLinkStoreRetention.ToMilliseconds(retention)
-                            : -1
-                    );
+                    var retentionMs = put.Retention is { } retention
+                        ? ZLinkStoreRetention.ToMilliseconds(retention)
+                        : -1;
+                    longestRetention = Math.Max(longestRetention, retentionMs);
+                    args.Add(retentionMs);
                     break;
                 case ZLinkStoreMutation.Add add:
                     args.Add(keyIndex[add.Key]);
@@ -691,6 +693,8 @@ public sealed partial class ZLinkRedisLocationStore
             }
         }
 
+        args.Add(ZLinkStoreRetention.Expiry(0, longestRetention));
+
         var result = await ExecuteAsync(
                 async database =>
                     (RedisResult[])
@@ -702,8 +706,9 @@ public sealed partial class ZLinkRedisLocationStore
                 cancellationToken
             )
             .ConfigureAwait(false);
+        var outcome = RedisStoreClock.ValidateOutcome(result[ResultOutcomeIndex]);
         var storeNow = DateTimeOffset.FromUnixTimeMilliseconds((long)result[ResultStoreNowIndex]);
-        var outcome = (string)result[ResultOutcomeIndex]!;
+
         if (outcome == ConflictToken)
             return new ZLinkStoreWriteResult.Conflict(storeNow);
         if (outcome == CorruptToken)

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using Google.Protobuf;
+using static Zlink.Framework.Internal.ZLinkLocationStoreLimits;
 
 namespace Zlink.Framework.Locations.Etcd;
 
@@ -32,7 +33,7 @@ internal sealed class EtcdCursor
         var data = buffer.ToArray();
         var bytes = data.Concat(HMACSHA256.HashData(secret, data)).ToArray();
         var result = Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        if (result.Length > 4096)
+        if (result.Length > MaximumCursorBytes)
             throw EtcdEncoding.Failure();
         return result;
     }
@@ -56,7 +57,7 @@ internal sealed class EtcdCursor
     {
         if (
             string.IsNullOrEmpty(value)
-            || value.Length > 4096
+            || value.Length > MaximumCursorBytes
             || value.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
         )
             return null;
@@ -88,8 +89,8 @@ internal sealed class EtcdCursor
             if (
                 stream.Position != length
                 || revision <= 0
-                || now is < 0 or > EtcdEncoding.MaxTime
-                || last.Length is < 1 or > 1024
+                || now is < 0 or > MaximumUnixTimeMilliseconds
+                || last.Length is < 1 or > MaximumKeyBytes
                 || started > Stopwatch.GetTimestamp()
                 || Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMinutes(5)
             )

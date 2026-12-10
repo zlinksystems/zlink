@@ -70,6 +70,15 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         );
     }
 
+    [PostgresqlTheory]
+    [InlineData("counter.atomicity")]
+    public Task CounterSpi(string id) =>
+        PostgresqlProviderSpiContractTests.RunLocation(
+            Database,
+            id,
+            test => LocationStoreCounterContract.VerifyAtomicityAsync(test.Store)
+        );
+
     [PostgresqlFact]
     public async Task ConcurrentCounterContract()
     {
@@ -928,10 +937,11 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         await using var connection = new NpgsqlConnection(Options().ConnectionString);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(
-            $"UPDATE \"{Database.Schema}\".zlink_location_record SET expires_ms=9223372036855 WHERE namespace=@name AND key=@key",
+            $"UPDATE \"{Database.Schema}\".zlink_location_record SET expires_ms=@expiry WHERE namespace=@name AND key=@key",
             connection
         );
         command.Parameters.AddWithValue("name", Options().Namespace);
+        command.Parameters.AddWithValue("expiry", MaximumUnixTimeMilliseconds + 1);
         command.Parameters.AddWithValue("key", Encoding.UTF8.GetBytes(key.Value));
         Assert.Equal(1, await command.ExecuteNonQueryAsync());
         await Assert.ThrowsAsync<IOException>(() => store.ReadAsync(key).AsTask());

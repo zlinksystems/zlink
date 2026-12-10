@@ -54,22 +54,35 @@ public sealed class RedisTestFixture : IAsyncLifetime
             return;
         }
 
-        foreach (var endpoint in _cleanupConnection.GetEndPoints())
+        await DeleteKeysAsync(RunKeyPrefix);
+        await _cleanupConnection.DisposeAsync();
+    }
+
+    internal IDatabase Database => _cleanupConnection!.GetDatabase();
+
+    internal async Task<long> ReadClockMillisecondsAsync()
+    {
+        var now = (RedisResult[])(await Database.ExecuteAsync("TIME"))!;
+        return (long)now[0] * 1000 + (long)now[1] / 1000;
+    }
+
+    internal async Task DeleteKeysAsync(string prefix)
+    {
+        var connection = _cleanupConnection!;
+        foreach (var endpoint in connection.GetEndPoints())
         {
-            var server = _cleanupConnection.GetServer(endpoint);
+            var server = connection.GetServer(endpoint);
             var keys = new List<RedisKey>();
-            await foreach (var key in server.KeysAsync(pattern: RunKeyPrefix + "*"))
+            await foreach (var key in server.KeysAsync(pattern: prefix + "*"))
             {
                 keys.Add(key);
             }
 
             if (keys.Count > 0)
             {
-                await _cleanupConnection.GetDatabase().KeyDeleteAsync([.. keys]);
+                await connection.GetDatabase().KeyDeleteAsync([.. keys]);
             }
         }
-
-        await _cleanupConnection.DisposeAsync();
     }
 
     /// <summary>Creates a store over an isolated key prefix so tests cannot

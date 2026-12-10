@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Google.Protobuf;
+using static Zlink.Framework.Internal.ZLinkLocationStoreLimits;
 
 [assembly: InternalsVisibleTo("Zlink.Framework.Locations.Etcd.Tests")]
 
@@ -16,9 +17,6 @@ internal readonly record struct EtcdMetadata(bool HasExpiry, long ExpiresAt, int
 
 internal static class EtcdEncoding
 {
-    internal const long MaxTime = 9_223_372_036_854;
-    internal const int MaxPayload = 1_048_576;
-    internal const int MaxPageBytes = 4 * 1024 * 1024;
     internal static readonly UTF8Encoding Utf8 = new(false, true);
 
     internal static IOException Failure() =>
@@ -44,7 +42,7 @@ internal static class EtcdEncoding
 
     internal static ByteString Clock(long value)
     {
-        if (value is < 0 or > MaxTime)
+        if (value is < 0 or > MaximumUnixTimeMilliseconds)
             throw new ArgumentException("Store time is outside its encoding range.");
         var bytes = new byte[8];
         BinaryPrimitives.WriteUInt64BigEndian(bytes, (ulong)value);
@@ -56,12 +54,12 @@ internal static class EtcdEncoding
         if (bytes.Length != 8)
             throw Failure();
         var value = BinaryPrimitives.ReadUInt64BigEndian(bytes.Span);
-        return value <= MaxTime ? (long)value : throw Failure();
+        return value <= MaximumUnixTimeMilliseconds ? (long)value : throw Failure();
     }
 
     internal static ByteString Metadata(bool hasExpiry, long expiry, int length)
     {
-        if (length is < 0 or > MaxPayload || (!hasExpiry && expiry != 0))
+        if (length is < 0 or > MaximumSpiValueBytes || (!hasExpiry && expiry != 0))
             throw new ArgumentException("Invalid metadata.");
         var bytes = new byte[14];
         bytes[0] = 1;
@@ -77,7 +75,7 @@ internal static class EtcdEncoding
             throw Failure();
         var expiry = DecodeClock(ByteString.CopyFrom(bytes.Span.Slice(2, 8)));
         var length = BinaryPrimitives.ReadUInt32BigEndian(bytes.Span[10..]);
-        if (length > MaxPayload || (bytes[1] == 0 && expiry != 0))
+        if (length > MaximumSpiValueBytes || (bytes[1] == 0 && expiry != 0))
             throw Failure();
         return new(bytes[1] == 1, expiry, (int)length);
     }
@@ -124,7 +122,7 @@ internal static class EtcdEncoding
         {
             throw new ArgumentException("A Store key must be valid UTF-8.");
         }
-        if (bytes.Length > 1024 || (!prefix && bytes.Length == 0))
+        if (bytes.Length > MaximumKeyBytes || (!prefix && bytes.Length == 0))
             throw new ArgumentException("A Store key exceeds its UTF-8 bound.");
         return ByteString.CopyFrom(bytes);
     }

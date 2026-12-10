@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using static Zlink.Framework.Internal.ZLinkLocationStoreLimits;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -476,7 +477,7 @@ internal static partial class ZLinkRelocationTreeStore
             .SelectMany(static component => component.Chunks)
             .Select(static chunk => Encoding.UTF8.GetBytes(chunk.Reference))
             .ToArray();
-        if (references.Any(static value => value.Length is < 1 or > MaxReferenceBytes))
+        if (references.Any(static value => value.Length is < 1 or > MaximumReferenceBytes))
             throw new InvalidOperationException("A relocation reference exceeds its UTF-8 bound.");
 
         var referenceIndex = 0;
@@ -649,7 +650,7 @@ internal static partial class ZLinkRelocationTreeStore
                 var referenceLength = ReadUInt16(body, ref offset);
                 if (
                     globalOrder != expectedGlobalOrder++
-                    || referenceLength is 0 or > MaxReferenceBytes
+                    || referenceLength is 0 or > MaximumReferenceBytes
                 )
                     throw DataLost("Relocation participant chunk order is invalid.");
                 var reference = new UTF8Encoding(false, true).GetString(

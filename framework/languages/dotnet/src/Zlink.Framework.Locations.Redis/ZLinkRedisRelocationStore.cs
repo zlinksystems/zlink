@@ -1,5 +1,6 @@
-using System.Text;
 using StackExchange.Redis;
+using Zlink.Framework.Internal;
+using static Zlink.Framework.Internal.ZLinkLocationStoreLimits;
 
 #pragma warning disable CS1066
 
@@ -11,11 +12,11 @@ namespace Zlink.Framework.Locations.Redis;
 /// </summary>
 public sealed class ZLinkRedisRelocationStore : IZLinkRelocationStore, IAsyncDisposable
 {
-    private const int MaximumReferenceBytes = 4096;
     private const int ResultOutcomeIndex = 0;
     private const int ResultStoreNowIndex = 1;
     private const int ReadPayloadIndex = 2;
-    private const int ReadTtlIndex = 3;
+    private const int ReadExpiryIndex = 3;
+    private const int WriteExpiryIndex = 2;
     private const string BlobNamespace = "{zlink-relocation-v1}:blob:";
     private const string CollisionToken = "collision";
     private const string AlreadyToken = "already";
@@ -24,46 +25,49 @@ public sealed class ZLinkRedisRelocationStore : IZLinkRelocationStore, IAsyncDis
     private const string FoundToken = "found";
     private const string RenewedToken = "renewed";
 
-    // A 64 MiB relocation data chunk is stored with the Framework's 23-byte
-    // immutable chunk envelope. The application adapter limit remains 64 MiB.
-    private const int MaximumEncodedBlobSize = 64 * 1024 * 1024 + 23;
+    private const string ObserveExpiry =
+        RedisStoreClock.ReadNow
+        + """
+            local expiresAt = redis.call('PEXPIRETIME', KEYS[1])
+            if expiresAt <= nowMs then expiresAt = nil end
 
-    private static readonly string PutScript = $$"""
-        if redis.replicate_commands then redis.replicate_commands() end
-        local time = redis.call('TIME')
-        local nowMs = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
-        local current = redis.call('GET', KEYS[1])
-        if current then
-            if current ~= ARGV[1] then
-                return { '{{CollisionToken}}', nowMs }
+            """;
+
+    private static readonly string PutScript =
+        RedisStoreClock.RetentionExpiry
+        + ObserveExpiry
+        + $$"""
+            local newExpiry = retentionExpiry(nowMs, tonumber(ARGV[2]))
+            if not newExpiry then return { '{{RedisStoreClock.InvalidRetention}}' } end
+            if expiresAt then
+                local current = redis.call('GET', KEYS[1])
+                if current ~= ARGV[1] then
+                    return { '{{CollisionToken}}', nowMs }
+                end
+                redis.call('PEXPIREAT', KEYS[1], newExpiry)
+                return { '{{AlreadyToken}}', nowMs, newExpiry }
             end
-            redis.call('PEXPIRE', KEYS[1], ARGV[2])
-            return { '{{AlreadyToken}}', nowMs }
-        end
-        redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
-        return { '{{StoredToken}}', nowMs }
-        """;
+            redis.call('SET', KEYS[1], ARGV[1], 'PXAT', newExpiry)
+            return { '{{StoredToken}}', nowMs, newExpiry }
+            """;
 
-    private static readonly string ReadScript = $$"""
-        if redis.replicate_commands then redis.replicate_commands() end
-        local time = redis.call('TIME')
-        local nowMs = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
-        local current = redis.call('GET', KEYS[1])
-        if not current then
-            return { '{{MissingToken}}', nowMs }
-        end
-        return { '{{FoundToken}}', nowMs, current, redis.call('PTTL', KEYS[1]) }
-        """;
+    private static readonly string ReadScript =
+        ObserveExpiry
+        + $$"""
+            if not expiresAt then return { '{{MissingToken}}', nowMs } end
+            return { '{{FoundToken}}', nowMs, redis.call('GET', KEYS[1]), expiresAt }
+            """;
 
-    private static readonly string RenewScript = $$"""
-        if redis.replicate_commands then redis.replicate_commands() end
-        local time = redis.call('TIME')
-        local nowMs = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
-        if redis.call('PEXPIRE', KEYS[1], ARGV[1]) == 0 then
-            return { '{{MissingToken}}', nowMs }
-        end
-        return { '{{RenewedToken}}', nowMs }
-        """;
+    private static readonly string RenewScript =
+        RedisStoreClock.RetentionExpiry
+        + ObserveExpiry
+        + $$"""
+            local newExpiry = retentionExpiry(nowMs, tonumber(ARGV[1]))
+            if not newExpiry then return { '{{RedisStoreClock.InvalidRetention}}' } end
+            if not expiresAt then return { '{{MissingToken}}', nowMs } end
+            redis.call('PEXPIREAT', KEYS[1], newExpiry)
+            return { '{{RenewedToken}}', nowMs, newExpiry }
+            """;
 
     private readonly ConfigurationOptions _configuration;
     private readonly TimeSpan _operationTimeout;
@@ -117,7 +121,10 @@ public sealed class ZLinkRedisRelocationStore : IZLinkRelocationStore, IAsyncDis
     {
         ValidateReference(reference.Value);
         ValidatePayload(payload);
-        var retentionMs = Zlink.Framework.Internal.ZLinkStoreRetention.ToMilliseconds(retention);
+        var retentionMs = ZLinkStoreRetention.Expiry(
+            0,
+            ZLinkStoreRetention.ToMilliseconds(retention)
+        );
         var result = await ExecuteAsync(
                 async database =>
                     (RedisResult[])
@@ -133,15 +140,16 @@ public sealed class ZLinkRedisRelocationStore : IZLinkRelocationStore, IAsyncDis
                 cancellationToken
             )
             .ConfigureAwait(false);
+        var outcome = RedisStoreClock.ValidateOutcome(result[ResultOutcomeIndex]);
         var storeNow = DateTimeOffset.FromUnixTimeMilliseconds((long)result[ResultStoreNowIndex]);
-        return (string)result[ResultOutcomeIndex]! switch
+        return outcome switch
         {
             StoredToken => new ZLinkBlobPutResult.Stored(
-                storeNow + TimeSpan.FromMilliseconds(retentionMs),
+                DateTimeOffset.FromUnixTimeMilliseconds((long)result[WriteExpiryIndex]),
                 storeNow
             ),
             AlreadyToken => new ZLinkBlobPutResult.AlreadyStored(
-                storeNow + TimeSpan.FromMilliseconds(retentionMs),
+                DateTimeOffset.FromUnixTimeMilliseconds((long)result[WriteExpiryIndex]),
                 storeNow
             ),
             CollisionToken => new ZLinkBlobPutResult.Conflict(storeNow),
@@ -169,12 +177,9 @@ public sealed class ZLinkRedisRelocationStore : IZLinkRelocationStore, IAsyncDis
         var storeNow = DateTimeOffset.FromUnixTimeMilliseconds((long)result[ResultStoreNowIndex]);
         if ((string)result[ResultOutcomeIndex]! == MissingToken)
             return new ZLinkBlobReadResult.Missing(storeNow);
-        var ttl = (long)result[ReadTtlIndex];
-        if (ttl < 0)
-            throw new InvalidDataException("A relocation payload must have a positive retention.");
         return new ZLinkBlobReadResult.Found(
             (byte[])result[ReadPayloadIndex]!,
-            storeNow + TimeSpan.FromMilliseconds(ttl),
+            DateTimeOffset.FromUnixTimeMilliseconds((long)result[ReadExpiryIndex]),
             storeNow
         );
     }
@@ -186,7 +191,10 @@ public sealed class ZLinkRedisRelocationStore : IZLinkRelocationStore, IAsyncDis
     )
     {
         ValidateReference(reference.Value);
-        var retentionMs = Zlink.Framework.Internal.ZLinkStoreRetention.ToMilliseconds(retention);
+        var retentionMs = ZLinkStoreRetention.Expiry(
+            0,
+            ZLinkStoreRetention.ToMilliseconds(retention)
+        );
         var result = await ExecuteAsync(
                 async database =>
                     (RedisResult[])
@@ -202,11 +210,12 @@ public sealed class ZLinkRedisRelocationStore : IZLinkRelocationStore, IAsyncDis
                 cancellationToken
             )
             .ConfigureAwait(false);
+        var outcome = RedisStoreClock.ValidateOutcome(result[ResultOutcomeIndex]);
         var storeNow = DateTimeOffset.FromUnixTimeMilliseconds((long)result[ResultStoreNowIndex]);
-        return (string)result[ResultOutcomeIndex]! switch
+        return outcome switch
         {
             RenewedToken => new ZLinkBlobRenewResult.Renewed(
-                storeNow + TimeSpan.FromMilliseconds(retentionMs),
+                DateTimeOffset.FromUnixTimeMilliseconds((long)result[WriteExpiryIndex]),
                 storeNow
             ),
             MissingToken => new ZLinkBlobRenewResult.Missing(storeNow),
@@ -368,18 +377,8 @@ public sealed class ZLinkRedisRelocationStore : IZLinkRelocationStore, IAsyncDis
 
     private static void ValidatePayload(ReadOnlyMemory<byte> payload)
     {
-        if (payload.Length > MaximumEncodedBlobSize)
+        if (payload.Length > MaximumEncodedBlobBytes)
             throw new ArgumentOutOfRangeException(nameof(payload));
-    }
-
-    private static void ValidateReference(string reference)
-    {
-        var bytes = Encoding.UTF8.GetByteCount(reference ?? string.Empty);
-        if (bytes is < 1 or > MaximumReferenceBytes)
-            throw new ArgumentException(
-                $"Relocation references must be non-empty UTF-8 values of at most {MaximumReferenceBytes} bytes.",
-                nameof(reference)
-            );
     }
 
     private sealed class OperationLease(ZLinkRedisRelocationStore owner) : IDisposable

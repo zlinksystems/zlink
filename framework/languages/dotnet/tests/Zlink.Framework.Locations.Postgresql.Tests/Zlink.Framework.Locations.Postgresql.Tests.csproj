@@ -12,6 +12,8 @@
     <ProjectReference Include="../../src/Zlink.Framework.Locations.Postgresql/Zlink.Framework.Locations.Postgresql.csproj" />
     <Compile Include="../Common/LocationStoreCounterContract.cs" Link="Common/LocationStoreCounterContract.cs" />
     <Compile Include="../Common/ProviderSpiContract.cs" Link="Common/ProviderSpiContract.cs" />
+    <Compile Include="../Common/ProviderSpiContract.Relocation.cs" Link="Common/ProviderSpiContract.Relocation.cs" />
+    <Compile Include="../Common/ProviderResponseProxy.cs" Link="Common/ProviderResponseProxy.cs" />
   </ItemGroup>
   <Import Project="../Common/PostgresqlTestDatabase.targets" />
 </Project>

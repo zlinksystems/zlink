@@ -3,6 +3,8 @@ using System.Text;
 using Npgsql;
 using Zlink.Framework.Internal;
 using Zlink.Framework.LocationProvider;
+using static Zlink.Framework.Internal.ZLinkLocationStoreLimits;
+using static Zlink.Framework.Internal.ZLinkStoreRetention;
 using static Zlink.Framework.Locations.Postgresql.PostgresqlStorageFormat;
 using static Zlink.Framework.Locations.Postgresql.PostgresqlStore;
 
@@ -66,7 +68,7 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
                     if (version < 1)
                         throw Failure();
                     var value = reader.GetFieldValue<byte[]>(1);
-                    if (value.Length > 1024 * 1024)
+                    if (value.Length > MaximumSpiValueBytes)
                         throw Failure();
                     return new ZLinkStoreReadResult.Found(
                         new(value, new(Version(version)), expires, storeNow)
@@ -87,13 +89,16 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
     )
     {
         store.CheckDisposed();
-        Validate(request);
+        var longestRetention = Validate(request);
         return new(
-            store.Run(cancellationToken, (connection, token) => Write(connection, request, token))
+            store.Run(
+                cancellationToken,
+                (connection, token) => Write(connection, request, longestRetention, token)
+            )
         );
     }
 
-    private static void Validate(ZLinkStoreWriteRequest request)
+    private static long Validate(ZLinkStoreWriteRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Conditions is null || request.Mutations is null)
@@ -112,13 +117,17 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
                 condition is ZLinkStoreCondition.Version version
                 && (
                     string.IsNullOrEmpty(version.Expected.Value)
-                    || Utf8.GetByteCount(version.Expected.Value) > 4096
+                    || Utf8.GetByteCount(version.Expected.Value) > MaximumVersionBytes
                 )
             )
                 throw new ArgumentException("Invalid Store version.");
-            if (condition is ZLinkStoreCondition.Value value && value.Expected.Length > 1024 * 1024)
+            if (
+                condition is ZLinkStoreCondition.Value value
+                && value.Expected.Length > MaximumSpiValueBytes
+            )
                 throw new ArgumentException("Store value exceeds its bound.");
         }
+        long longestRetention = 0;
         foreach (var mutation in request.Mutations)
         {
             var key = ZLinkStoreBatchKeys.ForMutation(mutation);
@@ -127,23 +136,25 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
                 throw new ArgumentException("Duplicate mutation key.");
             if (mutation is ZLinkStoreMutation.Put put)
             {
-                if (
-                    put.Bytes.Length > 1024 * 1024
-                    || put.Retention is { } retention && retention <= TimeSpan.Zero
-                )
-                    throw new ArgumentException("Invalid Store value or retention.");
+                if (put.Bytes.Length > MaximumSpiValueBytes)
+                    throw new ArgumentException("Invalid Store value.");
+                if (put.Retention is { } retention)
+                    longestRetention = Math.Max(longestRetention, ToMilliseconds(retention));
             }
         }
         if (
-            conditions.Union(mutations).Count() > 2048
-            || ZLinkStoreBatchKeys.EncodedBytes(request, conditions, mutations) > MaxPageBytes
+            conditions.Union(mutations).Count() > MaximumUniqueKeys
+            || ZLinkStoreBatchKeys.EncodedBytes(request, conditions, mutations)
+                > MaximumEncodedBatchBytes
         )
             throw new ArgumentException("Store batch exceeds its bound.");
+        return Expiry(0, longestRetention);
     }
 
     private async Task<ZLinkStoreWriteResult> Write(
         NpgsqlConnection connection,
         ZLinkStoreWriteRequest request,
+        long longestRetention,
         CancellationToken token
     )
     {
@@ -213,6 +224,7 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
                 now = observed ?? throw Failure();
                 Time(now);
             }
+            _ = Expiry(now, longestRetention);
             var storeNow = Time(now);
             Row? Live(ZLinkStoreKey key) =>
                 rows.TryGetValue(key, out var row) && row.Live(now) ? row : null;
@@ -262,7 +274,9 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
                 {
                     putKeys.Add(Key(key.Value));
                     putValues.Add(put.Bytes.ToArray());
-                    putExpiries.Add(put.Retention is { } retention ? Expiry(now, retention) : -1);
+                    putExpiries.Add(
+                        put.Retention is { } retention ? now + ToMilliseconds(retention) : -1
+                    );
                 }
                 else
                     deleteKeys.Add(Key(key.Value));

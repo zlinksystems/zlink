@@ -15,7 +15,7 @@ public sealed class EtcdProviderTests
     public async Task Computed_expiry_above_the_shared_time_cap_is_a_caller_error_without_a_commit()
     {
         await using var server = await FakeEtcdServer.StartAsync();
-        server.Clock((ulong)EtcdEncoding.MaxTime - 1);
+        server.Clock((ulong)MaximumUnixTimeMilliseconds - 1);
         await using var store = server.CreateStore();
         await Assert.ThrowsAnyAsync<ArgumentException>(() =>
             store

@@ -80,6 +80,62 @@ internal static class LocationStoreCounterContract
         );
     }
 
+    // counter.atomicity, 02-location-store-redis.ko.md §2:147–166.
+    internal static async Task VerifyAtomicityAsync(IZLinkLocationStore store)
+    {
+        const int limit = 3;
+        ZLinkStoreKey key = new("counter/bounded");
+        var results = await RunTogether(
+            8,
+            _ =>
+                store.WriteAsync(
+                    new(
+                        [new ZLinkStoreCondition.SumAtMost([key], 1, limit)],
+                        [new ZLinkStoreMutation.Add(key, 1)]
+                    )
+                )
+        );
+        Assert.Equal(limit, results.Count(result => result is ZLinkStoreWriteResult.Applied));
+        Assert.All(
+            results,
+            result =>
+                Assert.True(
+                    result is ZLinkStoreWriteResult.Applied or ZLinkStoreWriteResult.Conflict
+                )
+        );
+        var current = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key));
+        Assert.Equal("3"u8.ToArray(), current.Value.Bytes.ToArray());
+
+        foreach (var corrupt in new[] { "-1"u8.ToArray(), new byte[] { 0xff } })
+        {
+            Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                await store.WriteAsync(new([], [new ZLinkStoreMutation.Put(key, corrupt, null)]))
+            );
+            Assert.IsType<ZLinkStoreWriteResult.Corrupt>(
+                await store.WriteAsync(
+                    new(
+                        [new ZLinkStoreCondition.SumAtMost([key], 1, limit)],
+                        [new ZLinkStoreMutation.Add(key, 1)]
+                    )
+                )
+            );
+        }
+
+        ZLinkStoreKey unconditional = new("counter/unconditional");
+        var adds = await RunTogether(
+            ConcurrentSameKeyWrites,
+            _ => store.WriteAsync(new([], [new ZLinkStoreMutation.Add(unconditional, 1)]))
+        );
+        Assert.All(adds, result => Assert.IsType<ZLinkStoreWriteResult.Applied>(result));
+        current = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(unconditional));
+        Assert.Equal(
+            System.Text.Encoding.ASCII.GetBytes(
+                ConcurrentSameKeyWrites.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            ),
+            current.Value.Bytes.ToArray()
+        );
+    }
+
     // Same-key contention for the counter atomicity contract (02-location-store-redis.ko.md
     // §2:147-166). Same-key writes are serial by design, so this is a contention size, not a
     // throughput target (#6841 PM decision A). Direct connection, 1-minute load <= 16, 30 runs
@@ -120,5 +176,23 @@ internal static class LocationStoreCounterContract
             ),
             current.Value.Bytes.ToArray()
         );
+    }
+
+    private static Task<ZLinkStoreWriteResult[]> RunTogether(
+        int count,
+        Func<int, ValueTask<ZLinkStoreWriteResult>> write
+    )
+    {
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tasks = Enumerable
+            .Range(0, count)
+            .Select(async index =>
+            {
+                await start.Task;
+                return await write(index);
+            })
+            .ToArray();
+        start.SetResult();
+        return Task.WhenAll(tasks);
     }
 }

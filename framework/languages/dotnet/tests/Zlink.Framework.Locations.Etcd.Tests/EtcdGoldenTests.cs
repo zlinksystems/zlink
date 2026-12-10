@@ -128,7 +128,7 @@ public sealed class EtcdGoldenTests
         var snapshot = new EtcdSnapshot(
             ulong.MaxValue,
             long.MaxValue,
-            EtcdEncoding.MaxTime,
+            MaximumUnixTimeMilliseconds,
             Stopwatch.GetTimestamp(),
             ByteString.CopyFrom(new byte[1024])
         );

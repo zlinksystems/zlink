@@ -1,5 +1,7 @@
 using Npgsql;
 using Zlink.Framework.LocationProvider;
+using static Zlink.Framework.Internal.ZLinkLocationStoreLimits;
+using static Zlink.Framework.Internal.ZLinkStoreRetention;
 using static Zlink.Framework.Locations.Postgresql.PostgresqlStorageFormat;
 using static Zlink.Framework.Locations.Postgresql.PostgresqlStore;
 
@@ -7,7 +9,6 @@ namespace Zlink.Framework.Locations.Postgresql;
 
 public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsyncDisposable
 {
-    private const int MaximumBlobSize = 64 * 1024 * 1024 + 23;
     private readonly PostgresqlStore store;
 
     public ZLinkPostgresqlRelocationStore(ZLinkPostgresqlLocationOptions options)
@@ -28,15 +29,14 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
     )
     {
         store.CheckDisposed();
-        var key = Key(reference.Value, 4096);
-        if (payload.Length > MaximumBlobSize)
+        var key = EncodeReference(reference.Value);
+        if (payload.Length > MaximumEncodedBlobBytes)
             throw new ArgumentException("Relocation blob exceeds its bound.");
-        if (retention <= TimeSpan.Zero)
-            throw new ArgumentException("Retention must be positive.");
+        var retentionMs = Expiry(0, ToMilliseconds(retention));
         return new(
             store.Run(
                 cancellationToken,
-                (connection, token) => Put(connection, key, payload, retention, token)
+                (connection, token) => Put(connection, key, payload, retentionMs, token)
             )
         );
     }
@@ -45,7 +45,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
         NpgsqlConnection connection,
         byte[] key,
         ReadOnlyMemory<byte> payload,
-        TimeSpan retention,
+        long retentionMs,
         CancellationToken token
     )
     {
@@ -54,7 +54,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
             token.ThrowIfCancellationRequested();
             await using var transaction = await connection.BeginTransactionAsync(token);
             var now = await store.Now(connection, transaction, token, checkPrimary: true);
-            var expires = Expiry(now, retention);
+            var expires = Expiry(now, retentionMs);
             await using (
                 var insert = Command(
                     connection,
@@ -137,7 +137,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
     )
     {
         store.CheckDisposed();
-        var key = Key(reference.Value, 4096);
+        var key = EncodeReference(reference.Value);
         return new(
             store.Run(
                 cancellationToken,
@@ -161,7 +161,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                     if (reader.IsDBNull(1) || expiry is null || expiry <= storeNow)
                         return (ZLinkBlobReadResult)new ZLinkBlobReadResult.Missing(storeNow);
                     var value = reader.GetFieldValue<byte[]>(1);
-                    if (value.Length > MaximumBlobSize)
+                    if (value.Length > MaximumEncodedBlobBytes)
                         throw Failure();
                     return new ZLinkBlobReadResult.Found(value, expiry.Value, storeNow);
                 }
@@ -176,13 +176,12 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
     )
     {
         store.CheckDisposed();
-        var key = Key(reference.Value, 4096);
-        if (retention <= TimeSpan.Zero)
-            throw new ArgumentException("Retention must be positive.");
+        var key = EncodeReference(reference.Value);
+        var retentionMs = Expiry(0, ToMilliseconds(retention));
         return new(
             store.Run(
                 cancellationToken,
-                (connection, token) => Renew(connection, key, retention, token)
+                (connection, token) => Renew(connection, key, retentionMs, token)
             )
         );
     }
@@ -190,7 +189,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
     private async Task<ZLinkBlobRenewResult> Renew(
         NpgsqlConnection connection,
         byte[] key,
-        TimeSpan retention,
+        long retentionMs,
         CancellationToken token
     )
     {
@@ -199,6 +198,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
             token.ThrowIfCancellationRequested();
             await using var transaction = await connection.BeginTransactionAsync(token);
             var now = await store.Now(connection, transaction, token, checkPrimary: true);
+            var expires = Expiry(now, retentionMs);
             long? original = null;
             await using (
                 var query = Command(
@@ -218,7 +218,6 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 Time(expiryValue);
             if (original is null || original <= now)
                 return new ZLinkBlobRenewResult.Missing(Time(now));
-            var expires = Expiry(now, retention);
             await using (
                 var update = Command(
                     connection,
@@ -244,7 +243,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
     )
     {
         store.CheckDisposed();
-        var key = Key(reference.Value, 4096);
+        var key = EncodeReference(reference.Value);
         return new(
             store.Run(
                 cancellationToken,

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using Zlink.Framework.Internal;
 using Zlink.Framework.Runtime.Execution;
+using static Zlink.Framework.Internal.ZLinkStoreRetention;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -43,11 +44,13 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
     )
     {
         ArgumentNullException.ThrowIfNull(request);
-        ValidateRequest(request);
+        var longestRetention = ValidateRequest(request);
         cancellationToken.ThrowIfCancellationRequested();
         return _lane.RunAsync<ZLinkStoreWriteResult>(() =>
         {
-            var now = _time.GetUtcNow();
+            var nowMs = _time.GetUtcNow().ToUnixTimeMilliseconds();
+            _ = Expiry(nowMs, longestRetention);
+            var now = DateTimeOffset.FromUnixTimeMilliseconds(nowMs);
             RemoveExpiredNoLock(now);
             ReadOnlyMemory<byte>? ReadCounter(ZLinkStoreKey key) =>
                 _entries.TryGetValue(key, out var entry)
@@ -103,12 +106,9 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
                     case ZLinkStoreMutation.Put put:
                     {
                         var expiresAt = put.Retention is { } retention
-                            ? now
-                                + TimeSpan.FromMilliseconds(
-                                    Zlink.Framework.Internal.ZLinkStoreRetention.ToMilliseconds(
-                                        retention
-                                    )
-                                )
+                            ? DateTimeOffset.FromUnixTimeMilliseconds(
+                                nowMs + ToMilliseconds(retention)
+                            )
                             : (DateTimeOffset?)null;
                         var version = new ZLinkStoreVersion(
                             checked(++_version).ToString(CultureInfo.InvariantCulture)
@@ -203,10 +203,10 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
             {
                 if (items.Count == request.Limit)
                     break;
-                var itemBytes =
-                    Encoding.UTF8.GetByteCount(item.Key.Value)
-                    + Encoding.UTF8.GetByteCount(item.Value.Version.Value)
-                    + item.Value.Bytes.Length;
+                var itemBytes = ZLinkLocationStoreLimits.PageItemSize(
+                    Encoding.UTF8.GetByteCount(item.Key.Value),
+                    item.Value.Bytes.Length
+                );
                 if (
                     items.Count != 0
                     && encodedBytes + itemBytes > ZLinkLocationStoreLimits.MaximumEncodedPageBytes
@@ -267,7 +267,7 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
         }
     }
 
-    private static void ValidateRequest(ZLinkStoreWriteRequest request)
+    private static long ValidateRequest(ZLinkStoreWriteRequest request)
     {
         var conditionKeys = request
             .Conditions.SelectMany(ZLinkStoreBatchKeys.ForCondition)
@@ -306,6 +306,7 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
                     nameof(request)
                 );
         }
+        var longestRetention = 0L;
         foreach (var put in request.Mutations.OfType<ZLinkStoreMutation.Put>())
         {
             // Mirrors ZLinkRedisLocationStore.Opaque.cs's MaximumValueBytes:
@@ -313,16 +314,15 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
             // base64 payload inline, so the per-key bound must exceed the
             // old 1 MiB to still admit a maximum-size (1 MiB, spec §6)
             // creation/authority payload once base64-inflated.
-            if (
-                put.Bytes.Length > ZLinkLocationStoreLimits.MaximumValueBytes
-                || put.Retention is { } retention && retention <= TimeSpan.Zero
-            )
+            if (put.Bytes.Length > ZLinkLocationStoreLimits.MaximumValueBytes)
             {
                 throw new ArgumentException(
-                    "The Store put exceeds its value or retention bound.",
+                    "The Store put exceeds its value bound.",
                     nameof(request)
                 );
             }
+            if (put.Retention is { } retention)
+                longestRetention = Math.Max(longestRetention, ToMilliseconds(retention));
         }
         if (
             ZLinkStoreBatchKeys.EncodedBytes(request, conditionKeys, mutationKeys)
@@ -332,6 +332,7 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
                 $"The encoded Store batch exceeds {ZLinkLocationStoreLimits.MaximumEncodedBatchBytes} bytes.",
                 nameof(request)
             );
+        return Expiry(0, longestRetention);
     }
 
     private static void ValidateKey(ZLinkStoreKey key)

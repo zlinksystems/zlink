@@ -24,7 +24,9 @@
     </ItemGroup>
   </Target>
     <ItemGroup>
+        <Compile Include="../Shared/ZLinkLocationStoreLimits.cs" Link="Internal/ZLinkLocationStoreLimits.cs" />
         <Compile Include="../Shared/ZLinkStoreBatchKeys.cs" Link="Internal/ZLinkStoreBatchKeys.cs"/>
+        <Compile Include="../Shared/ZLinkStoreRetention.cs" Link="Internal/ZLinkStoreRetention.cs"/>
         <Compile Include="../Shared/ZLinkStoreCounter.cs" Link="Internal/ZLinkStoreCounter.cs"/>
     </ItemGroup>
 </Project>

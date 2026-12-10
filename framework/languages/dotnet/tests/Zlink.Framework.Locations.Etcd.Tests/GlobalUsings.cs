@@ -1,5 +1,7 @@
 extern alias etcdprovider;
 
+global using static etcdprovider::Zlink.Framework.Internal.ZLinkLocationStoreLimits;
+
 global using Xunit;
 global using Zlink.Framework.LocationProvider;
 global using EtcdClient = etcdprovider::Zlink.Framework.Locations.Etcd.EtcdClient;

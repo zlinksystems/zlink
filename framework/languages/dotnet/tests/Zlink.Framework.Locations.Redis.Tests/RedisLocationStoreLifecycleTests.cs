@@ -294,15 +294,18 @@ public sealed class RedisLocationStoreLifecycleTests
         var reference = new ZLinkBlobReference("ambiguous-reference");
         var payload = new byte[] { 1, 2, 3 };
 
+        var firstRetention = TimeSpan.FromSeconds(17);
+        var retryRetention = TimeSpan.FromSeconds(31);
         await Assert.ThrowsAsync<TimeoutException>(() =>
-            store.PutAsync(reference, payload, TimeSpan.FromMinutes(1)).AsTask()
+            store.PutAsync(reference, payload, firstRetention).AsTask()
         );
 
         command.CompleteFirstPutAsStored();
         await command.FirstPutCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.IsType<ZLinkBlobPutResult.AlreadyStored>(
-            await store.PutAsync(reference, payload, TimeSpan.FromMinutes(1))
+        var alreadyStored = Assert.IsType<ZLinkBlobPutResult.AlreadyStored>(
+            await store.PutAsync(reference, payload, retryRetention)
         );
+        Assert.Equal(alreadyStored.StoreNow + retryRetention, alreadyStored.ExpiresAt);
         await store.DisposeAsync();
     }
 
@@ -537,7 +540,7 @@ public sealed class RedisLocationStoreLifecycleTests
             )
             {
                 LastValues = Assert.IsType<RedisValue[]>(args![2]);
-                return Task.FromResult(RelocationPutResult("stored"));
+                return Task.FromResult(RelocationPutResult("stored", (long)LastValues[1]));
             }
 
             throw new NotSupportedException(targetMethod?.ToString());
@@ -549,14 +552,14 @@ public sealed class RedisLocationStoreLifecycleTests
         private readonly TaskCompletionSource<RedisResult> _firstPut = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        private int _putCount;
+        private RedisValue[]? _firstValues;
 
         internal TaskCompletionSource FirstPutCompleted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal void CompleteFirstPutAsStored()
         {
-            _firstPut.TrySetResult(RelocationPutResult("stored"));
+            _firstPut.TrySetResult(RelocationPutResult("stored", (long)_firstValues![1]));
             FirstPutCompleted.TrySetResult();
         }
 
@@ -567,9 +570,10 @@ public sealed class RedisLocationStoreLifecycleTests
                 && targetMethod.ReturnType == typeof(Task<RedisResult>)
             )
             {
-                return Interlocked.Increment(ref _putCount) == 1
+                var values = Assert.IsType<RedisValue[]>(args![2]);
+                return Interlocked.CompareExchange(ref _firstValues, values, null) is null
                     ? _firstPut.Task
-                    : Task.FromResult(RelocationPutResult("already"));
+                    : Task.FromResult(RelocationPutResult("already", (long)values[1]));
             }
 
             throw new NotSupportedException(targetMethod?.ToString());
@@ -582,9 +586,13 @@ public sealed class RedisLocationStoreLifecycleTests
             RedisResult.Create((RedisValue)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
         ]);
 
-    private static RedisResult RelocationPutResult(string outcome) =>
-        RedisResult.Create([
+    private static RedisResult RelocationPutResult(string outcome, long retentionMs)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return RedisResult.Create([
             RedisResult.Create((RedisValue)outcome),
-            RedisResult.Create((RedisValue)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
+            RedisResult.Create((RedisValue)now.ToUnixTimeMilliseconds()),
+            RedisResult.Create((RedisValue)(now.ToUnixTimeMilliseconds() + retentionMs)),
         ]);
+    }
 }

@@ -24,5 +24,7 @@
     <ItemGroup>
         <Compile Include="../Common/LocationStoreCounterContract.cs" Link="Common/LocationStoreCounterContract.cs"/>
         <Compile Include="../Common/ProviderSpiContract.cs" Link="Common/ProviderSpiContract.cs"/>
+        <Compile Include="../Common/ProviderSpiContract.Relocation.cs" Link="Common/ProviderSpiContract.Relocation.cs" />
+        <Compile Include="../Common/ProviderResponseProxy.cs" Link="Common/ProviderResponseProxy.cs" />
     </ItemGroup>
 </Project>

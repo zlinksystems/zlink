@@ -4,6 +4,7 @@ using Etcdserverpb;
 using Google.Protobuf;
 using Mvccpb;
 using Zlink.Framework.LocationProvider;
+using static Zlink.Framework.Internal.ZLinkLocationStoreLimits;
 
 namespace Zlink.Framework.Locations.Etcd;
 
@@ -18,14 +19,14 @@ public sealed partial class ZLinkEtcdLocationStore
     {
         ArgumentNullException.ThrowIfNull(request);
         var prefix = EtcdEncoding.ValidateKey(request.Prefix, true);
-        if (request.Limit is < 1 or > 1000)
+        if (request.Limit is < 1 or > MaximumPageItems)
             throw new ArgumentException("Invalid Store page limit.");
         EtcdSnapshot? snapshot = null;
         if (request.Cursor is { } cursor)
         {
             if (
                 string.IsNullOrEmpty(cursor.Value)
-                || EtcdEncoding.Utf8.GetByteCount(cursor.Value) > 4096
+                || EtcdEncoding.Utf8.GetByteCount(cursor.Value) > MaximumCursorBytes
             )
                 throw new ArgumentException("A Store cursor exceeds its UTF-8 bound.");
             snapshot = cursors.Decode(cursor.Value, storeNamespace, prefix);
@@ -69,7 +70,7 @@ public sealed partial class ZLinkEtcdLocationStore
                                 ),
                             RangeEnd = rangeEnd,
                             Revision = snapshot.Revision,
-                            Limit = 1000,
+                            Limit = MaximumPageItems,
                             SortOrder = RangeRequest.Types.SortOrder.Ascend,
                             SortTarget = RangeRequest.Types.SortTarget.Key,
                         },
@@ -99,14 +100,10 @@ public sealed partial class ZLinkEtcdLocationStore
                         last = key;
                         continue;
                     }
-                    var itemSize =
-                        key.Length
-                        + info.PayloadLength
-                        + EtcdEncoding.Version(snapshot.Cluster, metadata.ModRevision).Length
-                        + 128;
+                    var itemSize = PageItemSize(key.Length, info.PayloadLength);
                     if (
                         selected.Count == request.Limit
-                        || size + itemSize > EtcdEncoding.MaxPageBytes
+                        || size + itemSize > MaximumEncodedPageBytes
                     )
                     {
                         stopped = true;

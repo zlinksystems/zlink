@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using Npgsql;
 using Zlink.Framework.LocationProvider;
+using static Zlink.Framework.Internal.ZLinkLocationStoreLimits;
 using static Zlink.Framework.Locations.Postgresql.PostgresqlStorageFormat;
 using static Zlink.Framework.Locations.Postgresql.PostgresqlStore;
 
@@ -43,12 +44,15 @@ public sealed partial class ZLinkPostgresqlLocationStore
     {
         store.CheckDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        Key(request.Prefix, 1024, empty: true);
-        if (request.Limit is < 1 or > 1000)
+        Key(request.Prefix, MaximumKeyBytes, empty: true);
+        if (request.Limit is < 1 or > MaximumPageItems)
             throw new ArgumentException("Invalid Store page limit.");
         if (
             request.Cursor is { } cursor
-            && (string.IsNullOrEmpty(cursor.Value) || Utf8.GetByteCount(cursor.Value) > 4096)
+            && (
+                string.IsNullOrEmpty(cursor.Value)
+                || Utf8.GetByteCount(cursor.Value) > MaximumCursorBytes
+            )
         )
             throw new ArgumentException("Invalid Store cursor.");
         return new(store.RunOperation(cancellationToken, token => Scan(request, token)));
@@ -104,7 +108,7 @@ public sealed partial class ZLinkPostgresqlLocationStore
                 await Close(id, snapshot);
                 return new ZLinkStoreScanResult.Expired();
             }
-            var prefix = Key(request.Prefix, 1024, empty: true);
+            var prefix = Key(request.Prefix, MaximumKeyBytes, empty: true);
             var selected = new List<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>>();
             var size = 0;
             var more = false;
@@ -144,7 +148,11 @@ public sealed partial class ZLinkPostgresqlLocationStore
                     var value = reader.GetFieldValue<byte[]>(1);
                     var version = reader.GetInt64(2);
                     long? expiry = reader.IsDBNull(3) ? null : reader.GetInt64(3);
-                    if (version < 1 || key.Length is < 1 or > 1024 || value.Length > 1024 * 1024)
+                    if (
+                        version < 1
+                        || key.Length is < 1 or > MaximumKeyBytes
+                        || value.Length > MaximumSpiValueBytes
+                    )
                         throw Failure();
                     if (expiry is { } time)
                         Time(time);
@@ -153,8 +161,11 @@ public sealed partial class ZLinkPostgresqlLocationStore
                         position = key;
                         continue;
                     }
-                    var itemSize = key.Length + value.Length + Version(version).Length + 128;
-                    if (selected.Count == request.Limit || size + itemSize > MaxPageBytes)
+                    var itemSize = PageItemSize(key.Length, value.Length);
+                    if (
+                        selected.Count == request.Limit
+                        || size + itemSize > MaximumEncodedPageBytes
+                    )
                     {
                         more = true;
                         break;

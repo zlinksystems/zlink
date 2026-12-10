@@ -3,12 +3,13 @@ using Google.Protobuf;
 using Mvccpb;
 using Zlink.Framework.Internal;
 using Zlink.Framework.LocationProvider;
+using static Zlink.Framework.Internal.ZLinkLocationStoreLimits;
 
 namespace Zlink.Framework.Locations.Etcd;
 
 public sealed partial class ZLinkEtcdLocationStore
 {
-    private static void Validate(ZLinkStoreWriteRequest request)
+    private static long Validate(ZLinkStoreWriteRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Conditions is null || request.Mutations is null)
@@ -28,15 +29,16 @@ public sealed partial class ZLinkEtcdLocationStore
                 if (string.IsNullOrEmpty(version.Expected.Value))
                     throw new ArgumentException("A Store version is required.");
                 var count = EtcdEncoding.Utf8.GetByteCount(version.Expected.Value);
-                if (count > 4096)
+                if (count > MaximumVersionBytes)
                     throw new ArgumentException("A Store version exceeds its bound.");
             }
             if (condition is ZLinkStoreCondition.Value value)
             {
-                if (value.Expected.Length > EtcdEncoding.MaxPayload)
+                if (value.Expected.Length > MaximumSpiValueBytes)
                     throw new ArgumentException("A Store value exceeds its bound.");
             }
         }
+        long longestRetention = 0;
         foreach (var mutation in request.Mutations)
         {
             var key = ZLinkStoreBatchKeys.ForMutation(mutation);
@@ -45,26 +47,23 @@ public sealed partial class ZLinkEtcdLocationStore
                 throw new ArgumentException("Duplicate mutation key.");
             if (mutation is ZLinkStoreMutation.Put put)
             {
-                if (put.Bytes.Length > EtcdEncoding.MaxPayload)
+                if (put.Bytes.Length > MaximumSpiValueBytes)
                     throw new ArgumentException("A Store value exceeds its bound.");
-                if (
-                    put.Retention is { } retention
-                    && (retention <= TimeSpan.Zero || Retention(retention) > EtcdEncoding.MaxTime)
-                )
-                    throw new ArgumentException("Invalid Store retention.");
+                if (put.Retention is { } retention)
+                    longestRetention = Math.Max(
+                        longestRetention,
+                        ZLinkStoreRetention.ToMilliseconds(retention)
+                    );
             }
         }
         if (
-            conditions.Union(mutations).Count() > 2048
+            conditions.Union(mutations).Count() > MaximumUniqueKeys
             || ZLinkStoreBatchKeys.EncodedBytes(request, conditions, mutations)
-                > EtcdEncoding.MaxPageBytes
+                > MaximumEncodedBatchBytes
         )
             throw new ArgumentException("The Store batch exceeds its encoded size or key bound.");
+        return ZLinkStoreRetention.Expiry(0, longestRetention);
     }
-
-    private static long Retention(TimeSpan value) =>
-        value.Ticks / TimeSpan.TicksPerMillisecond
-        + (value.Ticks % TimeSpan.TicksPerMillisecond == 0 ? 0 : 1);
 
     private static Compare Exists(ByteString key, bool exists) =>
         new()
@@ -82,7 +81,7 @@ public sealed partial class ZLinkEtcdLocationStore
         EtcdOperation operation
     )
     {
-        Validate(request);
+        var longestRetention = Validate(request);
         var counterKeys = request
             .Conditions.OfType<ZLinkStoreCondition.SumAtMost>()
             .SelectMany(sum => sum.Keys)
@@ -107,6 +106,7 @@ public sealed partial class ZLinkEtcdLocationStore
             decision.Success.Add(keys.Select(key => Read(MetadataKey(key))));
             var observed = await client.Txn(decision, operation).ConfigureAwait(false);
             var now = StoreNow(observed);
+            _ = ZLinkStoreRetention.Expiry(now, longestRetention);
             var metadata = observed
                 .Responses.Skip(1)
                 .Select(response => One(response.ResponseRange))
@@ -238,13 +238,8 @@ public sealed partial class ZLinkEtcdLocationStore
                 if (put is not null)
                 {
                     var expires = put.Retention is { } retention
-                        ? checked(now + Retention(retention))
+                        ? now + ZLinkStoreRetention.ToMilliseconds(retention)
                         : 0;
-                    if (expires > EtcdEncoding.MaxTime)
-                        throw new ArgumentException(
-                            "The Store expiry exceeds its encoding range.",
-                            nameof(request)
-                        );
                     apply.Success.Add(
                         new RequestOp
                         {
