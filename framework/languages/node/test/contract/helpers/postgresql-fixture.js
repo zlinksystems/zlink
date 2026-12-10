@@ -6,8 +6,38 @@ const {
   ZLinkPostgresqlRelocationStore
 } = require('../../../packages/framework-locations-postgresql/dist');
 
-const connectionString = process.env.ZLINK_POSTGRESQL_CONNECTION_STRING;
+const connectionString = parseConnectionString(process.env.ZLINK_POSTGRESQL_CONNECTION_STRING);
 const initialClock = 1700000000000n;
+
+function parseConnectionString(value) {
+  if (!value || /^(postgres|postgresql):\/\//i.test(value)) return value;
+
+  const settings = new Map();
+  for (const part of value.split(';')) {
+    if (!part.trim()) continue;
+    const separator = part.indexOf('=');
+    if (separator < 1) throw new Error(`Invalid PostgreSQL connection setting: ${part}`);
+    const key = part.slice(0, separator).trim().toLowerCase();
+    const setting = part.slice(separator + 1).trim();
+    if (!['host', 'port', 'username', 'password', 'database', 'ssl mode'].includes(key)) {
+      throw new Error(`Unsupported PostgreSQL connection setting: ${part.slice(0, separator).trim()}`);
+    }
+    settings.set(key, setting);
+  }
+
+  const sslMode = settings.get('ssl mode');
+  if (sslMode && sslMode.toLowerCase() !== 'disable') {
+    throw new Error(`Unsupported PostgreSQL SSL Mode: ${sslMode}`);
+  }
+  const url = new URL('postgresql://localhost');
+  if (settings.has('host')) url.hostname = settings.get('host');
+  if (settings.has('port')) url.port = settings.get('port');
+  if (settings.has('username')) url.username = encodeURIComponent(settings.get('username'));
+  if (settings.has('password')) url.password = encodeURIComponent(settings.get('password'));
+  if (settings.has('database')) url.pathname = `/${encodeURIComponent(settings.get('database'))}`;
+  url.searchParams.set('sslmode', 'disable');
+  return url.toString();
+}
 
 function uniqueName(purpose) {
   const label = purpose
