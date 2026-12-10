@@ -79,4 +79,5 @@
         <Compile Include="../../scripts/PublicContractSnapshot.cs" Link="Support/PublicContractSnapshot.cs"/>
     </ItemGroup>
 
+    <Import Project="../Common/PostgresqlTestDatabase.targets"/>
 </Project>

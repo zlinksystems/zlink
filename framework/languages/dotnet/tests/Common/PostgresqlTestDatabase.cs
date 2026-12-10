@@ -3,7 +3,7 @@ using System.Text.Json;
 using Npgsql;
 using Xunit;
 
-namespace Zlink.Framework.Locations.Postgresql.Tests;
+namespace Zlink.Framework.Tests;
 
 public sealed class PostgresqlTestDatabase : IAsyncDisposable
 {
@@ -152,7 +152,14 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
     {
         try
         {
-            await using var connection = new NpgsqlConnection(_connectionString);
+            // Dropping the schema needs one short-lived session. Close it before the next test.
+            var cleanupConnectionString = new NpgsqlConnectionStringBuilder(_connectionString)
+            {
+                Pooling = false,
+            };
+            await using var connection = new NpgsqlConnection(
+                cleanupConnectionString.ConnectionString
+            );
             await connection.OpenAsync();
             foreach (var schema in _schemas)
             {
@@ -216,33 +223,5 @@ internal sealed class PostgresqlAdminProcess(Process process) : IAsyncDisposable
                 }
             }
         }
-    }
-}
-
-public abstract class PostgresqlTestBase : IAsyncLifetime
-{
-    private PostgresqlTestDatabase? _database;
-
-    protected virtual string? ConnectionString =>
-        Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_CONNECTION_STRING");
-
-    protected PostgresqlTestDatabase Database =>
-        _database
-        ?? throw new InvalidOperationException("The PostgreSQL test database is not initialized.");
-
-    // Each call returns new options for this test's schema and namespace; tests mutate them freely.
-    protected Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions Options() =>
-        Database.Options();
-
-    public virtual async Task InitializeAsync()
-    {
-        if (ConnectionString is { Length: > 0 } connectionString)
-            _database = await PostgresqlTestDatabase.CreateAsync(connectionString);
-    }
-
-    public virtual async Task DisposeAsync()
-    {
-        if (_database is not null)
-            await _database.DisposeAsync();
     }
 }

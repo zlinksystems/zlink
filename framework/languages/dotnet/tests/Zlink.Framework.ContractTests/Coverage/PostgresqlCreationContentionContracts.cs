@@ -14,12 +14,8 @@ public sealed class PostgresqlCreationContentionContracts(ITestOutputHelper outp
     {
         var connection = Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_CONNECTION_STRING");
         Skip.If(connection is null, "PostgreSQL test connection is not configured.");
-        await using var store = new ZLinkPostgresqlLocationStore(new ZLinkPostgresqlLocationOptions
-        {
-            ConnectionString = connection,
-            Namespace = "p6841i-creation-" + caseId,
-            OperationTimeout = TimeSpan.FromSeconds(20)
-        });
+        await using var database = await PostgresqlTestDatabase.CreateAsync(connection);
+        await using var store = new ZLinkPostgresqlLocationStore(database.Options());
         await LocationCreationContentionContract.VerifyAsync(store, caseId, output);
     }
 }
