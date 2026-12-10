@@ -3,7 +3,7 @@
 #include "../utils/available_processor_count.hpp"
 
 #include "stream_runtime.hpp"
-#include "stream_header_encoder.hpp"
+#include "stream_header_codec.hpp"
 
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/detail/stream_packet_name.hpp>
@@ -1345,14 +1345,14 @@ void append_u16 (std::vector<std::uint8_t> &bytes, std::uint16_t value)
     bytes.push_back (static_cast<std::uint8_t> (value & 0xff));
 }
 
-std::uint16_t read_u16 (const std::vector<std::uint8_t> &bytes, std::size_t &offset)
+std::uint16_t read_u16 (std::span<const std::uint8_t> bytes, std::size_t &offset)
 {
     const auto value = static_cast<std::uint16_t> ((bytes[offset] << 8) | bytes[offset + 1]);
     offset += 2;
     return value;
 }
 
-std::uint64_t read_u64 (const std::vector<std::uint8_t> &bytes, std::size_t &offset)
+std::uint64_t read_u64 (std::span<const std::uint8_t> bytes, std::size_t &offset)
 {
     std::uint64_t value = 0;
     for (int i = 0; i < 8; ++i) {
@@ -1363,16 +1363,16 @@ std::uint64_t read_u64 (const std::vector<std::uint8_t> &bytes, std::size_t &off
 
 stream_header_view_t borrow_header (const stream_header_t &header)
 {
-    return {header.metadata ().values (),
-            header.kind (),
-            header.codec (),
-            header.flags (),
-            header.request_seq (),
-            header.packet_name (),
-            header.correlation_id (),
-            header.flow_id (),
-            header.flow_origin (),
-            header.actor_slot ()};
+    return {{header.kind (),
+             header.codec (),
+             header.flags (),
+             header.request_seq (),
+             header.packet_name (),
+             header.correlation_id (),
+             header.flow_id (),
+             header.flow_origin (),
+             header.actor_slot ()},
+            header.metadata ().values ()};
 }
 // Stream writes propagate the ambient pair only while tracing is enabled;
 // control packets and headers with an explicit id preserve their fields.
@@ -1405,7 +1405,7 @@ void propagate_stream_header_flow (stream_header_view_t &header)
 
 namespace
 {
-result_t<void> validate_stream_header (const stream_header_view_t &header)
+result_t<void> validate_stream_header (const stream_header_fields_t &header, bool has_metadata)
 {
     if (!known_kind (header.kind) || !known_codec (header.codec)) {
         return result_t<void>::failure (framework_error_kind_t::protocol_error,
@@ -1464,7 +1464,6 @@ result_t<void> validate_stream_header (const stream_header_view_t &header)
     }
 
     const bool has_request_seq = header.request_seq.has_value ();
-    const bool has_metadata = !header.metadata.empty ();
     if (header.kind == stream_message_kind_t::send && has_request_seq) {
         return result_t<void>::failure (framework_error_kind_t::protocol_error,
                                         "STREAM send packet must not contain request sequence");
@@ -1498,7 +1497,7 @@ result_t<void> validate_stream_header (const stream_header_view_t &header)
 
 result_t<void> stream_runtime_t::validate_header (const stream_header_t &header)
 {
-    return validate_stream_header (borrow_header (header));
+    return validate_stream_header (borrow_header (header), !header.metadata ().empty ());
 }
 
 namespace
@@ -1519,7 +1518,7 @@ result_t<stream_header_layout_t> measure_header (const stream_header_view_t &hea
         return layout_result_t::failure (framework_error_kind_t::protocol_error,
                                          "STREAM response and error packet names must be empty");
     }
-    if (auto valid = validate_stream_header (header); !valid)
+    if (auto valid = validate_stream_header (header, !header.metadata.empty ()); !valid)
         return layout_result_t::failure (valid.error_kind (), valid.error ()->what ());
     auto flags = header.flags;
     if (header.request_seq)
@@ -1761,121 +1760,118 @@ stream_runtime_t::decode_header (const std::vector<std::uint8_t> &bytes) const
     return decode_header (bytes, message_flow_tracer_t (_state->dispatch).flow_tracing ());
 }
 
-result_t<stream_header_t> stream_runtime_t::decode_header (const std::vector<std::uint8_t> &bytes,
-                                                           bool capture_flow)
+result_t<stream_header_fields_t> decode_stream_header_view (
+  std::span<const std::byte> input,
+  bool capture_flow,
+  const std::function<void (std::string_view, std::string_view)> &on_metadata)
 {
+    using header_result_t = result_t<stream_header_fields_t>;
+    const std::span<const std::uint8_t> bytes (
+      reinterpret_cast<const std::uint8_t *> (input.data ()), input.size ());
     if (bytes.size () < 5) {
-        return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                   "STREAM header is too short");
+        return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                         "STREAM header is too short");
     }
     std::size_t offset = 0;
+    auto read_text = [&] (std::size_t size) {
+        const std::string_view text (
+          reinterpret_cast<const char *> (bytes.data () + offset), size);
+        offset += size;
+        return text;
+    };
     if (bytes[offset++] != runtime::flow_id_t::format_marker) {
-        return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                   "STREAM format marker is invalid");
+        return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                         "STREAM format marker is invalid");
     }
     const auto kind = static_cast<stream_message_kind_t> (bytes[offset++]);
     const auto codec = static_cast<stream_codec_t> (bytes[offset++]);
-    auto flags = static_cast<stream_header_flags_t> (bytes[offset++]);
+    const auto flags = static_cast<stream_header_flags_t> (bytes[offset++]);
     std::optional<std::uint64_t> request_seq;
     if (has_flag (flags, stream_header_flags_t::has_request_seq)) {
         if (bytes.size () - offset < 8) {
-            return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                       "STREAM request sequence is incomplete");
+            return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                             "STREAM request sequence is incomplete");
         }
         request_seq = read_u64 (bytes, offset);
     }
     if (offset >= bytes.size ()) {
-        return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                   "STREAM packet name length is missing");
+        return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                         "STREAM packet name length is missing");
     }
     const auto name_size = bytes[offset++];
     if (bytes.size () - offset < name_size) {
-        return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                   "STREAM packet name is invalid");
+        return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                         "STREAM packet name is invalid");
     }
-    std::string name (bytes.begin () + static_cast<std::ptrdiff_t> (offset),
-                      bytes.begin () + static_cast<std::ptrdiff_t> (offset + name_size));
-    offset += name_size;
+    const auto name = read_text (name_size);
 
-    stream_metadata_t metadata;
+    bool has_metadata = false;
     if (has_flag (flags, stream_header_flags_t::has_metadata)) {
         if (bytes.size () - offset < 2) {
-            return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                       "STREAM metadata length is missing");
+            return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                             "STREAM metadata length is missing");
         }
         const auto metadata_size = read_u16 (bytes, offset);
         if (bytes.size () - offset < metadata_size) {
-            return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                       "STREAM metadata is incomplete");
+            return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                             "STREAM metadata is incomplete");
         }
         const auto metadata_end = offset + metadata_size;
         if (offset >= metadata_end) {
-            return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                       "STREAM metadata count is missing");
+            return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                             "STREAM metadata count is missing");
         }
         const auto count = bytes[offset++];
+        has_metadata = count != 0;
         for (std::uint8_t i = 0; i < count; ++i) {
             if (offset >= metadata_end) {
-                return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                           "STREAM metadata key length is missing");
+                return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                                 "STREAM metadata key length is missing");
             }
             const auto key_size = bytes[offset++];
             if (key_size == 0 || metadata_end - offset < key_size) {
-                return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                           "STREAM metadata key is incomplete");
+                return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                                 "STREAM metadata key is incomplete");
             }
-            std::string key (bytes.begin () + static_cast<std::ptrdiff_t> (offset),
-                             bytes.begin () + static_cast<std::ptrdiff_t> (offset + key_size));
-            offset += key_size;
+            const auto key = read_text (key_size);
             if (metadata_end - offset < 2) {
-                return result_t<stream_header_t>::failure (
-                  framework_error_kind_t::protocol_error,
-                  "STREAM metadata value length is missing");
+                return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                                 "STREAM metadata value length is missing");
             }
             const auto value_size = read_u16 (bytes, offset);
             if (metadata_end - offset < value_size) {
-                return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                           "STREAM metadata value is incomplete");
+                return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                                 "STREAM metadata value is incomplete");
             }
-            std::string value (bytes.begin () + static_cast<std::ptrdiff_t> (offset),
-                               bytes.begin () + static_cast<std::ptrdiff_t> (offset + value_size));
-            offset += value_size;
-            metadata.with (std::move (key), std::move (value));
+            on_metadata (key, read_text (value_size));
         }
         if (offset != metadata_end) {
-            return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                       "STREAM metadata has trailing bytes");
+            return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                             "STREAM metadata has trailing bytes");
         }
     }
-    std::string correlation;
+    std::optional<std::string_view> correlation;
     if (has_flag (flags, stream_header_flags_t::has_correlation_id)) {
         if (offset >= bytes.size ()) {
-            return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                       "STREAM correlation id length is missing");
+            return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                             "STREAM correlation id length is missing");
         }
         const auto correlation_size = bytes[offset++];
         if (correlation_size == 0 || bytes.size () - offset < correlation_size) {
-            return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                       "STREAM correlation id is incomplete");
+            return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                             "STREAM correlation id is incomplete");
         }
-        correlation =
-          std::string (bytes.begin () + static_cast<std::ptrdiff_t> (offset),
-                       bytes.begin () + static_cast<std::ptrdiff_t> (offset + correlation_size));
-        offset += correlation_size;
+        correlation = read_text (correlation_size);
     }
-    std::string flow_id;
+    std::optional<std::string_view> flow_id;
     std::optional<flow_origin_t> flow_origin;
     if (has_flag (flags, stream_header_flags_t::has_flow_id)) {
         if (bytes.size () - offset < runtime::flow_id_t::encoded_length + 1) {
-            return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                       "STREAM header flow fields are incomplete");
+            return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                             "STREAM header flow fields are incomplete");
         }
         if (capture_flow) {
-            flow_id = std::string (
-              bytes.begin () + static_cast<std::ptrdiff_t> (offset),
-              bytes.begin ()
-                + static_cast<std::ptrdiff_t> (offset + runtime::flow_id_t::encoded_length));
-            offset += runtime::flow_id_t::encoded_length;
+            flow_id = read_text (runtime::flow_id_t::encoded_length);
             flow_origin = static_cast<flow_origin_t> (bytes[offset++]);
         } else {
             /* flow-correlation §4: at Off the observation-only pair is
@@ -1887,31 +1883,44 @@ result_t<stream_header_t> stream_runtime_t::decode_header (const std::vector<std
     std::optional<std::uint16_t> actor_slot;
     if (has_flag (flags, stream_header_flags_t::has_actor_slot)) {
         if (bytes.size () - offset < 2) {
-            return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                       "STREAM actor slot is incomplete");
+            return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                             "STREAM actor slot is incomplete");
         }
         actor_slot = read_u16 (bytes, offset);
     }
     if (offset != bytes.size ()) {
-        return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                   "STREAM header has trailing bytes");
+        return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                         "STREAM header has trailing bytes");
     }
 
-    stream_header_t header (kind, codec, flags, request_seq, std::move (name),
-                            std::move (metadata));
-    if (!correlation.empty ()) {
-        header.with_correlation_id (std::move (correlation));
+    stream_header_fields_t header{kind, codec, flags, request_seq, name, correlation,
+                                  flow_id, flow_origin, actor_slot};
+    if (auto valid = validate_stream_header (header, has_metadata); !valid) {
+        return result_access_t::failure<stream_header_fields_t> (valid.exception ());
     }
-    if (!flow_id.empty () && flow_origin) {
-        header.with_flow (std::move (flow_id), *flow_origin);
-    }
-    if (actor_slot) {
-        header.with_actor_slot (*actor_slot);
-    }
-    if (auto valid = validate_header (header); !valid) {
-        return result_t<stream_header_t>::failure (framework_error_kind_t::protocol_error,
-                                                   valid.error ()->what ());
-    }
+    return header_result_t::success (header);
+}
+
+result_t<stream_header_t> stream_runtime_t::decode_header (const std::vector<std::uint8_t> &bytes,
+                                                           bool capture_flow)
+{
+    stream_metadata_t metadata;
+    auto add_metadata = [&] (std::string_view key, std::string_view value) {
+        metadata.with (std::string (key), std::string (value));
+    };
+    const auto decoded = decode_stream_header_view (std::as_bytes (std::span (bytes)),
+                                                     capture_flow, std::ref (add_metadata));
+    if (!decoded)
+        return result_access_t::failure<stream_header_t> (decoded.exception ());
+    const auto &wire = decoded.value ();
+    stream_header_t header (wire.kind, wire.codec, wire.flags, wire.request_seq,
+                            std::string (wire.packet_name), std::move (metadata));
+    if (wire.correlation_id)
+        header.with_correlation_id (std::string (*wire.correlation_id));
+    if (wire.flow_id && wire.flow_origin)
+        header.with_flow (std::string (*wire.flow_id), *wire.flow_origin);
+    if (wire.actor_slot)
+        header.with_actor_slot (*wire.actor_slot);
     return result_t<stream_header_t>::success (std::move (header));
 }
 

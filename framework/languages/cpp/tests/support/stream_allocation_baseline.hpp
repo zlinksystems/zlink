@@ -5,7 +5,6 @@
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/messaging/failure_origin_wire.hpp"
-#include "runtime/streams/stream_header_encoder.hpp"
 
 namespace zlink::framework::detail
 {
