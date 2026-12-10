@@ -13,7 +13,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -21,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
@@ -72,9 +75,11 @@ final class PostgresqlTestDatabase implements AutoCloseable {
         this(System.getenv("ZLINK_POSTGRESQL_CONNECTION_STRING"), schema);
     }
 
-    PostgresqlTestDatabase(String url, String schema) throws SQLException {
-        this.url = url;
-        assumeTrue(url != null && !url.isBlank(), "Set ZLINK_POSTGRESQL_CONNECTION_STRING");
+    PostgresqlTestDatabase(String connectionString, String schema) throws SQLException {
+        assumeTrue(
+                connectionString != null && !connectionString.isBlank(),
+                "Set ZLINK_POSTGRESQL_CONNECTION_STRING");
+        url = jdbcUrl(connectionString);
         this.schema = schema;
         control = connect();
         try {
@@ -112,6 +117,55 @@ final class PostgresqlTestDatabase implements AutoCloseable {
             close();
             throw failure;
         }
+    }
+
+    static String jdbcUrl(String connectionString) {
+        if (connectionString.startsWith("jdbc:postgresql://")) return connectionString;
+
+        String host = null;
+        String port = "";
+        String database = "postgres";
+        var parameters = new ArrayList<String>();
+        for (String entry : connectionString.split(";")) {
+            if (entry.isBlank()) continue;
+            int separator = entry.indexOf('=');
+            if (separator < 1) {
+                throw new IllegalArgumentException(
+                        "Expected a PostgreSQL connection keyword and value");
+            }
+            String keyword = entry.substring(0, separator).strip().toLowerCase(Locale.ROOT);
+            String value = entry.substring(separator + 1).strip();
+            switch (keyword) {
+                case "host" -> host = value;
+                case "port" -> port = ":" + value;
+                case "database" -> database = value;
+                case "username" ->
+                        parameters.add("user=" + URLEncoder.encode(value, StandardCharsets.UTF_8));
+                case "password" ->
+                        parameters.add(
+                                "password=" + URLEncoder.encode(value, StandardCharsets.UTF_8));
+                case "ssl mode" -> {
+                    if (!value.equalsIgnoreCase("Disable")) {
+                        throw new IllegalArgumentException("Expected PostgreSQL SSL Mode=Disable");
+                    }
+                    parameters.add("sslmode=disable");
+                }
+                default ->
+                        throw new IllegalArgumentException(
+                                "Unknown PostgreSQL connection keyword: " + keyword);
+            }
+        }
+        if (host == null || host.isBlank()) {
+            throw new IllegalArgumentException("Set the PostgreSQL connection Host");
+        }
+        if (host.indexOf(':') >= 0 && !host.startsWith("[")) host = "[" + host + "]";
+        String jdbc =
+                "jdbc:postgresql://"
+                        + host
+                        + port
+                        + "/"
+                        + URLEncoder.encode(database, StandardCharsets.UTF_8);
+        return parameters.isEmpty() ? jdbc : withParameter(jdbc, String.join("&", parameters));
     }
 
     static String withParameter(String url, String parameter) {

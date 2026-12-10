@@ -42,6 +42,23 @@ class PostgresqlStoreTest {
     private static final ZLinkStoreKey TARGET = new ZLinkStoreKey("target");
 
     @Test
+    void fixtureAcceptsKeywordConnectionStringsAndJdbcUrls() {
+        String jdbc = "jdbc:postgresql://127.0.0.1:5432/postgres?user=postgres&password=postgres";
+        assertEquals(jdbc, PostgresqlTestDatabase.jdbcUrl(jdbc));
+        assertEquals(
+                jdbc + "&sslmode=disable",
+                PostgresqlTestDatabase.jdbcUrl(
+                        "Host=127.0.0.1;Port=5432;Username=postgres;Password=postgres;SSL Mode=Disable"));
+        assertEquals(
+                "jdbc:postgresql://localhost/my%2Fdb?user=a%26b&password=c%2Bd%3De",
+                PostgresqlTestDatabase.jdbcUrl(
+                        "Host=localhost;Database=my/db;Username=a&b;Password=c+d=e"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> PostgresqlTestDatabase.jdbcUrl("Host=localhost;Unknown=value"));
+    }
+
+    @Test
     void validatesOptionsBeforeConnecting() {
         var options = new ZLinkPostgresqlLocationOptions();
         assertEquals("zlink", options.schema());

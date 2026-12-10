@@ -7,6 +7,7 @@ import static systems.zlink.framework.locationprovider.internal.ZLinkLocationSto
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.BatchRetention;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
 import java.nio.charset.StandardCharsets;
@@ -81,9 +82,12 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
                                     + " MiB");
             case WITHIN_LIMITS -> {}
         }
+        var retention = BatchRetention.normalize(mutations);
         return stateLane.runNowOrQueue(
                 () -> {
-                    Instant now = clock.instant();
+                    long nowMillis = clock.millis();
+                    retention.validateAt(nowMillis);
+                    Instant now = Instant.ofEpochMilli(nowMillis);
                     var resolved = new ArrayList<ZLinkStoreMutation>(mutations.size());
                     try {
                         for (var condition : conditions) {
@@ -101,7 +105,8 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
                         return new ZLinkStoreWriteCorrupt(now);
                     }
                     Map<ZLinkStoreKey, ZLinkStoreVersion> putVersions = new LinkedHashMap<>();
-                    for (ZLinkStoreMutation mutation : resolved) {
+                    for (int index = 0; index < resolved.size(); index++) {
+                        var mutation = resolved.get(index);
                         if (mutation instanceof ZLinkStoreDelete delete) {
                             rows.remove(requireKey(delete.key()));
                         } else if (mutation instanceof ZLinkStorePut put) {
@@ -110,9 +115,8 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
                             Instant expiresAt =
                                     put.retention() == null
                                             ? null
-                                            : now.plusMillis(
-                                                    ZLinkLocationStoreLimits.retentionMillis(
-                                                            put.retention()));
+                                            : Instant.ofEpochMilli(
+                                                    retention.expiryAt(index, nowMillis, 0));
                             var next = new ZLinkStoreVersion(Long.toUnsignedString(++version));
                             rows.put(key, new Entry(bytes, next, expiresAt));
                             putVersions.put(put.key(), next);
@@ -278,10 +282,6 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
             if (mutation instanceof ZLinkStorePut put) {
                 byte[] bytes = put.bytes();
                 requireValueSize(bytes);
-                if (put.retention() != null
-                        && (put.retention().isZero() || put.retention().isNegative())) {
-                    throw new IllegalArgumentException("retention must be positive");
-                }
             }
         }
     }

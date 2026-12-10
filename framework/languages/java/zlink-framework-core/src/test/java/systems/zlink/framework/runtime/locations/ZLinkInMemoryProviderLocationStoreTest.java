@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
+import systems.zlink.framework.locations.contract.LocationProviderContract;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -279,6 +280,15 @@ final class ZLinkInMemoryProviderLocationStoreTest {
                 ((ZLinkStoreReadFound) store.read(marker, ACTIVE).toCompletableFuture().get())
                         .value()
                         .version());
+    }
+
+    @Test
+    void retentionUpperBoundPrecedesConflictAndCorrupt() throws Exception {
+        var clock =
+                Instant.ofEpochMilli(ZLinkLocationStoreLimits.MAX_STORE_TIME_MILLIS)
+                        .minus(Duration.ofHours(2));
+        var store = new ZLinkInMemoryProviderLocationStore(Clock.fixed(clock, ZoneOffset.UTC));
+        LocationProviderContract.verifyRetentionUpperBoundOrder(store, clock);
     }
 
     @Test

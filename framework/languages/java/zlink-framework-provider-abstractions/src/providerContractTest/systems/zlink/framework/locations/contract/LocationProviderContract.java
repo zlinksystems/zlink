@@ -124,6 +124,72 @@ public abstract class LocationProviderContract {
     }
 
     @Test
+    void retentionUpperBoundPrecedesConflictAndCorrupt() throws Exception {
+        var clock = Instant.ofEpochMilli(MAX_STORE_TIME_MILLIS).minus(Duration.ofHours(2));
+        try (var fixture = openLocation(clock)) {
+            verifyRetentionUpperBoundOrder(fixture.store(), clock);
+        }
+    }
+
+    public static void verifyRetentionUpperBoundOrder(ZLinkLocationStore store, Instant clock)
+            throws Exception {
+        var updated = key("updated");
+        var rejected = key("above-limit");
+        var counter = key("counter");
+        var initial =
+                applied(
+                        store,
+                        List.of(),
+                        List.of(
+                                new ZLinkStorePut(updated, new byte[] {1}, Duration.ofHours(1)),
+                                new ZLinkStorePut(rejected, new byte[] {2}, null),
+                                new ZLinkStorePut(counter, new byte[] {'x'}, null)));
+        var overflow =
+                Duration.between(clock, Instant.ofEpochMilli(MAX_STORE_TIME_MILLIS)).plusMillis(1);
+        var valid = new ZLinkStorePut(updated, new byte[] {3}, null);
+        var invalid = new ZLinkStorePut(rejected, new byte[] {4}, overflow);
+        var add = new ZLinkStoreAdd(counter, 1);
+        var falseCondition = new ZLinkStoreMissingCondition(updated);
+        var corruptCondition = new ZLinkStoreSumAtMostCondition(List.of(counter), 1, 1);
+        var requests =
+                List.of(
+                        new ZLinkStoreWriteRequest(
+                                List.of(falseCondition), List.of(valid, invalid)),
+                        new ZLinkStoreWriteRequest(
+                                List.of(corruptCondition), List.of(valid, invalid)),
+                        new ZLinkStoreWriteRequest(List.of(), List.of(valid, add, invalid)));
+
+        var initialExpiry = initial.storeNow().plus(Duration.ofHours(1));
+        for (var request : requests) {
+            assertAll(
+                    () ->
+                            assertArgumentError(
+                                    () -> {
+                                        var result = await(store.write(request, NEVER));
+                                        fail(
+                                                "Expected retention argument error, received "
+                                                        + result);
+                                    }),
+                    () -> assertUnchanged(store, updated, initial, new byte[] {1}, initialExpiry),
+                    () -> assertUnchanged(store, rejected, initial, new byte[] {2}, null),
+                    () -> assertUnchanged(store, counter, initial, new byte[] {'x'}, null));
+        }
+    }
+
+    private static void assertUnchanged(
+            ZLinkLocationStore store,
+            ZLinkStoreKey key,
+            ZLinkStoreWriteApplied initial,
+            byte[] bytes,
+            Instant expiresAt)
+            throws Exception {
+        var value = found(store, key);
+        assertArrayEquals(bytes, value.bytes());
+        assertEquals(initial.putVersions().get(key), value.version());
+        assertEquals(expiresAt, value.expiresAt());
+    }
+
+    @Test
     void expiredAndDurable() throws Exception {
         // spi.expired-and-durable
         try (var fixture = openLocation()) {

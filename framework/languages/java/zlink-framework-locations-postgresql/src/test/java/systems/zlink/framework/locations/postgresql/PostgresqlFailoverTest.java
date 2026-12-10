@@ -183,8 +183,12 @@ class PostgresqlFailoverTest {
             assumeTrue(
                     "1".equals(System.getenv("ZLINK_POSTGRESQL_FAILOVER_TEST")),
                     "Enable the dedicated PostgreSQL failover fixture");
-            primary = requiredEnvironment("ZLINK_POSTGRESQL_PRIMARY_CONNECTION_STRING");
-            standby = requiredEnvironment("ZLINK_POSTGRESQL_STANDBY_CONNECTION_STRING");
+            primary =
+                    PostgresqlTestDatabase.jdbcUrl(
+                            requiredEnvironment("ZLINK_POSTGRESQL_PRIMARY_CONNECTION_STRING"));
+            standby =
+                    PostgresqlTestDatabase.jdbcUrl(
+                            requiredEnvironment("ZLINK_POSTGRESQL_STANDBY_CONNECTION_STRING"));
             if (container == null || container.isBlank())
                 throw new IllegalArgumentException("Set ZLINK_POSTGRESQL_FAILOVER_CONTAINER");
             int primaryPort = URI.create(primary.substring("jdbc:".length())).getPort();

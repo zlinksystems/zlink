@@ -82,6 +82,7 @@ sourceSets {
         }
     }
     test {
+        java.srcDir(rootProject.file("zlink-framework-provider-abstractions/src/providerContractTest"))
         resources.srcDir(File(zlinkWireDir, "golden"))
     }
 
