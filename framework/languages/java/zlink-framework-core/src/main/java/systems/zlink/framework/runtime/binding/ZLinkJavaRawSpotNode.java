@@ -430,7 +430,14 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         () -> {
                             owner.requireNodeRequestTarget(target);
                             return owner.requestNode(
-                                    target, metadata, parts, timeout, operations, id, admission, receiver);
+                                    target,
+                                    metadata,
+                                    parts,
+                                    timeout,
+                                    operations,
+                                    id,
+                                    admission,
+                                    receiver);
                         });
         if (submitted != receiver)
             submitted.whenComplete(
