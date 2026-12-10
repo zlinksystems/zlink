@@ -174,7 +174,7 @@ download() {
   local output="$2"
   if [[ -n "${GH_TOKEN:-}" ]] && command -v gh >/dev/null 2>&1; then
     echo "Downloading ${url##*/} with gh from ${release_tag}" >&2
-    if gh release download "$release_tag" -R zlink-systems/zlink -p "${url##*/}" -O "$output" --clobber >&2; then
+    if gh release download "$release_tag" -R zlinksystems/zlink -p "${url##*/}" -O "$output" --clobber >&2; then
       return 0
     fi
     echo "gh release download failed; falling back to ${url}" >&2

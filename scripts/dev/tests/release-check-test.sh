@@ -66,7 +66,7 @@ write_node_package() {
   "license": "$(case "$name" in *framework*|*nestjs*) printf Elastic-2.0 ;; *) printf Apache-2.0 ;; esac)",
   "repository": {
     "type": "git",
-    "url": "https://github.com/zlink-systems/zlink.git",
+    "url": "https://github.com/zlinksystems/zlink.git",
     "directory": "$directory"
   },
   "homepage": "https://zlink.systems/"
@@ -82,7 +82,7 @@ write_cpp_metadata() {
 EOF
     cat >"$TEST_ROOT/repo/vcpkg/ports/$port/portfile.cmake" <<EOF
 vcpkg_download_distfile(ARCHIVE
-    URLS "https://github.com/zlink-systems/zlink/releases/download/$tag/$asset"
+    URLS "https://github.com/zlinksystems/zlink/releases/download/$tag/$asset"
     SHA512 11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111
 )
 $(if [[ "$target" == framework ]]; then printf 'vcpkg_install_copyright(FILE_LIST "${SOURCE_PATH}/LICENSE" "${SOURCE_PATH}/http-client/LICENSE")'; fi)
@@ -101,7 +101,7 @@ EOF
     cat >"$TEST_ROOT/repo/$prefix/conandata.yml" <<EOF
 sources:
   "1.2.3":
-    url: "https://github.com/zlink-systems/zlink/releases/download/$tag/$asset"
+    url: "https://github.com/zlinksystems/zlink/releases/download/$tag/$asset"
     sha256: "2222222222222222222222222222222222222222222222222222222222222222"
 EOF
 }
@@ -208,8 +208,8 @@ EOF
     cat >"$TEST_ROOT/repo/bindings/dotnet/Directory.Build.targets" <<'EOF'
 <Project><PropertyGroup>
 <Authors>zlink</Authors><PackageLicenseExpression>MPL-2.0</PackageLicenseExpression>
-<PackageProjectUrl>https://github.com/zlink-systems/zlink</PackageProjectUrl>
-<RepositoryUrl>https://github.com/zlink-systems/zlink</RepositoryUrl><RepositoryType>git</RepositoryType>
+<PackageProjectUrl>https://github.com/zlinksystems/zlink</PackageProjectUrl>
+<RepositoryUrl>https://github.com/zlinksystems/zlink</RepositoryUrl><RepositoryType>git</RepositoryType>
 <PackageReadmeFile>README.md</PackageReadmeFile><PublishRepositoryUrl>true</PublishRepositoryUrl>
 </PropertyGroup></Project>
 EOF
@@ -218,7 +218,7 @@ EOF
 <ZLinkFrameworkVersionFile>VERSION</ZLinkFrameworkVersionFile>
 <Version>$([System.IO.File]::ReadAllText('$(ZLinkFrameworkVersionFile)').Trim().Replace('ZLINK_FRAMEWORK_VERSION=', ''))</Version>
 <PackageLicenseFile>LICENSE</PackageLicenseFile>
-<PackageProjectUrl>https://github.com/zlink-systems/zlink</PackageProjectUrl>
+<PackageProjectUrl>https://github.com/zlinksystems/zlink</PackageProjectUrl>
 </PropertyGroup></Project>
 EOF
     printf '<Project><ItemGroup><None Include="$(MSBuildThisFileDirectory)../../LICENSE" Pack="true" PackagePath="" Visible="false" /></ItemGroup></Project>\n' \
@@ -245,7 +245,7 @@ EOF
     cat >"$TEST_ROOT/repo/bindings/java/build.gradle" <<'EOF'
 group = 'systems.zlink'
 version = '1.2.3'
-url = 'https://github.com/zlink-systems/zlink'
+url = 'https://github.com/zlinksystems/zlink'
 licenses { }
 developers { }
 scm { }
@@ -265,7 +265,7 @@ EOF
     cat >"$TEST_ROOT/repo/framework/languages/java/build.gradle.kts" <<'EOF'
 group = "systems.zlink"
 version = providers.fileContents(layout.projectDirectory.file("VERSION"))
-url.set("https://github.com/zlink-systems/zlink")
+url.set("https://github.com/zlinksystems/zlink")
 licenses { }
 developers { }
 scm { }
@@ -429,7 +429,7 @@ pass 'Conan recipe 버전·자산 URL·SHA 형식을 검사한다'
 # 실행에서는 설정하지 않는다).
 
 HTTP_ROOT="$TEST_ROOT/http-root"
-mkdir -p "$HTTP_ROOT/zlink-systems/zlink/releases/download" "$HTTP_ROOT/zlink-systems/zlink/archive"
+mkdir -p "$HTTP_ROOT/zlinksystems/zlink/releases/download" "$HTTP_ROOT/zlinksystems/zlink/archive"
 HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 (cd "$HTTP_ROOT" && exec python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 >"$TEST_ROOT/http-server.log" 2>&1) &
 HTTP_SERVER_PID=$!
@@ -450,10 +450,10 @@ cat >"$TEST_ROOT/repo/framework/languages/cpp/packaging/conan/conandata.yml" <<'
 # fixture comment
 sources:
   "1.2.3":
-    url: "https://github.com/zlink-systems/zlink/releases/download/framework-cpp/v1.2.3/zlink-framework-cpp-1.2.3.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/framework-cpp/v1.2.3/zlink-framework-cpp-1.2.3.tar.gz"
     sha256: "2222222222222222222222222222222222222222222222222222222222222222"
   "1.2.2":
-    url: "https://github.com/zlink-systems/zlink/releases/download/framework-cpp/v1.2.2/zlink-framework-cpp-1.2.2.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/framework-cpp/v1.2.2/zlink-framework-cpp-1.2.2.tar.gz"
     sha256: "3333333333333333333333333333333333333333333333333333333333333333"
 EOF
 fw_archive="$TEST_ROOT/repo/dist/package-source/zlink-framework-cpp-1.2.3.tar.gz"
@@ -496,7 +496,7 @@ sed -i 's/1\.2\.3/1.2.2/g' \
 assert_failure '갱신 전 검사가 실패해야 함' 1 release_check bindings cpp 1.2.3
 assert_file_contains "$TEST_ROOT/last.out" '^\| 패키지 메타데이터 \| Conan·vcpkg \| FAIL \|'
 
-cpp_asset_dir="$HTTP_ROOT/zlink-systems/zlink/releases/download/cpp/v1.2.3"
+cpp_asset_dir="$HTTP_ROOT/zlinksystems/zlink/releases/download/cpp/v1.2.3"
 mkdir -p "$cpp_asset_dir"
 printf 'bindings cpp fixture asset\n' >"$cpp_asset_dir/zlink-cpp-1.2.3.tar.gz"
 cpp_sha256=$(sha256sum "$cpp_asset_dir/zlink-cpp-1.2.3.tar.gz" | awk '{print $1}')
@@ -533,7 +533,7 @@ pass '--write --dry-run은 갱신 내용을 계산해 보여주기만 하고 파
 cat >"$TEST_ROOT/repo/vcpkg/ports/zlink/portfile.cmake" <<'EOF'
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
-    REPO zlink-systems/zlink
+    REPO zlinksystems/zlink
     REF core/v1.2.2
     SHA512 1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111
     HEAD_REF main
@@ -542,15 +542,15 @@ EOF
 sed -i 's/"version":"1.2.3"/"version":"1.2.2"/' "$TEST_ROOT/repo/vcpkg/ports/zlink/vcpkg.json"
 sed -i 's/"1\.2\.3":/"1.2.2":/' "$TEST_ROOT/repo/core/packaging/conan/conandata.yml"
 
-mkdir -p "$HTTP_ROOT/zlink-systems/zlink/archive/core" \
-    "$HTTP_ROOT/zlink-systems/zlink/releases/download/core/v1.2.3"
+mkdir -p "$HTTP_ROOT/zlinksystems/zlink/archive/core" \
+    "$HTTP_ROOT/zlinksystems/zlink/releases/download/core/v1.2.3"
 printf 'core github-archive fixture bytes\n' \
-    >"$HTTP_ROOT/zlink-systems/zlink/archive/core/v1.2.3.tar.gz"
+    >"$HTTP_ROOT/zlinksystems/zlink/archive/core/v1.2.3.tar.gz"
 printf 'core release-asset fixture bytes (다른 내용)\n' \
-    >"$HTTP_ROOT/zlink-systems/zlink/releases/download/core/v1.2.3/zlink-1.2.3-source.tar.gz"
-core_archive_sha512=$(sha512sum "$HTTP_ROOT/zlink-systems/zlink/archive/core/v1.2.3.tar.gz" | awk '{print $1}')
+    >"$HTTP_ROOT/zlinksystems/zlink/releases/download/core/v1.2.3/zlink-1.2.3-source.tar.gz"
+core_archive_sha512=$(sha512sum "$HTTP_ROOT/zlinksystems/zlink/archive/core/v1.2.3.tar.gz" | awk '{print $1}')
 core_asset_sha256=$(sha256sum \
-    "$HTTP_ROOT/zlink-systems/zlink/releases/download/core/v1.2.3/zlink-1.2.3-source.tar.gz" | awk '{print $1}')
+    "$HTTP_ROOT/zlinksystems/zlink/releases/download/core/v1.2.3/zlink-1.2.3-source.tar.gz" | awk '{print $1}')
 
 assert_success 'core(vcpkg_from_github) 쓰기 실패' release_check_write --write core 1.2.3
 assert_file_contains "$TEST_ROOT/repo/vcpkg/ports/zlink/vcpkg.json" '"version": "1.2.3"'
@@ -606,14 +606,14 @@ if(VCPKG_TARGET_IS_LINUX)
 endif()
 if(ZLINK_ARCHIVE_PLATFORM)
     vcpkg_download_distfile(ZLINK_ARCHIVE
-        URLS "https://github.com/zlink-systems/zlink/releases/download/${ZLINK_RELEASE_TAG}/libzlink-${ZLINK_ARCHIVE_PLATFORM}.tar.gz"
+        URLS "https://github.com/zlinksystems/zlink/releases/download/${ZLINK_RELEASE_TAG}/libzlink-${ZLINK_ARCHIVE_PLATFORM}.tar.gz"
         FILENAME "libzlink-${ZLINK_RELEASE_VERSION}-${ZLINK_ARCHIVE_PLATFORM}.tar.gz"
         SHA512 "${ZLINK_ARCHIVE_SHA512}"
     )
 else()
     vcpkg_from_github(
         OUT_SOURCE_PATH SOURCE_PATH
-        REPO zlink-systems/zlink
+        REPO zlinksystems/zlink
         REF "${ZLINK_RELEASE_TAG}"
         SHA512 3333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333
         HEAD_REF main
@@ -625,27 +625,27 @@ cat >"$TEST_ROOT/repo/core/packaging/conan/conandata.yml" <<'EOF'
 binaries:
   "1.2.2":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.2.2/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.2.2/libzlink-linux-x64.tar.gz"
       sha256: "4444444444444444444444444444444444444444444444444444444444444444"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.2.2/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.2.2/libzlink-linux-arm64.tar.gz"
       sha256: "5555555555555555555555555555555555555555555555555555555555555555"
 
 sources:
   "1.2.2":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.2.2/zlink-1.2.2-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.2.2/zlink-1.2.2-source.tar.gz"
     sha256: "6666666666666666666666666666666666666666666666666666666666666666"
 EOF
 
-mkdir -p "$HTTP_ROOT/zlink-systems/zlink/releases/download/core/v1.2.3"
+mkdir -p "$HTTP_ROOT/zlinksystems/zlink/releases/download/core/v1.2.3"
 printf 'core linux-x64 archive fixture bytes\n' \
-    >"$HTTP_ROOT/zlink-systems/zlink/releases/download/core/v1.2.3/libzlink-linux-x64.tar.gz"
+    >"$HTTP_ROOT/zlinksystems/zlink/releases/download/core/v1.2.3/libzlink-linux-x64.tar.gz"
 printf 'core linux-arm64 archive fixture bytes\n' \
-    >"$HTTP_ROOT/zlink-systems/zlink/releases/download/core/v1.2.3/libzlink-linux-arm64.tar.gz"
-linux_x64_sha512=$(sha512sum "$HTTP_ROOT/zlink-systems/zlink/releases/download/core/v1.2.3/libzlink-linux-x64.tar.gz" | awk '{print $1}')
-linux_x64_sha256=$(sha256sum "$HTTP_ROOT/zlink-systems/zlink/releases/download/core/v1.2.3/libzlink-linux-x64.tar.gz" | awk '{print $1}')
-linux_arm64_sha512=$(sha512sum "$HTTP_ROOT/zlink-systems/zlink/releases/download/core/v1.2.3/libzlink-linux-arm64.tar.gz" | awk '{print $1}')
-linux_arm64_sha256=$(sha256sum "$HTTP_ROOT/zlink-systems/zlink/releases/download/core/v1.2.3/libzlink-linux-arm64.tar.gz" | awk '{print $1}')
+    >"$HTTP_ROOT/zlinksystems/zlink/releases/download/core/v1.2.3/libzlink-linux-arm64.tar.gz"
+linux_x64_sha512=$(sha512sum "$HTTP_ROOT/zlinksystems/zlink/releases/download/core/v1.2.3/libzlink-linux-x64.tar.gz" | awk '{print $1}')
+linux_x64_sha256=$(sha256sum "$HTTP_ROOT/zlinksystems/zlink/releases/download/core/v1.2.3/libzlink-linux-x64.tar.gz" | awk '{print $1}')
+linux_arm64_sha512=$(sha512sum "$HTTP_ROOT/zlinksystems/zlink/releases/download/core/v1.2.3/libzlink-linux-arm64.tar.gz" | awk '{print $1}')
+linux_arm64_sha256=$(sha256sum "$HTTP_ROOT/zlinksystems/zlink/releases/download/core/v1.2.3/libzlink-linux-arm64.tar.gz" | awk '{print $1}')
 # core/v1.2.3의 GitHub 자동 아카이브·릴리스 소스 자산은 앞의 vcpkg_from_github
 # 테스트가 이미 만들어 두었다(archive/core/v1.2.3.tar.gz,
 # releases/download/core/v1.2.3/zlink-1.2.3-source.tar.gz).

@@ -12,7 +12,7 @@ metadata description=Protobuf codec extension for the ZLink .NET framework.
 metadata id=Zlink.Framework.Codecs.Protobuf
 metadata license=LICENSE type=file
 metadata licenseUrl=https://aka.ms/deprecateLicenseUrl
-metadata projectUrl=https://github.com/zlink-systems/zlink
+metadata projectUrl=https://github.com/zlinksystems/zlink
 metadata version={VERSION}
 metadata repository commit={COMMIT} type=git
 dependency-group targetFramework=net10.0

@@ -12,9 +12,9 @@
              framework-wide Elastic License 2.0. -->
         <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
         <Authors>zlink</Authors>
-        <RepositoryUrl>https://github.com/zlink-systems/zlink</RepositoryUrl>
+        <RepositoryUrl>https://github.com/zlinksystems/zlink</RepositoryUrl>
         <RepositoryType>git</RepositoryType>
-        <PackageProjectUrl>https://github.com/zlink-systems/zlink</PackageProjectUrl>
+        <PackageProjectUrl>https://github.com/zlinksystems/zlink</PackageProjectUrl>
         <PackageReadmeFile>README.md</PackageReadmeFile>
         <PublishRepositoryUrl>true</PublishRepositoryUrl>
         <EmbedUntrackedSources>true</EmbedUntrackedSources>
