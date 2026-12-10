@@ -154,7 +154,10 @@ public sealed partial class BoundSessionSendIngressTests
     }
 
     // A whole STREAM frame (02-session-actor-binding.en.md:331-336: the payload of an
-    // unreliable push is exactly one STREAM frame). Unreliable frames carry a packet name.
+    // unreliable push is exactly one STREAM frame). The frames use kind Send because the
+    // header codec refuses to encode an Unreliable-kind header with the compressed flag
+    // (ZlinkStreamHeaderCodec.ValidateUnreliable); the ingress check reads the flag of
+    // whatever frame the record carries.
     internal static readonly byte[] SampleStreamFrame = StreamFrame(ZlinkStreamHeaderFlags.None);
 
     private static byte[] CompressedStreamFrame() =>
@@ -163,7 +166,7 @@ public sealed partial class BoundSessionSendIngressTests
     private static byte[] StreamFrame(ZlinkStreamHeaderFlags flags)
     {
         var header = new ZlinkStreamHeader(
-            ZlinkStreamMessageKind.Unreliable,
+            ZlinkStreamMessageKind.Send,
             ZlinkStreamCodec.Raw,
             flags,
             null,
