@@ -13,7 +13,7 @@ exec flock /tmp/zlink-measure-p66.lock bash -euo pipefail -c '
   cmake -S cpp -B .build/cpp -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="$PROTOBUF_CPP_CMAKE_DIR" -Dprotobuf_DIR="$PROTOBUF_CPP_CMAKE_DIR"
   cmake --build .build/cpp --parallel
-  dotnet build -c Release dotnet/Harness.csproj
+  dotnet build -c Release --disable-build-servers dotnet/Harness.csproj
   ./java/build.sh
   ./node/build.sh
 
