@@ -412,6 +412,14 @@ public readonly ref struct NetworkSyncObjectView<TObject>
     public int Count { get; }
     public bool TryGet(NetworkSyncObjectId id, out TObject value);
     public Enumerator GetEnumerator();   // (NetworkSyncObjectId, TObject)
+    // 이번 캡처의 셀 후보 검색. 같은 캡처에서 cellSize와 position이 같으면 처음 만든 격자를 쓴다.
+    public NetworkSyncCells Cells(float cellSize, Func<TObject, Vector3> position);
+}
+
+public readonly ref struct NetworkSyncCells
+{
+    // center에서 각 축 ±radius인 상자와 겹치는 셀의 객체 ID를 destination에 담는다.
+    public void Near(Vector3 center, float radius, List<NetworkSyncObjectId> destination);
 }
 
 public readonly ref struct NetworkSyncInterestWriter
@@ -423,7 +431,8 @@ public readonly ref struct NetworkSyncInterestWriter
 ```
 
 - `Select(actorId, objects, interest)`: 이번 기회에 `CaptureObjects`로 받은 객체(`objects`)에서 그 수신자에게 보이는 객체를 `interest.Show`로 고른다. `objects`와 `interest`는 이 호출 안에서만 유효하다. 같은 ID를 두 번 `Show`하면 뒤의 배율을 쓴다. weight가 0보다 큰 유한 값이 아니면 `ArgumentOutOfRangeException`이다. `objects`에 없는 ID를 `Show`하면 `ArgumentException`이다(틱 처리 오류, §2.1).
-- 셀 격자 후보 검색 보조는 선택 사항이며 [관심 영역](13-area-of-interest.ko.md)이 정한다.
+- `objects.Cells(cellSize, position)`: 셀(공간 격자) 후보 검색 보조이며 선택 사항이다. 동작은 [관심 영역 §4](13-area-of-interest.ko.md#4-셀-후보-검색-보조)가 정한다. 반환값은 이 `Select` 호출 안에서만 유효하다. cellSize가 0보다 큰 유한 값이 아니거나 `position`이 돌려준 좌표가 유한하지 않거나 셀 번호가 32비트 정수 범위를 넘으면 `ArgumentOutOfRangeException`이다. `position`이 null이면 `ArgumentNullException`이다. `position`이 던진 예외는 그대로 전달된다. 모두 틱 처리 오류다(§2.1).
+- `Near(center, radius, destination)`: radius가 0 이상의 유한 값이 아니거나 center가 유한하지 않으면 `ArgumentOutOfRangeException`, destination이 null이면 `ArgumentNullException`이다(틱 처리 오류, §2.1).
 - 0.36.0의 `CaptureFor(recipientActorId)`, `INetworkSyncDeltaEncoder`, `INetworkSyncDeltaDecoder`는 없다(호환 없음, §12).
 
 ## 9. 공개 인터페이스에 없는 것
@@ -528,6 +537,7 @@ public readonly ref struct NetworkSyncInterestWriter
 | 공개하지 않는 값 | `WakeupBudget`, `MaxInterpolationDelay`, `OverloadPolicy`를 게임이 바꿀 수 있다 | 내부 값 | 바꾸던 게임은 값을 잃는다. 이 값을 바꾸는 게임이 있는지는 확인하지 않았다(미확인) | 07:05 승인(v2 §2.2) |
 | 입력 유지 | 5틱 고정 | `InputHold` 150밀리초(`⌈InputHold / 틱 길이⌉` 틱) | 초당 틱 30에서는 같고 60에서는 9틱이 된다 | 07:05 승인(v2 §2.2) |
 | 빠진 입력 | `GetMissingInput`은 `abstract` | `MissingInput`, `virtual`, 기본 `default(TInput)` | 옛 이름은 제거되었다. 새로 작성하는 게임이 구현을 빠뜨려도 컴파일 오류가 나지 않고 `default(TInput)`이 쓰인다. `TInput`이 참조 형식이면 `null`이 되어 `Step`에서 `NullReferenceException`이 날 수 있다 | 07:05 승인(v2 §2.1). 옛 이름 제거: 대표님 결정 2026-12-07 08:27 |
+| 셀 후보 검색 보조 | 없음(미정) | `NetworkSyncObjectView.Cells`·`NetworkSyncCells.Near`(#31, 옛 #6863) | 선택 사항, 쓰지 않던 게임은 바뀌지 않는다 | PM 판정 12-11 03:13 |
 | 입력 뷰 | `NetworkSyncInputs`(`Count`, 인덱서), `Step`의 `epoch` 인자, `LastAppliedInputTick` | `NetworkSyncStep`(`Epoch`, `Tick`, `DeltaTime`, `Players`), 플레이어별 `LastAppliedInputTick` 유지 | 읽던 코드는 컴파일 오류가 된다. `epoch`와 `LastAppliedInputTick` 값은 그대로 있다 | 07:05 승인(v2 §2.1), `Epoch`·`LastAppliedInputTick` 복원 07:52 추천 결정. `Players`의 `readonly struct` 원소: 07:52 추천 결정(v2는 `ref struct`) |
 | 입력 출처 | `UsedFallbackInput`(bool) | `Source`(`Received`, `Held`, `Missing`) | 옛 속성은 제거되었다. wire의 `used_fallback_input`은 그대로 | 07:05 승인(v2 §2.1). 옛 속성 제거: 대표님 결정 2026-12-07 08:27 |
 | 틱 길이 | 게임이 `TickRate`를 따로 알아야 함 | 입력 뷰의 `DeltaTime` | 추가라 영향 없음 | 07:05 승인(v2 §2.1) |

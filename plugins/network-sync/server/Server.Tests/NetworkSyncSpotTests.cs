@@ -554,7 +554,7 @@ public sealed class NetworkSyncSpotTests
 
     // ---- harness ----
 
-    private static Run Start(IZLinkSpot spot)
+    internal static Run Start(IZLinkSpot spot)
     {
         spot.Configure();
         spot.OnInitializeAsync(default).AsTask().GetAwaiter().GetResult();
@@ -584,7 +584,7 @@ public sealed class NetworkSyncSpotTests
         }
     }
 
-    private sealed class Run(IRigged spot)
+    internal sealed class Run(IRigged spot)
     {
         public long LatestTick { get; private set; }
         public IZLinkSpotActorMembershipLifecycle<IZLinkActor> Lifecycle =>

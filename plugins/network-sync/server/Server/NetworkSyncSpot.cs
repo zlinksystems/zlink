@@ -37,6 +37,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
     private NetworkSyncPayloadCodec _payloadCodec = null!;
     private int _snapshotFragments;
     private readonly Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> _objects = [];
+    private readonly NetworkSyncCellCache<TObject> _cells = new();
     private readonly Dictionary<NetworkSyncObjectId, float> _visibility = [];
     private readonly HashSet<NetworkSyncObjectId> _previousIds = [];
     private readonly List<NetworkSyncObjectId> _deleted = [];
@@ -273,7 +274,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
             foreach (var (actorId, recipient) in _recipients)
             {
                 _visibility.Clear();
-                interest?.Select(actorId, new(_objects), interestWriter);
+                interest?.Select(actorId, new(_objects, _cells), interestWriter);
                 recipient.Send(_objects, interest is null ? null : _visibility, _deleted, _deletions,
                     Context.SpotId, tick, TickUs, _clock.Source, _match.GetLastActionId(actorId), _snapshotFragments,
                     _payloadCodec.WireContentType);
@@ -281,6 +282,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
         }
         finally
         {
+            _cells.Clear();
             _objects.Clear();
             _visibility.Clear();
             _deleted.Clear();
