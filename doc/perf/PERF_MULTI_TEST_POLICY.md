@@ -75,6 +75,10 @@
     Go multi REQREP는 제출 완료 추적과 제출 전 payload 재전송 보관을 구분한다.
   - C 이외의 binding이 sync `DONTWAIT`와 `POLLOUT` 재제출로 C reference를 복제하거나,
     active hot path를 전용 OS thread의 blocking loop로 실행하면 정책 위반이다.
+  - 언어 async 모델의 continuation을 단일 실행자에 묶는 것(예: Java `CompletionStage`의
+    `*Async(…, executor)`에 단일 스레드 실행자를 주는 것)은 위반이 아니다. 조건은 그 스레드가
+    `while(true)` 같은 소유 루프가 아니라 continuation만 실행하고, readiness wait는 같은 유한
+    wait를 쓰며, 실행자는 STOP·close 한 곳에서 닫는 것이다.
   - **operation 계약 예외**: PUB/XPUB publish와 수신한 raw request에 대한 reply는
     공개 API가 synchronous terminal만 제공한다. publish는 기본 lossy 계약에서 HWM
     admission을 기다리지 않으므로 async로 감싸지 않는다. STREAM 구현은
