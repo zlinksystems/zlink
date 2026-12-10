@@ -111,7 +111,8 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
                                     put.retention() == null
                                             ? null
                                             : now.plusMillis(
-                                                    ZLinkStoreRetention.toMillis(put.retention()));
+                                                    ZLinkLocationStoreLimits.retentionMillis(
+                                                            put.retention()));
                             var next = new ZLinkStoreVersion(Long.toUnsignedString(++version));
                             rows.put(key, new Entry(bytes, next, expiresAt));
                             putVersions.put(put.key(), next);

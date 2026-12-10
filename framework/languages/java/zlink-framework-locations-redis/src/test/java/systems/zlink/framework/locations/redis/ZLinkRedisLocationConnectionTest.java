@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
 final class ZLinkRedisLocationConnectionTest {
     @Test
     void completedConnectionCloseReentryUsesOneClosePublication() throws Exception {
-        ZLinkRedisLocationConnection<byte[]> connection =
+        ZLinkRedisLocationConnection<String, byte[]> connection =
                 ZLinkRedisLocationConnection.forBytes(RedisURI.create("redis://127.0.0.1:1"));
         AtomicInteger closes = new AtomicInteger();
         AtomicReference<CompletionStage<Void>> reentered = new AtomicReference<>();

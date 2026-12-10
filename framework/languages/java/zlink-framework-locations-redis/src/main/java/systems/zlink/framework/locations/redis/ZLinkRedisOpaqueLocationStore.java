@@ -1,8 +1,12 @@
 package systems.zlink.framework.locations.redis;
 
-import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS;
-import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_ENCODED_BATCH_BYTES;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.ENCODED_ITEM_OVERHEAD_BYTES;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_ENCODED_PAGE_BYTES;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_KEY_BYTES;
 import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.retentionMillis;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.validateCursor;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.validateKey;
 
 import io.lettuce.core.RedisNoScriptException;
 import io.lettuce.core.ScriptOutputType;
@@ -35,7 +39,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteCorrupt;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
-import systems.zlink.framework.runtime.locations.ZLinkStoreRetention;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -44,18 +48,14 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -79,11 +79,7 @@ import java.util.concurrent.CompletionStage;
  * a hard failure (clean break, no read-old).
  */
 final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
-    private static final int MAXIMUM_KEY_BYTES = 1024;
-    private static final int MAXIMUM_VERSION_BYTES = 4096;
-    private static final int MAXIMUM_VALUE_BYTES = 1024 * 1024;
 
-    private static final int MAXIMUM_ENCODED_PAGE_BYTES = 4 * 1024 * 1024;
     private static final long VERSION_CLEANUP_GRACE_MILLIS = 60_000;
     private static final long SNAPSHOT_RETENTION_MILLIS = 60_000;
     private static final long CLEANUP_DELAY_MILLIS = 1000;
@@ -93,7 +89,6 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
     private static final int MAXIMUM_ACTIVE_SNAPSHOTS = 4096;
     private static final int SCAN_WORK_MULTIPLIER = 4;
     private static final int MINIMUM_SCAN_WORK = 128;
-    private static final int ENCODED_ITEM_OVERHEAD_BYTES = 128;
     private static final int UTF8_PREFIX_UPPER_BOUND_BYTE = 0xff;
 
     private enum ScriptToken {
@@ -141,7 +136,12 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
             end
             """;
 
-    private static final RedisScript READ_SCRIPT =
+    private static final int MUTATION_WIDTH = 6;
+    private static final int RETENTION_OFFSET = MUTATION_WIDTH - 1;
+    private static final String NO_RETENTION = "-1";
+    private static final byte[] NO_RETENTION_BYTES = bytes(NO_RETENTION);
+
+    static final RedisScript READ_SCRIPT =
             script(
                     UNPACK_TAGGED_HELPER
                             + """
@@ -178,14 +178,16 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
             end
             """;
 
-    private static final RedisScript WRITE_SCRIPT =
+    static final RedisScript WRITE_SCRIPT =
             script(
                     UNPACK_TAGGED_HELPER
                             + PRUNE_HISTORY_HELPER
+                            + ZLinkRedisLocationConnection.RETENTION_EXPIRY
                             + """
                     if redis.replicate_commands then redis.replicate_commands() end
                     local conditionCount = tonumber(ARGV[1])
                     local mutationCount = tonumber(ARGV[2])
+                    local maximumRetention = ARGV[3]
                     local indexKey = KEYS[#KEYS - 5]
                     local mapKey = KEYS[#KEYS - 4]
                     local cleanupKey = KEYS[#KEYS - 3]
@@ -195,6 +197,11 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
                     local time = redis.call('TIME')
                     local nowMs = tonumber(time[1]) * 1000
                         + math.floor(tonumber(time[2]) / 1000)
+
+                    if maximumRetention ~= '${NO_RETENTION}'
+                        and not retentionExpiry(nowMs, tonumber(maximumRetention)) then
+                        return invalidRetention(nowMs)
+                    end
 
                     local expiredSnapshots = redis.call(
                         'ZRANGEBYSCORE', snapshotExpiryKey, '-inf', nowMs,
@@ -323,7 +330,7 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
                         return value
                     end
 
-                    local arg = 3
+                    local arg = 4
                     for i = 1, conditionCount do
                         local kind = ARGV[arg]
                         if kind == '${SUM_AT_MOST}' then
@@ -354,7 +361,7 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
 
                     local resolvedAdds = {}
                     for i = 1, mutationCount do
-                        local pos = arg + (i - 1) * 6
+                        local pos = arg + (i - 1) * ${MUTATION_WIDTH}
                         if ARGV[pos + 1] == '${ADD}' then
                             local current = readCounter(tonumber(ARGV[pos]))
                             if not current then return { '${CORRUPT}', nowMs } end
@@ -374,7 +381,7 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
                         if redis.call('ZCARD', KEYS[keyIndex]) >= ${MAXIMUM_VERSION_HISTORY} then
                             return { '${BACKLOG}', nowMs }
                         end
-                        checkArg = checkArg + 6
+                        checkArg = checkArg + ${MUTATION_WIDTH}
                     end
 
                     local sequence = redis.call('INCR', sequenceKey)
@@ -385,11 +392,15 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
                         local originalKey = ARGV[arg + 2]
                         local value = resolvedAdds[i] or ARGV[arg + 3]
                         local version = ARGV[arg + 4]
-                        local retention = tonumber(ARGV[arg + 5])
                         local redisKey = KEYS[keyIndex]
                         if kind == '${PUT}' or kind == '${ADD}' then
                             local expiresAt = 0
-                            if retention >= 0 then expiresAt = nowMs + retention end
+                            if maximumRetention ~= '${NO_RETENTION}' then
+                                local retention = ARGV[arg + ${RETENTION_OFFSET}]
+                                if retention ~= '${NO_RETENTION}' then
+                                    expiresAt = nowMs + tonumber(retention)
+                                end
+                            end
                             redis.call(
                                 'ZADD', redisKey, sequence,
                                 '\\1' .. cmsgpack.pack({
@@ -413,7 +424,7 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
                         if not scheduled or tonumber(scheduled) > dueAt then
                             redis.call('ZADD', cleanupKey, dueAt, originalKey)
                         end
-                        arg = arg + 6
+                        arg = arg + ${MUTATION_WIDTH}
                     end
 
                     local result = { '${APPLIED}', nowMs }
@@ -559,7 +570,7 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
                                     and (expiresAt == 0 or expiresAt > snapshotNow) then
                                     local itemBytes = string.len(original)
                                         + string.len(record[2])
-                                        + string.len(record[3]) + ${ENCODED_ITEM_OVERHEAD_BYTES}
+                                        + ${ENCODED_ITEM_OVERHEAD_BYTES}
                                     if emitted > 0
                                         and encodedBytes + itemBytes > ${MAXIMUM_ENCODED_PAGE_BYTES} then
                                         examined = examined - 1
@@ -589,11 +600,11 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
                     return result
                     """);
 
-    private final ZLinkRedisLocationConnection<byte[]> connection;
+    private final ZLinkRedisLocationConnection<String, byte[]> connection;
     private final ZLinkRedisLocationKeys keys;
 
     ZLinkRedisOpaqueLocationStore(
-            ZLinkRedisLocationConnection<byte[]> connection, ZLinkRedisLocationKeys keys) {
+            ZLinkRedisLocationConnection<String, byte[]> connection, ZLinkRedisLocationKeys keys) {
         this.connection = Objects.requireNonNull(connection, "connection");
         this.keys = Objects.requireNonNull(keys, "keys");
     }
@@ -601,52 +612,62 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
     @Override
     public CompletionStage<ZLinkStoreReadResult> read(
             ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
-        validateKey(key);
-        if (cancelled(cancellation)) {
-            return cancelledStage();
-        }
-        return executeScript(READ_SCRIPT, new String[] {keys.opaqueRecordKey(key.value())})
-                .thenApply(result -> decodeRead(key, result));
+        return connection.run(
+                () -> {
+                    validateKey(key);
+                    if (cancelled(cancellation)) {
+                        return cancelledStage();
+                    }
+                    return executeScript(
+                                    READ_SCRIPT, new String[] {keys.opaqueRecordKey(key.value())})
+                            .thenApply(result -> decodeRead(key, result));
+                });
     }
 
     @Override
     public CompletionStage<ZLinkStoreWriteResult> write(
             ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
-        ValidatedWrite validated = validateWrite(request);
-        if (cancelled(cancellation)) {
-            return cancelledStage();
-        }
-        return executeScript(WRITE_SCRIPT, validated.redisKeys(), validated.arguments())
-                .thenApply(this::decodeWrite);
+        return connection.run(
+                () -> {
+                    ValidatedWrite validated = encodeWrite(request);
+                    if (cancelled(cancellation)) {
+                        return cancelledStage();
+                    }
+                    return executeScript(WRITE_SCRIPT, validated.redisKeys(), validated.arguments())
+                            .thenApply(this::decodeWrite);
+                });
     }
 
     @Override
     public CompletionStage<ZLinkStoreScanResult> scan(
             ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
-        ValidatedScan validated = validateScan(request);
-        if (validated.expired()) {
-            return CompletableFuture.completedFuture(new ZLinkStoreScanExpired());
-        }
-        if (cancelled(cancellation)) {
-            return cancelledStage();
-        }
-        return executeScript(
-                        SCAN_SCRIPT,
-                        new String[] {
-                            keys.opaqueIndexKey(),
-                            keys.opaqueMapKey(),
-                            keys.opaqueScanKey(validated.scanId()),
-                            keys.opaqueCleanupKey(),
-                            keys.opaqueSequenceKey(),
-                            keys.opaqueSnapshotExpiryKey(),
-                            keys.opaqueSnapshotBoundaryKey()
-                        },
-                        bytes(validated.prefix()),
-                        bytes(validated.lastKey()),
-                        bytes(Integer.toString(validated.limit())),
-                        bytes(validated.create() ? "1" : "0"),
-                        bytes(validated.scanId()))
-                .thenApply(result -> decodeScan(validated.scanId(), result));
+        return connection.run(
+                () -> {
+                    ValidatedScan validated = validateScan(request);
+                    if (validated.expired()) {
+                        return CompletableFuture.completedFuture(new ZLinkStoreScanExpired());
+                    }
+                    if (cancelled(cancellation)) {
+                        return cancelledStage();
+                    }
+                    return executeScript(
+                                    SCAN_SCRIPT,
+                                    new String[] {
+                                        keys.opaqueIndexKey(),
+                                        keys.opaqueMapKey(),
+                                        keys.opaqueScanKey(validated.scanId()),
+                                        keys.opaqueCleanupKey(),
+                                        keys.opaqueSequenceKey(),
+                                        keys.opaqueSnapshotExpiryKey(),
+                                        keys.opaqueSnapshotBoundaryKey()
+                                    },
+                                    bytes(validated.prefix()),
+                                    bytes(validated.lastKey()),
+                                    bytes(Integer.toString(validated.limit())),
+                                    bytes(validated.create() ? "1" : "0"),
+                                    bytes(validated.scanId()))
+                            .thenApply(result -> decodeScan(validated.scanId(), result));
+                });
     }
 
     private CompletionStage<List<Object>> executeScript(
@@ -695,7 +716,8 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
     }
 
     private ZLinkStoreWriteResult decodeWrite(List<Object> result) {
-        ScriptToken outcome = ScriptToken.decode(result.getFirst());
+        ScriptToken outcome =
+                ScriptToken.decode(ZLinkRedisLocationConnection.retentionResult(result.getFirst()));
         Instant storeNow = instant(result.get(1));
         if (outcome == ScriptToken.CONFLICT) {
             return new ZLinkStoreWriteConflict(storeNow);
@@ -754,72 +776,10 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
                 new ZLinkStoreScanPage(List.copyOf(items), next, storeNow));
     }
 
-    private ValidatedWrite validateWrite(ZLinkStoreWriteRequest request) {
-        Objects.requireNonNull(request, "request");
-        List<ZLinkStoreCondition> conditions =
-                List.copyOf(Objects.requireNonNull(request.conditions(), "request.conditions"));
-        List<ZLinkStoreMutation> mutations =
-                List.copyOf(Objects.requireNonNull(request.mutations(), "request.mutations"));
-        Set<ZLinkStoreKey> conditionKeys = new HashSet<>();
-        Set<ZLinkStoreKey> mutationKeys = new HashSet<>();
-        Set<ZLinkStoreKey> uniqueKeys = new LinkedHashSet<>();
-        long encodedBytes = 0;
-        for (ZLinkStoreCondition condition : conditions) {
-            if (condition instanceof ZLinkStoreVersionCondition version) {
-                encodedBytes += validateVersion(version.expected());
-            } else if (condition instanceof ZLinkStoreValueCondition value) {
-                byte[] expected = value.expected();
-                if (expected.length > MAXIMUM_VALUE_BYTES) {
-                    throw new IllegalArgumentException(
-                            "A Location Store value can contain at most 1 MiB.");
-                }
-                encodedBytes += expected.length;
-            } else if (condition instanceof ZLinkStoreSumAtMostCondition sum) {
-                encodedBytes +=
-                        Long.toString(sum.delta()).length() + Long.toString(sum.limit()).length();
-            }
-            for (var key : condition.keys()) {
-                encodedBytes += validateKey(key);
-                if (!conditionKeys.add(key)) {
-                    throw new IllegalArgumentException("A key cannot occur twice in conditions.");
-                }
-                uniqueKeys.add(key);
-            }
-        }
-        for (ZLinkStoreMutation mutation : mutations) {
-            var key = mutation.key();
-            if (mutation instanceof ZLinkStorePut put) {
-                byte[] bytes = put.bytes();
-                if (bytes.length > MAXIMUM_VALUE_BYTES) {
-                    throw new IllegalArgumentException(
-                            "A Location Store value can contain at most 1 MiB.");
-                }
-                Duration retention = put.retention();
-                if (retention != null && (retention.isZero() || retention.isNegative())) {
-                    throw new IllegalArgumentException("Retention must be positive.");
-                }
-                encodedBytes += bytes.length;
-            } else if (mutation instanceof ZLinkStoreAdd add) {
-                encodedBytes += Long.toString(add.delta()).length();
-            }
-            encodedBytes += validateKey(key);
-            if (!mutationKeys.add(key)) {
-                throw new IllegalArgumentException("A key cannot occur twice in mutations.");
-            }
-            uniqueKeys.add(key);
-        }
-        if (uniqueKeys.size() > MAXIMUM_BATCH_KEYS) {
-            throw new IllegalArgumentException(
-                    "A conditional batch can reference at most " + MAXIMUM_BATCH_KEYS + " keys.");
-        }
-        if (encodedBytes > MAXIMUM_ENCODED_BATCH_BYTES) {
-            throw new IllegalArgumentException(
-                    "The encoded Store batch exceeds "
-                            + (MAXIMUM_ENCODED_BATCH_BYTES / (1024 * 1024))
-                            + " MiB.");
-        }
-
-        List<ZLinkStoreKey> orderedKeys = new ArrayList<>(uniqueKeys);
+    private ValidatedWrite encodeWrite(ZLinkStoreWriteRequest request) {
+        var orderedKeys = new ArrayList<>(ZLinkLocationStoreLimits.validateWrite(request));
+        var conditions = request.conditions();
+        var mutations = request.mutations();
         Map<ZLinkStoreKey, Integer> keyIndexes = new HashMap<>();
         String[] redisKeys = new String[orderedKeys.size() + 6];
         for (int index = 0; index < orderedKeys.size(); index++) {
@@ -838,6 +798,8 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
         List<byte[]> arguments = new ArrayList<>();
         arguments.add(bytes(Integer.toString(conditions.size())));
         arguments.add(bytes(Integer.toString(mutations.size())));
+        int maximumRetentionIndex = arguments.size();
+        arguments.add(NO_RETENTION_BYTES);
         for (ZLinkStoreCondition condition : conditions) {
             if (condition instanceof ZLinkStoreSumAtMostCondition sum) {
                 arguments.add(bytes(ScriptToken.SUM_AT_MOST.wire));
@@ -865,44 +827,44 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
                 arguments.add(bytes(version.expected().value()));
             }
         }
+        int slot = arguments.size();
+        byte[][] encoded = arguments.toArray(new byte[slot + mutations.size() * MUTATION_WIDTH][]);
+        long maximumRetention = 0;
         for (ZLinkStoreMutation mutation : mutations) {
             var key = mutation.key();
-            arguments.add(bytes(Integer.toString(keyIndexes.get(key))));
+            encoded[slot] = bytes(Integer.toString(keyIndexes.get(key)));
+            encoded[slot + 2] = bytes(key.value());
+            encoded[slot + RETENTION_OFFSET] = NO_RETENTION_BYTES;
             if (mutation instanceof ZLinkStorePut put) {
-                arguments.add(bytes(ScriptToken.PUT.wire));
-                arguments.add(bytes(key.value()));
-                arguments.add(put.bytes());
-                arguments.add(bytes(uuidHex()));
-                arguments.add(
-                        bytes(
-                                put.retention() == null
-                                        ? "-1"
-                                        : Long.toString(
-                                                ZLinkStoreRetention.toMillis(put.retention()))));
+                encoded[slot + 1] = bytes(ScriptToken.PUT.wire);
+                encoded[slot + 3] = put.bytes();
+                encoded[slot + 4] = bytes(uuidHex());
+                if (put.retention() != null) {
+                    long retention = retentionMillis(put.retention());
+                    maximumRetention = Math.max(maximumRetention, retention);
+                    encoded[slot + RETENTION_OFFSET] = bytes(Long.toString(retention));
+                }
             } else if (mutation instanceof ZLinkStoreAdd add) {
-                arguments.add(bytes(ScriptToken.ADD.wire));
-                arguments.add(bytes(key.value()));
-                arguments.add(bytes(Long.toString(add.delta())));
-                arguments.add(bytes(uuidHex()));
-                arguments.add(bytes("-1"));
+                encoded[slot + 1] = bytes(ScriptToken.ADD.wire);
+                encoded[slot + 3] = bytes(Long.toString(add.delta()));
+                encoded[slot + 4] = bytes(uuidHex());
             } else {
-                arguments.add(bytes(ScriptToken.DELETE.wire));
-                arguments.add(bytes(key.value()));
-                arguments.add(bytes(""));
-                arguments.add(bytes(""));
-                arguments.add(bytes("-1"));
+                encoded[slot + 1] = bytes(ScriptToken.DELETE.wire);
+                encoded[slot + 3] = bytes("");
+                encoded[slot + 4] = bytes("");
             }
+            slot += MUTATION_WIDTH;
         }
-        return new ValidatedWrite(redisKeys, arguments.toArray(byte[][]::new));
+        if (maximumRetention > 0) {
+            encoded[maximumRetentionIndex] = bytes(Long.toString(maximumRetention));
+        }
+        return new ValidatedWrite(redisKeys, encoded);
     }
 
     private static ValidatedScan validateScan(ZLinkStoreScanRequest request) {
         Objects.requireNonNull(request, "request");
-        String prefix = Objects.requireNonNull(request.prefix(), "request.prefix");
-        if (utf8Length(prefix) > MAXIMUM_KEY_BYTES) {
-            throw new IllegalArgumentException(
-                    "The scan prefix exceeds " + MAXIMUM_KEY_BYTES + " UTF-8 bytes.");
-        }
+        String prefix = request.prefix();
+        validateKey(prefix, true);
         if (request.limit() < 1 || request.limit() > MAXIMUM_SCAN_ITEMS) {
             throw new IllegalArgumentException(
                     "Scan limit must be in the range 1.." + MAXIMUM_SCAN_ITEMS + ".");
@@ -910,10 +872,10 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
         if (request.cursor() == null) {
             return new ValidatedScan(prefix, uuidHex(), "", request.limit(), true, false);
         }
-        String cursor = Objects.requireNonNull(request.cursor().value(), "request.cursor.value");
-        int cursorBytes = utf8Length(cursor);
+        String cursor = request.cursor().value();
+        validateCursor(cursor);
         int separator = cursor.lastIndexOf(':');
-        if (cursorBytes < 1 || cursorBytes > MAXIMUM_VERSION_BYTES || separator != 32) {
+        if (separator != 32) {
             return ValidatedScan.expired(prefix, request.limit());
         }
         String scanId = cursor.substring(0, separator);
@@ -946,26 +908,6 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
         } catch (IllegalArgumentException | CharacterCodingException error) {
             return null;
         }
-    }
-
-    private static int validateKey(ZLinkStoreKey key) {
-        Objects.requireNonNull(key, "key");
-        int length = utf8Length(Objects.requireNonNull(key.value(), "key.value"));
-        if (length < 1 || length > MAXIMUM_KEY_BYTES) {
-            throw new IllegalArgumentException(
-                    "Location Store keys must contain 1.." + MAXIMUM_KEY_BYTES + " UTF-8 bytes.");
-        }
-        return length;
-    }
-
-    private static int validateVersion(ZLinkStoreVersion version) {
-        Objects.requireNonNull(version, "version");
-        int length = utf8Length(Objects.requireNonNull(version.value(), "version.value"));
-        if (length < 1 || length > MAXIMUM_VERSION_BYTES) {
-            throw new IllegalArgumentException(
-                    "Store versions must contain 1.." + MAXIMUM_VERSION_BYTES + " UTF-8 bytes.");
-        }
-        return length;
     }
 
     private static int utf8Length(String value) {
@@ -1024,6 +966,9 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
     private static RedisScript script(String template) {
         String body =
                 ZLinkRedisLocationConnection.script(template, ScriptToken.BY_WIRE)
+                        .replace("${MUTATION_WIDTH}", Integer.toString(MUTATION_WIDTH))
+                        .replace("${RETENTION_OFFSET}", Integer.toString(RETENTION_OFFSET))
+                        .replace("${NO_RETENTION}", NO_RETENTION)
                         .replace(
                                 "${VERSION_CLEANUP_GRACE_MILLIS}",
                                 Long.toString(VERSION_CLEANUP_GRACE_MILLIS))
@@ -1073,7 +1018,7 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
         }
     }
 
-    private record RedisScript(byte[] body, String sha1) {}
+    record RedisScript(byte[] body, String sha1) {}
 
     private record ValidatedWrite(String[] redisKeys, byte[][] arguments) {}
 

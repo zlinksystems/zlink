@@ -17,6 +17,7 @@ import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.KVGrpc
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.Rpc.*;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -32,13 +33,11 @@ final class EtcdClient implements AutoCloseable {
         STORE_FAILURE
     }
 
-    static final class CallFailure extends CompletionException {
+    static final class CallFailure extends IOException {
         final ErrorKind kind;
 
-        CallFailure(ErrorKind kind) {
-            super(
-                    new java.io.IOException(
-                            "The Location Store operation failed; its write outcome may be unknown."));
+        CallFailure(ErrorKind kind, boolean timedOut) {
+            super(EtcdEncoding.FAILURE_MESSAGE, timedOut ? new TimeoutException() : null);
             this.kind = kind;
         }
     }
@@ -77,7 +76,8 @@ final class EtcdClient implements AutoCloseable {
                     throw new CancellationException("Store operation cancelled before I/O.");
                 throw EtcdEncoding.failure();
             }
-            if (deadline.isExpired()) throw EtcdEncoding.failure();
+            if (deadline.isExpired())
+                throw new CompletionException(new CallFailure(ErrorKind.STORE_FAILURE, true));
         }
 
         void start() {
@@ -191,7 +191,7 @@ final class EtcdClient implements AutoCloseable {
         return new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8));
     }
 
-    static ErrorKind classify(Status.Code code, String description) {
+    private static ErrorKind classify(Status.Code code, String description) {
         String text = description == null ? "" : description;
         if (code == Status.Code.OUT_OF_RANGE
                 && text.contains("required revision has been compacted"))
@@ -205,9 +205,8 @@ final class EtcdClient implements AutoCloseable {
     }
 
     static Throwable unwrap(Throwable error) {
-        while (error instanceof CompletionException
-                && !(error instanceof CallFailure)
-                && error.getCause() != null) error = error.getCause();
+        while (error instanceof CompletionException && error.getCause() != null)
+            error = error.getCause();
         return error;
     }
 
@@ -247,12 +246,13 @@ final class EtcdClient implements AutoCloseable {
 
                         public void onError(Throwable error) {
                             Status status = Status.fromThrowable(error);
-                            if (status.getCode() == Status.Code.UNAVAILABLE
-                                    || status.getCode() == Status.Code.DEADLINE_EXCEEDED)
+                            Status.Code code = status.getCode();
+                            boolean timedOut = code == Status.Code.DEADLINE_EXCEEDED;
+                            if (code == Status.Code.UNAVAILABLE || timedOut)
                                 endpoint.compareAndSet(index, (index + 1) % channels.size());
                             result.completeExceptionally(
                                     new CallFailure(
-                                            classify(status.getCode(), status.getDescription())));
+                                            classify(code, status.getDescription()), timedOut));
                         }
 
                         public void onCompleted() {

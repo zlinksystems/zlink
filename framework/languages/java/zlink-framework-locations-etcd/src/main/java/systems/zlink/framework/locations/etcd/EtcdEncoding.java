@@ -1,19 +1,21 @@
 package systems.zlink.framework.locations.etcd;
 
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_KEY_BYTES;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAX_STORE_TIME_MILLIS;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAX_VALUE_BYTES;
+
 import com.google.protobuf.ByteString;
+
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.concurrent.CompletionException;
 
 final class EtcdEncoding {
-    static final long MAX_TIME = 9_223_372_036_854L;
-    static final int MAX_PAYLOAD = 1_048_576;
-    static final int MAX_PAGE_BYTES = 4 * 1024 * 1024;
 
     record Metadata(boolean hasExpiry, long expiresAt, int payloadLength) {
         boolean expired(long now) {
@@ -45,14 +47,12 @@ final class EtcdEncoding {
     }
 
     static ByteString validateKey(String value, boolean prefix) {
-        ByteString bytes = utf8(value);
-        if (bytes.size() > 1024 || (!prefix && bytes.isEmpty()))
-            throw new IllegalArgumentException("Invalid Store key length.");
-        return bytes;
+        return ByteString.copyFrom(ZLinkLocationStoreLimits.validateKey(value, prefix));
     }
 
     static String storedKey(ByteString bytes) {
-        if (!bytes.isValidUtf8() || bytes.isEmpty() || bytes.size() > 1024) throw failure();
+        if (!bytes.isValidUtf8() || bytes.isEmpty() || bytes.size() > MAXIMUM_KEY_BYTES)
+            throw failure();
         return bytes.toStringUtf8();
     }
 
@@ -76,7 +76,7 @@ final class EtcdEncoding {
     }
 
     static ByteString clock(long value) {
-        if (value < 0 || value > MAX_TIME)
+        if (value < 0 || value > MAX_STORE_TIME_MILLIS)
             throw new IllegalArgumentException("Store time exceeds its bound.");
         return ByteString.copyFrom(ByteBuffer.allocate(8).putLong(value).array());
     }
@@ -84,13 +84,13 @@ final class EtcdEncoding {
     static long decodeClock(ByteString bytes) {
         if (bytes.size() != 8) throw failure();
         long value = bytes.asReadOnlyByteBuffer().getLong();
-        if (value < 0 || value > MAX_TIME) throw failure();
+        if (value < 0 || value > MAX_STORE_TIME_MILLIS) throw failure();
         return value;
     }
 
     static ByteString metadata(boolean hasExpiry, long expiresAt, int payloadLength) {
         clock(expiresAt);
-        if ((!hasExpiry && expiresAt != 0) || payloadLength < 0 || payloadLength > MAX_PAYLOAD)
+        if ((!hasExpiry && expiresAt != 0) || payloadLength < 0 || payloadLength > MAX_VALUE_BYTES)
             throw new IllegalArgumentException("Invalid metadata.");
         return ByteString.copyFrom(
                 ByteBuffer.allocate(14)
@@ -109,7 +109,7 @@ final class EtcdEncoding {
         long expires = decodeClock(bytes.substring(2, 10));
         buffer.position(10);
         int length = buffer.getInt();
-        if (flags > 1 || (flags == 0 && expires != 0) || length < 0 || length > MAX_PAYLOAD)
+        if (flags > 1 || (flags == 0 && expires != 0) || length < 0 || length > MAX_VALUE_BYTES)
             throw failure();
         return new Metadata(flags == 1, expires, length);
     }
@@ -128,14 +128,5 @@ final class EtcdEncoding {
         } catch (NumberFormatException error) {
             return null;
         }
-    }
-
-    static long retention(Duration value) {
-        if (value == null) return 0;
-        if (value.isZero()
-                || value.isNegative()
-                || value.compareTo(Duration.ofMillis(MAX_TIME)) > 0)
-            throw new IllegalArgumentException("Invalid Store retention.");
-        return value.toMillis() + (value.getNano() % 1_000_000 == 0 ? 0 : 1);
     }
 }

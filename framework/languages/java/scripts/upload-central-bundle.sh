@@ -28,6 +28,7 @@ artifact_ids=(
   zlink-framework-kotlin
   zlink-framework-locations-etcd
   zlink-framework-locations-redis
+  zlink-framework-locations-postgresql
   zlink-framework-provider-abstractions
   zlink-framework-spring-boot-starter
   zlink-framework-testkit

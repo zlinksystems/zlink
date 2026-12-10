@@ -1,5 +1,9 @@
 package systems.zlink.framework.locations.etcd;
 
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_CURSOR_BYTES;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_KEY_BYTES;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAX_STORE_TIME_MILLIS;
+
 import com.google.protobuf.ByteString;
 
 import java.io.*;
@@ -52,7 +56,7 @@ final class EtcdCursor {
             bytes.write(sign(body));
             String result =
                     Base64.getUrlEncoder().withoutPadding().encodeToString(bytes.toByteArray());
-            if (result.length() > 4096) throw EtcdEncoding.failure();
+            if (result.length() > MAXIMUM_CURSOR_BYTES) throw EtcdEncoding.failure();
             return result;
         } catch (IOException error) {
             throw new IllegalStateException(error);
@@ -79,7 +83,7 @@ final class EtcdCursor {
             if (input.available() != 0
                     || result.revision() <= 0
                     || result.now() < 0
-                    || result.now() > EtcdEncoding.MAX_TIME
+                    || result.now() > MAX_STORE_TIME_MILLIS
                     || result.expired()) return null;
             return result;
         } catch (IOException | IllegalArgumentException error) {
@@ -94,7 +98,7 @@ final class EtcdCursor {
 
     private static ByteString read(DataInputStream input) throws IOException {
         int length = input.readInt();
-        if (length < 0 || length > 1024) throw new IOException();
+        if (length < 0 || length > MAXIMUM_KEY_BYTES) throw new IOException();
         byte[] bytes = input.readNBytes(length);
         if (bytes.length != length) throw new EOFException();
         return ByteString.copyFrom(bytes);

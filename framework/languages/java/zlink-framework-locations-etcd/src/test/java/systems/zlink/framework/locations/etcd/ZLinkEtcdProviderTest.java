@@ -2,27 +2,38 @@ package systems.zlink.framework.locations.etcd;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAX_STORE_TIME_MILLIS;
+import static systems.zlink.framework.locations.contract.LocationProviderContract.assertStoreFailure;
+import static systems.zlink.framework.locations.contract.LocationProviderContract.failureTree;
+
 import com.google.protobuf.ByteString;
 
+import io.grpc.Deadline;
 import io.grpc.Status;
+import io.grpc.StatusException;
+import io.grpc.StatusRuntimeException;
 
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.Rpc.*;
 
+import java.io.IOException;
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
+import java.util.regex.Pattern;
 
 class ZLinkEtcdProviderTest {
+    private static final int WAIT_SECONDS = 8;
     static final ZLinkStoreCancellation NEVER = () -> false;
     static final ZLinkStoreKey KEY = new ZLinkStoreKey("k");
 
     static <T> T await(CompletionStage<T> value) throws Exception {
-        return value.toCompletableFuture().get(8, TimeUnit.SECONDS);
+        return value.toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
     }
 
     static <T extends Throwable> T assertFailure(
@@ -49,6 +60,16 @@ class ZLinkEtcdProviderTest {
     }
 
     @Test
+    void localOperationDeadlineReportsTimeoutAsStoreFailure() {
+        try (var operation = new EtcdClient.Operation(0, null, null)) {
+            var failure = assertThrows(CompletionException.class, operation::check);
+            var storeFailure = assertInstanceOf(IOException.class, failure.getCause());
+            var timeout = assertInstanceOf(TimeoutException.class, storeFailure.getCause());
+            assertNull(timeout.getCause());
+        }
+    }
+
+    @Test
     void operationsWithoutCancellationDoNotScheduleWatchers() throws Exception {
         try (var backend = new EtcdTestServer();
                 var store = new ZLinkEtcdLocationStore(backend.options())) {
@@ -64,77 +85,6 @@ class ZLinkEtcdProviderTest {
             assertEquals(0, store.scheduledCancellationTaskCount());
             await(store.read(KEY, NEVER));
             assertTrue(store.scheduledCancellationTaskCount() > 0);
-        }
-    }
-
-    @Test
-    void readWriteConditionsAndRetentionUseStoreClock() throws Exception {
-        try (var backend = new EtcdTestServer();
-                var store = new ZLinkEtcdLocationStore(backend.options())) {
-            assertEquals(
-                    new ZLinkStoreReadMissing(Instant.ofEpochMilli(1000)),
-                    await(store.read(KEY, NEVER)));
-            var written =
-                    assertInstanceOf(
-                            ZLinkStoreWriteApplied.class,
-                            await(
-                                    store.write(
-                                            put(
-                                                    "k",
-                                                    new byte[] {0, -1},
-                                                    Duration.ofNanos(1),
-                                                    new ZLinkStoreMissingCondition(KEY)),
-                                            NEVER)));
-            var value = found(store, "k").value();
-            assertArrayEquals(new byte[] {0, -1}, value.bytes());
-            assertEquals(Instant.ofEpochMilli(1001), value.expiresAt());
-            assertEquals(Instant.ofEpochMilli(1000), value.storeNow());
-            assertEquals(written.putVersions().get(KEY), value.version());
-            assertInstanceOf(
-                    ZLinkStoreWriteConflict.class,
-                    await(
-                            store.write(
-                                    put(
-                                            "other",
-                                            new byte[0],
-                                            null,
-                                            new ZLinkStoreValueCondition(KEY, new byte[] {1, -1})),
-                                    NEVER)));
-            assertInstanceOf(
-                    ZLinkStoreWriteConflict.class,
-                    await(
-                            store.write(
-                                    put(
-                                            "other",
-                                            new byte[0],
-                                            null,
-                                            new ZLinkStoreValueCondition(KEY, new byte[] {1})),
-                                    NEVER)));
-            assertInstanceOf(
-                    ZLinkStoreReadMissing.class,
-                    await(store.read(new ZLinkStoreKey("other"), NEVER)));
-            backend.clock(1001);
-            assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(KEY, NEVER)));
-            assertInstanceOf(
-                    ZLinkStoreWriteConflict.class,
-                    await(
-                            store.write(
-                                    put(
-                                            "other",
-                                            new byte[0],
-                                            null,
-                                            new ZLinkStoreVersionCondition(KEY, value.version())),
-                                    NEVER)));
-            assertInstanceOf(
-                    ZLinkStoreWriteApplied.class,
-                    await(
-                            store.write(
-                                    put(
-                                            "k",
-                                            new byte[0],
-                                            null,
-                                            new ZLinkStoreMissingCondition(KEY)),
-                                    NEVER)));
         }
     }
 
@@ -220,20 +170,81 @@ class ZLinkEtcdProviderTest {
 
     @Test
     void noResponseUsesOperationDeadlineAndMovesNextOperation() throws Exception {
+        var timeout = Duration.ofMillis(250);
         try (var first = new EtcdTestServer();
-                var second = new EtcdTestServer();
-                var store =
-                        new ZLinkEtcdLocationStore(
-                                first.options()
-                                        .setOperationTimeout(Duration.ofMillis(250))
-                                        .setEndpoints(
-                                                List.of(first.endpoint(), second.endpoint())))) {
-            first.txnFault = (request, out) -> {};
-            assertThrows(Exception.class, () -> await(store.read(KEY, NEVER)));
-            assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(KEY, NEVER)));
-            assertEquals(1, first.txnCalls.get());
-            assertEquals(1, second.txnCalls.get());
+                var second = new EtcdTestServer()) {
+            var options =
+                    first.options()
+                            .setOperationTimeout(timeout)
+                            .setEndpoints(List.of(first.endpoint(), second.endpoint()));
+            try (var store = new ZLinkEtcdLocationStore(options)) {
+                EtcdTestServer.prepareChannel(store, WAIT_SECONDS);
+                int before = first.txnCalls.get();
+                assertEquals(0, second.txnCalls.get());
+                var key =
+                        EtcdEncoding.key(
+                                options.namespace(),
+                                'm',
+                                EtcdEncoding.validateKey(KEY.value(), false));
+                var rpcDeadline = EtcdTestServer.observeFirstTxnDeadline(store);
+                var caller = Thread.currentThread();
+                var checks = new ArrayList<Deadline>();
+                try (var hold = first.withholdReadResponse(key)) {
+                    var pending =
+                            store.read(
+                                    KEY,
+                                    () -> {
+                                        if (Thread.currentThread() == caller && checks.size() < 2) {
+                                            checks.add(
+                                                    Deadline.after(
+                                                            timeout.toNanos(),
+                                                            TimeUnit.NANOSECONDS));
+                                        }
+                                        return false;
+                                    });
+                    assertTrue(
+                            await(hold.received), "The server must receive a read with a deadline");
+                    var actual = await(rpcDeadline);
+                    assertNotNull(actual, "The read RPC must carry a client deadline");
+                    // The caller checks cancellation before Operation construction and again
+                    // in Operation.start(). Both bounds sample the same ticker as the RPC.
+                    assertEquals(2, checks.size());
+                    assertFalse(
+                            actual.isBefore(checks.getFirst()),
+                            "RPC deadline precedes the operation budget");
+                    assertFalse(
+                            checks.getLast().isBefore(actual),
+                            "RPC deadline exceeds the operation budget");
+                    var failure =
+                            assertThrows(ExecutionException.class, () -> await(pending)).getCause();
+                    assertStoreFailure(failure);
+                    assertNoGrpcDetails(failure, options.endpoints());
+                }
+                assertEquals(before + 1, first.txnCalls.get());
+                assertEquals(0, second.txnCalls.get());
+                assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(KEY, NEVER)));
+                assertEquals(before + 1, first.txnCalls.get());
+                assertEquals(1, second.txnCalls.get());
+            }
         }
+    }
+
+    private static void assertNoGrpcDetails(Throwable failure, List<String> endpoints) {
+        var code = Pattern.compile("\\b" + Status.Code.DEADLINE_EXCEEDED.name() + "\\b");
+        var addresses = endpoints.stream().map(URI::create).map(URI::getAuthority).toList();
+        boolean deadline = false;
+        for (var error : failureTree(failure)) {
+            deadline |= error instanceof TimeoutException;
+            assertFalse(error instanceof StatusException, error::toString);
+            assertFalse(error instanceof StatusRuntimeException, error::toString);
+            String message = error.getMessage();
+            if (message == null) continue;
+            assertFalse(code.matcher(message).find(), error::toString);
+            for (var address : addresses) {
+                assertFalse(message.toLowerCase(Locale.ROOT).contains(address), error::toString);
+            }
+        }
+        assertTrue(deadline, "Expected the operation deadline marker");
     }
 
     @Test
@@ -565,6 +576,11 @@ class ZLinkEtcdProviderTest {
         try (var backend = new EtcdTestServer();
                 var store = new ZLinkEtcdLocationStore(backend.options())) {
             assertFailure(CancellationException.class, () -> await(store.read(KEY, () -> true)));
+            // Cancel after the Store accepts the operation and before the client starts I/O.
+            var checked = new AtomicBoolean();
+            assertThrows(
+                    CancellationException.class,
+                    () -> await(store.read(KEY, () -> checked.getAndSet(true))));
             assertFailure(
                     IllegalArgumentException.class,
                     () -> await(store.read(new ZLinkStoreKey("a".repeat(1025)), NEVER)));
@@ -917,7 +933,7 @@ class ZLinkEtcdProviderTest {
     void overflowingExpiryIsCallerErrorAndDoesNotSendAnApplyTransaction() throws Exception {
         try (var backend = new EtcdTestServer();
                 var store = new ZLinkEtcdLocationStore(backend.options())) {
-            backend.clock(9_223_372_036_854L);
+            backend.clock(MAX_STORE_TIME_MILLIS);
             var failure =
                     assertThrows(
                             Exception.class,
@@ -932,6 +948,31 @@ class ZLinkEtcdProviderTest {
             assertEquals(1, backend.txnCalls.get());
             assertFalse(backend.records.containsKey(EtcdTestServer.bytes("test\0m\0k")));
             assertFalse(backend.records.containsKey(EtcdTestServer.bytes("test\0p\0k")));
+        }
+    }
+
+    @Test
+    void mixedBatchAboveRetentionLimitLeavesBothKeysUnchanged() throws Exception {
+        try (var backend = new EtcdTestServer();
+                var store = new ZLinkEtcdLocationStore(backend.options())) {
+            long now = MAX_STORE_TIME_MILLIS - 1;
+            backend.clock(now);
+            var valid = new ZLinkStoreKey("valid");
+            var request =
+                    new ZLinkStoreWriteRequest(
+                            List.of(),
+                            List.of(
+                                    new ZLinkStorePut(valid, new byte[] {1}, Duration.ofMillis(1)),
+                                    new ZLinkStorePut(KEY, new byte[] {2}, Duration.ofMillis(2))));
+            var failure =
+                    assertThrows(
+                            ExecutionException.class, () -> await(store.write(request, NEVER)));
+            assertInstanceOf(IllegalArgumentException.class, failure.getCause());
+            for (var key : List.of(valid, KEY)) {
+                assertEquals(
+                        new ZLinkStoreReadMissing(Instant.ofEpochMilli(now)),
+                        await(store.read(key, NEVER)));
+            }
         }
     }
 

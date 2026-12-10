@@ -1,11 +1,12 @@
 package systems.zlink.framework.locations.etcd;
 
-import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS;
-import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_ENCODED_BATCH_BYTES;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.*;
 
 import com.google.protobuf.ByteString;
 
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.BatchRetention;
+import systems.zlink.framework.locationprovider.internal.ZLinkStoreOperationLifetime;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.Rpc.*;
 import systems.zlink.framework.locations.etcd.internal.proto.mvccpb.Kv.KeyValue;
 
@@ -27,10 +28,9 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                         thread.setDaemon(true);
                         return thread;
                     });
-    private final Object lifetime = new Object();
-    private int active;
-    private boolean closing;
-    private final CompletableFuture<Void> closed = new CompletableFuture<>();
+    private final ZLinkStoreOperationLifetime lifetime =
+            new ZLinkStoreOperationLifetime(
+                    () -> CompletableFuture.runAsync(this::release, Thread::startVirtualThread));
 
     public ZLinkEtcdLocationStore(ZLinkEtcdLocationOptions options) {
         client = new EtcdClient(options);
@@ -94,42 +94,27 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
     private <T> CompletionStage<T> run(
             ZLinkStoreCancellation cancellation,
             Function<EtcdClient.Operation, CompletableFuture<T>> work) {
-        synchronized (lifetime) {
-            if (closing)
-                return CompletableFuture.failedFuture(
-                        new IllegalStateException("Location Store is closed."));
-            if (cancellation != null && cancellation.isCancellationRequested())
-                return CompletableFuture.failedFuture(
-                        new CancellationException("Store operation cancelled before I/O."));
-            active++;
-        }
-        EtcdClient.Operation operation =
-                new EtcdClient.Operation(client.timeoutNanos, cancellation, scheduler);
-        CompletableFuture<T> pending;
-        try {
-            pending = work.apply(operation);
-        } catch (RuntimeException error) {
-            pending = CompletableFuture.failedFuture(error);
-        }
-        CompletableFuture<T> result = new CompletableFuture<>();
-        pending.whenComplete(
-                (response, error) -> {
-                    if (error == null) {
-                        try {
-                            operation.check();
-                        } catch (RuntimeException stopped) {
-                            error = stopped;
-                        }
+        return lifetime.run(
+                () -> {
+                    if (cancellation != null && cancellation.isCancellationRequested())
+                        return CompletableFuture.failedFuture(
+                                new CancellationException("Store operation cancelled before I/O."));
+                    var operation =
+                            new EtcdClient.Operation(client.timeoutNanos, cancellation, scheduler);
+                    try {
+                        return work.apply(operation)
+                                .thenApply(
+                                        response -> {
+                                            operation.check();
+                                            return response;
+                                        })
+                                .whenComplete((ignored, failure) -> operation.close());
+                    } catch (RuntimeException failure) {
+                        operation.close();
+                        return CompletableFuture.failedFuture(failure);
                     }
-                    operation.close();
-                    synchronized (lifetime) {
-                        active--;
-                        lifetime.notifyAll();
-                    }
-                    if (error == null) result.complete(response);
-                    else result.completeExceptionally(EtcdClient.unwrap(error));
-                });
-        return result;
+                },
+                EtcdClient::unwrap);
     }
 
     @Override
@@ -173,52 +158,6 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
         return EtcdEncoding.validateKey(key == null ? null : key.value(), false);
     }
 
-    private static void validate(ZLinkStoreWriteRequest request) {
-        if (request == null) throw new IllegalArgumentException("A Store batch is required.");
-        Set<ZLinkStoreKey> conditions = new HashSet<>(), mutations = new HashSet<>();
-        long size = 0;
-        for (var condition : request.conditions()) {
-            for (var key : condition.keys()) {
-                size += keyBytes(key).size();
-                if (!conditions.add(key))
-                    throw new IllegalArgumentException("Duplicate condition key.");
-            }
-            if (condition instanceof ZLinkStoreSumAtMostCondition sum) {
-                size += Long.toString(sum.delta()).length() + Long.toString(sum.limit()).length();
-            }
-            if (condition instanceof ZLinkStoreVersionCondition version) {
-                ByteString bytes =
-                        EtcdEncoding.utf8(
-                                version.expected() == null ? null : version.expected().value());
-                if (bytes.isEmpty() || bytes.size() > 4096)
-                    throw new IllegalArgumentException("Invalid Store version length.");
-                size += bytes.size();
-            }
-            if (condition instanceof ZLinkStoreValueCondition value) {
-                if (value.expected() == null || value.expected().length > EtcdEncoding.MAX_PAYLOAD)
-                    throw new IllegalArgumentException("Invalid Store value length.");
-                size += value.expected().length;
-            }
-        }
-        for (var mutation : request.mutations()) {
-            var key = mutation.key();
-            size += keyBytes(key).size();
-            if (!mutations.add(key)) throw new IllegalArgumentException("Duplicate mutation key.");
-            if (mutation instanceof ZLinkStorePut put) {
-                byte[] bytes = put.bytes();
-                if (bytes.length > EtcdEncoding.MAX_PAYLOAD)
-                    throw new IllegalArgumentException("Invalid Store value length.");
-                EtcdEncoding.retention(put.retention());
-                size += bytes.length;
-            } else if (mutation instanceof ZLinkStoreAdd add) {
-                size += Long.toString(add.delta()).length();
-            }
-        }
-        conditions.addAll(mutations);
-        if (conditions.size() > MAXIMUM_BATCH_KEYS || size > MAXIMUM_ENCODED_BATCH_BYTES)
-            throw new IllegalArgumentException("Store batch exceeds its bound.");
-    }
-
     private static Compare exists(ByteString key, boolean exists) {
         return Compare.newBuilder()
                 .setKey(key)
@@ -234,8 +173,9 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
         return run(
                 cancellation,
                 operation -> {
-                    validate(request);
-                    return writeAttempt(request, operation);
+                    validateWrite(request);
+                    var retention = BatchRetention.normalize(request.mutations());
+                    return writeAttempt(request, retention, operation);
                 });
     }
 
@@ -255,10 +195,12 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
             List<ZLinkStoreMutation> mutations) {}
 
     private CompletableFuture<ZLinkStoreWriteResult> writeAttempt(
-            ZLinkStoreWriteRequest request, EtcdClient.Operation operation) {
+            ZLinkStoreWriteRequest request,
+            BatchRetention retention,
+            EtcdClient.Operation operation) {
         operation.check();
         return decide(request, operation)
-                .thenCompose(decision -> readPayloads(request, decision, operation));
+                .thenCompose(decision -> readPayloads(request, retention, decision, operation));
     }
 
     private CompletableFuture<Decision> decide(
@@ -293,7 +235,11 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
     }
 
     private CompletableFuture<ZLinkStoreWriteResult> readPayloads(
-            ZLinkStoreWriteRequest request, Decision decision, EtcdClient.Operation operation) {
+            ZLinkStoreWriteRequest request,
+            BatchRetention retention,
+            Decision decision,
+            EtcdClient.Operation operation) {
+        retention.validateAt(decision.now());
         Set<ZLinkStoreKey> counters = new LinkedHashSet<>();
         Set<ZLinkStoreKey> keys = new LinkedHashSet<>();
         for (var condition : request.conditions()) {
@@ -325,7 +271,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                                 if (EtcdClient.unwrap(error)
                                                 instanceof EtcdClient.CallFailure failure
                                         && failure.kind == EtcdClient.ErrorKind.COMPACTION)
-                                    return writeAttempt(request, operation);
+                                    return writeAttempt(request, retention, operation);
                                 return CompletableFuture.<ZLinkStoreWriteResult>failedFuture(
                                         EtcdClient.unwrap(error));
                             }
@@ -343,6 +289,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                             return client.txn(
                                             applyRequest(
                                                     evaluation.mutations(),
+                                                    retention,
                                                     decision,
                                                     evaluation.minimumExpiry()),
                                             operation)
@@ -354,7 +301,8 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                                                                             evaluation.mutations(),
                                                                             decision.now(),
                                                                             responseApplied))
-                                                            : writeAttempt(request, operation));
+                                                            : writeAttempt(
+                                                                    request, retention, operation));
                         })
                 .thenCompose(value -> value);
     }
@@ -412,7 +360,10 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
     }
 
     private TxnRequest applyRequest(
-            List<ZLinkStoreMutation> mutations, Decision decision, long minimumExpiry) {
+            List<ZLinkStoreMutation> mutations,
+            BatchRetention retention,
+            Decision decision,
+            long minimumExpiry) {
         TxnRequest.Builder apply = TxnRequest.newBuilder().addCompare(exists(clock, true));
         if (minimumExpiry != Long.MAX_VALUE)
             apply.addCompare(
@@ -434,16 +385,12 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                                     .setModRevision(metadata.getModRevision())
                                     .build());
         }
-        for (var mutation : mutations) {
+        for (int index = 0; index < mutations.size(); index++) {
+            var mutation = mutations.get(index);
             ByteString key = keyBytes(mutation.key());
             if (mutation instanceof ZLinkStorePut put) {
                 byte[] bytes = put.bytes();
-                long expires =
-                        put.retention() == null
-                                ? 0
-                                : decision.now() + EtcdEncoding.retention(put.retention());
-                if (expires > EtcdEncoding.MAX_TIME)
-                    throw new IllegalArgumentException("Store expiry exceeds its bound.");
+                long expires = retention.expiryAt(index, decision.now(), 0);
                 apply.addSuccess(
                         RequestOp.newBuilder()
                                 .setRequestPut(
@@ -494,14 +441,14 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
         return run(
                 cancellation,
                 operation -> {
-                    if (request == null || request.limit() < 1 || request.limit() > 1000)
+                    if (request == null
+                            || request.limit() < 1
+                            || request.limit() > MAXIMUM_SCAN_ITEMS)
                         throw new IllegalArgumentException("Invalid Store page limit.");
                     ByteString prefix = EtcdEncoding.validateKey(request.prefix(), true);
                     EtcdCursor.Snapshot snapshot = null;
                     if (request.cursor() != null) {
-                        ByteString cursor = EtcdEncoding.utf8(request.cursor().value());
-                        if (cursor.isEmpty() || cursor.size() > 4096)
-                            throw new IllegalArgumentException("Invalid Store cursor length.");
+                        validateCursor(request.cursor().value());
                         snapshot = cursors.decode(request.cursor().value(), namespace, prefix);
                         if (snapshot == null)
                             return CompletableFuture.completedFuture(new ZLinkStoreScanExpired());
@@ -569,7 +516,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                         .setKey(start)
                         .setRangeEnd(EtcdEncoding.prefixEnd(metadataKey(prefix)))
                         .setRevision(snapshot.revision())
-                        .setLimit(1000)
+                        .setLimit(MAXIMUM_SCAN_ITEMS)
                         .setSortOrder(RangeRequest.SortOrder.ASCEND)
                         .setSortTarget(RangeRequest.SortTarget.KEY)
                         .build();
@@ -602,14 +549,9 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                 last = key;
                 continue;
             }
-            int itemSize =
-                    key.size()
-                            + info.payloadLength()
-                            + EtcdEncoding.version(snapshot.cluster(), metadata.getModRevision())
-                                    .length()
-                            + 128;
+            int itemSize = encodedItemBytes(key.size(), info.payloadLength());
             if (selected.size() == request.limit()
-                    || pageSize + itemSize > EtcdEncoding.MAX_PAGE_BYTES) {
+                    || pageSize + itemSize > MAXIMUM_ENCODED_PAGE_BYTES) {
                 more = true;
                 break;
             }
@@ -678,37 +620,21 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
 
     @Override
     public void close() {
-        boolean owner;
-        boolean interrupted = false;
-        synchronized (lifetime) {
-            owner = !closing;
-            closing = true;
-            if (owner)
-                while (active != 0)
-                    try {
-                        lifetime.wait();
-                    } catch (InterruptedException error) {
-                        interrupted = true;
-                    }
-        }
-        if (owner) {
-            try {
-                client.close();
-                scheduler.shutdownNow();
-                while (!scheduler.isTerminated()) {
-                    try {
-                        scheduler.awaitTermination(1, TimeUnit.SECONDS);
-                    } catch (InterruptedException error) {
-                        interrupted = true;
-                    }
+        lifetime.close();
+    }
+
+    private void release() {
+        try {
+            client.close();
+        } finally {
+            scheduler.shutdownNow();
+            while (!scheduler.isTerminated()) {
+                try {
+                    scheduler.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+                } catch (InterruptedException ignored) {
+                    // The dedicated release thread still has to drain the scheduler.
                 }
-                closed.complete(null);
-            } catch (RuntimeException error) {
-                closed.completeExceptionally(error);
-                throw error;
-            } finally {
-                if (interrupted) Thread.currentThread().interrupt();
             }
-        } else closed.join();
+        }
     }
 }

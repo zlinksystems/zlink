@@ -25,6 +25,7 @@ fi
   :zlink-framework-spring-boot-starter:integrationTest \
   :zlink-framework-locations-redis:test \
   :zlink-framework-locations-etcd:test \
+  :zlink-framework-locations-postgresql:test \
   :zlink-framework-locations-etcd:contractTest \
   :zlink-framework-testkit:test \
   :zlink-framework-testkit:contractTest \

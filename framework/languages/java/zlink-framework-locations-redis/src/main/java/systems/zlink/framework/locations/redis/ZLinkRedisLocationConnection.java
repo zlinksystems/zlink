@@ -1,28 +1,55 @@
 package systems.zlink.framework.locations.redis;
 
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAX_STORE_TIME_MILLIS;
+
 import io.lettuce.core.RedisClient;
 import io.lettuce.core.RedisURI;
 import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.api.async.RedisAsyncCommands;
+import io.lettuce.core.codec.ByteArrayCodec;
 import io.lettuce.core.codec.RedisCodec;
+
+import systems.zlink.framework.locationprovider.internal.ZLinkStoreOperationLifetime;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Redis connection wrapper shared by the Location Store providers.
  *
- * <p>Parameterized over the value type {@code V}: callers must carry 8-bit-clean opaque bytes
- * through {@code EVAL} ARGV without a base64 sub-layer (the opaque record store, the relocation
- * blob store), so they use a byte[] value codec. See {@link #forBytes}.
+ * <p>Location uses string keys and binary values. Relocation uses binary keys and values with no
+ * schema check.
  */
-final class ZLinkRedisLocationConnection<V> {
+final class ZLinkRedisLocationConnection<K, V> {
     private static final String SCHEMA_FORMAT = "location-authority-hybrid-v1";
     private static final int SCHEMA_EPOCH = 1;
+    private static final String INVALID_RETENTION = "retention-out-of-range";
+
+    static final String RETENTION_EXPIRY =
+            """
+            local function retentionExpiry(now, retention)
+                if retention > %s - now then return nil end
+                return now + retention
+            end
+            local function invalidRetention(now)
+                return {'%s', now}
+            end
+            """
+                    .formatted(MAX_STORE_TIME_MILLIS, INVALID_RETENTION);
+
+    static String retentionResult(Object token) {
+        String result = text(token);
+        if (INVALID_RETENTION.equals(result)) {
+            throw new IllegalArgumentException("Store expiry exceeds its bound.");
+        }
+        return result;
+    }
 
     private enum ScriptToken {
         READY("ready"),
@@ -75,62 +102,75 @@ final class ZLinkRedisLocationConnection<V> {
 
     private final RedisURI redisUri;
     private final RedisClient client;
-    private final String schemaKey;
-    private final RedisCodec<String, V> codec;
-    private final Function<String, V> literal;
-    CompletableFuture<StatefulRedisConnection<String, V>> connection;
+    private final RedisCodec<K, V> codec;
+    private final Function<RedisAsyncCommands<K, V>, CompletionStage<List<Object>>> schemaCheck;
+    CompletableFuture<StatefulRedisConnection<K, V>> connection;
     private CompletableFuture<Void> schemaReady;
-    private CompletionStage<Void> closeStage;
-    private boolean closed;
+    private final ZLinkStoreOperationLifetime lifetime =
+            new ZLinkStoreOperationLifetime(this::release);
 
     private ZLinkRedisLocationConnection(
             RedisURI redisUri,
-            String schemaKey,
-            RedisCodec<String, V> codec,
-            Function<String, V> literal) {
+            RedisCodec<K, V> codec,
+            Function<RedisAsyncCommands<K, V>, CompletionStage<List<Object>>> schemaCheck) {
         this.redisUri = redisUri;
-        this.schemaKey = schemaKey;
         this.codec = codec;
-        this.literal = literal;
+        this.schemaCheck = schemaCheck;
         this.client = RedisClient.create(redisUri);
     }
 
-    static ZLinkRedisLocationConnection<byte[]> forBytes(
+    static ZLinkRedisLocationConnection<String, byte[]> forBytes(
             ZLinkRedisLocationOptions options, String schemaKey) {
         return forBytes(options.redisUri(), schemaKey);
     }
 
-    static ZLinkRedisLocationConnection<byte[]> forBytes(RedisURI redisUri) {
-        return forBytes(redisUri, null);
+    static ZLinkRedisLocationConnection<String, byte[]> forBytes(RedisURI redisUri) {
+        return new ZLinkRedisLocationConnection<>(
+                redisUri, ZLinkRedisStringByteArrayCodec.INSTANCE, null);
     }
 
-    static ZLinkRedisLocationConnection<byte[]> forBytes(RedisURI redisUri, String schemaKey) {
+    private static ZLinkRedisLocationConnection<String, byte[]> forBytes(
+            RedisURI redisUri, String schemaKey) {
         return new ZLinkRedisLocationConnection<>(
                 redisUri,
-                schemaKey,
                 ZLinkRedisStringByteArrayCodec.INSTANCE,
-                value -> value.getBytes(StandardCharsets.UTF_8));
+                commands ->
+                        commands.eval(
+                                SCHEMA_SCRIPT,
+                                ScriptOutputType.MULTI,
+                                new String[] {schemaKey},
+                                SCHEMA_FORMAT.getBytes(StandardCharsets.UTF_8),
+                                Integer.toString(SCHEMA_EPOCH).getBytes(StandardCharsets.UTF_8)));
     }
 
-    CompletionStage<RedisAsyncCommands<String, V>> commands() {
+    static ZLinkRedisLocationConnection<byte[], byte[]> forBinaryKeys(RedisURI redisUri) {
+        return new ZLinkRedisLocationConnection<>(redisUri, ByteArrayCodec.INSTANCE, null);
+    }
+
+    CompletionStage<RedisAsyncCommands<K, V>> commands() {
         return connection()
                 .thenCompose(this::verifySchema)
                 .thenApply(StatefulRedisConnection::async);
     }
 
+    <T> CompletionStage<T> run(Supplier<CompletionStage<T>> work) {
+        return lifetime.run(work, failure -> failure);
+    }
+
+    void close() {
+        lifetime.close();
+    }
+
     CompletionStage<Void> closeAsync() {
-        CompletableFuture<StatefulRedisConnection<String, V>> current;
-        CompletableFuture<Void> close;
+        return lifetime.closeAsync();
+    }
+
+    private CompletionStage<Void> release() {
+        CompletableFuture<StatefulRedisConnection<K, V>> current;
         synchronized (this) {
-            if (closeStage != null) {
-                return closeStage;
-            }
-            closed = true;
             current = connection;
             connection = null;
             schemaReady = null;
-            close = new CompletableFuture<>();
-            closeStage = close;
         }
         CompletionStage<Void> connectionClosed =
                 current == null
@@ -141,37 +181,37 @@ final class ZLinkRedisLocationConnection<V> {
                                                 connected == null
                                                         ? CompletableFuture.completedFuture(null)
                                                         : connected.closeAsync());
-        //  closeStage is installed before an already-completed connection
-        //  can invoke the close chain inline and reenter closeAsync.
-        connectionClosed
-                .thenCompose(ignored -> client.shutdownAsync())
-                .thenApply(ignored -> null)
-                .whenComplete(
-                        (ignored, failure) -> {
-                            if (failure == null) {
-                                close.complete(null);
-                            } else {
-                                close.completeExceptionally(failure);
-                            }
-                        });
-        return close;
+        return connectionClosed
+                .handle((ignored, closeFailure) -> closeFailure)
+                .thenCompose(
+                        closeFailure ->
+                                client.shutdownAsync()
+                                        .handle(
+                                                (ignored, failure) -> {
+                                                    if (closeFailure != null
+                                                            && failure != null
+                                                            && failure != closeFailure)
+                                                        closeFailure.addSuppressed(failure);
+                                                    var cleanupFailure =
+                                                            closeFailure == null
+                                                                    ? failure
+                                                                    : closeFailure;
+                                                    if (cleanupFailure != null)
+                                                        throw new CompletionException(
+                                                                cleanupFailure);
+                                                    return (Void) null;
+                                                }));
     }
 
-    private synchronized CompletionStage<StatefulRedisConnection<String, V>> verifySchema(
-            StatefulRedisConnection<String, V> connected) {
-        if (schemaKey == null) {
+    private synchronized CompletionStage<StatefulRedisConnection<K, V>> verifySchema(
+            StatefulRedisConnection<K, V> connected) {
+        if (schemaCheck == null) {
             return CompletableFuture.completedFuture(connected);
         }
         if (schemaReady == null) {
             schemaReady =
-                    connected
-                            .async()
-                            .<List<Object>>eval(
-                                    SCHEMA_SCRIPT,
-                                    ScriptOutputType.MULTI,
-                                    new String[] {schemaKey},
-                                    literal.apply(SCHEMA_FORMAT),
-                                    literal.apply(Integer.toString(SCHEMA_EPOCH)))
+                    schemaCheck
+                            .apply(connected.async())
                             .thenApply(
                                     result -> {
                                         if (ScriptToken.decode(result.getFirst())
@@ -187,16 +227,12 @@ final class ZLinkRedisLocationConnection<V> {
         return schemaReady.thenApply(ignored -> connected);
     }
 
-    private synchronized CompletionStage<StatefulRedisConnection<String, V>> connection() {
-        if (closed) {
-            return CompletableFuture.failedFuture(
-                    new IllegalStateException("Redis location connection is closed."));
-        }
+    private synchronized CompletionStage<StatefulRedisConnection<K, V>> connection() {
         if (connection != null) {
             return connection;
         }
 
-        CompletableFuture<StatefulRedisConnection<String, V>> created =
+        CompletableFuture<StatefulRedisConnection<K, V>> created =
                 client.connectAsync(codec, redisUri).toCompletableFuture();
         connection = created;
         created.whenComplete(
@@ -209,7 +245,7 @@ final class ZLinkRedisLocationConnection<V> {
     }
 
     private synchronized void clearFailedConnection(
-            CompletableFuture<StatefulRedisConnection<String, V>> failed) {
+            CompletableFuture<StatefulRedisConnection<K, V>> failed) {
         if (connection == failed) {
             connection = null;
         }

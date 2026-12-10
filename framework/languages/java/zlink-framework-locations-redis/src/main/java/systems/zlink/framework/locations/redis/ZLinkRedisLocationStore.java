@@ -14,7 +14,7 @@ import java.util.concurrent.CompletionStage;
 
 /** Redis provider for opaque Framework-owned Location Store records. */
 public final class ZLinkRedisLocationStore implements ZLinkLocationStore, AutoCloseable {
-    private final ZLinkRedisLocationConnection<byte[]> connection;
+    private final ZLinkRedisLocationConnection<String, byte[]> connection;
     private final ZLinkRedisOpaqueLocationStore store;
 
     public ZLinkRedisLocationStore(ZLinkRedisLocationOptions options) {
@@ -45,6 +45,6 @@ public final class ZLinkRedisLocationStore implements ZLinkLocationStore, AutoCl
 
     @Override
     public void close() {
-        connection.closeAsync().toCompletableFuture().join();
+        connection.close();
     }
 }

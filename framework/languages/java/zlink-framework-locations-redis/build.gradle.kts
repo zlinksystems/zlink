@@ -16,3 +16,5 @@ dependencies {
 tasks.named<Test>("test") {
     inputs.property("redisEndpoint", System.getenv("ZLINK_REDIS_TEST_ENDPOINT") ?: "")
 }
+
+sourceSets.test { java.srcDir(rootProject.file("zlink-framework-provider-abstractions/src/providerContractTest")) }

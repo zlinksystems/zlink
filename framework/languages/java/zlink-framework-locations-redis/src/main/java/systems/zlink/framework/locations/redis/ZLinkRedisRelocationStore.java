@@ -1,5 +1,9 @@
 package systems.zlink.framework.locations.redis;
 
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAX_ENCODED_BLOB_BYTES;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.relocationReferenceBytes;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.retentionMillis;
+
 import io.lettuce.core.ScriptOutputType;
 
 import systems.zlink.framework.locationprovider.ZLinkBlobAlreadyStored;
@@ -15,11 +19,11 @@ import systems.zlink.framework.locationprovider.ZLinkBlobRenewed;
 import systems.zlink.framework.locationprovider.ZLinkBlobStored;
 import systems.zlink.framework.locationprovider.ZLinkRelocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
-import systems.zlink.framework.runtime.locations.ZLinkStoreRetention;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -27,8 +31,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 public final class ZLinkRedisRelocationStore implements ZLinkRelocationStore, AutoCloseable {
-    private static final int MAXIMUM_REFERENCE_BYTES = 4096;
-    private static final int MAX_ENCODED_BLOB_BYTES = 64 * 1024 * 1024 + 23;
 
     private enum ScriptToken {
         ALREADY("already"),
@@ -54,55 +56,67 @@ public final class ZLinkRedisRelocationStore implements ZLinkRelocationStore, Au
         }
     }
 
+    // Use one Redis clock for expiry decisions, writes, and StoreNow.
+    private static final String EXPIRY =
+            """
+            local time = redis.call('TIME')
+            local nowMs = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+            local expiresAtMs = redis.call('PEXPIRETIME', KEYS[1])
+            local live = expiresAtMs > nowMs
+            """;
+
     private static final String PUT =
             ZLinkRedisLocationConnection.script(
                     """
-            if redis.replicate_commands then redis.replicate_commands() end
-            local time = redis.call('TIME')
-            local nowMs = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
-            local current = redis.call('GET', KEYS[1])
-            if current == ARGV[1] then
-                local ttl = redis.call('PTTL', KEYS[1])
-                return {'${ALREADY}', nowMs, ttl}
-            elseif current then
-                return {'${COLLISION}', nowMs}
-            end
-            redis.call('PSETEX', KEYS[1], ARGV[2], ARGV[1])
-            return {'${STORED}', nowMs, tonumber(ARGV[2])}
-            """,
+                    if redis.replicate_commands then redis.replicate_commands() end
+                    """
+                            + EXPIRY
+                            + ZLinkRedisLocationConnection.RETENTION_EXPIRY
+                            + """
+                            local newExpiryMs = retentionExpiry(nowMs, tonumber(ARGV[2]))
+                            if not newExpiryMs then return invalidRetention(nowMs) end
+                            if live then
+                                if redis.call('GET', KEYS[1]) == ARGV[1] then
+                                    return {'${ALREADY}', nowMs, expiresAtMs}
+                                end
+                                return {'${COLLISION}', nowMs}
+                            end
+                            redis.call('SET', KEYS[1], ARGV[1], 'PXAT', newExpiryMs)
+                            return {'${STORED}', nowMs, newExpiryMs}
+                            """,
                     ScriptToken.BY_WIRE);
     private static final String READ =
             ZLinkRedisLocationConnection.script(
-                    """
-            local time = redis.call('TIME')
-            local nowMs = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
-            local value = redis.call('GET', KEYS[1])
-            if not value then return {'${MISSING}', nowMs} end
-            return {'${FOUND}', nowMs, redis.call('PTTL', KEYS[1]), value}
-            """,
+                    EXPIRY
+                            + """
+                            if not live then return {'${MISSING}', nowMs} end
+                            return {'${FOUND}', nowMs, expiresAtMs, redis.call('GET', KEYS[1])}
+                            """,
                     ScriptToken.BY_WIRE);
     private static final String RENEW =
             ZLinkRedisLocationConnection.script(
                     """
-            if redis.replicate_commands then redis.replicate_commands() end
-            local time = redis.call('TIME')
-            local nowMs = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
-            if redis.call('EXISTS', KEYS[1]) == 0 then
-                return {'${MISSING}', nowMs}
-            end
-            redis.call('PEXPIRE', KEYS[1], ARGV[1])
-            return {'${RENEWED}', nowMs}
-            """,
+                    if redis.replicate_commands then redis.replicate_commands() end
+                    """
+                            + EXPIRY
+                            + ZLinkRedisLocationConnection.RETENTION_EXPIRY
+                            + """
+                            local newExpiryMs = retentionExpiry(nowMs, tonumber(ARGV[1]))
+                            if not newExpiryMs then return invalidRetention(nowMs) end
+                            if not live then return {'${MISSING}', nowMs} end
+                            redis.call('PEXPIREAT', KEYS[1], newExpiryMs)
+                            return {'${RENEWED}', nowMs, newExpiryMs}
+                            """,
                     ScriptToken.BY_WIRE);
 
-    final ZLinkRedisLocationConnection<byte[]> connection;
-    private final String keyPrefix;
+    final ZLinkRedisLocationConnection<byte[], byte[]> connection;
+    private final byte[] keyPrefix;
 
     public ZLinkRedisRelocationStore(ZLinkRedisRelocationOptions options) {
         ZLinkRedisRelocationOptions validated = Objects.requireNonNull(options, "options");
         validated.validate();
-        connection = ZLinkRedisLocationConnection.forBytes(validated.redisUri());
-        keyPrefix = validated.keyPrefix() + ":{zlink-relocation-v1}:blob:";
+        connection = ZLinkRedisLocationConnection.forBinaryKeys(validated.redisUri());
+        keyPrefix = bytes(validated.keyPrefix() + ":{zlink-relocation-v1}:blob:");
     }
 
     @Override
@@ -111,109 +125,135 @@ public final class ZLinkRedisRelocationStore implements ZLinkRelocationStore, Au
             byte[] payload,
             Duration retention,
             ZLinkStoreCancellation cancellation) {
-        String normalized = requireReference(reference);
-        byte[] snapshot = requirePayload(payload);
-        long retentionMs = ZLinkStoreRetention.toMillis(retention);
-        if (cancelled(cancellation)) {
-            return cancelledStage();
-        }
-        return connection
-                .commands()
-                .thenCompose(
-                        redis ->
-                                redis.<List<Object>>eval(
-                                        PUT,
-                                        ScriptOutputType.MULTI,
-                                        new String[] {key(normalized)},
-                                        snapshot,
-                                        bytes(Long.toString(retentionMs))))
-                .thenApply(
-                        raw -> {
-                            ScriptToken status = ScriptToken.decode(raw.getFirst());
-                            Instant storeNow = Instant.ofEpochMilli(number(raw.get(1)));
-                            if (status == ScriptToken.COLLISION) {
-                                return new ZLinkBlobConflict(storeNow);
-                            }
-                            Instant expiresAt = storeNow.plusMillis(number(raw.get(2)));
-                            return status == ScriptToken.ALREADY
-                                    ? new ZLinkBlobAlreadyStored(expiresAt, storeNow)
-                                    : new ZLinkBlobStored(expiresAt, storeNow);
-                        });
+        byte[] key = key(relocationReferenceBytes(reference));
+        return connection.run(
+                () -> {
+                    byte[] snapshot = requirePayload(payload);
+                    long retentionMs = retentionMillis(retention);
+                    if (cancelled(cancellation)) {
+                        return cancelledStage();
+                    }
+                    return connection
+                            .commands()
+                            .thenCompose(
+                                    redis ->
+                                            redis.<List<Object>>eval(
+                                                    PUT,
+                                                    ScriptOutputType.MULTI,
+                                                    new byte[][] {key},
+                                                    snapshot,
+                                                    bytes(Long.toString(retentionMs))))
+                            .thenApply(
+                                    raw -> {
+                                        var status =
+                                                ScriptToken.decode(
+                                                        ZLinkRedisLocationConnection
+                                                                .retentionResult(raw.getFirst()));
+                                        Instant storeNow = Instant.ofEpochMilli(number(raw.get(1)));
+                                        if (status == ScriptToken.COLLISION) {
+                                            return new ZLinkBlobConflict(storeNow);
+                                        }
+                                        Instant expiresAt =
+                                                Instant.ofEpochMilli(number(raw.get(2)));
+                                        return status == ScriptToken.ALREADY
+                                                ? new ZLinkBlobAlreadyStored(expiresAt, storeNow)
+                                                : new ZLinkBlobStored(expiresAt, storeNow);
+                                    });
+                });
     }
 
     @Override
     public CompletionStage<ZLinkBlobReadResult> read(
             ZLinkBlobReference reference, ZLinkStoreCancellation cancellation) {
-        String normalized = requireReference(reference);
-        if (cancelled(cancellation)) {
-            return cancelledStage();
-        }
-        return connection
-                .commands()
-                .thenCompose(
-                        redis ->
-                                redis.<List<Object>>eval(
-                                        READ,
-                                        ScriptOutputType.MULTI,
-                                        new String[] {key(normalized)}))
-                .thenApply(
-                        raw -> {
-                            Instant now = Instant.ofEpochMilli(number(raw.get(1)));
-                            if (ScriptToken.decode(raw.getFirst()) == ScriptToken.MISSING) {
-                                return new ZLinkBlobMissing(now);
-                            }
-                            return new ZLinkBlobFound(
-                                    rawBytes(raw.get(3)), now.plusMillis(number(raw.get(2))), now);
-                        });
+        byte[] key = key(relocationReferenceBytes(reference));
+        return connection.run(
+                () -> {
+                    if (cancelled(cancellation)) {
+                        return cancelledStage();
+                    }
+                    return connection
+                            .commands()
+                            .thenCompose(
+                                    redis ->
+                                            redis.<List<Object>>eval(
+                                                    READ,
+                                                    ScriptOutputType.MULTI,
+                                                    new byte[][] {key}))
+                            .thenApply(
+                                    raw -> {
+                                        Instant now = Instant.ofEpochMilli(number(raw.get(1)));
+                                        if (ScriptToken.decode(raw.getFirst())
+                                                == ScriptToken.MISSING) {
+                                            return new ZLinkBlobMissing(now);
+                                        }
+                                        return new ZLinkBlobFound(
+                                                rawBytes(raw.get(3)),
+                                                Instant.ofEpochMilli(number(raw.get(2))),
+                                                now);
+                                    });
+                });
     }
 
     @Override
     public CompletionStage<ZLinkBlobRenewResult> renew(
             ZLinkBlobReference reference, Duration retention, ZLinkStoreCancellation cancellation) {
-        String normalized = requireReference(reference);
-        long retentionMs = ZLinkStoreRetention.toMillis(retention);
-        if (cancelled(cancellation)) {
-            return cancelledStage();
-        }
-        return connection
-                .commands()
-                .thenCompose(
-                        redis ->
-                                redis.<List<Object>>eval(
-                                        RENEW,
-                                        ScriptOutputType.MULTI,
-                                        new String[] {key(normalized)},
-                                        bytes(Long.toString(retentionMs))))
-                .thenApply(
-                        raw -> {
-                            Instant storeNow = Instant.ofEpochMilli(number(raw.get(1)));
-                            return ScriptToken.decode(raw.getFirst()) == ScriptToken.MISSING
-                                    ? new ZLinkBlobRenewMissing(storeNow)
-                                    : new ZLinkBlobRenewed(
-                                            storeNow.plusMillis(retentionMs), storeNow);
-                        });
+        byte[] key = key(relocationReferenceBytes(reference));
+        return connection.run(
+                () -> {
+                    long retentionMs = retentionMillis(retention);
+                    if (cancelled(cancellation)) {
+                        return cancelledStage();
+                    }
+                    return connection
+                            .commands()
+                            .thenCompose(
+                                    redis ->
+                                            redis.<List<Object>>eval(
+                                                    RENEW,
+                                                    ScriptOutputType.MULTI,
+                                                    new byte[][] {key},
+                                                    bytes(Long.toString(retentionMs))))
+                            .thenApply(
+                                    raw -> {
+                                        var status =
+                                                ScriptToken.decode(
+                                                        ZLinkRedisLocationConnection
+                                                                .retentionResult(raw.getFirst()));
+                                        Instant storeNow = Instant.ofEpochMilli(number(raw.get(1)));
+                                        return status == ScriptToken.MISSING
+                                                ? new ZLinkBlobRenewMissing(storeNow)
+                                                : new ZLinkBlobRenewed(
+                                                        Instant.ofEpochMilli(number(raw.get(2))),
+                                                        storeNow);
+                                    });
+                });
     }
 
     @Override
     public CompletionStage<Void> delete(
             ZLinkBlobReference reference, ZLinkStoreCancellation cancellation) {
-        String normalized = requireReference(reference);
-        if (cancelled(cancellation)) {
-            return cancelledStage();
-        }
-        return connection
-                .commands()
-                .thenCompose(redis -> redis.del(key(normalized)))
-                .thenApply(count -> null);
+        byte[] key = key(relocationReferenceBytes(reference));
+        return connection.run(
+                () -> {
+                    if (cancelled(cancellation)) {
+                        return cancelledStage();
+                    }
+                    return connection
+                            .commands()
+                            .thenCompose(redis -> redis.del(key))
+                            .thenApply(count -> null);
+                });
     }
 
     @Override
     public void close() {
-        connection.closeAsync().toCompletableFuture().join();
+        connection.close();
     }
 
-    private String key(String reference) {
-        return keyPrefix + reference;
+    private byte[] key(byte[] reference) {
+        byte[] combined = Arrays.copyOf(keyPrefix, keyPrefix.length + reference.length);
+        System.arraycopy(reference, 0, combined, keyPrefix.length, reference.length);
+        return combined;
     }
 
     private static byte[] requirePayload(byte[] payload) {
@@ -223,17 +263,6 @@ public final class ZLinkRedisRelocationStore implements ZLinkRelocationStore, Au
                     "relocation Store encoded blob exceeds 64 MiB + 23 bytes");
         }
         return snapshot;
-    }
-
-    private static String requireReference(ZLinkBlobReference reference) {
-        String value =
-                Objects.requireNonNull(
-                        Objects.requireNonNull(reference, "reference").value(), "reference.value");
-        int bytes = value.getBytes(StandardCharsets.UTF_8).length;
-        if (bytes < 1 || bytes > MAXIMUM_REFERENCE_BYTES || value.indexOf('\0') >= 0) {
-            throw new IllegalArgumentException("invalid relocation reference");
-        }
-        return value;
     }
 
     private static boolean cancelled(ZLinkStoreCancellation cancellation) {

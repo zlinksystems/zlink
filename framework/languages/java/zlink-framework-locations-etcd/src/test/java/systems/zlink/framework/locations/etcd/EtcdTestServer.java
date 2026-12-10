@@ -2,12 +2,18 @@ package systems.zlink.framework.locations.etcd;
 
 import com.google.protobuf.ByteString;
 
+import io.grpc.CallOptions;
+import io.grpc.ClientCall;
 import io.grpc.Context;
+import io.grpc.Deadline;
+import io.grpc.ManagedChannel;
+import io.grpc.MethodDescriptor;
 import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.StreamObserver;
 
+import systems.zlink.framework.locations.contract.WriteResponseProxy;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.AuthGrpc;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.KVGrpc;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.Rpc.*;
@@ -15,6 +21,7 @@ import systems.zlink.framework.locations.etcd.internal.proto.mvccpb.Kv.KeyValue;
 
 import java.nio.ByteBuffer;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
@@ -22,6 +29,7 @@ import java.util.function.UnaryOperator;
 
 /** A deterministic MVCC server with fault injection at the RPC boundary. */
 final class EtcdTestServer implements AutoCloseable {
+    static final long INITIAL_STORE_NOW = 1000;
     static final Comparator<ByteString> BYTES = ByteString.unsignedLexicographicalComparator();
     final NavigableMap<ByteString, KeyValue> records = new TreeMap<>(BYTES);
     final NavigableMap<Long, NavigableMap<ByteString, KeyValue>> history = new TreeMap<>();
@@ -82,13 +90,117 @@ final class EtcdTestServer implements AutoCloseable {
                                 })
                         .build()
                         .start();
-        clock(1000);
+        clock(INITIAL_STORE_NOW);
     }
 
     private AuthenticateResponse authenticated() {
         return AuthenticateResponse.newBuilder()
                 .setToken("token-" + authCalls.incrementAndGet())
                 .build();
+    }
+
+    WriteResponseProxy transportProxy() throws java.io.IOException {
+        return new WriteResponseProxy("localhost", server.getPort(), false);
+    }
+
+    private static EtcdClient client(ZLinkEtcdLocationStore store) throws Exception {
+        var field = ZLinkEtcdLocationStore.class.getDeclaredField("client");
+        field.setAccessible(true);
+        return (EtcdClient) field.get(store);
+    }
+
+    // Prepare the Store's own channel without spending the read's operation budget.
+    static void prepareChannel(ZLinkEtcdLocationStore store, int waitSeconds) throws Exception {
+        var client = client(store);
+        try (var warmup =
+                new EtcdClient.Operation(TimeUnit.SECONDS.toNanos(waitSeconds), null, null)) {
+            client.txn(TxnRequest.getDefaultInstance(), warmup).get(waitSeconds, TimeUnit.SECONDS);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    static CompletableFuture<Deadline> observeFirstTxnDeadline(ZLinkEtcdLocationStore store)
+            throws Exception {
+        var field = EtcdClient.class.getDeclaredField("channels");
+        field.setAccessible(true);
+        var channels = (List<ManagedChannel>) field.get(client(store));
+        var received = new CompletableFuture<Deadline>();
+        var channel = channels.getFirst();
+        channels.set(
+                0,
+                new ManagedChannel() {
+                    @Override
+                    public <Q, R> ClientCall<Q, R> newCall(
+                            MethodDescriptor<Q, R> method, CallOptions options) {
+                        if (method == KVGrpc.getTxnMethod())
+                            received.complete(options.getDeadline());
+                        return channel.newCall(method, options);
+                    }
+
+                    @Override
+                    public String authority() {
+                        return channel.authority();
+                    }
+
+                    @Override
+                    public ManagedChannel shutdown() {
+                        channel.shutdown();
+                        return this;
+                    }
+
+                    @Override
+                    public boolean isShutdown() {
+                        return channel.isShutdown();
+                    }
+
+                    @Override
+                    public boolean isTerminated() {
+                        return channel.isTerminated();
+                    }
+
+                    @Override
+                    public ManagedChannel shutdownNow() {
+                        channel.shutdownNow();
+                        return this;
+                    }
+
+                    @Override
+                    public boolean awaitTermination(long timeout, TimeUnit unit)
+                            throws InterruptedException {
+                        return channel.awaitTermination(timeout, unit);
+                    }
+                });
+        return received;
+    }
+
+    final class ReadResponseHold implements AutoCloseable {
+        final CompletableFuture<Boolean> received = new CompletableFuture<>();
+        private final CompletableFuture<Void> released = new CompletableFuture<>();
+
+        @Override
+        public void close() {
+            txnFault = null;
+            released.complete(null);
+        }
+    }
+
+    ReadResponseHold withholdReadResponse(ByteString key) {
+        var hold = new ReadResponseHold();
+        txnFault =
+                (request, response) -> {
+                    if (request.getSuccessList().stream()
+                            .anyMatch(
+                                    op ->
+                                            op.hasRequestRange()
+                                                    && op.getRequestRange().getKey().equals(key))) {
+                        var deadline = Context.current().getDeadline();
+                        hold.released.thenRun(() -> transact(request, response));
+                        hold.received.complete(deadline != null);
+                    } else {
+                        transact(request, response);
+                    }
+                };
+        return hold;
     }
 
     String endpoint() {
