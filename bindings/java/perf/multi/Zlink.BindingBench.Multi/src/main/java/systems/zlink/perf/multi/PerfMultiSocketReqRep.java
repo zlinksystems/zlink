@@ -65,9 +65,10 @@ final class PerfMultiSocketReqRep {
             // PERF_POLICY.md:481, PERF_MULTI_TEST_POLICY.md:380,383 — the
             // request/reply server shuts down on the runner stdin STOP/QUIT
             // exactly like the C reference
-            // (bindings/c/perf/multi/common/perf_multi_socket_reqrep.hpp:1041-1053),
+            // (bindings/c/perf/multi/common/perf_multi_socket_reqrep.hpp:1090-1127),
             // not on a wire stop token. The 100 ms wait is the same auxiliary
-            // teardown wait C uses (perf_aux_poll_wait_ms(), :970).
+            // teardown wait C uses (bindings/c/perf/multi/common/perf_multi_poll.hpp:78).
+            // C retains backpressured replies at :1046-1086 and flushes them at :981-998.
             AtomicBoolean stopRequested =
                 PerfControl.watchStopSignal("socket reqrep server");
             PerfControl.emitReady(config.endpoint());
@@ -98,11 +99,15 @@ final class PerfMultiSocketReqRep {
                             received.close();
                             continue;
                         }
-                        RoutingId route = received.getRoutingId().orElseThrow();
-                        var replies = pending.get(route);
+                        RoutingId route = pending.isEmpty()
+                            ? null : received.getRoutingId().orElseThrow();
+                        var replies = route == null ? null : pending.get(route);
                         if (replies == null && tryReply(received, stopRequested)) {
                             received.close();
                         } else {
+                            if (route == null) {
+                                route = received.getRoutingId().orElseThrow();
+                            }
                             // The receive result owns the reply token and parts while queued.
                             pending.computeIfAbsent(route, ignored -> new ArrayDeque<>())
                                 .addLast(received);
