@@ -46,6 +46,7 @@ import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.framework.testsupport.ZLinkStreamTestFrames;
 
 import java.io.InputStream;
 import java.net.Socket;
@@ -379,7 +380,7 @@ final class SessionActorsRuntimeIntegrationTest {
     }
 
     @Test
-    void remoteBindingAcknowledgesSessionContext() throws Exception {
+    void remoteBindingAcknowledgesTheSessionAndPushesUnreliablyToItsClient() throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.addLocationStore(locations);
@@ -431,6 +432,18 @@ final class SessionActorsRuntimeIntegrationTest {
                                 .toCompletableFuture()
                                 .get(REMOTE_BIND_WAIT_SECONDS, TimeUnit.SECONDS);
                 assertEquals(created.actor().actorId(), bound.actorId());
+                client.setSoTimeout(3000);
+                StreamSessionTest.assertBoundControl(client, bound.actorId());
+
+                ZLinkActor actor = managedActor(target, bound.actorId(), "player");
+                actor.context().boundSession().send("remote-push").unreliable(255)
+                        .submit().toCompletableFuture().get(REMOTE_BIND_WAIT_SECONDS, TimeUnit.SECONDS);
+                var push = ZLinkStreamTestFrames.readSkippingHeartbeatPings(client);
+                assertEquals(ZLinkStreamMessageKind.SEND, push.header().kind());
+                var unreliable = push.header().unreliable().orElseThrow();
+                assertEquals(255, unreliable.channel());
+                assertEquals(1, unreliable.bindingGeneration());
+                assertEquals("\"remote-push\"", new String(push.body(), StandardCharsets.UTF_8));
             }
         }
     }

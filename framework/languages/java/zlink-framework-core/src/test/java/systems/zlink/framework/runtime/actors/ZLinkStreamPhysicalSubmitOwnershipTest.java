@@ -28,6 +28,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorUnbindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -735,8 +736,8 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                 5);
     }
 
-    private static ZLinkServiceM6BWireCodec.BoundSessionSend targetBoundSend() {
-        return new ZLinkServiceM6BWireCodec.BoundSessionSend(
+    private static ZLinkBoundSessionPushCodec.Header targetBoundSend() {
+        return new ZLinkBoundSessionPushCodec.Header(
                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
                         new ZLinkBackendActorRef(NODE_B, "actor-1", 7), 4, 10, 4),
                 BINDING_GENERATION);

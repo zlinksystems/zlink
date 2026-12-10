@@ -36,4 +36,23 @@ final class ZLinkRemoteBoundSessionCommandTest {
             }
         }
     }
+    @Test
+    void command36CarriesTheUnreliableChannelBetweenJavaMeshNodes() throws Exception {
+        try (var route = new ZLinkNativeSessionRouteFixture()) {
+            var ready = route.routeReady();
+            route.connect();
+            ready.get(5, TimeUnit.SECONDS);
+
+            var push = route.firstPush(255);
+            assertEquals(255, push.header().channel());
+            assertEquals(23, push.header().expectedBindingGeneration());
+            try (var parts = ZLinkServiceM6AWireCodec.viewFrameworkMultipart(push.payload())) {
+                assertEquals(1, parts.size());
+                var frame = systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec
+                        .tryDecode(parts.getFirst().toByteArray()).orElseThrow();
+                assertEquals("first-push", new String(
+                        frame.body(), java.nio.charset.StandardCharsets.UTF_8));
+            }
+        }
+    }
 }

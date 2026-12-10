@@ -34,7 +34,8 @@ public final class ZLinkMeshMessageMetrics {
                     ZLinkDispatchErrorSurface.CHANNEL,
                     ZLinkDispatchErrorSurface.SPOT_ROUTE,
                     ZLinkDispatchErrorSurface.INSTANCE_SPOT,
-                    ZLinkDispatchErrorSurface.SPOT_ACTOR
+                    ZLinkDispatchErrorSurface.SPOT_ACTOR,
+                    ZLinkDispatchErrorSurface.STREAM_SESSION
                 }) {
             String surface = metricSurface.traceName();
             Map<String, Map<String, String>> reasons = new HashMap<>();
@@ -66,9 +67,11 @@ public final class ZLinkMeshMessageMetrics {
 
     public void dropped(String surface, String reason) {
         if (ZLinkRuntimeMetrics.enabled()) {
-            ZLinkRuntimeMetrics.increment(
-                    ZLinkRuntimeMetrics.Metric.MESSAGES_DROPPED.metricName(),
-                    drops.get(surface).get(reason));
+            Map<String, String> tags = drops.getOrDefault(surface, Map.of()).get(reason);
+            if (tags != null) {
+                ZLinkRuntimeMetrics.increment(
+                        ZLinkRuntimeMetrics.Metric.MESSAGES_DROPPED.metricName(), tags);
+            }
         }
     }
 

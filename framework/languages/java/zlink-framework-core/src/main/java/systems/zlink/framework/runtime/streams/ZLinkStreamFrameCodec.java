@@ -95,6 +95,14 @@ public final class ZLinkStreamFrameCodec {
         return headerLength;
     }
 
+    public static boolean payloadCompressed(ByteBuffer frame) {
+        int headerLength = requireHeaderLength(frame);
+        byte[] header = new byte[headerLength];
+        frame.slice(PREFIX_BYTES, headerLength).get(header);
+        return ZLinkStreamHeaderCodec.decodeOrPlain(header).flags()
+                .contains(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED);
+    }
+
     public static Message withActorSlot(ByteBuffer frame, int slot) {
         return withActorSlot(frame, slot, null);
     }

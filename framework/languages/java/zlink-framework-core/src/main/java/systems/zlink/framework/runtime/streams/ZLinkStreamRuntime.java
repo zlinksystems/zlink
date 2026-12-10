@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.streams;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
@@ -18,7 +19,6 @@ import systems.zlink.framework.runtime.configuration.ZLinkMetadataPolicyRegistra
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
-import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
@@ -43,6 +43,7 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationA
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
@@ -149,7 +150,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     private final Map<String, SessionAdmissionLedger> sessionAdmissions = new HashMap<>();
     private final Map<SealRecordKey, AbsentSealRecord> absentSealRecords = new HashMap<>();
     private final ZLinkStateLane stateLane;
-    private final ZLinkStreamBindingIndex bindingIndex;
     private final ScheduledExecutorService livenessExecutor;
     private final LongSupplier nanoTime;
     private final ScheduledExecutorService replyRetryExecutor;
@@ -494,7 +494,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         }
         this.sessions = Objects.requireNonNull(sessions, "sessions");
         this.stateLane = Objects.requireNonNull(stateLane, "stateLane");
-        this.bindingIndex = new ZLinkStreamBindingIndex(stateLane);
         this.registration = Objects.requireNonNull(registration, "registration");
         this.authenticationAdmission =
                 new ZLinkStreamAuthenticationAdmission(
@@ -965,11 +964,28 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         if (absent != null) {
             return CompletableFuture.completedFuture(recordBindingAbsent(key, command));
         }
-        ZLinkSessionActorsRuntime current = bindingIndex.currentOwner(key.actorId());
+        //  The current binding is the one with the largest node-wide binding generation;
+        //  the command's SessionRid does not narrow the search (§8.3 step 2).
+        SessionState current = null;
+        long currentGeneration = 0;
+        var candidates = sessionStates().iterator();
+        while (candidates.hasNext()) {
+            SessionState state = candidates.next();
+            ZLinkSessionActorsRuntime runtime = state.actorRuntime();
+            if (runtime == null) {
+                continue;
+            }
+            var generation = runtime.boundBindingGeneration(key.actorId());
+            if (generation.isPresent() && generation.getAsLong() > currentGeneration) {
+                current = state;
+                currentGeneration = generation.getAsLong();
+            }
+        }
         if (current == null) {
             return CompletableFuture.completedFuture(recordBindingAbsent(key, command));
         }
-        return current.applyRelocationSealCommand(command)
+        return current.actorRuntime()
+                .applyRelocationSealCommand(command)
                 .thenCompose(
                         reply ->
                                 reply == null || reply.sealed()
@@ -1022,58 +1038,86 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     public CompletionStage<Boolean> handleBoundSessionSend(
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
+            ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        return dispatchBoundSessionSend(bindingIndex, flow, sourceNodeRid, command, payload);
+        var permit = ZLinkApplicationJobContext.transferToQueuedJob();
+        CompletionStage<CompletionStage<Boolean>> ordered;
+        try {
+            ordered = stateLane.runAsync(
+                    () -> {
+                        if (permit != null) permit.close();
+                        List<? extends BoundSessionSendOwner> owners =
+                                sessionStates()
+                                        .filter(state -> state.actorRuntime() != null)
+                                        .map(state -> new SessionBoundSessionSendOwner(
+                                                state.actorRuntime(), state.routingId()))
+                                        .toList();
+                        return dispatchBoundSessionSend(
+                                owners, flow, sourceNodeRid, command, payload);
+                    });
+        } catch (RuntimeException | Error failure) {
+            if (permit != null) permit.close();
+            throw failure;
+        }
+        return ordered.whenComplete(
+                        (turn, failure) -> {
+                            if (failure != null && permit != null) permit.close();
+                        })
+                .thenCompose(Function.identity());
     }
 
     static CompletionStage<Boolean> dispatchBoundSessionSend(
-            ZLinkStreamBindingIndex bindingIndex,
+            List<? extends BoundSessionSendOwner> owners,
             ZLinkMessageFlowTracer flow,
             RoutingId sourceNodeRid,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
+            ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        CompletionStage<Boolean> accepted = bindingIndex.submit(command, payload);
-        return accepted.thenApply(
-                admitted -> {
-                    if (!admitted) {
-                        traceRejectedBoundSessionSend(flow, sourceNodeRid, command, payload);
+        List<? extends BoundSessionSendOwner> matches =
+                owners.stream().filter(owner -> owner.matches(command)).toList();
+        BoundSessionSendOwner owner = matches.size() == 1 ? matches.getFirst() : null;
+        CompletionStage<Boolean> accepted = owner == null
+                ? CompletableFuture.completedFuture(false)
+                : owner.acceptAsync(command, payload);
+        return accepted.handle(
+                (admitted, failure) -> {
+                    Throwable cause = failure instanceof java.util.concurrent.CompletionException
+                            ? failure.getCause() : failure;
+                    if (cause != null && !(cause instanceof ZlinkSubmitException)) {
+                        throw new java.util.concurrent.CompletionException(cause);
                     }
-                    return admitted;
+                    boolean submitted = Boolean.TRUE.equals(admitted);
+                    if (!submitted && flow != null) {
+                        flow.traceBoundSessionPushDrop(
+                                sourceNodeRid, command.actor().actor().actorId(),
+                                owner == null ? null : owner.sessionRid(), cause);
+                    }
+                    return submitted;
                 });
     }
 
-    //  Session-Actor binding §3 item 4: a push refused as not current is recorded with the
-    //  closed message-flow vocabulary instead of disappearing.
-    private static void traceRejectedBoundSessionSend(
-            ZLinkMessageFlowTracer flow,
-            RoutingId sourceNodeRid,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        ZLinkMessageFlowTracer.TracePoint tracePoint =
-                flow == null ? null : flow.begin(ZLinkMessageFlowOutcome.DROPPED);
-        if (tracePoint == null) {
-            return;
+    interface BoundSessionSendOwner {
+        RoutingId sessionRid();
+
+        boolean matches(ZLinkBoundSessionPushCodec.Header command);
+
+        CompletionStage<Boolean> acceptAsync(
+                ZLinkBoundSessionPushCodec.Header command,
+                ZLinkServiceM6AWireCodec.ApplicationPayload payload);
+    }
+
+    private record SessionBoundSessionSendOwner(ZLinkSessionActorsRuntime runtime, RoutingId sessionRid)
+            implements BoundSessionSendOwner {
+        @Override
+        public boolean matches(ZLinkBoundSessionPushCodec.Header command) {
+            return runtime.matchesBoundSessionSend(command);
         }
-        tracePoint.trace(
-                new ZLinkMessageFlowEvent(
-                        ZLinkMessageFlowOutcome.DROPPED,
-                        ZLinkDispatchErrorSurface.STREAM_SESSION,
-                        ZLinkDispatchMessageKind.SEND,
-                        payload.packetName(),
-                        null,
-                        null,
-                        null,
-                        sourceNodeRid.toString(),
-                        null,
-                        command.actor().actor().actorId(),
-                        null,
-                        ZLinkDispatchErrorReason.STALE_TARGET,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null));
+
+        @Override
+        public CompletionStage<Boolean> acceptAsync(
+                ZLinkBoundSessionPushCodec.Header command,
+                ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
+            return runtime.acceptBoundSessionSendAsync(command, payload);
+        }
     }
 
     public CompletionStage<java.util.OptionalLong> refreshSessionActorFence(
@@ -1516,7 +1560,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 }
                 int reason = state.expiryReason(now);
                 if (reason != 0) {
-                    if (sealSessionOnLane(state)) {
+                    if (state.serials().sealAdmission()) {
                         actions.add(() -> closeExpiredSession(state, reason));
                     }
                 } else if (scheduleNextLiveness(state, now)) {
@@ -2202,14 +2246,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 null);
     }
 
-    private boolean sealSessionOnLane(SessionState state) {
-        if (!state.serials().sealAdmission()) return false;
-        if (state.actorRuntime() != null) state.actorRuntime().retireBoundSessionPushes();
-        if (!state.routeEstablished) state.serials().discardPending();
-        state.routeClosing.complete(null);
-        return true;
-    }
-
     private SessionState sealSessionAdmission(
             StreamNodeRegistration streamNode, RoutingId routingId) {
         return inStateLane(() -> sealSessionAdmissionOnLane(streamNode, routingId));
@@ -2220,7 +2256,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         SessionState state = findSessionState(streamNode.name(), routingId);
         // Keep the Session registered while its terminal callback is pending. Packet receive
         // then observes this queue's closed admission instead of constructing a second Session.
-        if (state == null || !sealSessionOnLane(state)) return null;
+        if (state == null || !state.serials().sealAdmission()) return null;
         state.cancelLivenessTimer();
         return state;
     }
@@ -2270,7 +2306,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         disconnectSession(state, () -> transportErrorDisconnectSessionStage(state, error));
     }
 
-    /** Constructs and waits for another creator outside the state lane. */
+    /** Constructs outside the state lane. Only one admission result can be published per peer. */
+    /** The longest a packet waits for its connection's ConnectionReady: the liveness bound. */
+    private static Duration routeWait(StreamNodeRegistration streamNode) {
+        Duration wait = streamNode.heartbeatTimeout();
+        return wait.isZero() || wait.isNegative() ? Duration.ofSeconds(5) : wait;
+    }
+
     private SessionState getOrCreateSessionState(
             StreamNodeRegistration streamNode,
             ZLinkBackendStreamSocket stream,
@@ -2281,84 +2323,74 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         () -> {
                             SessionState existing = findSessionState(streamNode.name(), routingId);
                             if (existing != null || draining) {
-                                return new SessionCreation(existing, null, null);
+                                return new SessionCreation(existing, null);
                             }
                             var ledger =
                                     sessionAdmissions.computeIfAbsent(
                                             streamNode.name(),
                                             ignored -> new SessionAdmissionLedger());
-                            return ledger.begin(routingId);
+                            return new SessionCreation(null, ledger.begin(routingId));
                         });
-        var admission = creation.creator();
-        if (admission == null) {
-            return creation.pending() == null
-                    ? creation.existing()
-                    : ZLinkCompletionBridge.await(creation.pending());
-        }
-        try {
-            var result =
-                    finishSessionCreation(
-                            streamNode, stream, routingId, initiatingPacket, admission);
-            admission.result.complete(result);
-            return result;
-        } catch (RuntimeException | Error failure) {
-            admission.result.completeExceptionally(failure);
-            throw failure;
-        }
-    }
+        var admission = creation.admission();
+        if (admission == null) return creation.existing();
 
-    private SessionState finishSessionCreation(
-            StreamNodeRegistration streamNode,
-            ZLinkBackendStreamSocket stream,
-            RoutingId routingId,
-            ZLinkStreamHeader initiatingPacket,
-            SessionAdmission admission) {
         SessionState state;
         try {
             state = createSessionState(streamNode, stream, routingId);
         } catch (RuntimeException | Error failure) {
-            boolean rejecting =
+            var result =
                     inStateLane(
-                            () ->
-                                    sessionAdmissions
-                                            .get(streamNode.name())
-                                            .reject(routingId, admission));
-            if (rejecting) {
+                            () -> {
+                                var existing = findSessionState(streamNode.name(), routingId);
+                                var ledger = sessionAdmissions.get(streamNode.name());
+                                boolean publishFailure =
+                                        existing == null && ledger.isCurrent(routingId, admission);
+                                if (publishFailure) admission.state = AdmissionState.REJECTING;
+                                ledger.finish(routingId, admission);
+                                return new SessionCreation(
+                                        existing, publishFailure ? admission : null);
+                            });
+            if (result.admission() != null) {
                 closeFailedSessionCreation(
                         streamNode, stream, routingId, admission, initiatingPacket, failure);
             }
-            return null;
+            return result.existing();
         }
         SessionState published =
                 inStateLane(
                         () -> {
                             var ledger = sessionAdmissions.get(streamNode.name());
-                            if (!ledger.finish(routingId, admission) || draining) return null;
-                            sessions.computeIfAbsent(streamNode.name(), ignored -> new HashMap<>())
-                                    .put(routingId, state);
-                            ZLinkRuntimeMetrics.add(
-                                    ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_ACTIVE
-                                            .metricName(),
-                                    1,
-                                    state.metricTags);
-                            ZLinkRuntimeMetrics.increment(
-                                    ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_OPENED
-                                            .metricName(),
-                                    state.metricTags);
-                            dispatchConnected(state);
-                            scheduleSessionLiveness(state, nanoTime.getAsLong());
-                            return state;
+                            boolean currentAdmission = ledger.isCurrent(routingId, admission);
+                            ledger.finish(routingId, admission);
+                            if (!currentAdmission) return null;
+                            if (draining) return findSessionState(streamNode.name(), routingId);
+                            SessionState current =
+                                    sessions.computeIfAbsent(
+                                                    streamNode.name(), ignored -> new HashMap<>())
+                                            .putIfAbsent(routingId, state);
+                            if (current == null) {
+                                ZLinkRuntimeMetrics.add(
+                                        ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_ACTIVE
+                                                .metricName(),
+                                        1,
+                                        state.metricTags);
+                                ZLinkRuntimeMetrics.increment(
+                                        ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_OPENED
+                                                .metricName(),
+                                        state.metricTags);
+                                dispatchConnected(state);
+                                scheduleSessionLiveness(state, nanoTime.getAsLong());
+                                return state;
+                            }
+                            return current;
                         });
-        if (published == null) {
+        if (published != state) {
             state.context().closeReplyRetries();
         }
         return published;
     }
 
-    private record SessionCreation(
-            SessionState existing,
-            SessionAdmission creator,
-            CompletableFuture<SessionState> pending) {}
+    private record SessionCreation(SessionState existing, SessionAdmission admission) {}
 
     private enum AdmissionState {
         CREATING,
@@ -2367,64 +2399,63 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     private static final class SessionAdmission {
-        final CompletableFuture<SessionState> result = new CompletableFuture<>();
+        int creating;
         AdmissionState state = AdmissionState.CREATING;
+
+        boolean evictable() {
+            return state == AdmissionState.RETIRED && creating == 0;
+        }
     }
 
     private static final class SessionAdmissionLedger {
         private final LinkedHashMap<RoutingId, SessionAdmission> peers = new LinkedHashMap<>();
         private int retired;
 
-        SessionCreation begin(RoutingId routingId) {
-            var admission = peers.get(routingId);
-            if (admission != null) {
-                return new SessionCreation(
-                        null,
-                        null,
-                        admission.state == AdmissionState.RETIRED ? null : admission.result);
-            }
-            var creator = new SessionAdmission();
-            peers.put(routingId, creator);
-            return new SessionCreation(null, creator, null);
+        SessionAdmission begin(RoutingId routingId) {
+            var admission = peers.computeIfAbsent(routingId, ignored -> new SessionAdmission());
+            if (admission.state != AdmissionState.CREATING) return null;
+            admission.creating++;
+            return admission;
         }
 
-        private boolean isCreating(RoutingId routingId, SessionAdmission admission) {
+        boolean isCurrent(RoutingId routingId, SessionAdmission admission) {
             return peers.get(routingId) == admission && admission.state == AdmissionState.CREATING;
         }
 
-        boolean finish(RoutingId routingId, SessionAdmission admission) {
-            if (!isCreating(routingId, admission)) return false;
-            peers.remove(routingId);
-            return true;
-        }
-
-        boolean reject(RoutingId routingId, SessionAdmission admission) {
-            if (!isCreating(routingId, admission)) return false;
-            admission.state = AdmissionState.REJECTING;
-            return true;
+        void finish(RoutingId routingId, SessionAdmission admission) {
+            if (--admission.creating != 0) return;
+            switch (admission.state) {
+                case CREATING -> peers.remove(routingId, admission);
+                case REJECTING -> {}
+                case RETIRED -> retain(routingId, admission);
+            }
         }
 
         void disconnect(RoutingId routingId) {
             var admission = peers.get(routingId);
-            if (admission != null && admission.state != AdmissionState.RETIRED) {
-                retain(routingId, admission);
+            if (admission == null) return;
+            if (admission.state == AdmissionState.CREATING) {
+                peers.remove(routingId);
+            } else {
+                retireRejection(routingId, admission);
             }
         }
 
         void retireRejection(RoutingId routingId, SessionAdmission admission) {
-            if (peers.get(routingId) == admission && admission.state == AdmissionState.REJECTING) {
-                retain(routingId, admission);
+            if (peers.get(routingId) != admission || admission.state != AdmissionState.REJECTING) {
+                return;
             }
+            admission.state = AdmissionState.RETIRED;
+            if (admission.evictable()) retain(routingId, admission);
         }
 
         private void retain(RoutingId routingId, SessionAdmission admission) {
             // Complete packets already accepted by Core can arrive after the disconnect event.
-            admission.state = AdmissionState.RETIRED;
             peers.putLast(routingId, admission);
             if (++retired <= RETIRED_SESSION_ADMISSION_LIMIT) return;
             var entries = peers.values().iterator();
             while (entries.hasNext()) {
-                if (entries.next().state == AdmissionState.RETIRED) {
+                if (entries.next().evictable()) {
                     entries.remove();
                     retired--;
                     return;
@@ -2512,7 +2543,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                 + routingId
                                 + " exception="
                                 + applicationFailure,
-                applicationFailure);
+                failure);
 
         if (packet == null) return CompletableFuture.completedFuture(null);
         ZLinkStreamSessionContextState.traceDispatchError(
@@ -2556,7 +2587,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkBackendStreamSocket stream,
             RoutingId routingId) {
         long connectedNanos = nanoTime.getAsLong();
-        ZLinkSessionSerialExecutor serials = new ZLinkSessionSerialExecutor(serialExecutor);
         ZLinkSessionActorsRuntime sessionActors =
                 actors == null && !streamSessionRelayAttached.getOrDefault(streamNode.name(), false)
                         ? null
@@ -2572,9 +2602,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                         defaultCodec,
                                         flow,
                                         sessionRelocationSealTimeout,
-                                        sessionBindingGenerations::incrementAndGet,
-                                        bindingIndex,
-                                        () -> !serials.admissionSealed())
+                                        sessionBindingGenerations::incrementAndGet)
                                 .metadataPolicy(
                                         metadataPolicy.sessionToActorKeys(),
                                         metadataPolicy.actorToSessionKeys());
@@ -2587,6 +2615,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                 .findFirst()
                                 .orElse(null);
         RoutingId ownerNodeRid = ownerNode == null ? null : ownerNode.routingId();
+        ZLinkSessionSerialExecutor serials = new ZLinkSessionSerialExecutor(serialExecutor);
         ZLinkStreamSessionContextState context =
                 new ZLinkStreamSessionContextState(
                         streamNode.name(),
@@ -2653,58 +2682,33 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         }
     }
 
-    /** The Session's first turn waits for Core readiness or the existing close path. */
-    private void dispatchConnected(SessionState state) {
-        var ready =
-                state.stream()
-                        .routeReady(state.routingId, state.routeClosing)
-                        .toCompletableFuture();
-        if (ready.isDone() && !ready.isCompletedExceptionally()) {
-            establishRouteOnLane(state, ready.join());
-        } else {
-            state.serials()
-                    .executeControl(
-                            () ->
-                                    ready.handleAsync(
-                                            (reported, failure) -> {
-                                                if (failure != null) {
-                                                    closeForRoute(state, failure);
-                                                } else {
-                                                    inStateLane(
-                                                            () -> {
-                                                                establishRouteOnLane(
-                                                                        state, reported);
-                                                                return null;
-                                                            });
-                                                }
-                                                return null;
-                                            },
-                                            ZLinkExecutionSubmission.infrastructureExecutor()));
-        }
+    /**
+     * The first job of every Session: it completes when Core's ConnectionReady has set this
+     * connection's route, so no user callback or packet of the Session runs earlier and nothing
+     * else (another Session, the reader) waits for it. An unknown transport or a timeout closes
+     * this Session as a transport error.
+     */
+    private void dispatchRouteGate(SessionState state) {
         state.serials()
                 .executeControl(
                         () ->
-                                state.routeEstablished
-                                        ? executeHandler(
-                                                () ->
-                                                        ZLinkHandlerStages.fromStageSupplier(
-                                                                state.session()::onConnected))
-                                        : CompletableFuture.completedFuture(null));
-    }
-
-    private void establishRouteOnLane(SessionState state, boolean reported) {
-        state.routeEstablished = reported && !state.serials().admissionSealed();
+                                state.reader
+                                        .stream
+                                        .routeReady(state.routingId, routeWait(state.streamNode))
+                                        .handle(
+                                                (ready, failure) -> {
+                                                    if (failure != null) {
+                                                        closeForRoute(state, failure);
+                                                    }
+                                                    return null;
+                                                }));
     }
 
     private void closeForRoute(SessionState state, Throwable failure) {
-        SessionState sealed =
-                inStateLane(
-                        () ->
-                                findSessionState(state.streamNode.name(), state.routingId) == state
-                                        ? sealSessionAdmissionOnLane(
-                                                state.streamNode, state.routingId)
-                                        : null);
-        if (sealed == null) return;
+        SessionState sealed = sealSessionAdmission(state.streamNode, state.routingId);
+        if (sealed == null) {
+            return;
+        }
         recordSessionClosed(sealed, "transport_error");
         ZLinkStreamError error =
                 new ZLinkStreamError(
@@ -2712,6 +2716,17 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         failure.getMessage(),
                         Optional.empty());
         disconnectSession(sealed, () -> transportErrorDisconnectSessionStage(sealed, error));
+    }
+
+    private void dispatchConnected(SessionState state) {
+        dispatchRouteGate(state);
+        state.serials()
+                .executeControl(
+                        () ->
+                                executeHandler(
+                                        () ->
+                                                ZLinkHandlerStages.fromStageSupplier(
+                                                        state.session()::onConnected)));
     }
 
     private SessionState findSessionState(String streamName, RoutingId routingId) {
@@ -2780,7 +2795,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 inStateLane(
                         () ->
                                 registered.stream()
-                                        .filter(state -> sealSessionOnLane(state))
+                                        .filter(state -> state.serials().sealAdmission())
                                         .peek(SessionState::cancelLivenessTimer)
                                         .toList());
 
@@ -3141,8 +3156,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         private final Map<String, String> metricTags;
         private final AtomicBoolean closeMetricRecorded = new AtomicBoolean();
         private final CompletableFuture<Void> closed = new CompletableFuture<>();
-        private final CompletableFuture<Void> routeClosing = new CompletableFuture<>();
-        private boolean routeEstablished;
         private long lastApplicationNanos;
         private long lastInboundNanos;
 

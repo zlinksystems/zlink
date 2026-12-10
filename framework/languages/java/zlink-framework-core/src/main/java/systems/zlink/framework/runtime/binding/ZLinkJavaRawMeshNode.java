@@ -74,6 +74,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceAdmissionGua
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
@@ -93,6 +94,7 @@ import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.runtime.spots.ZLinkSpotFlowFrame;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
+import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -2146,26 +2148,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         return current != null && current.peerOrNullFromOwner(targetNodeRid) != null
                 ? Optional.empty()
                 : Optional.of(ZLinkOneWayCalls.TARGET_NOT_FOUND);
-    }
-
-    void requireNodeRequestTarget(RoutingId targetNodeRid) {
-        if (!isObjectClientNodeDirectTarget(targetNodeRid)) {
-            if (routingId.equals(targetNodeRid)) return;
-            var classification = classifyNodeSendTarget(targetNodeRid);
-            if (classification.isEmpty()) return;
-            // This status is recorded only after local admission rejection or intent closure.
-            // An intent still connecting or waiting for ADMIT enters durable request admission.
-            if (classification.orElseThrow() == ZLinkOneWayCalls.ROUTE_NOT_CONNECTED) {
-                throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.UNAVAILABLE,
-                        "RouteMesh node request route is not connected: " + targetNodeRid);
-            }
-            // The reconciler can publish a descriptor before issuing the connection intent.
-            if (peerAdmissionExpectations.containsKey(targetNodeRid)) return;
-        }
-        throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.NOT_FOUND,
-                "RouteMesh node request target was not found: " + targetNodeRid);
     }
 
     @Override
@@ -5595,7 +5577,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     CompletionStage<Void> sendBoundSession(
-            ZLinkJavaRawSpotNode.ActorSessionBinding binding, List<Message> parts) {
+            ZLinkJavaRawSpotNode.ActorSessionBinding binding, List<Message> parts, int channel) {
         RoutingId sessionOwner = binding.sessionOwnerNodeRid();
         long sessionOwnerGeneration = binding.sessionOwnerNodeGeneration();
         boolean localSessionOwner = routingId.equals(sessionOwner);
@@ -5603,12 +5585,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             return CompletableFuture.failedFuture(
                     new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
         }
-        var actorRoute =
-                new ZLinkServiceM6BWireCodec.ActorRouteFence(
-                        binding.actor(),
-                        binding.targetNodeGeneration(),
-                        binding.authorityOwnerGeneration(),
-                        binding.actorOwnerLeaseGeneration());
+        var header =
+                new ZLinkBoundSessionPushCodec.Header(
+                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                binding.actor(),
+                                binding.targetNodeGeneration(),
+                                binding.authorityOwnerGeneration(),
+                                binding.actorOwnerLeaseGeneration()),
+                        binding.bindingGeneration(),
+                        channel);
         if (localSessionOwner) {
             // Join completion can push before command 44 updates the Session's Actor route.
             // The Session owner already has the binding and owns push admission.
@@ -5623,14 +5608,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             return handler.handle(
                             sessionOwner,
                             sessionOwnerGeneration,
-                            new ZLinkServiceM6BWireCodec.BoundSessionSend(
-                                    actorRoute, binding.bindingGeneration()),
+                            header,
                             ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts))
                     .thenAccept(
                             accepted -> {
                                 if (!accepted) {
-                                    // Session-Actor binding §12: a stale binding fence ends
-                                    // Unavailable.
+                                    // Session-Actor binding §12: a stale binding fence ends Unavailable.
                                     throw new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
                                 }
                             });
@@ -5638,15 +5621,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         return port.send(
                 requireStarted(),
                 sessionOwner,
-                List.of(
-                        statefulWire.encodeBoundSessionSendHeader(
-                                actorRoute, binding.bindingGeneration()),
-                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(parts)));
+                ZLinkBoundSessionPushCodec.encode(
+                        header, ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts)));
     }
 
     /**
-     * A push to a remote Session owner and the relocation target's relay-ready check share this
-     * route admission condition (relocation §4.3).
+     * The one ready condition for a route to a Session owner: the push submits on it, and a
+     * relocation target waits for it before relay-ready (relocation §4.3).
      */
     private boolean sessionOwnerRouteReady(RoutingId sessionOwner, long sessionOwnerGeneration) {
         ZLinkServiceTopologyRegistry currentTopology = topology;
@@ -7035,7 +7016,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         : ServiceWireConstants.recoverRequestCorrelation(
                                 inbound.frames().getFirst());
         if (inbound.requestSequence() == null || correlation == null) {
-            messageMetrics.dropped(surface, "decode_error");
+            messageMetrics.dropped(surface, ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED.traceName());
             return;
         }
         port.reply(
@@ -8123,11 +8104,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 || !command.reservation().targetNodeRid().equals(routingId)
                 || command.reservation().targetNodeGeneration()
                         != localDescriptor.lifecycleGeneration()) {
-            var pair =
-                    ZLinkRequestFailureMapping.outgoing(
-                            ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            (int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_MOVING);
-            replyUserSpotCreateFailure(inbound, command, pair[0], pair[1]);
+            replyUserSpotCreateFailure(inbound, command, 107, 33);
             return;
         }
         UserSpotOperationKey operationKey =
@@ -8151,10 +8128,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                 command.stableType(),
                                                 command.reservation(),
                                                 command.deadlineUnixMs()))),
-                        command.deadlineUnixMs(),
-                        true);
+                        command.deadlineUnixMs());
         if (admission.fingerprintMismatch()) {
-            replyUserSpotCreateFailure(inbound, command, RequestResult.INVALID_ARGUMENT.value(), 0);
+            replyUserSpotCreateFailure(inbound, command, 110, 0);
+            return;
+        }
+        if (admission.expiredNew()) {
+            replyUserSpotCreateFailure(inbound, command, 101, 0);
+            return;
+        }
+        if (admission.slot() == null) {
+            replyUserSpotCreateFailure(inbound, command, 108, 0);
             return;
         }
         if (!admission.owner()) {
@@ -8255,11 +8239,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             replyActorCreateFailure(
                     inbound,
                     command,
-                    ZLinkRequestFailureMapping.receivedFailure(
+                    new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            "Actor create target or source lifecycle is unavailable",
-                            (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
-                            Map.of()));
+                            "Actor create target or source lifecycle is unavailable"));
             return;
         }
         CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> completion;
@@ -8471,8 +8453,18 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             return new UserSpotTerminalReply(
                     typed.terminalResult(), typed.failureCode(), null, null, null);
         }
-        int[] terminal = ZLinkRequestFailureMapping.outgoing(current);
-        return new UserSpotTerminalReply(terminal[0], terminal[1], null, null, null);
+        if (current instanceof ZLinkFrameworkException typed) {
+            int[] terminal =
+                    ZLinkRequestFailureMapping.outgoing(
+                            typed.kind(), ZLinkRequestFailureMapping.causeCode(typed));
+            return new UserSpotTerminalReply(terminal[0], terminal[1], null, null, null);
+        }
+        return new UserSpotTerminalReply(
+                RequestResult.INTERNAL_ERROR.value(),
+                (int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_FAILED,
+                null,
+                null,
+                null);
     }
 
     private void sendUserSpotCreateTerminal(
@@ -9095,24 +9087,37 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     private void dispatchBoundSessionSend(
             ZLinkJavaRawServicePort.Inbound inbound, long sourceLifecycle) {
-        List<byte[]> frames = inbound.frames();
-        if (frames.size() != 2 || inbound.requestSequence() != null) {
+        String surface = ZLinkDispatchErrorSurface.STREAM_SESSION.traceName();
+        ZLinkBoundSessionPushCodec.Decoded push;
+        try {
+            if (inbound.requestSequence() != null) {
+                throw new IllegalArgumentException("bound Session push must be one-way");
+            }
+            push = ZLinkBoundSessionPushCodec.decode(inbound.frames());
+            try (var parts = ZLinkServiceM6AWireCodec.viewFrameworkMultipart(push.payload())) {
+                if (push.header().channel() >= 0
+                        && (parts.size() != 1
+                                || ZLinkStreamFrameCodec.payloadCompressed(
+                                        ZLinkFrameworkMultipartView.buffer(parts, 0)))) {
+                    throw new IllegalArgumentException(
+                            "unreliable bound Session push requires one uncompressed STREAM frame");
+                }
+            }
+        } catch (IllegalArgumentException invalid) {
+            rejectProtocolRecord(inbound, surface);
             return;
         }
-        try {
-            ZLinkServiceM6BWireCodec.BoundSessionSend send =
-                    statefulWire.decodeBoundSessionSendHeader(frames.getFirst());
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload =
-                    wire.decodeApplicationPayload(frames.get(1));
-            var handler = boundSessionSendHandler;
-            if (handler == null) {
-                return;
-            }
-            Objects.requireNonNull(
-                    handler.handle(inbound.source(), sourceLifecycle, send, payload),
-                    "bound Session send handler result");
-        } catch (RuntimeException invalid) {
-            // A malformed or stale one-way record has no terminal route.
+        var handler = boundSessionSendHandler;
+        if (handler != null) {
+            handler.handle(inbound.source(), sourceLifecycle, push.header(), push.payload())
+                    .whenComplete(
+                            (accepted, failure) -> {
+                                if (failure != null) {
+                                    ZLinkTelemetryOwner.logParameters(
+                                            telemetryHost, LOGGER, Level.WARNING,
+                                            "Bound Session push submission failed: {0}", failure);
+                                }
+                            });
         }
     }
 
@@ -10300,11 +10305,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     UserSpotTerminalAdmission admitUserSpotOperation(
             UserSpotOperationKey key, byte[] fingerprint, long deadlineUnixMs) {
-        return admitUserSpotOperation(key, fingerprint, deadlineUnixMs, false);
-    }
-
-    private UserSpotTerminalAdmission admitUserSpotOperation(
-            UserSpotOperationKey key, byte[] fingerprint, long deadlineUnixMs, boolean creation) {
         return inUserSpotTerminalStateLane(
                 () -> {
                     long now = currentTimeMillis.getAsLong();
@@ -10324,8 +10324,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 ? new UserSpotTerminalAdmission(existing, false, false, false)
                                 : new UserSpotTerminalAdmission(null, false, true, false);
                     }
-                    // Creation must consult the durable outcome or abort its exact reservation.
-                    if (!creation && deadlineUnixMs < now) {
+                    if (deadlineUnixMs < now) {
                         return new UserSpotTerminalAdmission(null, false, false, true);
                     }
                     UserSpotTerminalSlot created =

@@ -47,6 +47,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
@@ -1042,6 +1043,37 @@ final class ZLinkSessionActorBindingContractTest {
     }
 
     @Test
+    void remoteUnreliablePushUsesCurrentSlotGenerationAndRejectsTheRetiredBinding() {
+        FakeStream stream = new FakeStream();
+        ZLinkSessionActorsRuntime runtime = runtime(stream);
+        var first = (ZLinkBoundActor) runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A))
+                .toCompletableFuture().join();
+        var previous = boundSend(NODE_A, 3, 9, 4);
+        var beforeRebind = new ZLinkBoundSessionPushCodec.Header(
+                previous.actor(), previous.expectedBindingGeneration(), 255);
+
+        try {
+            assertTrue(push(runtime, beforeRebind, "before-rebind"));
+            assertEquals(List.of(first.actorSlot(), 255, first.udpGeneration()),
+                    stream.lastUnreliablePush);
+
+            stream.nativeBindingGeneration = BINDING_GENERATION + 1;
+            var current = (ZLinkBoundActor) runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_B))
+                    .toCompletableFuture().join();
+            assertFalse(push(runtime, beforeRebind, "stale-push"));
+            assertEquals(List.of("before-rebind"), stream.boundPushes);
+            var replacement = boundSend(NODE_B, 3, 9, 4, 7, BINDING_GENERATION + 1);
+            assertTrue(push(runtime, new ZLinkBoundSessionPushCodec.Header(
+                    replacement.actor(), replacement.expectedBindingGeneration(), 0), "after-rebind"));
+            assertEquals(List.of(current.actorSlot(), 0, current.udpGeneration()),
+                    stream.lastUnreliablePush);
+            assertEquals(List.of("before-rebind", "after-rebind"), stream.boundPushes);
+        } finally {
+            runtime.notifyDisconnectedAll().toCompletableFuture().join();
+        }
+    }
+
+    @Test
     void rebindCompletesAfterInstallingCurrentBindingWithoutWaitingForRetiredCleanup()
             throws Exception {
         FakeStream stream = new FakeStream();
@@ -1751,7 +1783,7 @@ final class ZLinkSessionActorBindingContractTest {
         return runtime;
     }
 
-    private static ZLinkServiceM6BWireCodec.BoundSessionSend boundSend(
+    private static ZLinkBoundSessionPushCodec.Header boundSend(
             RoutingId nodeRid,
             long nodeGeneration,
             long authorityOwnerGeneration,
@@ -1765,14 +1797,14 @@ final class ZLinkSessionActorBindingContractTest {
                 BINDING_GENERATION);
     }
 
-    private static ZLinkServiceM6BWireCodec.BoundSessionSend boundSend(
+    private static ZLinkBoundSessionPushCodec.Header boundSend(
             RoutingId nodeRid,
             long nodeGeneration,
             long authorityOwnerGeneration,
             long ownerLeaseGeneration,
             long objectGeneration,
             long bindingGeneration) {
-        return new ZLinkServiceM6BWireCodec.BoundSessionSend(
+        return new ZLinkBoundSessionPushCodec.Header(
                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
                         new ZLinkBackendActorRef(nodeRid, "actor-1", objectGeneration),
                         nodeGeneration,
@@ -1783,7 +1815,7 @@ final class ZLinkSessionActorBindingContractTest {
 
     private static boolean push(
             ZLinkSessionActorsRuntime runtime,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
+            ZLinkBoundSessionPushCodec.Header command,
             String payload) {
         return runtime.acceptBoundSessionSendAsync(command, outboundPayload(payload))
                 .toCompletableFuture()
@@ -1951,6 +1983,7 @@ final class ZLinkSessionActorBindingContractTest {
                 new ConcurrentHashMap<>();
         private RuntimeException boundAdmissionFailure;
         private boolean deferUnbind;
+        private List<Integer> lastUnreliablePush;
         private SubmitResult relayFailure;
         private CompletableFuture<List<Message>> pendingBoundRequest;
         CompletionStage<Void> bindingAcknowledgement = CompletableFuture.completedFuture(null);
@@ -2230,6 +2263,18 @@ final class ZLinkSessionActorBindingContractTest {
             CompletableFuture<Void> admission = new CompletableFuture<>();
             boundPushAdmissions.add(admission);
             return admission;
+        }
+
+        @Override
+        public CompletionStage<Void> sendBoundSessionPushAsync(
+                RoutingId sessionRid, int slot, List<Message> parts, int channel, int generation) {
+            if (channel < 0) {
+                return ZLinkBackendStreamSocket.super.sendBoundSessionPushAsync(
+                        sessionRid, slot, parts, channel, generation);
+            }
+            lastUnreliablePush = List.of(slot, channel, generation);
+            boundPushes.add(parts.getFirst().toUtf8String());
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override
