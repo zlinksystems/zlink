@@ -3065,7 +3065,6 @@ export class ZLinkFrameworkRuntimeHost
       },
       registration: this.options.registration,
       messageFlow: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink).flow,
-      routeTransport: this.routeTransport,
       streamBindingRuntime: this.streamBindingRuntime,
       spotManager: () => this.spotManager,
       actorManager: () => this.actorManager,

@@ -354,11 +354,11 @@ export interface ServiceSessionDelivery {
   readonly egress: ZLinkStateLane;
   readonly binding: ServiceSessionBinding;
   /**
-   * Delivers the M6A application frame after the binding fence has
+   * Delivers the decoded application payload after the binding fence has
    * been validated. The stream adapter owns multipart decoding at that point.
    */
   readonly deliver: (
-    sessionRid: string, payloadFrame: Uint8Array, unreliableChannel?: number
+    sessionRid: string, payload: Uint8Array, unreliableChannel?: number
   ) => Promise<boolean>;
   readonly close?: () => Promise<void>;
   /** Enqueues the replacement lifecycle callback on the owning STREAM session. */
@@ -2509,15 +2509,13 @@ export class ServiceStatefulRuntime {
     }
     if (routingIdsEqual(binding.sessionOwnerNodeRid, this.nodeRid)) {
       return this.submitCurrentBoundSession(
-        actor, expectedBindingGeneration, encodeApplicationPayload(payload), unreliableChannel,
-        this.nodeRid
+        actor, expectedBindingGeneration, payload.payload, unreliableChannel, undefined
       );
     }
     const actorFence = this.tryActorFence(actor);
     if (actorFence === undefined) return SubmitResult.InvalidState;
-    const ownerLeaseGeneration = this.sessionOwnerDescriptors?.local()?.leaseGeneration;
     const parts = encodeBoundSessionSendRecord(
-      ownerLeaseGeneration === undefined ? actorFence : { ...actorFence, ownerLeaseGeneration },
+      actorFence,
       expectedBindingGeneration,
       payload,
       unreliableChannel
@@ -2941,7 +2939,7 @@ export class ServiceStatefulRuntime {
       case 'boundSessionReplaced':
         return this.handleBoundSessionReplaced(ingress, record);
       case 'boundSessionSend':
-        return await this.deliverBoundSession(ingress, record, payloadFrame);
+        return await this.deliverBoundSession(ingress, record);
       case 'instanceSpot': {
         if (
           record.activation === 'ready' &&
@@ -4621,13 +4619,12 @@ export class ServiceStatefulRuntime {
 
   private async deliverBoundSession(
     ingress: RawServiceIngressRecord,
-    record: Extract<ServiceStatefulWireRecord, { readonly kind: 'boundSessionSend' }>,
-    payloadFrame: Uint8Array | undefined
+    record: Extract<ServiceStatefulWireRecord, { readonly kind: 'boundSessionSend' }>
   ): Promise<RawServicePumpResult> {
     const result = await this.submitCurrentBoundSession(
       record.actor.actor,
       record.expectedBindingGeneration,
-      payloadFrame!,
+      record.payload,
       record.channel,
       ingress.sourceRoutingId,
       ingress.applicationJobOwner
@@ -4638,16 +4635,16 @@ export class ServiceStatefulRuntime {
   private async submitCurrentBoundSession(
     actor: ServiceActorRef,
     expectedBindingGeneration: bigint,
-    payloadFrame: Uint8Array,
+    payload: Uint8Array,
     channel: number | undefined,
-    sourceRid: string,
+    sourceRid: string | undefined,
     ingressOwner?: ApplicationIngressRecordOwner
   ): Promise<number> {
     // The binding key is ActorId and ObjectGeneration. Only the Session owner
     // compares the expected binding generation before admitting to its FIFO.
     const delivery = this.sessionDeliveries.get(actorKey(actor));
     if (delivery === undefined || delivery.binding.bindingGeneration !== expectedBindingGeneration) {
-      this.traceRejectedBoundSessionSend(actor.actorId, sourceRid, delivery?.binding.sessionRid,
+      this.traceRejectedBoundSessionSend(actor.actorId, sourceRid, undefined,
         ZLinkDispatchErrorReason.StaleTarget);
       return SubmitResult.NotFound;
     }
@@ -4657,7 +4654,7 @@ export class ServiceStatefulRuntime {
     try {
       const submitted = await this.enqueueSessionDelivery(delivery, () => {
         job?.releaseBeforeHandler();
-        return delivery.deliver(sessionRid, payloadFrame, channel);
+        return delivery.deliver(sessionRid, payload, channel);
       });
       if (submitted) return SubmitResult.Ok;
       this.traceRejectedBoundSessionSend(actor.actorId, sourceRid, sessionRid,
@@ -4666,6 +4663,10 @@ export class ServiceStatefulRuntime {
     } catch (error) {
       const result =
         isZLinkBackendResultError(error) && error.operation === 'submit' ? error.result : undefined;
+      // Mesh ingress owns protocol errors. Local exceptions go to the caller.
+      if (error instanceof ServiceWireProtocolError || (result === undefined && sourceRid === undefined)) {
+        throw error;
+      }
       const reason =
         result === SubmitResult.Backpressured || result === SubmitResult.NotAdmitted
           ? ZLinkDispatchErrorReason.Backpressure
@@ -4675,8 +4676,7 @@ export class ServiceStatefulRuntime {
               ? ZLinkDispatchErrorReason.StaleTarget
               : ZLinkDispatchErrorReason.HandlerException;
       this.traceRejectedBoundSessionSend(actor.actorId, sourceRid, sessionRid, reason, error);
-      if (result === undefined) throw error;
-      return result;
+      return result ?? SubmitResult.InvalidState;
     } finally {
       job?.close();
     }
@@ -4684,11 +4684,13 @@ export class ServiceStatefulRuntime {
 
   private traceRejectedBoundSessionSend(
     actorId: string,
-    sourceRid: string,
+    sourceRid: string | undefined,
     sessionRid: string | undefined,
     errorReason: ZLinkDispatchErrorReason,
     error?: unknown
   ): void {
+    // Local calls surface rejection through their submit result and caller.
+    if (sourceRid === undefined) return;
     const tracePoint = flowIfEnabled(this.dispatchErrors?.flow, ZLinkMessageFlowOutcome.Dropped);
     if (tracePoint === undefined) return;
     tracePoint.trace({

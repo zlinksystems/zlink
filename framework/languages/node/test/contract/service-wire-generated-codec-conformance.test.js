@@ -487,6 +487,7 @@ test('generated TypeScript codec consumes every indexed conformance case', () =>
           bytes,
           label
         );
+        // Record 36 has mesh golden coverage in bound-session-send-wire.test.js.
         if (indexed.surface.commandId !== 36) {
           const [oracleDecode, oracleEncode] = commandOracles.get(indexed.surface.commandId);
           assert.deepEqual(
@@ -522,6 +523,7 @@ test('generated TypeScript codec consumes every indexed conformance case', () =>
       const bytes = frameBytes(item.entry, item.fixture);
       const [decode] = commands.get(item.indexed.surface.commandId);
       assert.throws(() => decode(bytes, context), undefined, label);
+      // Record 36 malformed heads are also exercised through mesh ingress.
       if (item.indexed.surface.commandId !== 36) {
         const [oracleDecode] = commandOracles.get(item.indexed.surface.commandId);
         assert.throws(() => oracleDecode(bytes), undefined, `${label}:oracle`);

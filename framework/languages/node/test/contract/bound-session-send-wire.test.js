@@ -7,7 +7,7 @@ const observation = require('./fixtures/message-flow-observation.cjs')(delivery)
 test.after(() => observation.close());
 
 const net = require('node:net');
-const { once } = require('node:events');
+const { EventEmitter, on, once } = require('node:events');
 const zlink = require('@zlink-systems/zlink');
 const { RequestResult } = zlink;
 const framework = require('../../packages/framework/dist/internal');
@@ -17,7 +17,7 @@ const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } =
   require('../../packages/framework/dist/runtime/host/application-job-queue');
 const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
 const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
-const { encodeMultipartApplicationPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { decodeApplicationPayloadView, encodeMultipartApplicationPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const { RawServiceMeshRuntime } = require('../../packages/framework/dist/runtime/foundation/raw-service-mesh-runtime');
 const { ZLinkNodeRawBindingPort } = require('../../packages/framework/dist/runtime/backend/node/node-raw-binding-port');
 const { wrapSocket } = require('../../packages/framework/dist/runtime/backend/node/node-socket-backend-adapter');
@@ -63,26 +63,24 @@ for (const vector of golden.canonical) {
     const arrivals = [];
     let arrived;
     const arrival = new Promise(resolve => { arrived = resolve; });
-    t.mock.method(session.stateful, 'deliverBoundSession', (_ingress, record, frame) => {
-      arrivals.push({ record, frame });
+    t.mock.method(session.stateful, 'deliverBoundSession', (_ingress, record) => {
+      arrivals.push(record);
       arrived();
       return 'application';
     });
     assert.equal(await session.receive([Buffer.from(vector.hex, 'hex'), payloadFrame]), 'application');
     await arrival;
     assert.deepEqual(arrivals, [{
-      record: {
-        kind: 'boundSessionSend',
-        actor: {
-          actor,
-          targetNodeGeneration: BigInt(vector.decoded.actor.targetNodeGeneration),
-          authorityOwnerGeneration: BigInt(vector.decoded.actor.expectedAuthorityOwnerGeneration),
-          ownerLeaseGeneration: BigInt(vector.decoded.actor.expectedOwnerLeaseGeneration)
-        },
-        expectedBindingGeneration,
-        ...(vector.decoded.channel === undefined ? {} : { channel: Number(vector.decoded.channel) })
+      kind: 'boundSessionSend',
+      actor: {
+        actor,
+        targetNodeGeneration: BigInt(vector.decoded.actor.targetNodeGeneration),
+        authorityOwnerGeneration: BigInt(vector.decoded.actor.expectedAuthorityOwnerGeneration),
+        ownerLeaseGeneration: BigInt(vector.decoded.actor.expectedOwnerLeaseGeneration)
       },
-      frame: payloadFrame
+      expectedBindingGeneration,
+      payload: decodeApplicationPayloadView(payloadFrame).payload,
+      ...(vector.decoded.channel === undefined ? {} : { channel: Number(vector.decoded.channel) })
     }]);
   });
 }
@@ -96,26 +94,28 @@ for (const vector of golden.malformed) {
   });
 }
 
-function sender(t, runtime) {
-  const stateful = new ServiceStatefulRuntime(runtime, actor.nodeRid, 2n);
-  stateful.setSessionOwnerDescriptors({ local: () => ({ ownerId: actor.nodeRid, leaseGeneration: 4n }) });
+function sender(t, runtime, routeFence) {
+  const nodeRid = runtime.topology.localDescriptor().nodeRoutingId;
+  const stateful = new ServiceStatefulRuntime(runtime, nodeRid, 2n);
+  stateful.setSessionOwnerDescriptors({ local: () => ({ ownerId: nodeRid, leaseGeneration: 7n }) });
   const entry = stateful.entrySpot().ref;
-  stateful.restoreActorAuthority(actor.actorId, 'Actor', actor.generation, 3n, entry.spotId, entry.generation, 1n);
-  stateful.restoreActorSessionBinding(actor, 'session-owner', 'session', expectedBindingGeneration);
-  const backend = new ZLinkNodeRawMeshBackend('mesh', actor.nodeRid, {}, undefined, undefined, undefined,
+  const local = stateful.restoreActorAuthority(
+    actor.actorId, 'Actor', actor.generation, 3n, entry.spotId, entry.generation, 1n
+  );
+  stateful.restoreActorSessionBinding(local.ref, 'session-owner', 'session', expectedBindingGeneration);
+  if (routeFence !== undefined) stateful.rememberActorRoute(routeFence);
+  const backend = new ZLinkNodeRawMeshBackend('mesh', nodeRid, {}, undefined, undefined, undefined,
     undefined, { stateful });
   const node = meshActorSessionNodeAdapter(backend);
   t.after(() => stateful.close());
   return new ZLinkNativeFallbackBoundSession({
     runtime: new framework.ZLinkStreamBindingRuntime(),
-    routedTransport: { async submitInfrastructure() { return { status: ZLinkSubmitStatus.Submitted }; } },
     targetProvider: () => ({
       actorRef: { ...actor, objectGeneration: actor.generation, bindingGeneration: expectedBindingGeneration },
       remoteTarget: { sessionNodeRid: 'session-owner', targetNodeRid: 'session-owner' }
     }),
     nativeActorNodeProvider: () => node,
-    localActorProvider: () => true,
-    remoteActorPacketTargetProvider: () => undefined,
+    localActorProvider: () => routeFence === undefined,
     actorId: actor.actorId,
     reportError(error) { throw error; }
   });
@@ -125,14 +125,21 @@ for (const vector of golden.canonical) {
   test(`Actor bound push emits the golden head: ${vector.name}`, async t => {
     const sent = [];
     const { runtime } = rawMeshFixture({
-      descriptor: serviceNodeDescriptor(actor.nodeRid, { lifecycleGeneration: 2n })
+      descriptor: serviceNodeDescriptor('relay', { lifecycleGeneration: 2n })
     });
     t.after(() => runtime.close());
     t.mock.method(runtime, 'sendApplication', async (target, parts) => {
       sent.push({ target, parts });
       return true;
     });
-    const session = sender(t, runtime);
+    // The golden lease is the routed Actor's lease, distinct from this node's lease
+    // and from the local native Actor fence's lifecycle-based fallback.
+    const session = sender(t, runtime, {
+      actor,
+      targetNodeGeneration: 2n,
+      authorityOwnerGeneration: 3n,
+      ownerLeaseGeneration: 4n
+    });
     const call = session.send({ value: 'push' }).packetName('Push');
     if (vector.decoded.channel !== undefined) call.unreliable(Number(vector.decoded.channel));
     await call.submit();
@@ -143,14 +150,15 @@ for (const vector of golden.canonical) {
   });
 }
 
-function startMesh(t, nodeRid, lifecycleGeneration, queue) {
+function startMesh(t, nodeRid, lifecycleGeneration, queue, onProtocolError) {
   const runtime = new RawServiceMeshRuntime({
     descriptor: serviceNodeDescriptor(nodeRid, {
       lifecycleGeneration,
       advertisedEndpoint: 'tcp://127.0.0.1:0'
     }),
     bindingPort: new ZLinkNodeRawBindingPort(),
-    applicationJobQueue: queue
+    applicationJobQueue: queue,
+    onProtocolError
   });
   runtime.start();
   t.after(() => runtime.close());
@@ -160,30 +168,50 @@ function startMesh(t, nodeRid, lifecycleGeneration, queue) {
 test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session owner', { timeout: 5000 }, async t => {
   await observation.reset();
   const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
-  const sessionNode = startMesh(t, 'session-owner', 1n, queue);
+  const protocolErrors = [];
+  const sessionNode = startMesh(t, 'session-owner', 1n, queue, event => protocolErrors.push(event));
   const actorNode = startMesh(t, actor.nodeRid, 2n,
     new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()));
   const stateful = withTestSessionOwners(new ServiceStatefulRuntime(sessionNode, 'session-owner', 1n));
   t.after(() => stateful.close());
-  const descriptor = sessionNode.topology.localDescriptor();
-  actorNode.connectPeer(descriptor.advertisedEndpoint, descriptor);
-  const peerDeadline = performance.now() + 1000;
-  while (!actorNode.isPeerRouteReady('session-owner') || !sessionNode.isPeerRouteReady(actor.nodeRid)) {
-    assert(performance.now() < peerDeadline, 'both mesh nodes must admit the selected route');
-    await actorNode.pumpBatch(true, true);
-    await sessionNode.pumpBatch(true, true);
-    await new Promise(resolve => setImmediate(resolve));
+  const ingress = new EventEmitter();
+  const arrivals = on(ingress, 'record', { signal: t.signal });
+  t.after(() => arrivals.return());
+  const finishReceive = sessionNode.finishReceive.bind(sessionNode);
+  t.mock.method(sessionNode, 'finishReceive', (record, owner, observe, result) => {
+    const finished = finishReceive(record, owner, observe, result);
+    if (record.parts[0]?.[3] === statefulWire.M6bServiceWireCommand.boundSessionSend) {
+      ingress.emit('record', finished);
+    }
+    return finished;
+  });
+  async function receivePush() {
+    return (await arrivals.next()).value[0];
   }
 
-  async function receivePush() {
-    const deadline = performance.now() + 1000;
-    for (;;) {
-      const result = await sessionNode.pumpOne();
-      if (result !== 'noData' && result !== 'infrastructure') return result;
-      assert(performance.now() < deadline, 'push must reach the Session owner');
-      await new Promise(resolve => setImmediate(resolve));
+  function attachPump(runtime) {
+    let pending = Promise.resolve();
+    function ready(receive, route, connect) {
+      pending = pending.then(async () => {
+        let more = await runtime.pumpBatch(receive, route, connect);
+        while (more) more = await runtime.pumpBatch();
+      });
+      void pending.catch(error => ingress.emit('error', error));
     }
+    runtime.setReadableHandler(ready);
+    return ready;
   }
+  attachPump(sessionNode);
+  const wakeActor = attachPump(actorNode);
+  const descriptor = sessionNode.topology.localDescriptor();
+  const peerDeadline = BigInt(Date.now() + 1000);
+  const ready = Promise.all([
+    actorNode.waitForPeerRoute('session-owner', 1n, peerDeadline, t.signal),
+    sessionNode.waitForPeerRoute(actor.nodeRid, 2n, peerDeadline, t.signal)
+  ]);
+  actorNode.connectPeer(descriptor.advertisedEndpoint, descriptor);
+  wakeActor(false, false, true);
+  await ready;
 
   const context = zlink.createContext();
   const nativeSocket = zlink.createStreamSocket(context);
@@ -196,12 +224,20 @@ test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session
   t.after(() => { client.destroy(); packet.close(); nativeSocket.close(); context.close(); });
   await once(client, 'connect');
   // A first STREAM packet identifies the TCP peer's server-assigned RID.
+  const packetReady = new Promise((resolve, reject) => {
+    nativeSocket.setReadableHandler(() => {
+      try {
+        if (nativeSocket.recvPacket(packet, zlink.RecvFlags.DontWait)) {
+          nativeSocket.setReadableHandler(() => {});
+          resolve();
+        }
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
   client.write(Buffer.from([0, 1, 0, 0, 0, 1, 0, 0]));
-  const deadline = performance.now() + 1000;
-  while (!nativeSocket.recvPacket(packet, zlink.RecvFlags.DontWait)) {
-    assert(performance.now() < deadline, 'TCP peer must publish its STREAM routing ID');
-    await new Promise(resolve => setImmediate(resolve));
-  }
+  await packetReady;
   const sessionRid = packet.routingId;
   assert.ok(sessionRid);
   const mesh = new ZLinkNodeRawMeshBackend('mesh', 'session-owner', {}, undefined, undefined,
@@ -254,10 +290,14 @@ test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session
   const clientFrame = once(client, 'data');
   // The default Errors configuration emits refusals and submission failures.
   stateful.setDispatchErrorReporter(new ZLinkDispatchErrorReporter(), 'mesh');
+  const events = () => observation.telemetryRecords.map(record => record.attributes)
+    .filter(attributes => attributes.actor_id === actor.actorId);
   const rawSend = t.mock.method(actorNode, 'sendApplication');
   const source = sender(t, actorNode);
-  await source.send({ value: 'push' }).packetName('Push').submit();
+  await source.send({ value: 'push' }).packetName('Push').metadata('seq', '1').submit();
   assert.equal(rawSend.mock.callCount(), 1);
+  const [, parts] = rawSend.mock.calls[0].arguments;
+  assert.equal(statefulWire.decodeStatefulHeader(...parts).actor.ownerLeaseGeneration, 2n);
   assert.equal(await receivePush(), 'application');
 
   let enterQueue;
@@ -267,7 +307,7 @@ test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session
   const enqueue = stateful.enqueueSessionDelivery.bind(stateful);
   const blocked = t.mock.method(stateful, 'enqueueSessionDelivery', (delivery, submit) =>
     enqueue(delivery, async () => { enterQueue(); await waiting; return submit(); }));
-  await source.send({ value: 'push' }).packetName('Push').unreliable(9).submit();
+  await source.send({ value: 'push' }).packetName('Push').metadata('seq', '3').unreliable(9).submit();
   const pending = receivePush();
   try {
     await Promise.race([queued, pending]);
@@ -292,9 +332,25 @@ test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session
     assert.equal(await receivePush(), 'dropped');
   }
   await observation.observed();
-  const drops = observation.telemetryRecords
-    .map(record => record.attributes)
-    .filter(attributes => attributes.actor_id === actor.actorId);
+  const beforeMalformed = events().length;
+  const malformed = Buffer.from(payloadFrame);
+  malformed.writeUInt32BE(5, malformed.length - 8); // The inner part has only four bytes.
+  assert.equal(await actorNode.sendApplication('session-owner', [
+    Buffer.from(golden.canonical[0].hex, 'hex'), malformed
+  ]), true);
+  assert.equal(await receivePush(), 'protocolError');
+  assert.equal(protocolErrors.length, 1);
+  await observation.observed();
+  const drops = events();
+  assert.equal(drops.length - beforeMalformed + protocolErrors.length, 1, 'malformed ingress is reported once');
+  assert.equal(await actorNode.sendApplication('session-owner', [
+    Buffer.from(golden.canonical[1].hex, 'hex'),
+    encodeMultipartApplicationPayload([submissions[0].part, Buffer.from('extra')], 'Push', 'application/octet-stream')
+  ]), true);
+  assert.equal(await receivePush(), 'protocolError');
+  await observation.observed();
+  assert.equal(events().length, beforeMalformed);
+  assert.equal(protocolErrors.length, 2);
   assert.deepEqual(drops.map(drop => ({
     outcome: drop.outcome,
     action: drop.action,
@@ -305,14 +361,15 @@ test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session
     outcome: 'dropped',
     action: 'drop',
     reason,
-    session: sessionRid.toHex().toLowerCase(),
+    session: reason === 'backpressure' ? sessionRid.toHex().toLowerCase() : undefined,
     packetName: undefined
   })));
   assert.deepEqual(submissions.map(value => value.channel), [9]);
-  for (const part of [transportFrames[0], submissions[0].part]) {
+  for (const [part, seq] of [[transportFrames[0], '1'], [submissions[0].part, '3']]) {
     const decoded = streamProtocol.decodeStreamFrame(part);
     const header = streamProtocol.decodeStreamHeader(decoded.header);
     assert.equal(header.actorSlot, 1);
+    assert.deepEqual(Object.fromEntries(header.metadata), { seq });
     assert.equal(header.kind, streamProtocol.ZLinkStreamMessageKind.Send);
     assert.deepEqual(JSON.parse(Buffer.from(decoded.payload).toString('utf8')), { value: 'push' });
   }

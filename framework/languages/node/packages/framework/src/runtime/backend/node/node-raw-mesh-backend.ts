@@ -131,7 +131,6 @@ import {
   ServiceWireFrameworkErrorCode
 } from '../../foundation/service-wire-constants.generated';
 import {
-  decodeApplicationPayloadView,
   decodeMultipartApplicationPayloadView,
   decodeMultipartApplicationParts,
   decodeMultipartParts,
@@ -2506,8 +2505,8 @@ class RawStreamSessionService implements StreamSessionService {
         sessionRid,
         actor,
         timeoutMs,
-        (_targetSessionRid, payloadFrame, channel) =>
-          this.deliver(sessionKey, actor.actorId, payloadFrame, channel),
+        (_targetSessionRid, payload, channel) =>
+          this.deliver(sessionKey, actor.actorId, payload, channel),
         onBindingReplaced,
         actorAuthority,
         close
@@ -2557,13 +2556,12 @@ class RawStreamSessionService implements StreamSessionService {
   ): Promise<boolean> {
     const target = this.sessionTargets.get(sessionRid);
     if (target === undefined) return false;
-    const parts = decodeMultipartParts(
-      decodeApplicationPayloadView(payload).payload,
-      borrowMultipartPart
-    );
-    if (parts.length === 0) return false;
+    const parts = decodeMultipartParts(payload, borrowMultipartPart);
     const ingress = serviceSessionBindingIngressPortIfRegistered(this);
     if (unreliableChannel !== undefined) {
+      if (parts.length !== 1) {
+        throw new ServiceWireProtocolError('An unreliable STREAM push must contain one frame.');
+      }
       const unreliable = await ingress?.unreliableTarget?.(actorId, target);
       if (unreliable?.actorSlot === undefined) return false;
       const frame = ZLinkBufferMessage.fromOwned(

@@ -1152,6 +1152,7 @@ export type ServiceStatefulWireRecord =
       readonly kind: 'boundSessionSend';
       readonly actor: ServiceActorRouteFence;
       readonly expectedBindingGeneration: bigint;
+      readonly payload: Uint8Array;
       readonly channel?: number;
     }
   | {
@@ -1699,7 +1700,7 @@ export function decodeStatefulHeader(
     case M6bServiceWireCommand.boundSessionSend: {
       try {
         const decoded = decodeBoundSessionSendCommand(
-          [frame, ...(payloadFrame === undefined ? [] : [payloadFrame])],
+          payloadFrame === undefined ? [frame] : [frame, payloadFrame],
           STATEFUL_MESSAGE_CONTEXT
         );
         return {
@@ -1715,6 +1716,7 @@ export function decodeStatefulHeader(
             ownerLeaseGeneration: decoded.actor.expectedOwnerLeaseGeneration
           },
           expectedBindingGeneration: decoded.expectedBindingGeneration,
+          payload: decoded.payload.payload,
           ...(decoded.channel === undefined ? {} : { channel: decoded.channel })
         };
       } catch (error) {

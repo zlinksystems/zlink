@@ -17,7 +17,6 @@ import {
   type ZLinkActorManagerOptions
 } from '../actors';
 import type { ZLinkActorHandoffCoordinator } from '../actors';
-import { type ZLinkActorRoutedJoinTransport } from '../actors';
 import type { ZLinkLocationLifecycle, ZLinkStoreLocationResolvers } from '../locations';
 import type {
   ZLinkNativeFallbackBoundSessionPort,
@@ -43,7 +42,6 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   /** Message flow tracer, so a failed deferred Join records its cause on the flow. */
   readonly messageFlow?: () =>
     import('../diagnostics/message-flow').ZLinkMessageFlowTracer | undefined;
-  readonly routeTransport: ZLinkActorRoutedJoinTransport;
   readonly streamBindingRuntime: ZLinkStreamActorLifecyclePort &
     ZLinkNativeFallbackBoundSessionPort;
   readonly spotManager: () => DefaultZLinkSpotManager | undefined;
