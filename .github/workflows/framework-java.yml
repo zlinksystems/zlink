@@ -46,7 +46,7 @@ on:
         type: boolean
         default: false
       queue_checks_only:
-        description: Run the checks used to admit a pull request to the merge queue.
+        description: Run the checks used to admit a pull request (Linux only).
         required: false
         type: boolean
         default: false
@@ -82,7 +82,7 @@ jobs:
             core_platform: linux-x64
             local_package_root: .artifacts/wsl
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only || startsWith(github.ref_name, 'mergify/merge-queue/')) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","core_platform":"windows-x64","local_package_root":".artifacts/windows"}}]') }}
+        include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","core_platform":"windows-x64","local_package_root":".artifacts/windows"}}]') }}
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
       GRADLE_OPTS: -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000
@@ -320,7 +320,7 @@ jobs:
   framework-java-compare:
     name: Compare Linux and Windows Java results
     runs-on: ${{ vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    if: always() && !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only && !startsWith(github.ref_name, 'mergify/merge-queue/')
+    if: always() && !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only
     needs: framework-java
     steps:
       - name: Checkout repository

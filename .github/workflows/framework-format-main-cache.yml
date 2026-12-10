@@ -1,6 +1,5 @@
 name: Framework format main dependency cache
 
-# Path filters on this main-only entry point do not suppress merge-queue checks.
 on:
   workflow_dispatch:
 

@@ -130,11 +130,10 @@ def workflow_matches(definition, files):
 def select():
     changes = git_output("diff", "--name-only", "--no-renames", "-z", BASE_RANGE)
     files = {os.fsdecode(path) for path in changes.split(b"\0") if path}
-    # Merge-queue push triggers have no language paths. Use the language
-    # selector from Ready for queue and the active main-cache dependency paths.
+    # Use the CI language selector script and the active main-cache dependency paths.
     env = dict(os.environ)
     env.pop("GITHUB_OUTPUT", None)
-    selectors = command("bash", "scripts/ci/ready-for-queue-paths.sh", BASE_RANGE,
+    selectors = command("bash", "scripts/ci/changed-framework-languages.sh", BASE_RANGE,
                         env=env, stdout=subprocess.PIPE, text=True).splitlines()
     selected = {name for name in LANGUAGES if f"{name}=true" in selectors
                 or workflow_matches(workflow(f"framework-{name}-main-cache"), files)}
@@ -142,7 +141,7 @@ def select():
         selected.add("core")
     if workflow_matches(workflow("docs"), files):
         selected.add("docs")
-    selected.add("format")  # The main queue requires this check on every batch.
+    selected.add("format")  # Format is checked on every PR.
     return selected
 
 

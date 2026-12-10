@@ -49,9 +49,6 @@ env:
 
 jobs:
   plan:
-    # Merge queue draft PRs re-trigger pull_request; the original PR already ran these
-    # templates, and the queue needs the hosted runners. Every other job needs plan.
-    if: ${{ !startsWith(github.head_ref, 'mergify/merge-queue/') }}
     name: Plan template matrix
     runs-on: ubuntu-24.04
     outputs:

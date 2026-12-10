@@ -42,7 +42,7 @@ on:
   workflow_dispatch:
     inputs:
       queue_checks_only:
-        # PR verification dispatch (ci-rules, 2026-11-27): Linux queue checks only, no Windows job.
+        # PR verification dispatch (ci-rules, 2026-11-27): Linux checks only, no Windows job.
         description: Run the checks used to admit a pull request (Linux only).
         required: false
         type: boolean
@@ -114,8 +114,7 @@ jobs:
     name: Framework C++ unit and contract tests
     # A repository variable holding a JSON label list (for example
     # ["self-hosted","linux","x64"]) moves this job to a self-hosted runner;
-    # without it the job stays on the GitHub-hosted image. Mergify branches,
-    # manual runs and main cache warming never run untrusted fork code.
+    # without it the job stays on the GitHub-hosted image. Manual runs and main cache warming never run untrusted fork code.
     runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_CPP_LINUX_RUNNER && fromJSON(vars.ZLINK_CPP_LINUX_RUNNER) || 'ubuntu-24.04' }}
     steps:
       # GitHub-hosted runners have 4 cores and 16 GB. The largest Framework test
@@ -422,8 +421,8 @@ jobs:
 
   framework-cpp-windows:
     name: win-x64 / Framework C++ unit and contract tests
-    # Windows runs on schedule, manual and release runs; queue batches and queue checks use Linux only.
-    if: ${{ !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only && !startsWith(github.ref_name, 'mergify/merge-queue/') }}
+    # Windows runs on schedule, manual and release runs; PR verification checks (queue_checks_only) use Linux only.
+    if: ${{ !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only }}
     # Same rule as the Linux job, with its own variable.
     runs-on: ${{ vars.ZLINK_CPP_WINDOWS_RUNNER && fromJSON(vars.ZLINK_CPP_WINDOWS_RUNNER) || 'windows-2022' }}
     env:

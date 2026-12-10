@@ -1,8 +1,6 @@
 name: Core release check
 
-# Called by ready-for-queue.yml. A reusable workflow reports its check only when it runs,
-# so a ready-for-queue run skipped by another label event (merge-queue, queued, dequeued)
-# cannot replace an earlier result with "skipped".
+# Checks that the Core release exists when VERSION changed. scripts/dev/pre-pr.py runs this job locally (core).
 on:
   workflow_call:
     inputs:

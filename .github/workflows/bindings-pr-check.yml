@@ -1,17 +1,18 @@
 name: Bindings PR Check
 
 on:
-  # Every PR gets the named checks, so they can be required.
-  # The changes job selects which checks run; the others succeed in one line.
-  # No `labeled`: a queue label added later must not create a skipped run of
-  # these required checks. For a trial run, add `ci-trial`, then push or reopen.
-  pull_request:
-    types: [opened, reopened, synchronize]
-  merge_group:
-    types: [checks_requested]
-  push:
-    branches:
-      - 'mergify/merge-queue/**'
+# CI runs on request only (user decision 2026-12-10). Uncomment the blocks below to
+# restore the automatic triggers.
+#   # Every PR gets the named checks, so they can be required.
+#   # The changes job selects which checks run; the others succeed in one line.
+#   # No `labeled`: a label added later must not create a skipped run of
+#   # these required checks. For a trial run, add `ci-trial`, then push or reopen.
+#   pull_request:
+#     types: [opened, reopened, synchronize]
+#   merge_group:
+#     types: [checks_requested]
+  # Daily main verification (Z:/tools/ci/main-verify-dispatch.sh) runs every binding check.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,12 +24,11 @@ concurrency:
 jobs:
   changes:
     name: Select binding checks
-    # Mergify batch branches run on push even if Mergify also opens a draft PR.
     if: >-
-      !startsWith(github.head_ref, 'mergify/merge-queue/') &&
-      (vars.ZLINK_BINDINGS_PR_CHECK_ENABLED == 'true' ||
+      vars.ZLINK_BINDINGS_PR_CHECK_ENABLED == 'true' ||
+        github.event_name == 'workflow_dispatch' ||
         (github.event_name == 'pull_request' &&
-          contains(github.event.pull_request.labels.*.name, 'ci-trial')))
+          contains(github.event.pull_request.labels.*.name, 'ci-trial'))
     runs-on: ubuntu-24.04
     outputs:
       rust: ${{ steps.select.outputs.rust }}
@@ -55,6 +55,10 @@ jobs:
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            printf '%s=true\n' rust go python dotnet cpp c java node docs >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           case "$GITHUB_EVENT_NAME" in
             pull_request) range="$PR_BASE...$PR_HEAD" ;;
             merge_group) range="$GROUP_BASE..$GROUP_HEAD" ;;
@@ -92,13 +96,8 @@ jobs:
             "$rust" "$go" "$python" "$dotnet" "$cpp" "$c" "$java" "$node" "$docs" >> "$GITHUB_OUTPUT"
 
   check:
-    # A Mergify batch also gets a draft PR whose pull_request run skips these
-    # jobs; the push run on the batch branch is the real check. A distinct name
-    # keeps that skipped run from shadowing a required check on the same SHA.
-    name: >-
-      Bindings ${{ matrix.name }}${{ startsWith(github.head_ref, 'mergify/merge-queue/')
-      && ' (queue draft PR)' || '' }}
-    # If the changes job fails, these checks are skipped and Mergify's check-success keeps the queue blocked (fail-closed).
+    name: Bindings ${{ matrix.name }}
+    # If the changes job fails, these checks are skipped, so a required check stays unmet (fail-closed).
     needs: changes
     # Fork PRs run on GitHub-hosted runners.
     runs-on: >-
