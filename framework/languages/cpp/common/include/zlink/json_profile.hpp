@@ -731,11 +731,8 @@ struct sax_event
     sax_kind kind;
     bool boolean = false;
     std::int64_t integer = 0;
-    union
-    {
-        std::uint64_t unsigned_integer = 0;
-        std::size_t array_size;
-    };
+    std::uint64_t unsigned_integer = 0;
+    std::size_t array_size = 0;
     double floating = 0;
     std::string_view text{};
 };
