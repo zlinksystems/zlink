@@ -16,7 +16,7 @@
   "constraints": {
     "tick_us": "positive",
     "snapshot_us": "positive when present",
-    "flags": "bit 3 represents used_fallback_input, bits 5..7 are zero, and bits 1..4 are zero unless index is 0",
+    "flags": "bit 3 represents used_fallback_input, bit 5 represents reliable, bits 6..7 are zero, and bits 1..4 are zero unless index is 0",
     "removed": "reliable only",
     "trailing_bytes": "forbidden"
   },

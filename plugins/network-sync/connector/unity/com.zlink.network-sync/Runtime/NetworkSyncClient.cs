@@ -447,8 +447,13 @@ namespace Zlink.NetworkSync
 
             EnterEpoch(anchor);
             AdoptAnchor(anchor);
+            var latestAnchorTick = _snapshots.Count == 0 ? anchor.Tick
+                : Math.Max(anchor.Tick, _snapshots[_snapshots.Count - 1]);
+            var retentionTicks = (ulong)decimal.Ceiling(InterpolationRetentionUs / anchor.TickUs);
+            var retentionBoundary = latestAnchorTick > retentionTicks ? latestAnchorTick - retentionTicks : 0;
+            Objects.PruneRemovalsBefore(retentionBoundary);
             foreach (var (id, value) in records)
-                if (Objects.Apply(anchor.Tick, id, value, false))
+                if ((packet.Reliable || anchor.Tick >= retentionBoundary) && Objects.Apply(anchor.Tick, id, value, false))
                     ObservePredictionObject(anchor, id, value);
             foreach (var removed in packet.Removed)
             {
@@ -456,6 +461,7 @@ namespace Zlink.NetworkSync
                 if (Objects.Apply(anchor.Tick, id, default, true))
                     ObservePredictionObject(anchor, id, default);
             }
+            Objects.PruneRemovalsBefore(retentionBoundary);
             if (_snapshots.Count == 0 || anchor.Tick > _snapshots[_snapshots.Count - 1])
             {
                 if (_snapshots.Count == SnapshotCapacity)
@@ -530,7 +536,7 @@ namespace Zlink.NetworkSync
                 return;
 
             var leadUs = (ulong)decimal.Ceiling(_clock.LeadUs);
-            var interpolationUs = (ulong)decimal.Ceiling(2 * SnapshotIntervalUs + _clock.DownlinkUs + _clock.JitterUs);
+            var interpolationUs = (ulong)decimal.Ceiling(InterpolationRetentionUs);
             if (_prediction is null)
             {
                 _prediction = new NetworkSyncPrediction<TInput, TAction, TObject>(
@@ -545,6 +551,8 @@ namespace Zlink.NetworkSync
             // The envelope has no fragment count. A late same-tick fragment still updates Objects.
             _predictionObjects.Clear();
         }
+
+        private decimal InterpolationRetentionUs => 2 * SnapshotIntervalUs + _clock.DownlinkUs + _clock.JitterUs;
 
         private decimal GetPredictionTarget(ulong now, decimal waitUs = 0, bool continueFromLast = false)
         {

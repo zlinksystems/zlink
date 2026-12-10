@@ -40,11 +40,13 @@ namespace Zlink.NetworkSync
     {
         private readonly Dictionary<NetworkSyncObjectId, Samples> _visible = new();
         private readonly Dictionary<NetworkSyncObjectId, ulong> _removed = new();
+        private readonly List<NetworkSyncObjectId> _expiredRemovals = new();
         private readonly List<(NetworkSyncObjectId Id, bool Appeared)> _events = new();
         internal double RenderTick { get; set; }
         internal bool Holding { get; set; }
 
         public int Count => _visible.Count;
+        internal int RemovedCount => _removed.Count;
         public event Action<NetworkSyncObjectId>? Appeared;
         public event Action<NetworkSyncObjectId>? Removed;
 
@@ -90,6 +92,16 @@ namespace Zlink.NetworkSync
             if (!exists)
                 _events.Add((id, true));
             return true;
+        }
+
+        internal void PruneRemovalsBefore(ulong tick)
+        {
+            _expiredRemovals.Clear();
+            foreach (var id in _removed.Keys)
+                if (_removed[id] < tick)
+                    _expiredRemovals.Add(id);
+            foreach (var id in _expiredRemovals)
+                _removed.Remove(id);
         }
 
         internal void Reset()
