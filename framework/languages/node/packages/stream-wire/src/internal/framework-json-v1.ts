@@ -18,24 +18,18 @@ interface JsonPrimitiveBrands {
   isBooleanObject(value: object): boolean;
 }
 
-// The shared codec also runs in browser bundles, where Node builtins are absent.
-const jsonPrimitiveBrands = (
-  globalThis as {
-    process?: { getBuiltinModule?(name: 'node:util'): { types?: JsonPrimitiveBrands } | undefined };
-  }
-).process?.getBuiltinModule?.('node:util')?.types;
-const stringifyTypedJson =
-  jsonPrimitiveBrands === undefined ? stringifyAndValidate : stringifyWithSchema;
-const isNumberObject = jsonPrimitiveBrands?.isNumberObject;
-const isStringObject = jsonPrimitiveBrands?.isStringObject;
-const isBooleanObject = jsonPrimitiveBrands?.isBooleanObject;
 const booleanValueOf = Boolean.prototype.valueOf;
 const apply = Reflect.apply;
 
 export const stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
 
-/** @internal Configures byte conversion once while keeping JSON policy shared. */
-export function createFrameworkJsonV1Stringifier(encodeBytes: (bytes: Uint8Array) => string) {
+/** @internal Configures platform-specific primitives while keeping JSON policy shared. */
+export function createFrameworkJsonV1Stringifier(
+  encodeBytes: (bytes: Uint8Array) => string,
+  primitiveBrands?: JsonPrimitiveBrands
+) {
+  // The shared codec also runs in browser bundles, so the platform setup point
+  // supplies Node's wrapper brand checks only to the Node framework stringifier.
   // JSON.stringify has already called toJSON. Read the raw source from the
   // holder, including the root wrapper, before applying the shared policy.
   function frameworkJsonV1Replacer(
@@ -55,7 +49,9 @@ export function createFrameworkJsonV1Stringifier(encodeBytes: (bytes: Uint8Array
       throw new TypeError('framework-json-v1 payload is not a JSON value.');
     }
     if (schema !== undefined) {
-      return stringifyTypedJson(value, schema, encodeBytes, replacer, frameworkJsonV1Replacer);
+      return primitiveBrands === undefined
+        ? stringifyAndValidate(value, schema, encodeBytes, replacer, frameworkJsonV1Replacer)
+        : stringifyWithSchema(value, schema, encodeBytes, replacer, primitiveBrands);
     }
     return stringifyProjectedJson(value, encodeBytes, replacer, frameworkJsonV1Replacer);
   };
@@ -113,7 +109,8 @@ function stringifyWithSchema(
   value: unknown,
   schema: ZLinkJsonSchema,
   encodeBytes: (bytes: Uint8Array) => string,
-  replacer: JsonReplacer | undefined
+  replacer: JsonReplacer | undefined,
+  primitiveBrands: JsonPrimitiveBrands
 ): string {
   let frame: JsonEncodeFrame | undefined;
   let error: unknown;
@@ -138,7 +135,10 @@ function stringifyWithSchema(
   const encoded = JSON.stringify(value, function (key, item: unknown) {
     const transformed = replacer === undefined ? item : replacer.call(this, key, item);
     const source = replacer === undefined ? this[key] : transformed;
-    const projected = unboxJsonPrimitive(frameworkJsonV1Value(source, transformed, encodeBytes));
+    const projected = unboxJsonPrimitive(
+      frameworkJsonV1Value(source, transformed, encodeBytes),
+      primitiveBrands
+    );
     while (frame !== undefined && frame.holder !== this) frame = finishFrame(frame);
 
     const raw = isRawJson?.(projected) === true;
@@ -226,12 +226,11 @@ const isRawJson = (
   }
 ).isRawJSON;
 
-function unboxJsonPrimitive(value: unknown): unknown {
+function unboxJsonPrimitive(value: unknown, primitiveBrands: JsonPrimitiveBrands): unknown {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
-  // Only stringifyWithSchema calls this, after selecting the Node brand checks.
-  if (isNumberObject!(value)) return +(value as unknown as number);
-  if (isStringObject!(value)) return String(value);
-  if (isBooleanObject!(value)) return apply(booleanValueOf, value, []);
+  if (primitiveBrands.isNumberObject(value)) return +(value as unknown as number);
+  if (primitiveBrands.isStringObject(value)) return String(value);
+  if (primitiveBrands.isBooleanObject(value)) return apply(booleanValueOf, value, []);
   return value;
 }
 

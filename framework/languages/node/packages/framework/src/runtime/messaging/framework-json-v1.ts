@@ -1,8 +1,12 @@
 import { Buffer } from 'node:buffer';
+import { types } from 'node:util';
 import * as profile from '@zlink-systems/stream-wire/internal/json';
 
 export const FRAMEWORK_JSON_V1_PROFILE = profile.FRAMEWORK_JSON_V1_PROFILE;
-export const stringifyFrameworkJsonV1 = profile.createFrameworkJsonV1Stringifier(encodeNodeBase64);
+export const stringifyFrameworkJsonV1 = profile.createFrameworkJsonV1Stringifier(
+  encodeNodeBase64,
+  types
+);
 
 function encodeNodeBase64(bytes: Uint8Array): string {
   // Borrow the exact byte range. Native Base64 avoids a spread argument list
