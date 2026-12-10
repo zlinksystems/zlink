@@ -256,9 +256,10 @@ Store의 opaque record가 record·sequence counter·index를 하나의 multi-key
 바꾸는 것과 같은 설계로, relocation blob domain 전체를 하나의 hash slot에 고정해 Cluster에서도
 이 domain 안의 어떤 다중 key 연산이든 원자적으로 남게 한다.
 
-`retention`은 Redis `PSETEX` 또는 `SET`의 `PX` option으로 적용하며, provider는 이 Redis
-자체 만료 기능으로 §3의 retention 계약을 구현한다. `Renew`는 같은 key에 새 `PX`를 다시
-설정한다.
+`retention`은 script 안에서 `TIME`으로 한 번 읽은 `nowMs` 기준의 절대 만료(`SET`의 `PXAT`,
+`PEXPIREAT`)로 적용하며, provider는 이 Redis 자체 만료 기능으로 §3의 retention 계약을 구현한다.
+`Renew`는 같은 key에 새 절대 만료를 다시 설정한다. 만료 판정(`PEXPIRETIME ≤ nowMs`)과 결과의 StoreNow도
+같은 `nowMs`를 쓴다 — 상대 TTL(`PX`·`PEXPIRE`)은 script 시작 시각을 기준으로 해 `TIME`과 ms 경계에서 어긋날 수 있기 때문이다.
 
 Redis에 이미 저장된 payload를 옛 key 형식에서 읽어 새 `zlink-relocation-v1` 형식으로
 변환하는 하위 호환 경로는 두지 않는다. 이 형식으로 올라가는 배포는 **clean break**다 — 기존
@@ -315,7 +316,7 @@ golden fixture로 검증하는 key·저장 형식 — 만으로 다음을 확인
 - Redis provider의 public declaration에는 relocation 단계·manifest DTO, script와 key
   배치 type이 없다.
 - Payload의 Redis key가 `{prefix}:{zlink-relocation-v1}:blob:{reference}` 형식을 따르고,
-  raw-bytes `STRING`으로 `PSETEX` 또는 `SET`의 `PX` option을 사용해 저장된다 — 이 벡터는
+  raw-bytes `STRING`으로 `SET`의 `PXAT`(script `TIME` 기준 절대 만료)을 사용해 저장된다 — 이 벡터는
   store record golden fixture(`framework/runtime/wire/golden/store-record-v1.json`)가
   제공한다.
 - 인식하지 못하는 payload 형식을 만나면 명시적으로 실패하며, 옛 key 형식을 읽어 새
