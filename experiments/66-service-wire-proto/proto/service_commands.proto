@@ -1,0 +1,14 @@
+syntax = "proto3";
+package zlink.experiment.service.v1;
+option csharp_namespace = "Zlink.Experiments.ServiceWire.V1";
+
+// Comparable command bodies; the legacy 5-byte header and frame split are documented separately.
+message Hello { uint32 admission = 1; }
+message RouteFence { string id = 1; fixed64 generation = 2; bytes target_node_rid = 3; fixed64 target_node_generation = 4; fixed64 expected_authority_owner_generation = 5; fixed64 expected_owner_lease_generation = 6; }
+message ApplicationPayload { string packet_name = 1; string content_type = 2; bytes payload = 3; }
+message ActorJoin { fixed64 correlation = 1; RouteFence actor = 2; bool entry = 3; RouteFence target_spot = 4; ApplicationPayload payload = 5; }
+message RelocationId { fixed64 high = 1; fixed64 low = 2; }
+message CoordinatorFence { string owner_id = 1; fixed64 lease_generation = 2; bytes node_rid = 3; fixed64 node_generation = 4; string expected_store_version = 5; }
+message TargetFence { bytes node_rid = 1; fixed64 node_generation = 2; string owner_id = 3; fixed64 owner_lease_generation = 4; }
+message ObjectIdentity { string actor_id = 1; fixed64 object_generation = 2; }
+message RelocationPrepare { RelocationId relocation = 1; fixed64 target_attempt_generation = 2; CoordinatorFence coordinator = 3; TargetFence target = 4; uint32 initiator_role = 5; ObjectIdentity object = 6; bytes source_node_rid = 7; fixed64 source_node_generation = 8; fixed64 payload_total_length = 9; uint32 payload_chunk_count = 10; fixed32 payload_checksum_crc32c = 11; uint64 application_version = 12; fixed64 deadline_unix_ms = 13; }
