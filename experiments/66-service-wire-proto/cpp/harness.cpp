@@ -14,7 +14,7 @@
 #include <string_view>
 
 namespace wire = zlink::framework::runtime::protocol::generated::detail;
-namespace pb = zlink::experiment::service::v1;
+namespace service_pb = ::zlink::experiment::service::v1;
 using Bytes = std::vector<std::uint8_t>;
 using Frames = std::vector<Bytes>;
 
@@ -133,15 +133,15 @@ int main(int argc, char** argv)
             const auto label = command + " " + set;
 
             if (command == "hello") {
-                check<pb::Hello>(label, 1, legacy, protobuf, measure, iterations,
+                check<service_pb::Hello>(label, 1, legacy, protobuf, measure, iterations,
                                  wire::encode_hello_1_frames, wire::decode_hello_1_frames);
             } else if (command == "actorJoin") {
                 const wire::codec_context_t context{65536 - std::stoll(overhead), 65536};
-                check<pb::ActorJoin>(label, 28, legacy, protobuf, measure, iterations,
+                check<service_pb::ActorJoin>(label, 28, legacy, protobuf, measure, iterations,
                     [&](const auto& value) { return wire::encode_actorJoin_28_frames(value, context); },
                     [&](const auto& frames) { return wire::decode_actorJoin_28_frames(frames, context); });
             } else if (command == "relocationPrepare") {
-                check<pb::RelocationPrepare>(label, 40, legacy, protobuf, measure, iterations,
+                check<service_pb::RelocationPrepare>(label, 40, legacy, protobuf, measure, iterations,
                                              wire::encode_relocationPrepare_40_frames,
                                              wire::decode_relocationPrepare_40_frames);
             } else {
