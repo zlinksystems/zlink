@@ -144,7 +144,7 @@ UDP는 PACKET 수신 모드에서만 쓴다. RAW mode에서 `udp://`를 bind하�
 
 - **bind 전 설정:** `udp://` bind는 같은 socket의 `ZLINK_OPT_TLS_CERT`·`ZLINK_OPT_TLS_KEY`([소켓 공통 option](README.ko.md))를 QUIC TLS 1.3에 쓴다.
   인증서·키가 없으면 `udp://` bind는 `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`이다. ALPN은 고정 문자열 `zlink-stream/1`이고 설정하지 않는다. 0-RTT와 resumption은 쓰지 않는다.
-- **연결 수 상한:** 리스너 하나의 동시 연결은 `ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS`(기본 10000)까지다. 상한에 닿은 뒤 새 접속은 QUIC 핸드셰이크 전에 거절되고,
+- **연결 수 상한:** 리스너 하나의 동시 연결은 `ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS`(기본 10000)까지다. 상한에 닿은 뒤 새 접속은 QUIC 핸드셰이크를 마치기 전에 거절되고,
   그 시도에는 연결·routing ID·이벤트가 생기지 않는다. 이미 연결된 연결에는 영향이 없다. 핸드셰이크 완료까지의 시간 상한은 `ZLINK_OPT_HANDSHAKE_IVL`이다([소켓 공통 option](README.ko.md)).
 - **신뢰 경로:** client가 여는 양방향 stream 하나에 [§6.1](#61-wire-framing)의 PACKET frame을 바이트 그대로 이어 싣는다. 서버는 client 양방향 stream 1개만 허용하고
   단방향 stream은 허용하지 않는다. stream의 읽기 경계와 frame 경계는 서로 상관없다. 수신·송신·완료·연결 종료와 SNDHWM·RCVHWM·WRITABLE 계약은 TCP 연결과 같다
@@ -173,13 +173,13 @@ ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
 엔진은 쓰기 직전에 신뢰 큐와 비신뢰 큐에서 1건씩 번갈아 꺼낸다. 비신뢰 큐는 SNDHWM·쓰기 가능 판정에 들어가지 않고, 새 연결은 빈
 큐로 시작한다(끊긴 연결의 남은 것은 다시 보내지 않는다).
 `udp://` 연결에서 꺼낸 1건은 QUIC 송신에 넘기고, 혼잡 제어·pacing 때문에 바로 보낼 수 없으면 QUIC 계층이 그 건을 버린다(늦게 보내지 않는다, 다시 시도하지 않는다).
-버린 건은 폐기 지표에 센다. `channel_`은 0~255 모두 쓸 수 있고 연결마다 채널 수 상한은 따로 두지 않는다. 대기 메모리는 연결마다 최대 256 × (890 + 10) byte이다.
+`channel_`은 0~255 모두 쓸 수 있고 연결마다 채널 수 상한은 따로 두지 않는다. 대기 메모리는 연결마다 최대 256 × (890 + 10) byte이다.
 `seq`는 연결마다 채널별로 0에서 시작해 1씩 늘고 `2^32`에서 0으로 돈다. 받는 쪽 core는 채널의 첫 packet을 그대로 받고, 그 뒤로는 `(seq - 마지막으로 받은 seq) mod 2^32`가 1 이상 `2^31` 미만일 때만 새 packet으로 받는다(serial number arithmetic). 같거나 오래된 packet은 버린다. 받은 packet은 PACKET frame으로 복원해 일반 수신 경로로 넘긴다.
 신뢰 채널과 비신뢰 채널 사이에는 순서가 없다.
 
 `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY`는 `body_size_`의 공개 최대값 890을 돌려준다(`core/src/runtime/sockets/stream/unreliable_channel_queue.hpp`의 `zlink::unreliable::MaxUnreliableBodyBytes`가 소유자다).
 `udp://` 연결에서는 그 연결이 실제로 실을 수 있는 크기가 더 작을 수 있다: 연결 한도 = min(890, 상대·경로가 허용하는 DATAGRAM 크기 − 10), 0 아래면 0.
-제출 때 연결 한도를 넘으면 아래 표의 `EMSGSIZE`이다. 큐에 들어간 뒤 경로가 줄어 그 1건을 실을 수 없으면 버리고 폐기 지표에 센다.
+제출 때 연결 한도를 넘으면 아래 표의 `EMSGSIZE`이다. 큐에 들어간 뒤 경로가 줄어 그 1건을 실을 수 없으면 버린다.
 다른 경로(`tcp`·`tls`·`ws`·`wss`·`ipc`)의 한도는 890 그대로이고, 모든 경로를 한 곳에서 검사한다.
 
 | 경우 | 결과 | errno |

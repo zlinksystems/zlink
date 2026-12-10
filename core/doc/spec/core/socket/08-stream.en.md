@@ -151,7 +151,7 @@ without endpoint side effects. The connect token's format, verification and cons
 
 - **Setup before bind:** a `udp://` bind uses the same socket's `ZLINK_OPT_TLS_CERT` and `ZLINK_OPT_TLS_KEY` ([socket common options](README.en.md)) for QUIC TLS 1.3.
   Without a certificate and key, a `udp://` bind fails with `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`. ALPN is the fixed string `zlink-stream/1` and is not configurable. 0-RTT and resumption are not used.
-- **Connection limit:** one listener accepts concurrent connections up to `ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS` (default 10000). Once the limit is reached, a new connection attempt is refused before the QUIC handshake;
+- **Connection limit:** one listener accepts concurrent connections up to `ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS` (default 10000). Once the limit is reached, a new connection attempt is refused before the QUIC handshake completes;
   that attempt creates no connection, routing ID or event. Existing connections are not affected. The time limit for completing the handshake is `ZLINK_OPT_HANDSHAKE_IVL` ([socket common options](README.en.md)).
 - **Reliable path:** one bidirectional stream opened by the client carries the [§6.1](#61-wire-framing) PACKET frames byte for byte, back to back. The server allows exactly one client bidirectional stream
   and no unidirectional streams. Stream read boundaries are unrelated to frame boundaries. The receive, send, completion and connection-termination contracts, and SNDHWM, RCVHWM and WRITABLE, are the same as for a TCP connection
@@ -181,13 +181,13 @@ and binding generation, so core doesn't use `binding_generation_` there. Right b
 alternately from the reliable and unreliable queues. The unreliable queue doesn't count toward SNDHWM or writability, and a new connection
 starts with an empty queue (what was left on a dropped connection isn't resent).
 On a `udp://` connection the message taken out is handed to the QUIC send path; if congestion control or pacing keeps it from leaving at once, the QUIC layer drops it (it is never sent late or retried).
-A dropped message is counted in the drop metric. `channel_` may be any value 0-255 and there is no per-connection channel count limit; the pending memory is at most 256 × (890 + 10) bytes per connection.
+`channel_` may be any value 0-255 and there is no per-connection channel count limit; the pending memory is at most 256 × (890 + 10) bytes per connection.
 `seq` starts at 0 per channel on each connection, increases by 1, and wraps from `2^32` to 0. The receiving core accepts the first packet of a channel as is; after that it accepts a packet as newer only when `(seq - last accepted seq) mod 2^32` is at least 1 and less than `2^31` (serial number arithmetic). Equal or older packets are dropped. An accepted packet is restored to a PACKET frame and handed to the normal receive path.
 There is no ordering between the reliable and unreliable channels.
 
 `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` returns the public maximum `body_size_`, 890 (owned by `zlink::unreliable::MaxUnreliableBodyBytes` in `core/src/runtime/sockets/stream/unreliable_channel_queue.hpp`).
 On a `udp://` connection the size that connection can actually carry may be smaller: connection limit = min(890, the DATAGRAM size the peer and path allow − 10), or 0 if that is negative.
-A submit above the connection limit fails with `EMSGSIZE` in the table below. If the path shrinks after a message is queued so that it no longer fits, it is dropped and counted in the drop metric.
+A submit above the connection limit fails with `EMSGSIZE` in the table below. If the path shrinks after a message is queued so that it no longer fits, it is dropped.
 Other paths (`tcp`, `tls`, `ws`, `wss`, `ipc`) keep the 890 limit, and every path is checked in one place.
 
 | Case | Result | errno |
