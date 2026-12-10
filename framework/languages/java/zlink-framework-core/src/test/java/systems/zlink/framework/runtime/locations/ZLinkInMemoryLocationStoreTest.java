@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
@@ -69,6 +70,70 @@ import java.util.concurrent.atomic.AtomicLong;
 class ZLinkInMemoryLocationStoreTest {
     private static final Instant NOW = Instant.parse("2026-07-03T00:00:00Z");
     private static final RoutingId NODE_A = RoutingId.from(new byte[] {0x01});
+
+    @Test
+    void oneMiBCreationRequestAuthorityIsStoredAndCommitted() throws Exception {
+        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var owner =
+                assertInstanceOf(
+                                ZLinkOwnerLeaseClaimed.class,
+                                store.claimOwnerLease("one-mib-owner", Duration.ofSeconds(30))
+                                        .toCompletableFuture()
+                                        .get())
+                        .token();
+        store.updateMeshNode(
+                        meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000"),
+                        ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture()
+                .get();
+        byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
+        for (int index = 0; index < content.length; index++) {
+            content[index] = (byte) (index * 31 + 7);
+        }
+        byte[] sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content);
+        String key = ZLinkAuthorityKeyCodec.actor("one-mib-actor");
+        var reserved =
+                assertInstanceOf(
+                        ZLinkObjectReserved.class,
+                        store.reserve(
+                                        new ZLinkObjectReservationRequest(
+                                                ZLinkPlacementObjectKind.ACTOR,
+                                                key,
+                                                "player",
+                                                systems.zlink.framework.runtime.internal.locations
+                                                        .ZLinkInlineCreationContentCodec.encode(
+                                                        content),
+                                                sha256,
+                                                content.length,
+                                                new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
+                                                7,
+                                                owner,
+                                                new byte[] {1},
+                                                ZLinkPlacementCapacityBundle.actor(1)),
+                                        () -> false)
+                                .toCompletableFuture()
+                                .get());
+        var stored =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        store.read(key, () -> false).toCompletableFuture().get());
+        var pending = stored.pendingCreation().orElseThrow();
+        assertEquals("record-v1", pending.requestContentReference());
+        assertEquals(content.length, pending.requestEncodedSize());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(sha256, pending.requestSha256());
+        assertEquals(
+                ZLinkObjectCommitResult.COMMITTED,
+                store.commit(reserved.reservation(), new byte[] {2}, () -> false)
+                        .toCompletableFuture()
+                        .get());
+        assertEquals(
+                true,
+                assertInstanceOf(
+                                ZLinkAuthoritySnapshot.class,
+                                store.read(key, () -> false).toCompletableFuture().get())
+                        .pendingCreation()
+                        .isEmpty());
+    }
 
     @Test
     void forceStop2646ReplacementLeasePreservesOldGeneration() throws Exception {

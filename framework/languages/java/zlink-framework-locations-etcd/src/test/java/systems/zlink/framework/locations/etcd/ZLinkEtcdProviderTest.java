@@ -9,6 +9,7 @@ import io.grpc.Status;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.Rpc.*;
 
 import java.time.Duration;
@@ -515,7 +516,7 @@ class ZLinkEtcdProviderTest {
     void scanHonorsEncodedPageByteBoundAndCursorScope() throws Exception {
         try (var backend = new EtcdTestServer();
                 var store = new ZLinkEtcdLocationStore(backend.options())) {
-            byte[] payload = new byte[1024 * 1024];
+            byte[] payload = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
             for (int i = 0; i < 5; i++) backend.record("p/" + i, payload, null);
             var first =
                     assertInstanceOf(
@@ -611,7 +612,7 @@ class ZLinkEtcdProviderTest {
             var tooLarge = new ArrayList<ZLinkStoreMutation>();
             for (int i = 0; i < 4; i++)
                 tooLarge.add(
-                        new ZLinkStorePut(new ZLinkStoreKey("k" + i), new byte[1048576], null));
+                        new ZLinkStorePut(new ZLinkStoreKey("k" + i), new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES], null));
             assertFailure(
                     IllegalArgumentException.class,
                     () ->
@@ -621,6 +622,44 @@ class ZLinkEtcdProviderTest {
                                             NEVER)));
             assertEquals(0, backend.txnCalls.get());
             assertEquals(0, backend.rangeCalls.get());
+        }
+    }
+
+    @Test
+    void storesOneMiBCreationRequestInTheAuthorityBatch() throws Exception {
+        try (var backend = new EtcdTestServer();
+                var store = new ZLinkEtcdLocationStore(backend.options())) {
+            byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
+            for (int index = 0; index < content.length; index++) {
+                content[index] = (byte) (index * 31 + 7);
+            }
+            var digest = java.security.MessageDigest.getInstance("SHA-256");
+            var authorityKey = new ZLinkStoreKey("authority-one-mib");
+            var requestKey = new ZLinkStoreKey("creation-request:reservation-one-mib");
+            var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            byte[] authority = mapper.writeValueAsBytes(mapper.createObjectNode().set(
+                    "pendingCreation",
+                    mapper.createObjectNode()
+                            .put("reservationId", "reservation-one-mib")
+                            .put("requestContentReference", "record-v1")
+                            .put("requestEncodedSize", content.length)
+                            .put("requestSha256", HexFormat.of().formatHex(digest.digest(content)))));
+            var batch = new ZLinkStoreWriteRequest(
+                    List.of(new ZLinkStoreMissingCondition(authorityKey),
+                            new ZLinkStoreMissingCondition(requestKey)),
+                    List.of(new ZLinkStorePut(authorityKey, authority, null),
+                            new ZLinkStorePut(requestKey, content, null)));
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(store.write(batch, NEVER)));
+
+            var pending = mapper.readTree(found(store, authorityKey.value()).value().bytes())
+                    .path("pendingCreation");
+            assertEquals("record-v1", pending.path("requestContentReference").asText());
+            var stored = found(store, requestKey.value()).value();
+            assertArrayEquals(content, stored.bytes());
+            assertEquals(stored.bytes().length, pending.path("requestEncodedSize").asInt());
+            assertEquals(HexFormat.of().formatHex(digest.digest(stored.bytes())),
+                    pending.path("requestSha256").asText());
+            assertNull(stored.expiresAt());
         }
     }
 

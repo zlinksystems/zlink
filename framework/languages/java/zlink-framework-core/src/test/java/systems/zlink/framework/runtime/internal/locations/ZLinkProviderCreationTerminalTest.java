@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ActorRef;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreAdd;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
@@ -600,6 +601,58 @@ final class ZLinkProviderCreationTerminalTest {
         return ZLinkWireFiles.golden("store-record-v1.json");
     }
 
+    @Test
+    void storesAuthorityForExactlyOneMiBCreationRequest() throws Exception {
+        var fixture = new Fixture();
+        // Free the pending slot taken by the fixture's own reservation.
+        fixture.complete(fixture.terminal(ZLinkCreationTerminalState.FAILED));
+        var repository = new ZLinkProviderLocationRepository(fixture.provider.delegate);
+
+        byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
+        for (int index = 0; index < content.length; index++) {
+            content[index] = (byte) (index * 31 + 7);
+        }
+        byte[] sha256 = MessageDigest.getInstance("SHA-256").digest(content);
+        String reference = ZLinkInlineCreationContentCodec.encode(content);
+        var request =
+                new ZLinkObjectReservationRequest(
+                        ZLinkPlacementObjectKind.ACTOR,
+                        ZLinkAuthorityKeyCodec.actor("one-mib"),
+                        "actor",
+                        reference,
+                        sha256,
+                        content.length,
+                        new ZLinkMeshNodeDescriptorKey(
+                                fixture.descriptor.meshName(), fixture.descriptor.rid()),
+                        fixture.descriptor.lifecycleGeneration(),
+                        fixture.owner,
+                        new byte[] {1},
+                        ZLinkPlacementCapacityBundle.actor(1));
+
+        var reserved =
+                assertInstanceOf(
+                        ZLinkObjectReserved.class, await(repository.reserve(request, () -> false)));
+        var stored =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        await(repository.read(request.authorityKey(), () -> false)));
+        var pending = stored.pendingCreation().orElseThrow();
+        assertEquals(content.length, pending.requestEncodedSize());
+        assertArrayEquals(sha256, pending.requestSha256());
+        assertEquals("record-v1", pending.requestContentReference());
+        var recordKey = new ZLinkStoreKey("creation-request:" + pending.reservationId());
+        var record = assertInstanceOf(ZLinkStoreReadFound.class, await(fixture.provider.delegate.read(recordKey, () -> false))).value();
+        assertArrayEquals(content, record.bytes());
+        assertEquals(
+                ZLinkObjectCommitResult.COMMITTED,
+                await(repository.commit(reserved.reservation(), new byte[] {9}, () -> false)));
+        var committed =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        await(repository.read(request.authorityKey(), () -> false)));
+        assertTrue(committed.pendingCreation().isEmpty());
+    }
+
     private static <T> T await(CompletionStage<T> stage) {
         return stage.toCompletableFuture().join();
     }
@@ -761,7 +814,7 @@ final class ZLinkProviderCreationTerminalTest {
                 ZLinkStoreWriteRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
             for (var mutation : request.mutations()) {
-                if (mutation instanceof ZLinkStorePut put && put.bytes().length > 1024 * 1024) {
+                if (mutation instanceof ZLinkStorePut put && put.bytes().length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
                     throw new IllegalArgumentException("provider value exceeds 1 MiB");
                 }
             }

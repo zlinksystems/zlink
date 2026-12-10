@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
@@ -18,6 +21,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityDelete;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityDeleted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
+import systems.zlink.framework.runtime.internal.locations.ZLinkInlineCreationContentCodec;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
@@ -396,6 +400,84 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
             assertInstanceOf(
                     ZLinkObjectReserved.class,
                     store.reserve(second, () -> false).toCompletableFuture().get());
+        }
+    }
+
+    @Test
+    void oneMiBCreationRequestAuthorityIsStoredAndCommitted() throws Exception {
+        try (var handle = liveRepository("one-mib-creation-live")) {
+            ZLinkLocationRepository store = handle.repository();
+            var owner =
+                    assertInstanceOf(
+                                    ZLinkOwnerLeaseClaimed.class,
+                                    store.claimOwnerLease(
+                                                    "one-mib-owner-live", Duration.ofSeconds(30))
+                                            .toCompletableFuture()
+                                            .get())
+                            .token();
+            var descriptor = descriptor(NODE_A, 1, 1, owner, "player", 1, 0);
+            assertEquals(
+                    ZLinkLocationWriteStatus.STORED,
+                    store.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
+                            .toCompletableFuture()
+                            .get()
+                            .status());
+
+            byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
+            for (int index = 0; index < content.length; index++) {
+                content[index] = (byte) (index * 31 + 7);
+            }
+            byte[] sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content);
+            var request =
+                    new ZLinkObjectReservationRequest(
+                            ZLinkPlacementObjectKind.ACTOR,
+                            ZLinkAuthorityKeyCodec.actor("one-mib-live"),
+                            "player",
+                            ZLinkInlineCreationContentCodec.encode(content),
+                            sha256,
+                            content.length,
+                            new ZLinkMeshNodeDescriptorKey(
+                                    descriptor.meshName(), descriptor.rid()),
+                            descriptor.lifecycleGeneration(),
+                            owner,
+                            new byte[] {1},
+                            ZLinkPlacementCapacityBundle.actor(1));
+
+            var reserved =
+                    assertInstanceOf(
+                            ZLinkObjectReserved.class,
+                            store.reserve(request, () -> false).toCompletableFuture().get());
+            var stored =
+                    assertInstanceOf(
+                            ZLinkAuthoritySnapshot.class,
+                            store.read(request.authorityKey(), () -> false)
+                                    .toCompletableFuture()
+                                    .get());
+            var pending = stored.pendingCreation().orElseThrow();
+            assertEquals(content.length, pending.requestEncodedSize());
+            org.junit.jupiter.api.Assertions.assertArrayEquals(sha256, pending.requestSha256());
+            assertEquals("record-v1", pending.requestContentReference());
+            var recordKey = new ZLinkStoreKey("creation-request:" + pending.reservationId());
+            var record =
+                    assertInstanceOf(
+                                    ZLinkStoreReadFound.class,
+                                    handle.store().read(recordKey, () -> false).toCompletableFuture().get())
+                            .value();
+            org.junit.jupiter.api.Assertions.assertArrayEquals(content, record.bytes());
+            assertEquals(
+                    ZLinkObjectCommitResult.COMMITTED,
+                    store.commit(reserved.reservation(), new byte[] {2}, () -> false)
+                            .toCompletableFuture()
+                            .get());
+            assertEquals(
+                    true,
+                    assertInstanceOf(
+                                    ZLinkAuthoritySnapshot.class,
+                                    store.read(request.authorityKey(), () -> false)
+                                            .toCompletableFuture()
+                                            .get())
+                            .pendingCreation()
+                            .isEmpty());
         }
     }
 
