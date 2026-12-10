@@ -56,6 +56,7 @@ function receiver(t) {
   t.mock.method(runtime.topology, 'claimIngress', () => ({
     descriptor: serviceNodeDescriptor(actor.nodeRid, { lifecycleGeneration: 2n })
   }));
+  t.mock.method(runtime, 'observePeerRoute', () => ({ generation: 1n, ready: true }));
   const stateful = withTestSessionOwners(new ServiceStatefulRuntime(runtime, descriptor.nodeRoutingId, 1n));
   t.after(() => { stateful.close(); runtime.close(); });
   return {
@@ -107,7 +108,7 @@ for (const vector of golden.malformed) {
   });
 }
 
-function sender(t, runtime, routeFence) {
+function sender(t, runtime, routeFence, bindings = new framework.ZLinkStreamBindingRuntime()) {
   const nodeRid = runtime.topology.localDescriptor().nodeRoutingId;
   const stateful = new ServiceStatefulRuntime(runtime, nodeRid, 2n);
   stateful.setSessionOwnerDescriptors({ local: () => ({ ownerId: nodeRid, leaseGeneration: 7n }) });
@@ -122,7 +123,7 @@ function sender(t, runtime, routeFence) {
   const node = meshActorSessionNodeAdapter(backend);
   t.after(() => stateful.close());
   return new ZLinkNativeFallbackBoundSession({
-    runtime: new framework.ZLinkStreamBindingRuntime(),
+    runtime: bindings,
     targetProvider: () => ({
       actorRef: { ...actor, objectGeneration: actor.generation, bindingGeneration: expectedBindingGeneration },
       remoteTarget: { sessionNodeRid: 'session-owner', targetNodeRid: 'session-owner' }
@@ -748,7 +749,23 @@ test('two live mesh nodes deliver record 36 inside command 42 seal before comman
   assert.equal(await actorNode.sendService('session-owner', [statefulWire.encodeSessionRelocationSeal(seal)]), true);
   assert.deepEqual((await records.next()).value, [42, 'infrastructure']);
   assert.equal(frames.length, 0);
-  await sender(t, actorNode).send({ marker: 'joined' }).packetName('JoinNotice').submit();
+  const staleWrites = [];
+  const staleBindings = new framework.ZLinkStreamBindingRuntime();
+  const staleStream = new framework.ZLinkManagedStream({
+    async submit(_rid, message) {
+      const frame = streamProtocol.decodeStreamFrame(message.data());
+      const header = streamProtocol.decodeStreamHeader(frame.header);
+      if (header.kind === streamProtocol.ZLinkStreamMessageKind.Send) staleWrites.push(header.name);
+    }
+  }, 'stale-session');
+  const staleContext = staleBindings.createSessionContext(staleStream);
+  await staleBindings.routes.bind(staleContext, {
+    actorId: actor.actorId,
+    ref: { ...actor, meshName: 'mesh', objectGeneration: actor.generation }
+  }, 'stale');
+  await sender(t, actorNode, undefined, staleBindings)
+    .send({ marker: 'joined' }).packetName('JoinNotice').submit();
+  assert.deepEqual(staleWrites, []);
   assert.deepEqual((await records.next()).value, [36, 'application']);
   assert.equal(frames.length, 1);
   const push = streamProtocol.decodeStreamFrame(frames[0]);
