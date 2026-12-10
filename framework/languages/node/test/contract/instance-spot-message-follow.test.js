@@ -359,19 +359,31 @@ test('a held Ready one-way drops once when commit retains no Follow route', asyn
 test(
   'committed Instance Spot admits Follow before target publication',
   { timeout: 30_000 },
-  committedFollowScenario(false)
+  committedInstanceSendScenario('follow')
 );
 
 test(
   'pending Follow confirmation allows the next record on the same connection',
   { timeout: 30_000 },
-  committedFollowScenario(true)
+  committedInstanceSendScenario('pending-follow')
 );
 
-function committedFollowScenario(holdConfirmation) {
+test(
+  'committed Instance Spot admits direct command 39 before target publication',
+  { timeout: 30_000 },
+  committedInstanceSendScenario('direct')
+);
+
+function committedInstanceSendScenario(scenario) {
   return async (t) => {
     const hostClock = fixedRidHostClock(t);
-    const mesh = holdConfirmation ? 'instance-follow-pending' : 'instance-follow-barrier';
+    const direct = scenario === 'direct';
+    const holdConfirmation = scenario === 'pending-follow';
+    const mesh = direct
+      ? 'instance-direct-barrier'
+      : holdConfirmation
+        ? 'instance-follow-pending'
+        : 'instance-follow-barrier';
     const spotId = 'room';
     const callerRid = 'follow-caller';
     const key = encodeAuthorityKey('instance_spot', spotId);
@@ -502,7 +514,8 @@ function committedFollowScenario(holdConfirmation) {
     const oldRoute = snapshotRoute(await runtime.options.locationStore().readAuthority(key));
     assert.equal(oldRoute.targetNodeRid, previous.rid);
     const current = await start('target', previous);
-    const caller = await start(callerRid, previous);
+    const callerPeer = direct ? current : previous;
+    const caller = await start(callerRid, callerPeer);
     let nextRoute;
     if (holdConfirmation) {
       const nextSpotId = 'next-room';
@@ -520,30 +533,56 @@ function committedFollowScenario(holdConfirmation) {
     while (
       !previous.node.stateful.raw.isPeerRouteReady(current.rid) ||
       !current.node.stateful.raw.isPeerRouteReady(previous.rid) ||
-      !caller.node.stateful.raw.isPeerRouteReady(previous.rid)
+      !caller.node.stateful.raw.isPeerRouteReady(callerPeer.rid)
     ) {
       await delay(10, undefined, { signal: t.signal });
     }
 
     const targetRuntime = current.host.serviceRelocation;
-    const progress = targetRuntime.targetProgress.bind(targetRuntime);
-    t.mock.method(targetRuntime, 'targetProgress', async (stage, authority, phase, signal) => {
-      if (phase === 'activating' && stage.staging.hidden.has(key.value)) {
-        committed.resolve(stage);
-        await publish.promise;
-      }
-      return progress(stage, authority, phase, signal);
-    });
+    const targetStore = targetRuntime.options.locationStore();
+    if (direct) {
+      const commitAggregate = targetStore.commitAggregate.bind(targetStore);
+      t.mock.method(
+        targetStore,
+        'commitAggregate',
+        async (fence, signal, attemptGeneration, primaryKey) => {
+          const result = await commitAggregate(fence, signal, attemptGeneration, primaryKey);
+          if (primaryKey?.value === key.value && result.kind === 'committed') {
+            const [stage] = targetRuntime.targetStages.values();
+            committed.resolve(stage);
+            // The source can read committed authority while the target awaits this response.
+            await publish.promise;
+          }
+          return result;
+        }
+      );
+    } else {
+      const progress = targetRuntime.targetProgress.bind(targetRuntime);
+      t.mock.method(targetRuntime, 'targetProgress', async (stage, authority, phase, signal) => {
+        if (phase === 'activating' && stage.staging.hidden.has(key.value)) {
+          committed.resolve(stage);
+          await publish.promise;
+        }
+        return progress(stage, authority, phase, signal);
+      });
+    }
 
-    const validFollow = deferred();
-    const invalidFollow = deferred();
+    const validIngress = deferred();
+    const invalidIngress = deferred();
+    let submission = validIngress;
     const ingress = current.node.stateful.ingress.bind(current.node.stateful);
     t.mock.method(current.node.stateful, 'ingress', async (record) => {
       const result = await ingress(record);
-      if (record.command === M6bServiceWireCommand.instanceSpotFollow) {
+      if (direct) {
+        if (record.sourceRoutingId === caller.rid) {
+          submission.resolve({ command: record.command, result });
+        }
+      } else if (record.command === M6bServiceWireCommand.instanceSpotFollow) {
         const follow = decodeInstanceSpotFollowCommand(record.parts, context);
         const receipt =
-          Buffer.from(follow.sourceNodeRid).toString() === caller.rid ? validFollow : invalidFollow;
+          Buffer.from(follow.sourceNodeRid).toString() === caller.rid
+            ? validIngress
+            : invalidIngress;
         receipt.resolve(result);
       }
       return result;
@@ -556,6 +595,9 @@ function committedFollowScenario(holdConfirmation) {
     let validResult;
     let validDrops;
     let stage;
+    let stagedSerial;
+    const stagedAdmission = deferred();
+    const marker = direct ? 'direct' : 'follow';
     const releaseRead = deferred();
     try {
       stage = await Promise.race([
@@ -565,12 +607,32 @@ function committedFollowScenario(holdConfirmation) {
           return committed.promise;
         })
       ]);
-      const snapshot = await targetRuntime.options.locationStore().readAuthority(key);
+      const snapshot = await targetStore.readAuthority(key);
       const newRoute = snapshotRoute(snapshot);
       assert.equal(snapshot.relocation.phase, 'committed');
       assert.equal(newRoute.targetNodeRid, current.rid);
       assert.equal(newRoute.objectGeneration, oldRoute.objectGeneration);
       assert.equal((await moving).outcome, framework.ZLinkFrameworkRelocationOutcome.Relocated);
+
+      if (direct) {
+        assert.equal(targetRuntime.targetStages.size, 1);
+        assert.equal(
+          stage.phase,
+          'finalizing',
+          'the target must still be waiting for the Store response'
+        );
+        stagedSerial = stage.staging.hidden.get(key.value).activation.serial;
+        const executeRelocationRequest = stagedSerial.executeRelocationRequest.bind(stagedSerial);
+        t.mock.method(
+          stagedSerial,
+          'executeRelocationRequest',
+          (operation, workOptions, admission) => {
+            const completion = executeRelocationRequest(operation, workOptions, admission);
+            stagedAdmission.resolve(admission.confirmed);
+            return completion;
+          }
+        );
+      }
 
       const readStarted = deferred();
       if (holdConfirmation) {
@@ -587,8 +649,8 @@ function committedFollowScenario(holdConfirmation) {
 
       assert.equal(
         await caller.node.sendToInstanceSpot(
-          oldRoute,
-          encodeChannelEnvelopeParts(3, mesh, 'Notice', new Notice('follow'))
+          direct ? newRoute : oldRoute,
+          encodeChannelEnvelopeParts(3, mesh, 'Notice', new Notice(marker))
         ),
         SubmitResult.Ok
       );
@@ -619,28 +681,53 @@ function committedFollowScenario(holdConfirmation) {
           releaseRead.resolve();
         }
       }
-      validResult = await validFollow.promise;
+      if (direct) {
+        const receipt = await validIngress.promise;
+        assert.equal(receipt.command, M6bServiceWireCommand.instanceSpot);
+        assert.equal(receipt.result, 'application', 'command 39 must be accepted during staging');
+        validResult = receipt.result;
+        assert.equal(
+          await stagedAdmission.promise,
+          true,
+          'the staged Spot must confirm command 39'
+        );
+        assert.deepEqual(
+          handled,
+          { previous: [], target: [] },
+          'handlers must wait for publication'
+        );
+      } else {
+        validResult = await validIngress.promise;
+      }
       await telemetry.observed();
       validDrops = drops().length;
 
-      assert.equal(
-        await previous.node.stateful.raw.sendApplication(
-          current.rid,
-          followParts(
-            { ...newRoute, authorityOwnerGeneration: newRoute.authorityOwnerGeneration + 1n },
-            1,
-            {
+      const wrongRoute = {
+        ...newRoute,
+        authorityOwnerGeneration: newRoute.authorityOwnerGeneration + 1n
+      };
+      const wrongPayload = encodeChannelEnvelopeParts(3, mesh, 'Notice', new Notice('wrong-fence'));
+      if (direct) {
+        submission = invalidIngress;
+        assert.equal(
+          await caller.node.sendToInstanceSpot(wrongRoute, wrongPayload),
+          SubmitResult.Ok
+        );
+        assert.equal((await invalidIngress.promise).command, M6bServiceWireCommand.instanceSpot);
+      } else {
+        assert.equal(
+          await previous.node.stateful.raw.sendApplication(
+            current.rid,
+            followParts(wrongRoute, 1, {
               ...application,
-              payload: encodeMultipartPayload(
-                encodeChannelEnvelopeParts(3, mesh, 'Notice', new Notice('wrong-fence'))
-              )
-            }
+              payload: encodeMultipartPayload(wrongPayload)
+            }),
+            newRoute.targetNodeGeneration
           ),
-          newRoute.targetNodeGeneration
-        ),
-        true
-      );
-      await invalidFollow.promise;
+          true
+        );
+        await invalidIngress.promise;
+      }
       assert.deepEqual(handled, { previous: [], target: [] }, 'handlers must wait for publication');
     } finally {
       releaseRead.resolve();
@@ -649,15 +736,16 @@ function committedFollowScenario(holdConfirmation) {
 
     await stage.finalize;
     if (validResult === 'application' || validResult === 'infrastructure') await delivered.promise;
+    await stagedSerial?.whenIdle();
     await current.node.waitForInstanceApplicationQuiescence(spotId);
     await telemetry.observed();
     assert.deepEqual(
       { previous: handled.previous, target: handled.target, drops: validDrops },
-      { previous: [], target: [{ marker: 'follow' }], drops: 0 }
+      { previous: [], target: [{ marker }], drops: 0 }
     );
     assert.equal(drops().length, 1, 'wrong target generation must produce one drop');
     assert.equal(drops()[0].reason, 'stale_target');
-    assert.equal(drops()[0].sourceRid, original.rid);
+    assert.equal(drops()[0].sourceRid, direct ? caller.rid : original.rid);
   };
 }
 
