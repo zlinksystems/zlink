@@ -2,12 +2,15 @@
 
 package systems.zlink.perf.multi;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -85,8 +88,37 @@ final class PerfMultiStream {
              EchoDispatcher dispatcher = new EchoDispatcher(targetConnections,
                  stopRequested, () -> readEcho(server, packet, stopRequested),
                  echo -> server.send(echo.routingId()).message(echo.frame()).submit())) {
-            new EchoTurn(poller, dispatcher, stopRequested).start().join();
+            new EchoTurn(poller, dispatcher, stopRequested, drainTimeoutMs()).start().join();
         }
+    }
+
+    private static int drainTimeoutMs() {
+        int defaultMs;
+        try (var resource = PerfMultiStream.class.getResourceAsStream(
+                "/stream_drain_timeout_ms.txt")) {
+            if (resource == null) {
+                throw new IllegalStateException("missing STREAM drain timeout resource");
+            }
+            defaultMs = Integer.parseInt(new String(resource.readAllBytes(),
+                StandardCharsets.US_ASCII).strip());
+        } catch (IOException failure) {
+            throw new IllegalStateException("cannot read STREAM drain timeout resource", failure);
+        }
+        String override = System.getenv("PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS");
+        if (override == null || override.isEmpty()) {
+            override = System.getenv("PERF_SERVER_SHUTDOWN_TIMEOUT_MS");
+        }
+        if (override != null) {
+            try {
+                int configuredMs = Integer.parseInt(override);
+                if (configuredMs >= 0) {
+                    return Math.min(defaultMs, configuredMs);
+                }
+            } catch (NumberFormatException ignored) {
+                // A direct invocation with an invalid override uses the policy limit.
+            }
+        }
+        return defaultMs;
     }
 
     private static PendingEcho readEcho(StreamSocket server, StreamPacket packet,
@@ -106,12 +138,20 @@ final class PerfMultiStream {
      * One finite readiness wait and dispatch per task on the shared runtime.
      * The next turn owns the same poller and FIFO after this turn yields.
      */
-    private record EchoTurn(PerfSocketPollSet poller, EchoDispatcher dispatcher,
-                            AtomicBoolean stopRequested, CompletableFuture<Void> finished)
-            implements Runnable {
+    private static final class EchoTurn implements Runnable {
+        private final PerfSocketPollSet poller;
+        private final EchoDispatcher dispatcher;
+        private final AtomicBoolean stopRequested;
+        private final int drainTimeoutMs;
+        private final CompletableFuture<Void> finished = new CompletableFuture<>();
+        private Long drainDeadlineNanos;
+
         EchoTurn(PerfSocketPollSet poller, EchoDispatcher dispatcher,
-                 AtomicBoolean stopRequested) {
-            this(poller, dispatcher, stopRequested, new CompletableFuture<>());
+                 AtomicBoolean stopRequested, int drainTimeoutMs) {
+            this.poller = poller;
+            this.dispatcher = dispatcher;
+            this.stopRequested = stopRequested;
+            this.drainTimeoutMs = drainTimeoutMs;
         }
 
         CompletableFuture<Void> start() {
@@ -123,25 +163,49 @@ final class PerfMultiStream {
         public void run() {
             try {
                 if (!stopRequested.get()) {
-                    if (dispatcher.hasRoom()) {
-                        poller.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
-                    } else {
-                        poller.setEvents(0, PollEventFlags.POLLCOMPLETION);
-                    }
-                    int ready = poller.poll(50);
-                    dispatcher.submitQueued();
-                    if (ready > 0 && poller.readyHasEventAt(0, PollEventFlags.POLLIN)) {
-                        dispatcher.drainReady();
-                    }
+                    pollActive();
                 }
-                if (stopRequested.get()) {
-                    finished.complete(null);
-                } else {
+                if (!stopRequested.get() || drainPending()) {
                     ForkJoinPool.commonPool().execute(this);
+                } else {
+                    finished.complete(null);
                 }
             } catch (RuntimeException | Error failure) {
                 finished.completeExceptionally(failure);
             }
+        }
+
+        private void pollActive() {
+            if (dispatcher.hasRoom()) {
+                poller.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
+            } else {
+                poller.setEvents(0, PollEventFlags.POLLCOMPLETION);
+            }
+            int ready = poller.poll(50);
+            dispatcher.submitQueued();
+            if (ready > 0 && poller.readyHasEventAt(0, PollEventFlags.POLLIN)) {
+                dispatcher.drainReady();
+            }
+        }
+
+        private boolean drainPending() {
+            if (drainDeadlineNanos == null) {
+                drainDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(drainTimeoutMs);
+                poller.setEvents(0, PollEventFlags.POLLCOMPLETION);
+            }
+            // Reconcile a completed admission even on the deadline turn.
+            dispatcher.submitQueued(drainDeadlineNanos);
+            if (!dispatcher.hasPendingEchoes()) {
+                return false;
+            }
+            long remainingNanos = drainDeadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0) {
+                String reason = "stream_stop_undelivered";
+                System.err.println("multi_server_error:stream_echo:" + reason);
+                throw new IllegalStateException(reason);
+            }
+            poller.poll((int) (TimeUnit.NANOSECONDS.toMillis(remainingNanos - 1) + 1));
+            return true;
         }
     }
 
@@ -179,10 +243,23 @@ final class PerfMultiStream {
             }
         }
 
+        boolean hasPendingEchoes() {
+            return !fifo.isEmpty();
+        }
+
         void submitQueued() {
-            while (!stopRequested.get() && !fifo.isEmpty()) {
+            submitQueued(null);
+        }
+
+        private void submitQueued(Long drainDeadlineNanos) {
+            while (hasPendingEchoes()) {
                 try {
                     if (admission == null) {
+                        boolean maySubmit = drainDeadlineNanos == null
+                            ? !stopRequested.get() : System.nanoTime() - drainDeadlineNanos < 0;
+                        if (!maySubmit) {
+                            return;
+                        }
                         SendSubmission submission = submit.apply(fifo.getFirst());
                         if (PerfMultiAsyncSendLoop.isBackpressured(submission)) {
                             // The binding owns the frame and its WRITABLE retry.

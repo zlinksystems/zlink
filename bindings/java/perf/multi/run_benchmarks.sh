@@ -94,7 +94,7 @@ TRANSPORT_TRANSITION_MS="${PERF_MULTI_TRANSPORT_TRANSITION_MS:-${PERF_TRANSPORT_
 PATTERN_TRANSITION_MS="${PERF_MULTI_PATTERN_TRANSITION_MS:-${PERF_PATTERN_TRANSITION_MS:-3000}}"
 RUN_COOLDOWN_MS="${PERF_MULTI_RUN_COOLDOWN_MS:-${PERF_RUN_COOLDOWN_MS:-3000}}"
 SERVER_READY_TIMEOUT_MS="${PERF_MULTI_SERVER_READY_TIMEOUT_MS:-${PERF_SERVER_READY_TIMEOUT_MS:-10000}}"
-SERVER_SHUTDOWN_TIMEOUT_MS="${PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS:-${PERF_SERVER_SHUTDOWN_TIMEOUT_MS:-5000}}"
+SERVER_SHUTDOWN_TIMEOUT_MS="${PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS:-${PERF_SERVER_SHUTDOWN_TIMEOUT_MS:-}}"
 SERVER_BIND_PORT="${PERF_MULTI_SERVER_BIND_PORT:-${PERF_SERVER_BIND_PORT:-0}}"
 for legacy_monitor_env in PERF_MULTI_MONITOR_HWM PERF_MONITOR_HWM; do
   if [[ -v "${legacy_monitor_env}" ]]; then
@@ -262,6 +262,9 @@ if ! [[ "${CLIENTS}" =~ ^[0-9]+$ ]] || [[ "${CLIENTS}" -lt 1 ]]; then
   echo "--clients must be >= 1" >&2
   exit 1
 fi
+
+STREAM_DRAIN_OVERRIDE_MS="${SERVER_SHUTDOWN_TIMEOUT_MS}"
+SERVER_SHUTDOWN_TIMEOUT_MS="${SERVER_SHUTDOWN_TIMEOUT_MS:-5000}"
 
 for numeric_opt in COMMON_IO_THREADS SERVER_IO_THREADS CLIENT_IO_THREADS SEND_HWM RECV_HWM CONNECT_CONCURRENCY; do
   value="${!numeric_opt}"
@@ -1060,13 +1063,14 @@ run_stream_case() {
   mkfifo "${server_fifo}" "${client_fifo}"
   endpoint="$(pick_endpoint "${transport}" "${bare_pattern}")"
   build_multi_role_cmd stream_server_cmd "server" "${endpoint}" "${pattern_server_io_threads}" "${concurrency}"
-  "${stream_server_cmd[@]}" <"${server_fifo}" >"${server_log}" 2>&1 &
+  PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS="${STREAM_DRAIN_TIMEOUT_MS}" \
+    "${stream_server_cmd[@]}" <"${server_fifo}" >"${server_log}" 2>&1 &
   local server_pid=$!
   exec {server_fd}>"${server_fifo}"
   if ! wait_for_log_token "${server_log}" "READY," "${SERVER_READY_TIMEOUT_MS}" >/dev/null; then
     record_failure "${pattern}" "${transport}" "${size}" "${run}" "server_ready_timeout"
     exec {server_fd}>&-
-    wait_for_pid_or_kill "${server_pid}" "${SERVER_SHUTDOWN_TIMEOUT_MS}" "stream server" || true
+    wait_for_pid_or_kill "${server_pid}" "${STREAM_SERVER_GRACE_MS}" "stream server" || true
     rm -f "${server_fifo}" "${client_fifo}"
     CASE_STATUS="fail"
     return 0
@@ -1117,26 +1121,33 @@ run_stream_case() {
   exec {client_fd}>&-
   exec {server_fd}>&-
   local server_exit=0
-  wait_for_pid_or_kill "${server_pid}" "${SERVER_SHUTDOWN_TIMEOUT_MS}" "stream server" || server_exit=$?
+  wait_for_pid_or_kill "${server_pid}" "${STREAM_SERVER_GRACE_MS}" "stream server" || server_exit=$?
   rm -f "${server_fifo}" "${client_fifo}"
   append_auto_hwm_details "${server_log}"
   append_auto_hwm_details "${client_log}"
 
-  if [[ -n "${stream_failure_reason}" ]]; then
+  local server_reason=""
+  if (( server_exit != 0 )); then
+    server_reason="$(awk -F: '
+      /^multi_server_error:stream_echo:(stream_route_overflow|stream_stop_undelivered)$/ {
+        print $3
+        exit
+      }' "${server_log}")"
+  fi
+  if [[ -n "${server_reason}" ]]; then
+    stream_failure_reason="${server_reason}"
+  elif [[ -n "${stream_failure_reason}" ]]; then
     local early_status_record
     early_status_record="$(case_status "${pattern}" "${transport}" "${size}" "${client_log}")"
     if [[ "${early_status_record%%,*}" == "unsupported" ]]; then
       CASE_STATUS="unsupported"
       return 0
     fi
-    record_failure "${pattern}" "${transport}" "${size}" "${run}" \
-      "${stream_failure_reason}"
-    CASE_STATUS="fail"
-    return 0
+  elif (( server_exit != 0 )); then
+    stream_failure_reason="stream_server_exit_${server_exit}"
   fi
-  if [[ "${server_exit}" -ne 0 ]]; then
-    record_failure "${pattern}" "${transport}" "${size}" "${run}" \
-      "stream_server_exit_${server_exit}"
+  if [[ -n "${stream_failure_reason}" ]]; then
+    record_failure "${pattern}" "${transport}" "${size}" "${run}" "${stream_failure_reason}"
     CASE_STATUS="fail"
     return 0
   fi
@@ -1415,7 +1426,22 @@ fi
 
 patterns=("${run_patterns[@]}")
 
+STREAM_DRAIN_TIMEOUT_MS=""
 if printf '%s\n' "${patterns[@]}" | grep -qx 'STREAM'; then
+  default_stream_drain_ms="$(<"${SCRIPT_DIR}/Zlink.BindingBench.Multi/src/main/resources/stream_drain_timeout_ms.txt")"
+  STREAM_DRAIN_TIMEOUT_MS="${default_stream_drain_ms}"
+  stream_drain_decimal="^0*([0-9]{1,${#default_stream_drain_ms}})$"
+  if [[ "${STREAM_DRAIN_OVERRIDE_MS}" =~ ${stream_drain_decimal} ]]; then
+    stream_drain_override_ms=$(( 10#${BASH_REMATCH[1]} ))
+    if (( stream_drain_override_ms < default_stream_drain_ms )); then
+      STREAM_DRAIN_TIMEOUT_MS="${stream_drain_override_ms}"
+    fi
+  fi
+  # Give the server time to observe STOP and exit after its drain deadline.
+  STREAM_SERVER_GRACE_MS=$(( STREAM_DRAIN_TIMEOUT_MS + 1000 ))
+  if (( 10#${SERVER_SHUTDOWN_TIMEOUT_MS} > STREAM_SERVER_GRACE_MS )); then
+    STREAM_SERVER_GRACE_MS=$(( 10#${SERVER_SHUTDOWN_TIMEOUT_MS} ))
+  fi
   if [[ "${explicit_msg_sizes}" -eq 0 ]]; then
     display_msg_sizes="${MSG_SIZES} (STREAM: ${STREAM_DEFAULT_MSG_SIZES})"
   fi
@@ -1551,7 +1577,8 @@ ZLINK_PERF_REPO_DIR="${REPO_DIR}" python3 - "${ROOT_DIR}/report_common.py" "${tm
   "${display_hwm}" "${display_send_hwm}" "${display_recv_hwm}" "${display_sndbuf}" "${display_rcvbuf}" \
   "${CTX_AUTO_HWM_ENABLE}" "${CTX_AUTO_HWM_PROFILE}" "${SNDTIMEO_MS}" "${RCVTIMEO_MS}" \
   "${CONNECT_CONCURRENCY}" "${CONNECT_READY_TIMEOUT_MS}" "${MONITOR_HWM_BYTES}" \
-  "${SERVER_READY_TIMEOUT_MS}" "${SERVER_SHUTDOWN_TIMEOUT_MS}" "${SERVER_BIND_PORT}" \
+  "${SERVER_READY_TIMEOUT_MS}" "${SERVER_SHUTDOWN_TIMEOUT_MS}" "${STREAM_DRAIN_TIMEOUT_MS}" \
+  "${SERVER_BIND_PORT}" \
   "${TRANSPORT_TRANSITION_MS}" "${PATTERN_TRANSITION_MS}" "${LAT_TIMEOUT_MS}" \
   "${STREAM_NON_TCP_CLIENTS_MAX}" "${DISABLE_RESOURCE_METRICS}" "${TIMEOUT_SECONDS}" \
   "${DEFAULT_CLIENTS}" "${STREAM_DEFAULT_CLIENTS}" "${RESULTS_TAG}" \
@@ -1574,7 +1601,7 @@ from pathlib import Path
     server_io_threads, client_io_threads, hwm, send_hwm, recv_hwm, sndbuf,
     rcvbuf, ctx_auto_hwm_enable, ctx_auto_hwm_profile, sndtimeo_ms,
     rcvtimeo_ms, connect_concurrency, connect_ready_timeout_ms, monitor_hwm,
-    server_ready_timeout_ms, server_shutdown_timeout_ms, server_bind_port,
+    server_ready_timeout_ms, server_shutdown_timeout_ms, stream_drain_timeout_ms, server_bind_port,
     transport_transition_ms, pattern_transition_ms, lat_timeout_ms,
     stream_non_tcp_clients_max, disable_resource_metrics, timeout_seconds,
     default_clients, default_stream_clients, results_tag,
@@ -1905,6 +1932,8 @@ def emit_options(label):
     emit(f"- monitor_hwm_bytes: {monitor_hwm}")
     emit(f"- server_ready_timeout_ms: {server_ready_timeout_ms}")
     emit(f"- server_shutdown_timeout_ms: {server_shutdown_timeout_ms}")
+    if stream_drain_timeout_ms:
+        emit(f"- stream_drain_timeout_ms: {stream_drain_timeout_ms}")
     emit(f"- server_bind_port: {server_bind_port}")
     emit(f"- transport_transition_ms: {transport_transition_ms}")
     emit(f"- pattern_transition_ms: {pattern_transition_ms}")
@@ -1958,7 +1987,8 @@ if Path(skips_path).exists():
 emit("")
 emit_options("result")
 
-if combo:
+stream_failures = [(fp, ft, fs, fr) for fp, ft, fs, fr in all_failures if fp == "STREAM"]
+if combo or stream_failures:
     emit("")
     emit("## Result Data")
     # C multi authority (run_comparison.py emit_result_lines / current_results):
@@ -1977,6 +2007,9 @@ if combo:
         value = result_map[key]
         formatted = value if isinstance(value, str) else f"{value:.{precision}f}"
         emit(f"RESULT,current,{p},{tr},{sz},{metric},{formatted}")
+
+    for fp, ft, fs, fr in stream_failures:
+        emit(f"FAIL,current,{fp},{ft},{fs},{fr}")
 
 pubsub_diagnostics = Path(pubsub_path).read_text(encoding="utf-8").splitlines()
 if pubsub_diagnostics:

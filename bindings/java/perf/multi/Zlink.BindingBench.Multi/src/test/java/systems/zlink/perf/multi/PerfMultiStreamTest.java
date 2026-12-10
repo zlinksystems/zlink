@@ -30,7 +30,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.eventing.PollEventFlags;
+import systems.zlink.contracts.eventing.PollEvents;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.StreamPacket;
 import systems.zlink.contracts.sockets.RecvFlags;
@@ -56,6 +58,7 @@ class PerfMultiStreamTest {
     private static final int PRESSURE_BUFFER_SIZE = 4096;
     // PERF_MULTI_TEST_POLICY.md and run_benchmarks.sh default shutdown budget.
     private static final int SERVER_SHUTDOWN_TIMEOUT_MS = 5000;
+    private static final int SHORT_DRAIN_MS = 300;
 
     @ParameterizedTest
     @ValueSource(ints = {1, 2, 4})
@@ -148,7 +151,10 @@ class PerfMultiStreamTest {
             connect(blocked, endpoint);
             connect(healthy, endpoint);
             try (var poller = PerfSocketPollSet.fromSockets(List.of(server),
-                    PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION)) {
+                    PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
+                 var monitor = server.monitorOpen(MonitorEventType.DISCONNECTED);
+                 var monitorPoller = Zlink.createPoller()) {
+                monitorPoller.add(monitor, 1, PollEventFlags.POLLIN);
                 byte[] probe = frame(new byte[0], new byte[] {1});
                 blocked.getOutputStream().write(probe);
                 assertEquals(1, poller.poll(TIMEOUT_MS));
@@ -188,9 +194,13 @@ class PerfMultiStreamTest {
                     assertFalse(dispatcher.hasRoom());
                     assertFalse(admission.isDone());
 
-                    // Abort this TCP connection while its head still awaits admission.
+                    // Wait for the server to observe the disconnect before driving admission.
                     blocked.setSoLinger(true, 0);
                     blocked.close();
+                    assertEquals(1, monitorPoller.wait(new PollEvents(1),
+                        Duration.ofMillis(TIMEOUT_MS)));
+                    assertEquals(MonitorEventType.DISCONNECTED,
+                        monitor.recv(RecvFlags.DONT_WAIT).event());
                     long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
                     while (!admission.isDone()) {
                         long remaining = deadline - System.nanoTime();
@@ -228,8 +238,8 @@ class PerfMultiStreamTest {
     }
 
     @Test
-    void stdinStopExitsWhileBackpressuredPeerWithholdsEchoReads() throws Exception {
-        try (var runner = new StreamProcess(CLIENTS, PRESSURE_BODY_SIZE,
+    void stdinStopFailsWhenBackpressuredPeerWithholdsEchoReads() throws Exception {
+        try (var runner = new StreamProcess(CLIENTS, PRESSURE_BODY_SIZE, SHORT_DRAIN_MS,
                     "--send-hwm", Integer.toString(PRESSURE_SEND_HWM),
                     "--sndbuf", Integer.toString(PRESSURE_BUFFER_SIZE),
                     "--sndtimeo", Integer.toString(TIMEOUT_MS));
@@ -270,7 +280,16 @@ class PerfMultiStreamTest {
             // Wait until the unread echoes also block progress on the other
             // route, since the first readable echo can precede backpressure.
             awaitEchoStall(healthy, probe);
-            runner.stop();
+            long stopped = System.nanoTime();
+            runner.requestStop();
+            int exit = runner.exitCode();
+            var output = runner.output.lines().toList();
+            assertEquals(1, exit, output::toString);
+            assertEquals(1, output.stream().filter(
+                "multi_server_error:stream_echo:stream_stop_undelivered"::equals).count(),
+                output::toString);
+            assertTrue(System.nanoTime() - stopped >= TimeUnit.MILLISECONDS.toNanos(SHORT_DRAIN_MS),
+                "server failed before the drain timeout");
         }
     }
 
@@ -389,10 +408,10 @@ class PerfMultiStreamTest {
         private final String endpoint;
 
         StreamProcess(int clients) throws Exception {
-            this(clients, 64);
+            this(clients, 64, null);
         }
 
-        StreamProcess(int clients, int size, String... pressureOptions) throws Exception {
+        StreamProcess(int clients, int size, Integer drainOverrideMs, String... pressureOptions) throws Exception {
             try (var port = new ServerSocket(0)) {
                 endpoint = "tcp://127.0.0.1:" + port.getLocalPort();
             }
@@ -406,6 +425,10 @@ class PerfMultiStreamTest {
             if (pressureOptions.length > 0) {
                 builder.environment().put("PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES", "1");
                 builder.environment().put("PERF_CTX_AUTO_HWM_ENABLE", "0");
+            }
+            if (drainOverrideMs != null) {
+                builder.environment().put("PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS",
+                    drainOverrideMs.toString());
             }
             process = builder.start();
             output = process.inputReader(StandardCharsets.UTF_8);
@@ -441,16 +464,24 @@ class PerfMultiStreamTest {
             input.flush();
         }
 
-        void stop() throws Exception {
+        void requestStop() throws IOException {
             command("STOP");
             process.getOutputStream().close();
+        }
+
+        void stop() throws Exception {
+            requestStop();
             awaitExit();
         }
 
         void awaitExit() throws Exception {
+            assertEquals(0, exitCode(), () -> output.lines().toList().toString());
+        }
+
+        int exitCode() throws InterruptedException {
             assertTrue(process.waitFor(SERVER_SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS),
-                "server did not stop within the runner's " + SERVER_SHUTDOWN_TIMEOUT_MS + " ms budget");
-            assertEquals(0, process.exitValue(), () -> output.lines().toList().toString());
+                "server did not exit within " + SERVER_SHUTDOWN_TIMEOUT_MS + " ms");
+            return process.exitValue();
         }
 
         @Override
