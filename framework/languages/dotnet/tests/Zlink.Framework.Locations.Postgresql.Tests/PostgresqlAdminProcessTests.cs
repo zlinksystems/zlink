@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.Json;
 using Npgsql;
 using Xunit;
 
@@ -12,7 +11,7 @@ public sealed class PostgresqlAdminProcessTests
         Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_CONNECTION_STRING") ?? string.Empty;
 
     // Bound for waiting on the admin process; longer than a few §4.1 update periods.
-    private static readonly TimeSpan ProcessWait = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan ProcessWait = PostgresqlAdminProcess.WaitTimeout;
 
     // §4.1 (08-location-store-postgresql.ko.md:148-163): one update advances the Store time by at most 1.01 s.
     private const long MaximumClockStepMs = 1010;
@@ -50,21 +49,215 @@ public sealed class PostgresqlAdminProcessTests
         Assert.True((bool)(await command.ExecuteScalarAsync() ?? false));
     }
 
-    // §4.2, §4: init with an existing namespace row writes nothing and exits with code 2.
+    // 08-location-store-postgresql.ko.md:181-183,195.
     [SkippableFact]
     public async Task InitRejectsExistingNamespaceWithExitCodeTwo()
     {
         await using var scope = await NewScope();
         await scope.WriteConfigAsync();
         Assert.Equal(0, (await scope.RunAsync("init")).ExitCode);
+        var before = await ReadNamespaceAsync(scope);
+        Assert.Equal(1L, before.ClockRows);
         var result = await scope.RunAsync("init");
         Assert.Equal(2, result.ExitCode);
+        Assert.Equal(before, await ReadNamespaceAsync(scope));
+    }
+
+    // 08-location-store-postgresql.ko.md:181-183,195.
+    [SkippableTheory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task InitRejectsRecordOrBlobWithoutClockAndWritesNothing(bool record, bool blob)
+    {
+        await using var scope = await NewScope();
+        await scope.WriteConfigAsync();
+        Assert.Equal(0, (await scope.RunAsync("init")).ExitCode);
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        await using var seed = new NpgsqlCommand(
+            $"""
+            DELETE FROM "{scope.Schema}".zlink_store_clock WHERE namespace=@ns;
+            INSERT INTO "{scope.Schema}".zlink_location_record(namespace,key,value,version)
+                SELECT @ns,decode('01','hex'),decode('02','hex'),1 WHERE @record;
+            INSERT INTO "{scope.Schema}".zlink_relocation_blob(namespace,reference,payload,expires_ms)
+                SELECT @ns,decode('01','hex'),decode('02','hex'),0 WHERE @blob;
+            """,
+            connection
+        );
+        seed.Parameters.AddWithValue("ns", scope.Namespace);
+        seed.Parameters.AddWithValue("record", record);
+        seed.Parameters.AddWithValue("blob", blob);
+        await seed.ExecuteNonQueryAsync();
+
+        var before = await ReadNamespaceAsync(scope);
+        Assert.Equal((0L, record ? 1L : 0L, blob ? 1L : 0L, (long?)null, (long?)null), before);
+        Assert.Equal(2, (await scope.RunAsync("init")).ExitCode);
+        Assert.Equal(before, await ReadNamespaceAsync(scope));
+    }
+
+    // 08-location-store-postgresql.ko.md:181-183,193,195.
+    [SkippableFact]
+    public async Task ConcurrentInitSucceedsExactlyOnce()
+    {
+        await using var scope = await NewScope();
+        await scope.WriteConfigAsync();
+        await using var blocker = new NpgsqlConnection(ConnectionString);
+        await blocker.OpenAsync();
+        await using var gate = await blocker.BeginTransactionAsync();
+        await using var hold = new NpgsqlCommand(
+            "SELECT pg_advisory_xact_lock(hashtextextended(@ns,0))",
+            blocker,
+            gate
+        );
+        hold.Parameters.AddWithValue("ns", scope.Namespace);
+        await hold.ExecuteNonQueryAsync();
+
+        await using var first = scope.StartProcess("init");
+        await using var second = scope.StartProcess("init");
+        await using var third = scope.StartProcess("init");
+        var processes = new[] { first.Child, second.Child, third.Child };
+        await WaitUntilAsync(
+            async () =>
+                await CountBlockedSessionsAsync(ConnectionString, blocker.ProcessID)
+                == processes.Length,
+            ProcessWait
+        );
+        await gate.CommitAsync();
+        await Task.WhenAll(processes.Select(process => process.WaitForExitAsync()))
+            .WaitAsync(ProcessWait);
+        Assert.Equal(new[] { 0, 2, 2 }, processes.Select(process => process.ExitCode).Order());
+        Assert.Equal(1L, (await ReadNamespaceAsync(scope)).ClockRows);
+    }
+
+    // 08-location-store-postgresql.ko.md:184-186,196.
+    [SkippableTheory]
+    [InlineData("run")]
+    [InlineData("cleanup")]
+    public async Task MissingClockExitsThree(string command)
+    {
+        await using var scope = await NewScope();
+        await scope.WriteConfigAsync();
+        Assert.Equal(0, (await scope.RunAsync("init")).ExitCode);
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        await using var delete = new NpgsqlCommand(
+            $"DELETE FROM \"{scope.Schema}\".zlink_store_clock WHERE namespace=@ns",
+            connection
+        );
+        delete.Parameters.AddWithValue("ns", scope.Namespace);
+        Assert.Equal(1, await delete.ExecuteNonQueryAsync());
+        using var timeout = new CancellationTokenSource(ProcessWait);
+        Assert.Equal(3, (await scope.RunAsync(command, cancellationToken: timeout.Token)).ExitCode);
+        Assert.Equal(0L, (await ReadNamespaceAsync(scope)).ClockRows);
+    }
+
+    // 08-location-store-postgresql.ko.md:197,321-324.
+    [SkippableTheory]
+    [InlineData("init")]
+    [InlineData("cleanup")]
+    [InlineData("run")]
+    public async Task StandbyInRecoveryExitsFour(string command)
+    {
+        var standby = Environment.GetEnvironmentVariable(
+            "ZLINK_POSTGRESQL_STANDBY_CONNECTION_STRING"
+        );
+        Skip.If(
+            string.IsNullOrWhiteSpace(standby),
+            "A PostgreSQL standby in recovery is required."
+        );
+        await using var standbyConnection = new NpgsqlConnection(standby);
+        await standbyConnection.OpenAsync();
+        await using var check = new NpgsqlCommand("SELECT pg_is_in_recovery()", standbyConnection);
+        Assert.Equal(true, await check.ExecuteScalarAsync());
+        await using var scope = await NewScope();
+        await scope.WriteConfigAsync(standby);
+        using var timeout = new CancellationTokenSource(ProcessWait);
+        var result = await scope.RunAsync(command, cancellationToken: timeout.Token);
+        Assert.Equal(4, result.ExitCode);
+    }
+
+    // 08-location-store-postgresql.ko.md:187-189.
+    [SkippableFact]
+    public async Task RunReportsDatabaseDisconnectAndResumesClockUpdates()
+    {
+        await using var owner = await NewScope();
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        var database = owner.Schema;
+        var builder = new NpgsqlConnectionStringBuilder(ConnectionString)
+        {
+            Database = database,
+            Pooling = false,
+        };
+        await ExecuteAsync(connection, $"CREATE DATABASE \"{database}\"");
+        try
+        {
+            await using var scope = await PostgresqlTestDatabase.CreateAsync(
+                builder.ConnectionString
+            );
+            builder.Pooling = true;
+            await scope.WriteConfigAsync(builder.ConnectionString);
+            await using var admin = scope.StartProcess("run");
+            await WaitUntilAsync(
+                async () => (await ReadNamespaceAsync(scope)).Revision > 0,
+                ProcessWait
+            );
+            await ExecuteAsync(
+                connection,
+                $"ALTER DATABASE \"{database}\" WITH ALLOW_CONNECTIONS false"
+            );
+            try
+            {
+                await using var disconnect = new NpgsqlCommand(
+                    "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname=@db",
+                    connection
+                );
+                disconnect.Parameters.AddWithValue("db", database);
+                Assert.Equal(true, await disconnect.ExecuteScalarAsync());
+                using var timeout = new CancellationTokenSource(ProcessWait);
+                for (var attempt = 0; attempt < 2; attempt++)
+                {
+                    Assert.False(
+                        string.IsNullOrEmpty(
+                            await admin.Child.StandardError.ReadLineAsync(timeout.Token)
+                        )
+                    );
+                    Assert.False(admin.Child.HasExited);
+                }
+            }
+            finally
+            {
+                await ExecuteAsync(
+                    connection,
+                    $"ALTER DATABASE \"{database}\" WITH ALLOW_CONNECTIONS true"
+                );
+            }
+            var recovered = await ReadNamespaceAsync(scope);
+            await WaitUntilAsync(
+                async () =>
+                {
+                    var current = await ReadNamespaceAsync(scope);
+                    return current.Revision > recovered.Revision && current.Now > recovered.Now;
+                },
+                ProcessWait
+            );
+            Assert.False(admin.Child.HasExited);
+        }
+        finally
+        {
+            await ExecuteAsync(connection, $"DROP DATABASE \"{database}\" WITH (FORCE)");
+        }
     }
 
     // §4.1 and etcd §4.1: run's clock increases monotonically and each observed step is at most 1,010 ms.
     [SkippableFact]
     public async Task RunAdvancesClockWithinPerUpdateBoundAndStopsOnSigintWithZero()
     {
+        Skip.If(
+            OperatingSystem.IsWindows(),
+            "SIGINT and SIGTERM process testing requires POSIX signals."
+        );
         await using var scope = await NewScope();
         await scope.WriteConfigAsync();
         Assert.Equal(0, (await scope.RunAsync("init")).ExitCode);
@@ -86,21 +279,13 @@ public sealed class PostgresqlAdminProcessTests
         foreach (var signal in new[] { "INT", "TERM" })
         {
             var baseline = await ReadObservationCountAsync(scope);
-            using var process = StartRunProcess(scope);
-            try
-            {
-                await WaitUntilAsync(
-                    async () => await ReadObservationCountAsync(scope) >= baseline + 2,
-                    ProcessWait
-                );
-            }
-            finally
-            {
-                if (!process.HasExited)
-                    SendSignal(process.Id, signal);
-                await process.WaitForExitAsync().WaitAsync(ProcessWait);
-            }
-            Assert.Equal(0, process.ExitCode);
+            await using var admin = scope.StartProcess("run");
+            await WaitUntilAsync(
+                async () => await ReadObservationCountAsync(scope) >= baseline + 2,
+                ProcessWait
+            );
+            await admin.StopAsync(signal);
+            Assert.Equal(0, admin.Child.ExitCode);
         }
         var updates = await ReadClockObservationsAsync(scope);
         Assert.NotEmpty(updates);
@@ -111,9 +296,9 @@ public sealed class PostgresqlAdminProcessTests
         Assert.True(updates.Zip(updates.Skip(1)).All(pair => pair.Second.New > pair.First.New));
     }
 
-    // §8: cleanup performs one cleanup pass; §13:47: expired record/blob rows disappear and renewed rows survive.
+    // 08-location-store-postgresql.ko.md:112-115,281-285,403.
     [SkippableFact]
-    public async Task CleanupDeletesExpiredRowsAndPreservesRowsRenewedImmediatelyBeforeIt()
+    public async Task CleanupDeletesExpiredRowsAndPreservesRowsRewrittenDuringCleanup()
     {
         await using var scope = await NewScope();
         await scope.WriteConfigAsync();
@@ -145,29 +330,80 @@ public sealed class PostgresqlAdminProcessTests
             seed.Parameters.AddWithValue("payload", new byte[] { 2 });
             await seed.ExecuteNonQueryAsync();
         }
-        await using (
-            var renew = new NpgsqlCommand(
-                $"""
-                UPDATE "{scope.Schema}".zlink_location_record SET expires_ms=NULL,version=2 WHERE namespace=@ns AND key=@key;
-                UPDATE "{scope.Schema}".zlink_relocation_blob SET expires_ms=9223372036854775807 WHERE namespace=@ns AND reference=@reference;
-                """,
-                connection
-            )
-        )
-        {
-            renew.Parameters.AddWithValue("ns", scope.Namespace);
-            renew.Parameters.AddWithValue("key", key);
-            renew.Parameters.AddWithValue("reference", reference);
-            await renew.ExecuteNonQueryAsync();
-        }
-        var result = await scope.RunAsync("cleanup");
-        Assert.Equal(0, result.ExitCode);
+        await using var recordWriter = new NpgsqlConnection(ConnectionString);
+        await recordWriter.OpenAsync();
+        await using var recordTransaction = await recordWriter.BeginTransactionAsync();
+        await using var holdRecord = new NpgsqlCommand(
+            "SELECT pg_advisory_xact_lock(@lock)",
+            recordWriter,
+            recordTransaction
+        );
+        holdRecord.Parameters.AddWithValue(
+            "lock",
+            PostgresqlStorageFormat.LockNumber(scope.Namespace, key)
+        );
+        await holdRecord.ExecuteNonQueryAsync();
+
+        await using var blobWriter = new NpgsqlConnection(ConnectionString);
+        await blobWriter.OpenAsync();
+        await using var blobTransaction = await blobWriter.BeginTransactionAsync();
+        await using var holdBlob = new NpgsqlCommand(
+            $"SELECT 1 FROM \"{scope.Schema}\".zlink_relocation_blob WHERE namespace=@ns AND reference=@reference FOR UPDATE",
+            blobWriter,
+            blobTransaction
+        );
+        holdBlob.Parameters.AddWithValue("ns", scope.Namespace);
+        holdBlob.Parameters.AddWithValue("reference", reference);
+        Assert.Equal(1, await holdBlob.ExecuteScalarAsync());
+
+        await using var cleanup = scope.StartProcess("cleanup");
+        // The key lock is acquired after the page is read, so cleanup holds the old version.
+        await WaitUntilAsync(
+            async () =>
+                await CountBlockedSessionsAsync(ConnectionString, recordWriter.ProcessID) == 1,
+            ProcessWait
+        );
+        await using var rewrite = new NpgsqlCommand(
+            $"UPDATE \"{scope.Schema}\".zlink_location_record SET value=@value,version=2 WHERE namespace=@ns AND key=@key",
+            recordWriter,
+            recordTransaction
+        );
+        var rewrittenValue = new byte[] { 3 };
+        rewrite.Parameters.AddWithValue("value", rewrittenValue);
+        rewrite.Parameters.AddWithValue("ns", scope.Namespace);
+        rewrite.Parameters.AddWithValue("key", key);
+        Assert.Equal(1, await rewrite.ExecuteNonQueryAsync());
+        // Leave expires_ms unchanged and expired so only the version predicate protects it.
+        await recordTransaction.CommitAsync();
+
+        // DELETE found the expired blob and is waiting to lock it. It must recheck expiry after renewal.
+        await WaitUntilAsync(
+            async () =>
+                await CountBlockedSessionsAsync(ConnectionString, blobWriter.ProcessID) == 1,
+            ProcessWait
+        );
+        await using var renew = new NpgsqlCommand(
+            $"UPDATE \"{scope.Schema}\".zlink_relocation_blob SET expires_ms=@expiry WHERE namespace=@ns AND reference=@reference",
+            blobWriter,
+            blobTransaction
+        );
+        renew.Parameters.AddWithValue("ns", scope.Namespace);
+        renew.Parameters.AddWithValue("reference", reference);
+        renew.Parameters.AddWithValue("expiry", PostgresqlStorageFormat.MaxTime);
+        Assert.Equal(1, await renew.ExecuteNonQueryAsync());
+        await blobTransaction.CommitAsync();
+
+        await cleanup.Child.WaitForExitAsync().WaitAsync(ProcessWait);
+        Assert.Equal(0, cleanup.Child.ExitCode);
         await using var verify = new NpgsqlCommand(
             $"""
             SELECT (SELECT count(*) FROM "{scope.Schema}".zlink_location_record WHERE namespace=@ns AND key=@key),
                    (SELECT count(*) FROM "{scope.Schema}".zlink_relocation_blob WHERE namespace=@ns AND reference=@reference),
                    (SELECT count(*) FROM "{scope.Schema}".zlink_location_record WHERE namespace=@ns AND key=@expiredKey),
-                   (SELECT count(*) FROM "{scope.Schema}".zlink_relocation_blob WHERE namespace=@ns AND reference=@expiredReference)
+                   (SELECT count(*) FROM "{scope.Schema}".zlink_relocation_blob WHERE namespace=@ns AND reference=@expiredReference),
+                   (SELECT version FROM "{scope.Schema}".zlink_location_record WHERE namespace=@ns AND key=@key),
+                   (SELECT value FROM "{scope.Schema}".zlink_location_record WHERE namespace=@ns AND key=@key),
+                   (SELECT expires_ms FROM "{scope.Schema}".zlink_relocation_blob WHERE namespace=@ns AND reference=@reference)
             """,
             connection
         );
@@ -182,22 +418,42 @@ public sealed class PostgresqlAdminProcessTests
         Assert.Equal(1L, reader.GetInt64(1));
         Assert.Equal(0L, reader.GetInt64(2));
         Assert.Equal(0L, reader.GetInt64(3));
+        Assert.Equal(2L, reader.GetInt64(4));
+        Assert.Equal(rewrittenValue, reader.GetFieldValue<byte[]>(5));
+        Assert.Equal(PostgresqlStorageFormat.MaxTime, reader.GetInt64(6));
     }
 
-    // §4.2: malformed config and missing config file return only the specified invalid-input code 1.
+    // 08-location-store-postgresql.ko.md:194.
     [SkippableFact]
-    public async Task InvalidConfigAndMissingFileExitOne()
+    public async Task InvalidFlagExitsOneBeforeConnecting()
     {
         await using var scope = await NewScope();
-        await File.WriteAllTextAsync(scope.ConfigPath, "{");
+        await scope.WriteConfigAsync(UnreachableConnectionString());
+        Assert.Equal(1, (await scope.RunAsync("init", configFlag: "--wrong")).ExitCode);
+    }
+
+    // 08-location-store-postgresql.ko.md:177-179,194.
+    [SkippableFact]
+    public async Task MalformedConfigExitsOneBeforeConnecting()
+    {
+        await using var scope = await NewScope();
+        await scope.WriteConfigAsync(UnreachableConnectionString());
+        var config = await File.ReadAllTextAsync(scope.ConfigPath);
+        await File.WriteAllTextAsync(scope.ConfigPath, config[..^1]);
         Assert.Equal(1, (await scope.RunAsync("init")).ExitCode);
+    }
+
+    // 08-location-store-postgresql.ko.md:177-179,194.
+    [SkippableFact]
+    public async Task MissingConfigFileExitsOne()
+    {
+        await using var scope = await NewScope();
         Assert.Equal(
             1,
             (
                 await scope.RunAsync("init", Path.Combine(scope.DirectoryPath, "missing.json"))
             ).ExitCode
         );
-        Assert.Equal(1, (await scope.RunAsync("init", scope.ConfigPath, "--wrong")).ExitCode);
     }
 
     // §4.2: database connection failure returns the specified database error code 4.
@@ -205,16 +461,69 @@ public sealed class PostgresqlAdminProcessTests
     public async Task UnreachableDatabaseExitsFour()
     {
         await using var scope = await NewScope();
-        var builder = new NpgsqlConnectionStringBuilder(ConnectionString)
-        {
-            Host = "zlink-admin-unreachable.invalid",
-            Timeout = 1,
-        };
-        await scope.WriteConfigAsync(builder.ConnectionString);
+        await scope.WriteConfigAsync(UnreachableConnectionString());
         Assert.Equal(4, (await scope.RunAsync("init")).ExitCode);
     }
 
-    private static Process StartRunProcess(PostgresqlTestDatabase scope) => scope.StartRunProcess();
+    private static string UnreachableConnectionString() =>
+        new NpgsqlConnectionStringBuilder(ConnectionString)
+        {
+            Host = "zlink-admin-unreachable.invalid",
+            Timeout = 1,
+        }.ConnectionString;
+
+    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<long> CountBlockedSessionsAsync(
+        string connectionString,
+        int blockerPid
+    )
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT count(*) FROM pg_stat_activity WHERE @blocker=ANY(pg_blocking_pids(pid))",
+            connection
+        );
+        command.Parameters.AddWithValue("blocker", blockerPid);
+        return (long)(await command.ExecuteScalarAsync() ?? 0L);
+    }
+
+    private static async Task<(
+        long ClockRows,
+        long RecordRows,
+        long BlobRows,
+        long? Now,
+        long? Revision
+    )> ReadNamespaceAsync(PostgresqlTestDatabase scope)
+    {
+        await using var connection = new NpgsqlConnection(scope.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            $"""
+            SELECT (SELECT count(*) FROM "{scope.Schema}".zlink_store_clock WHERE namespace=@ns),
+                   (SELECT count(*) FROM "{scope.Schema}".zlink_location_record WHERE namespace=@ns),
+                   (SELECT count(*) FROM "{scope.Schema}".zlink_relocation_blob WHERE namespace=@ns),
+                   (SELECT now_ms FROM "{scope.Schema}".zlink_store_clock WHERE namespace=@ns),
+                   (SELECT clock_revision FROM "{scope.Schema}".zlink_store_clock WHERE namespace=@ns)
+            """,
+            connection
+        );
+        command.Parameters.AddWithValue("ns", scope.Namespace);
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        return (
+            reader.GetInt64(0),
+            reader.GetInt64(1),
+            reader.GetInt64(2),
+            reader.IsDBNull(3) ? null : reader.GetInt64(3),
+            reader.IsDBNull(4) ? null : reader.GetInt64(4)
+        );
+    }
 
     private static async Task<long> ReadObservationCountAsync(PostgresqlTestDatabase scope)
     {
@@ -254,19 +563,5 @@ public sealed class PostgresqlAdminProcessTests
                 throw new TimeoutException("Condition was not met before its deadline.");
             await Task.Delay(50);
         }
-    }
-
-    private static void SendSignal(int processId, string signal)
-    {
-        using var sender =
-            Process.Start(
-                new ProcessStartInfo("kill")
-                {
-                    ArgumentList = { "-" + signal, processId.ToString() },
-                    UseShellExecute = false,
-                }
-            ) ?? throw new InvalidOperationException("Could not send shutdown signal.");
-        sender.WaitForExit();
-        Assert.Equal(0, sender.ExitCode);
     }
 }
