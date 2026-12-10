@@ -3,19 +3,26 @@
 package systems.zlink.perf.multi;
 
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkRecvException;
 import systems.zlink.contracts.eventing.MonitorEventType;
+import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.SendSubmission;
 import systems.zlink.contracts.messaging.StreamPacket;
 import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RecvResult;
 import systems.zlink.contracts.sockets.SocketType;
 import systems.zlink.contracts.sockets.StreamRecvMode;
 import systems.zlink.contracts.sockets.StreamSocket;
-import systems.zlink.contracts.errors.ZlinkRecvException;
 import systems.zlink.perf.PerfControl;
 import systems.zlink.perf.PerfErrno;
 import systems.zlink.perf.PerfSocketPollSet;
@@ -56,7 +63,7 @@ final class PerfMultiStream {
 
             AtomicBoolean stopRequested =
                 PerfControl.watchStopSignal("multi stream server");
-            runPullEcho(server, stopRequested);
+            runPullEcho(server, stopRequested, config.clients());
             return PerfUtil.Result.silent(config);
         }
     }
@@ -67,27 +74,133 @@ final class PerfMultiStream {
     }
 
     private static void runPullEcho(StreamSocket server,
-                                    AtomicBoolean stopRequested) {
+                                    AtomicBoolean stopRequested,
+                                    int targetConnections) {
         try (PerfSocketPollSet poller = PerfSocketPollSet.fromSockets(List.of(server),
-                 systems.zlink.contracts.eventing.PollEventFlags.POLLIN);
-             StreamPacket packet = new StreamPacket()) {
-            while (!stopRequested.get()) {
-                int ready = poller.poll(50);
-                if (ready <= 0 || !poller.readyHasEventAt(0,
-                        systems.zlink.contracts.eventing.PollEventFlags.POLLIN)) {
-                    continue;
-                }
-                while (!stopRequested.get() && recvPacket(server, packet)) {
-                    if (PerfStopToken.isStopTokenMessage(packet.body())) {
-                        stopRequested.set(true);
-                        break;
+                 PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
+             StreamPacket packet = new StreamPacket();
+             EchoDispatcher dispatcher = new EchoDispatcher(targetConnections,
+                 stopRequested, () -> readEcho(server, packet, stopRequested),
+                 echo -> server.send(echo.routingId()).message(echo.frame()).submit())) {
+            new EchoTurn(poller, dispatcher, stopRequested).start().join();
+        }
+    }
+
+    private static PendingEcho readEcho(StreamSocket server, StreamPacket packet,
+                                        AtomicBoolean stopRequested) {
+        if (!recvPacket(server, packet)) {
+            return null;
+        }
+        if (PerfStopToken.isStopTokenMessage(packet.body())) {
+            stopRequested.set(true);
+            return null;
+        }
+        return new PendingEcho(packet.routingId().orElseThrow(),
+            buildPacketFrame(packet.header(), packet.body()));
+    }
+
+    /**
+     * One finite readiness wait and dispatch per task on the shared runtime.
+     * The next turn owns the same poller and FIFO after this turn yields.
+     */
+    private record EchoTurn(PerfSocketPollSet poller, EchoDispatcher dispatcher,
+                            AtomicBoolean stopRequested, CompletableFuture<Void> finished)
+            implements Runnable {
+        EchoTurn(PerfSocketPollSet poller, EchoDispatcher dispatcher,
+                 AtomicBoolean stopRequested) {
+            this(poller, dispatcher, stopRequested, new CompletableFuture<>());
+        }
+
+        CompletableFuture<Void> start() {
+            ForkJoinPool.commonPool().execute(this);
+            return finished;
+        }
+
+        @Override
+        public void run() {
+            try {
+                if (!stopRequested.get()) {
+                    if (dispatcher.hasRoom()) {
+                        poller.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
+                    } else {
+                        poller.setEvents(0, PollEventFlags.POLLCOMPLETION);
                     }
-                    RoutingId routingId = packet.routingId().orElseThrow();
-                    try (Message frame = buildPacketFrame(
-                             packet.header(), packet.body())) {
-                        server.send(routingId).message(frame).submit_sync();
+                    int ready = poller.poll(50);
+                    dispatcher.submitQueued();
+                    if (ready > 0 && poller.readyHasEventAt(0, PollEventFlags.POLLIN)) {
+                        dispatcher.drainReady();
                     }
                 }
+                if (stopRequested.get()) {
+                    finished.complete(null);
+                } else {
+                    ForkJoinPool.commonPool().execute(this);
+                }
+            } catch (RuntimeException | Error failure) {
+                finished.completeExceptionally(failure);
+            }
+        }
+    }
+
+    record PendingEcho(RoutingId routingId, Message frame) {}
+
+    static final class EchoDispatcher implements AutoCloseable {
+        private final int capacity;
+        private final AtomicBoolean stopRequested;
+        private final Supplier<PendingEcho> receive;
+        private final Function<PendingEcho, SendSubmission> submit;
+        private final ArrayDeque<PendingEcho> fifo = new ArrayDeque<>();
+        private CompletableFuture<Void> admission;
+
+        EchoDispatcher(int capacity, AtomicBoolean stopRequested,
+                       Supplier<PendingEcho> receive,
+                       Function<PendingEcho, SendSubmission> submit) {
+            this.capacity = capacity;
+            this.stopRequested = stopRequested;
+            this.receive = receive;
+            this.submit = submit;
+        }
+
+        boolean hasRoom() {
+            return fifo.size() < capacity;
+        }
+
+        void drainReady() {
+            while (!stopRequested.get() && hasRoom()) {
+                PendingEcho echo = receive.get();
+                if (echo == null) {
+                    return;
+                }
+                fifo.addLast(echo);
+                submitQueued();
+            }
+        }
+
+        void submitQueued() {
+            while (!stopRequested.get() && !fifo.isEmpty()) {
+                if (admission == null) {
+                    SendSubmission submission = submit.apply(fifo.getFirst());
+                    if (PerfMultiAsyncSendLoop.isBackpressured(submission)) {
+                        // The binding owns the frame and its WRITABLE retry.
+                        // Keep its FIFO slot until the admission stage settles.
+                        admission = submission.admitted().toCompletableFuture();
+                        return;
+                    }
+                } else {
+                    if (!admission.isDone()) {
+                        return;
+                    }
+                    admission.getNow(null);
+                    admission = null;
+                }
+                fifo.removeFirst().frame().close();
+            }
+        }
+
+        @Override
+        public void close() {
+            while (!fifo.isEmpty()) {
+                fifo.removeFirst().frame().close();
             }
         }
     }
