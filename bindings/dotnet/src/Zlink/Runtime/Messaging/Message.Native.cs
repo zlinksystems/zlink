@@ -124,9 +124,14 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    // Public disposal ends the payload. A wrapper still referenced by its
+    // owning envelope stays out of the pool until that owner cleans it up, so
+    // a later receive cannot rent a wrapper the envelope will still release.
     private void DisposeCore()
     {
         Close();
+        if (_poolState == PoolState.Held)
+            return;
         ReturnToPoolOrRelease();
     }
 
@@ -260,7 +265,9 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void DisposeNativeOwned()
     {
-        DisposeCore();
+        // The owner has dropped its reference: the wrapper may be pooled now.
+        Close();
+        ReturnToPoolOrRelease();
     }
 
     private void Close()

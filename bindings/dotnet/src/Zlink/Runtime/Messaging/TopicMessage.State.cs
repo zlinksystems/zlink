@@ -212,12 +212,12 @@ public sealed partial class TopicMessage
         if (_parts != null)
             _parts.Dispose();
         else
-            _singlePart?.Dispose();
+            _singlePart?.DisposeNativeOwned();
         _parts = null;
         _singlePart = null;
         if (!reopen)
         {
-            _reusableSinglePart?.Dispose();
+            _reusableSinglePart?.DisposeNativeOwned();
             _reusableSinglePart = null;
         }
         _routingId = null;
@@ -241,7 +241,7 @@ public sealed partial class TopicMessage
         if (_parts != null)
             _parts.Dispose();
         else if (!ReferenceEquals(previousSinglePart, singlePart))
-            previousSinglePart?.Dispose();
+            previousSinglePart?.DisposeNativeOwned();
         _parts = null;
         _singlePart = null;
 

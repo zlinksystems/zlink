@@ -123,7 +123,7 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
 
     internal static Message MoveFromNative(ref ZlinkMsg source)
     {
-        var result = RentFromPool();
+        var result = RentFromPool(PoolState.Rented);
         try
         {
             var rc = NativeMethods.zlink_msg_adopt(ref result.NativeMsg, ref source);
