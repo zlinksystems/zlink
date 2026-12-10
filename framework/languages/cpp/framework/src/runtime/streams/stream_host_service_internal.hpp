@@ -271,7 +271,8 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     send_core_frame (zlink::routing_id_t rid,
                      stream_header_t header,
                      zlink::message_t payload,
-                     std::shared_ptr<detail::stream_reply_submission_t> admission_reply = {});
+                     std::shared_ptr<detail::stream_reply_submission_t> admission_reply = {},
+                     std::optional<message_flow_reason_t> *drop_reason = nullptr);
 
     void send_core_error_frame (const zlink::routing_id_t &rid,
                                 const stream_t &stream,

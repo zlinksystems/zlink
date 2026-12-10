@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime_failure_fixture.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/streams/stream_host_service.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 
@@ -59,14 +61,45 @@ class session_t : public packet_stream_session_t
 class reliable_session_t final : public session_t
 {
   public:
-    explicit reliable_session_t (actor_gateway_runtime_t &gateway) : _gateway (gateway) {}
+    explicit reliable_session_t (actor_gateway_runtime_t &gateway, bool backpressure) :
+        _gateway (gateway), _backpressure (backpressure)
+    {
+    }
 
     task_t<void>
     on_packet (stream_t &stream, const session_message_context_t &, const message_t &) override
     {
-        const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
-                                                     "reliable-actor", 1);
+        const auto actor = actor_ref_access_t::make (
+          node_rid_t::from_string ("node"), "player", "reliable-actor", 1);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (_backpressure) {
+            using namespace zlink::framework::runtime::stateful;
+            _registry = std::make_shared<stream_session_registry_t> (
+              [] (const std::string &) { return std::optional<object_ref_t>{}; });
+            session_actor_manager_access_t::bind_disconnect (stream.actors (), {}, {}, _registry);
+        }
+#endif
         co_await stream.actors ().bind (actor).async ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (_backpressure) {
+            using namespace zlink::framework::runtime::stateful;
+            const auto rid = stream.routing_id ().value ();
+            const auto key = stream_session_registry_t::connection_key (rid);
+            const auto connection = _registry->open (key);
+            const object_ref_t ref{object_kind_t::actor, "reliable-actor", 1, 1, "mesh", "node"};
+            const auto [error, binding] = _registry->bind_remote (connection, ref, 1, 1);
+            require (error == stateful_error_t::none, "register bound STREAM for push");
+            require (static_cast<bool> (_gateway.record_bound_session_route (
+                       actor, zlink::routing_id_t::from ("node"), rid, 1, 1, 1,
+                       binding.binding_generation)), "publish bound STREAM route");
+            zlink::framework::runtime::stream_host_core_test_faults ()
+              .backpressure_next_actor_push.store (true);
+            co_await _gateway.actor_context (actor).bound_session ().send (std::string ("push"))
+              .unreliable (2).async ();
+            co_await stream.reply_packet (message_t::from (key)).async ();
+            co_return;
+        }
+#endif
         co_await stream.write_packet (message_t::from (std::string (2048, 's')))
           .packet_name ("SessionPush")
           .unreliable (1)
@@ -81,9 +114,12 @@ class reliable_session_t final : public session_t
 
   private:
     actor_gateway_runtime_t &_gateway;
+    bool _backpressure;
+    std::shared_ptr<zlink::framework::runtime::stateful::stream_session_registry_t> _registry;
 };
 
-void reliable_send (std::string_view scheme, const char *cert, const char *key)
+void reliable_send (std::string_view scheme, const char *cert, const char *key,
+                    bool backpressure = false)
 {
     service_collection_t services;
     handler_registry_t handlers;
@@ -107,7 +143,14 @@ void reliable_send (std::string_view scheme, const char *cert, const char *key)
     auto provider = services.build_provider ();
     auto &gateway = provider.get_required<actor_gateway_runtime_t> ();
     gateway.bind_serializers (serializers);
-    reliable_session_t session (gateway);
+    auto observed = std::make_shared<test::telemetry_observations_t<message_flow_event_t>> ();
+    if (backpressure) {
+        dispatch_options_t dispatch;
+        dispatch_options_access_t::set_observer_for_tests (
+          dispatch, [observed] (const auto &event) { observed->record (event); });
+        gateway.set_dispatch (std::move (dispatch));
+    }
+    reliable_session_t session (gateway, backpressure);
     auto runtime = stream_runtime_t::from (builder);
     auto statuses = std::make_shared<zlink::framework::runtime::listener_status_registry_t> ();
     zlink::framework::runtime::stream_host_service_t host (
@@ -130,12 +173,23 @@ void reliable_send (std::string_view scheme, const char *cert, const char *key)
       "SessionPush", [&] (const auto &message) { session_push.set_value (message); });
     auto bound_subscription = client.on<std::string> (
       message_name<std::string> (), [&] (const auto &message) { bound_push.set_value (message); });
-    const auto reply =
-      client
-        .request (connector::packet_t{
-          .name = "Probe", .codec = connector::codec_t::json, .payload = {'{', '}'}})
-        .timeout (2s)
-        .submit<std::string> ();
+    const auto reply = client.request (connector::packet_t{
+      .name = "Probe", .codec = connector::codec_t::json, .payload = {'{', '}'}})
+                         .timeout (2s).submit<std::string> ();
+    if (backpressure) {
+        require (static_cast<bool> (reply), "Core backpressure probe returned the Session ID");
+        test::acknowledge_delivery (std::chrono::steady_clock::now () + 2s);
+        const auto events = observed->snapshot ();
+        require (events.size () == 1 && events.front ().reason == message_flow_reason_t::backpressure
+                   && events.front ().outcome == message_flow_outcome_t::dropped
+                   && events.front ().error_action == dispatch_error_action_t::drop
+                   && events.front ().stream_session_id == reply.value ()
+                   && !events.front ().packet_name,
+                 "Core backpressure reported once with the matched Session ID");
+        client.close ();
+        host.stop ();
+        return;
+    }
     require (reply && reply.value () == "ok", "reliable send probe completed");
     auto session_result = session_push.get_future ();
     auto bound_result = bound_push.get_future ();
@@ -307,24 +361,21 @@ void remote_send ()
                                    zlink::routing_id_t::from ("session"), 1, 1, 1, 1)
       .value ();
     std::promise<bool> delivered;
-    gateway.on_bound_session_send ([&] (const actor_ref_t &, std::uint64_t,
-                                        const stream_header_t &header,
-                                        const zlink::message_t &payload) {
-        delivered.set_value (header.kind () == stream_message_kind_t::send && !header.unreliable
-                             && payload.size () > 890);
-        return task_t<result_t<void>> (
-          result_t<result_t<void>>::success (result_t<void>::success ()));
-    });
-    gateway.actor_context (actor)
-      .bound_session ()
-      .send (std::string (901, 'r'))
-      .unreliable (17)
+    gateway.on_bound_session_send (
+      [&] (const actor_ref_t &, std::uint64_t, const stream_header_t &header,
+           const zlink::message_t &payload, std::optional<std::uint8_t> channel) {
+          delivered.set_value (header.kind () == stream_message_kind_t::send && !header.unreliable
+                                 && channel == 17 && payload.size () > 890);
+          return task_t<result_t<void>> (result_t<result_t<void>>::success (
+            result_t<void>::success ()));
+      });
+    gateway.actor_context (actor).bound_session ().send (std::string (901, 'r')).unreliable (17)
       .submit ();
     auto terminal = delivered.get_future ();
     require (terminal.wait_for (std::chrono::seconds (2)) == std::future_status::ready
                && terminal.get (),
-             "remote bound session must receive an ordinary Send");
-    std::cout << "PASS remote Send fallback\n";
+             "remote bound Session send must carry its unreliable channel");
+    std::cout << "PASS remote bound Session channel\n";
 }
 } // namespace
 
@@ -337,6 +388,12 @@ int main (int argc, char **argv)
         ~executor_guard_t () { shutdown_stream_dispatch_executor (); }
     } guard;
     try {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (argc == 2 && std::string_view (argv[1]) == "backpressure") {
+            reliable_send ("tcp", "", "", true);
+            return 0;
+        }
+#endif
         if (argc > 1) {
             reliable_send (argv[1], argc == 4 ? argv[2] : "", argc == 4 ? argv[3] : "");
             return 0;

@@ -472,6 +472,7 @@ void stream_host_service_t::listener_t::configure_disconnect (
 {
     const auto mesh = _mesh_node;
     auto gateway = _services->get_required<detail::actor_gateway_runtime_t> ();
+    auto &owner = mesh->native_node ();
     detail::session_actor_manager_access_t::bind_disconnect (
       actors,
       [mesh, connection] (const actor_ref_t &actor, std::uint64_t token) {
@@ -498,7 +499,9 @@ void stream_host_service_t::listener_t::configure_disconnect (
               co_await mesh->retire_application_actor_session (binding, session_rid,
                                                                session_binding_retirement_timeout);
           }
-      });
+      },
+      std::shared_ptr<runtime::stateful::stream_session_registry_t> (
+        owner.shared_from_this (), &owner.sessions ()));
 }
 
 request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (

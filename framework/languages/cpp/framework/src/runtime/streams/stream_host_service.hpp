@@ -68,6 +68,9 @@ inline bool stream_host_connection_ready (const zlink::monitor_event_t &event) n
 struct stream_host_core_test_faults_t
 {
     std::atomic_bool fail_core_error_frame_send{false};
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::atomic_bool backpressure_next_actor_push{false};
+#endif
 };
 stream_host_core_test_faults_t &stream_host_core_test_faults () noexcept;
 

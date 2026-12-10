@@ -161,8 +161,8 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     }
     for (const auto &route_state : attempt.session_routes) {
         const auto &route = route_state.route;
-        if (!_bound_session_operations.prepare_relocation_target_route
-            || !_bound_session_operations.prepare_relocation_target_route (
+        if (!_bound_session_operations
+            || !_bound_session_operations->prepare_relocation_target_route (
               route, attempt.prepare.target.target_owner_lease_generation))
             co_return false;
     }

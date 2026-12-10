@@ -1807,6 +1807,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     zlink_framework
     Threads::Threads)
   target_compile_definitions(test_cpp_framework_m6b_runtime PRIVATE
+    ZLINK_BOUND_SESSION_SEND_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/bound-session-send-v1.json"
     ZLINK_SPOT_CLOSE_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/spot-close-v1.json"
     ZLINK_ERROR_MAPPING_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/framework-error-mapping-v1.json")
   zlink_framework_cpp_add_test(
@@ -1814,6 +1815,14 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     COMMAND test_cpp_framework_m6b_runtime
     LABELS "framework-unit;framework-m6-runtime;stateful;spot;actor;stream-session"
     TIMEOUT 30)
+  foreach(sample reliable unreliableChannel0 unreliableChannel255 malformed drops roundtrip frameCount localDrop)
+    string(TOLOWER "${sample}" test_suffix)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_bound_session_send_wire_${test_suffix}
+      COMMAND test_cpp_framework_m6b_runtime --bound-session-send-wire ${sample}
+      LABELS "framework-unit;framework-m6-runtime;stateful;stream-session"
+      TIMEOUT 30)
+  endforeach()
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_dispatch_callback_lifetime
     COMMAND test_cpp_framework_m6b_runtime --dispatch-callback-lifetime
@@ -2675,6 +2684,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-contract;stream;stream-session"
     contract)
   target_link_libraries(test_cpp_framework_stream_udp PRIVATE zlink::stream_connector)
+  target_include_directories(test_cpp_framework_stream_udp PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_bound_session_core_backpressure
+      COMMAND test_cpp_framework_stream_udp backpressure
+      LABELS "framework-unit;framework-contract;stream;stream-session"
+      TIER contract
+      TIMEOUT 30)
+  endif()
   set(stream_reliable_transports tcp ws)
   if(ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL)
     list(APPEND stream_reliable_transports tls wss)

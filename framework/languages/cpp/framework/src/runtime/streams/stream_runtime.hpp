@@ -18,6 +18,11 @@
 #include <string_view>
 #include <vector>
 
+namespace zlink::framework
+{
+enum class message_flow_reason_t;
+}
+
 namespace zlink::framework::runtime
 {
 class offload_executor_t;
@@ -31,6 +36,10 @@ class stream_allocation_test_access_t;
 namespace zlink::framework::runtime
 {
 class session_serial_executor_t;
+namespace stateful
+{
+class stream_session_registry_t;
+}
 }
 
 namespace zlink::framework::detail
@@ -64,7 +73,8 @@ class stream_state_t
     using transport_writer_t =
       std::function<task_t<void> (const stream_header_t &,
                                   const zlink::message_t &,
-                                  const std::shared_ptr<stream_reply_submission_t> &)>;
+                                  const std::shared_ptr<stream_reply_submission_t> &,
+                                  std::optional<message_flow_reason_t> *)>;
 
     std::string session_id;
     std::optional<zlink::routing_id_t> routing_id;
@@ -84,6 +94,7 @@ class stream_state_t
     mutable std::mutex state_mutex;
     mutable std::mutex dispatch_mutex;
     std::shared_ptr<zlink::framework::runtime::session_serial_executor_t> session_serial_executor;
+    std::weak_ptr<runtime::stateful::stream_session_registry_t> session_registry;
     std::mutex transport_writer_mutex;
     std::shared_ptr<transport_writer_t> transport_writer;
     serializer_registry_t *serializers = nullptr;
@@ -142,7 +153,7 @@ class stream_runtime_t
 
     result_t<std::vector<std::uint8_t>> encode_header (const stream_header_t &header) const;
     result_t<stream_header_t> decode_header (const std::vector<std::uint8_t> &bytes) const;
-    static result_t<stream_header_t> decode_header (const std::vector<std::uint8_t> &bytes,
+    static result_t<stream_header_t> decode_header (std::span<const std::uint8_t> bytes,
                                                     bool capture_flow);
     std::pair<stream_header_t, zlink::message_t>
     decode_frame (const std::vector<zlink::message_t> &parts) const;
@@ -158,7 +169,12 @@ class stream_runtime_t
                                                       const zlink::message_t &payload) const;
     static std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
     stream_submitter (std::shared_ptr<stream_state_t> state,
-                      std::shared_ptr<stream_reply_submission_t> admission_reply = {});
+                      std::shared_ptr<stream_reply_submission_t> admission_reply = {},
+                      std::optional<message_flow_reason_t> *drop_reason = nullptr);
+    // The awaiting caller owns the optional outcome until the writer settles.
+    static task_t<void> submit_bound_session_push (
+      const stream_t &stream, stream_header_t header, const zlink::message_t &payload,
+      std::optional<message_flow_reason_t> *drop_reason);
     static stream_header_t make_terminal_header (stream_message_kind_t kind,
                                                  const stream_header_t &request_header,
                                                  stream_metadata_t admission_metadata = {});

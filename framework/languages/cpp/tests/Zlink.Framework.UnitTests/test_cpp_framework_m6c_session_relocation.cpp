@@ -273,7 +273,11 @@ void test_application_relocation_remote_production_path (test_context_t &test,
               framework::result_t<bind_result_t>::success (bind_result_t{}));
         },
       .send = [] (const protocol::bound_session_send_t &,
-                  std::vector<zlink::message_t>) { return stateful_error_t::conflict; },
+                  const auto &,
+                  std::vector<zlink::message_t>, auto *) {
+          return framework::task_t<void> (framework::result_t<void>::failure (
+            framework::framework_error_kind_t::unavailable, "no STREAM writer"));
+      },
       .replaced = [] (const protocol::bound_session_replaced_t &) {},
       .commit_relocation_route = [] (const protocol::session_relocation_route_t &,
                                      const stream_binding_t &,
@@ -386,12 +390,12 @@ void test_application_relocation_remote_production_path (test_context_t &test,
                      bind_result_t{stateful_error_t::conflict, std::nullopt}));
              },
            .send =
-             [&] (const auto &record, auto parts) {
+             [&] (const auto &record, const auto &, auto parts, auto *) {
                  first_push_received.store (
                    record.actor.actor_id == "production-remote-actor" && parts.size () == 1
                      && parts.front ().to_string () == "first-push-payload",
                    std::memory_order_release);
-                 return stateful_error_t::none;
+                 return framework::task_t<void> (framework::result_t<void>::success ());
              },
            .replaced = [&] (const auto &) { ++bound_session_callback_errors; },
            .commit_relocation_route =

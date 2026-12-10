@@ -143,7 +143,8 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
   zlink::routing_id_t rid,
   stream_header_t header,
   zlink::message_t payload,
-  std::shared_ptr<detail::stream_reply_submission_t> admission_reply)
+  std::shared_ptr<detail::stream_reply_submission_t> admission_reply,
+  std::optional<message_flow_reason_t> *drop_reason)
 {
     if (header.kind () == stream_message_kind_t::error
         && stream_host_core_test_faults ().fail_core_error_frame_send.load (
@@ -172,6 +173,11 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
                 throw framework_exception_t (framework_error_kind_t::shutting_down,
                                              "Core STREAM socket is stopped");
             }
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (header.kind () == stream_message_kind_t::send && header.actor_slot ()
+                && stream_host_core_test_faults ().backpressure_next_actor_push.exchange (false))
+                throw zlink::submit_error_t (zlink::submit_result_t::backpressured, EAGAIN);
+#endif
             if (udp) {
                 using codec = detail::stream_runtime_t;
                 if (_core_socket->send_unreliable (rid, header.unreliable->channel,
@@ -201,6 +207,8 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
         }
     }
     catch (const zlink::submit_error_t &error) {
+        if (drop_reason && error.result () == zlink::submit_result_t::backpressured)
+            *drop_reason = message_flow_reason_t::backpressure;
         throw_core_submit_failure (error, udp, pending.has_value ());
     }
     trace_stream_host ("core-write", _stream, header,
@@ -557,8 +565,9 @@ stream_host_service_t::listener_t::get_or_create_core_session (
     detail::session_actor_manager_access_t::attach (actors, stream);
     _runtime.attach_transport_writer (stream, [this, rid] (const stream_header_t &header,
                                                            const zlink::message_t &payload,
-                                                           const auto &admission_reply) {
-        return send_core_frame (rid, header, payload, admission_reply);
+                                                           const auto &admission_reply,
+                                                           auto *drop_reason) {
+        return send_core_frame (rid, header, payload, admission_reply, drop_reason);
     });
     auto created =
       std::make_shared<core_session_t> (std::move (scope), *session, actors, std::move (stream),
@@ -904,7 +913,7 @@ bool stream_host_service_t::listener_t::dispatch_core_packet (
         _runtime.set_session_identity (stream, rid);
         _runtime.attach_transport_writer (
           stream, [this, rid] (const stream_header_t &control, const zlink::message_t &body,
-                               const auto &) { return send_core_frame (rid, control, body); });
+                               const auto &, auto *) { return send_core_frame (rid, control, body); });
         try {
             _runtime.dispatch_control_frame (stream, header, payload);
             return true;

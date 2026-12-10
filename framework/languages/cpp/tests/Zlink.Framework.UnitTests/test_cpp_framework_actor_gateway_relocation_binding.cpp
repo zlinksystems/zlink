@@ -55,7 +55,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
     gateway.on_bound_session_send (
       [sends, sent_node] (const actor_ref_t &actor, std::uint64_t binding_generation,
                           const stream_header_t &,
-                          const zlink::message_t &) -> task_t<result_t<void>> {
+                          const zlink::message_t &, std::optional<std::uint8_t>) -> task_t<result_t<void>> {
           if (binding_generation == 23)
               *sent_node = std::string (actor.node_rid ().value ());
           ++*sends;
@@ -99,7 +99,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
 
     const auto staged_push =
       (*staged_source_sink) ("RelocationStagedPush", stream_codec_t::message_pack,
-                             zlink::message_t::from ("staged"), std::nullopt)
+                             zlink::message_t::from ("staged"), std::nullopt, nullptr)
         .result ();
     if (!staged_push || sends->load (std::memory_order_acquire) != 1
         || *sent_node != "target-node") {
@@ -150,7 +150,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
         return 9;
     const auto stale_binding_push =
       (*staged_source_sink) ("StaleBindingPush", stream_codec_t::message_pack,
-                             zlink::message_t::from ("stale"), std::nullopt)
+                             zlink::message_t::from ("stale"), std::nullopt, nullptr)
         .result ();
     test::acknowledge_delivery ();
     if (stale_binding_push || !saw_stale_target->load (std::memory_order_acquire))
@@ -161,7 +161,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
     actor_gateway_runtime_t fresh_gateway (fresh_state);
     fresh_gateway.on_bound_session_send ([] (const actor_ref_t &, std::uint64_t,
                                              const stream_header_t &,
-                                             const zlink::message_t &) -> task_t<result_t<void>> {
+                                             const zlink::message_t &, std::optional<std::uint8_t>) -> task_t<result_t<void>> {
         co_return result_t<void>::success ();
     });
     if (!fresh_gateway.prepare_session_relocation_target_route (route, 37))

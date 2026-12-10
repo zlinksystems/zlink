@@ -996,9 +996,10 @@ static void check_stream_shutdown (const stream_state_t &state)
 
 std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
 stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
-                                    std::shared_ptr<stream_reply_submission_t> admission_reply)
+                                    std::shared_ptr<stream_reply_submission_t> admission_reply,
+                                    std::optional<message_flow_reason_t> *drop_reason)
 {
-    return [state = std::move (state), admission_reply = std::move (admission_reply)] (
+    return [state = std::move (state), admission_reply = std::move (admission_reply), drop_reason] (
              const stream_header_t &submitted_header,
              const zlink::message_t &submitted_payload) -> task_t<void> {
         check_stream_shutdown (*state);
@@ -1018,7 +1019,7 @@ stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
         }
         const auto submit = [&] (const stream_header_t &header, const zlink::message_t &payload) {
             if (writer && *writer) {
-                auto submitted = (*writer) (header, payload, admission_reply);
+                auto submitted = (*writer) (header, payload, admission_reply, drop_reason);
                 detail::observe_task_completion (submitted, [writer] (const result_t<void> &) {});
                 return submitted;
             }
@@ -1038,6 +1039,16 @@ stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
         return detail::session_actor_manager_access_t::submit_terminal (
           stream_t (state), submitted_header, submitted_payload, submit);
     };
+}
+
+task_t<void> stream_runtime_t::submit_bound_session_push (
+  const stream_t &stream, stream_header_t header, const zlink::message_t &payload,
+  std::optional<message_flow_reason_t> *drop_reason)
+{
+    propagate_flow (header);
+    stream_write_call_state_t call (std::move (header), payload, stream._state->compression_codec,
+                                    stream_submitter (stream._state, {}, drop_reason));
+    return call.submit_now ();
 }
 
 } // namespace detail
@@ -1709,7 +1720,9 @@ stream_runtime_t::decode_frame (const std::vector<zlink::message_t> &parts, bool
     if (parts.size () != 1)
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM frame must contain one part");
-    const auto bytes = parts.front ().to_bytes ();
+    const auto frame = parts.front ().bytes ();
+    const std::span<const std::uint8_t> bytes (
+      reinterpret_cast<const std::uint8_t *> (frame.data ()), frame.size ());
     if (bytes.size () < frame_prefix_size)
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM frame prefix is incomplete");
@@ -1721,15 +1734,13 @@ stream_runtime_t::decode_frame (const std::vector<zlink::message_t> &parts, bool
         || payload_size != bytes.size () - frame_prefix_size - header_size)
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM frame size does not match its prefix");
-    const auto header_begin = bytes.begin () + frame_prefix_size;
-    std::vector<std::uint8_t> header_bytes (header_begin, header_begin + header_size);
-    const auto header = decode_header (header_bytes, capture_flow);
+    auto header = decode_header (bytes.subspan (frame_prefix_size, header_size), capture_flow);
     if (!header)
         throw framework_exception_t (header.error_kind (), header.error ()
                                                              ? header.error ()->what ()
                                                              : "STREAM header decode failed");
-    return {header.value (), zlink::message_t::from (std::vector<std::uint8_t> (
-                               header_begin + header_size, bytes.end ()))};
+    return {std::move (header.value ()),
+            zlink::message_t::from (bytes.subspan (frame_prefix_size + header_size))};
 }
 
 stream_header_t stream_runtime_t::make_terminal_header (stream_message_kind_t kind,
@@ -2466,7 +2477,7 @@ void stream_runtime_t::attach_transport_writer (
     if (writer) {
         attach_transport_writer (
           stream, [writer = std::move (writer)] (const auto &header, const auto &payload,
-                                                 const auto &admission_reply) {
+                                                 const auto &admission_reply, auto *) {
               auto submitted = writer (header, payload);
               if (admission_reply) {
                   detail::observe_task_terminal (submitted, [admission_reply] (const auto &result) {

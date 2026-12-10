@@ -439,7 +439,9 @@ void verify_bind_handler_rejects_missing_session_owner_descriptor (bool test_sea
              using bind_result_t = host::bound_session_bind_operation_result_t;
              return task_t<bind_result_t> (result_t<bind_result_t>::success (bind_result_t{}));
          },
-       .send = [] (const auto &, auto) { return stateful::stateful_error_t::conflict; },
+       .send = [] (const auto &, const auto &, auto, auto *) {
+           return task_t<void> (result_t<void>::failure (framework_error_kind_t::unavailable, "no STREAM writer"));
+       },
        .replaced = [] (const auto &) {},
        .commit_relocation_route = [] (const auto &, const auto &, const auto &) { return false; },
        .prepare_relocation_target_route = [] (const auto &, std::uint64_t) { return false; }});

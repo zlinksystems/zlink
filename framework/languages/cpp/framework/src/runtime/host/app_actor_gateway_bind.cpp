@@ -80,7 +80,9 @@ apply_bound_session_bind_async (
                  authority_owner_generation = bind.actor.authority_owner_generation,
                  owner_lease_generation = bind.actor.owner_lease_generation] (
                   std::string packet_name, stream_codec_t codec,
-                  const zlink::message_t &payload) mutable -> task_t<void> {
+                  const zlink::message_t &payload,
+                  std::optional<std::uint8_t> channel,
+                  std::optional<message_flow_reason_t> *) mutable -> task_t<void> {
         const auto application_mesh = lock_runtime_owner (weak_application_mesh);
         actor_gateway_runtime_t actor_gateway_runtime (
           lock_runtime_owner (weak_actor_gateway_runtime));
@@ -107,7 +109,8 @@ apply_bound_session_bind_async (
         const auto submitted = co_await application_mesh->native_node ().send_bound_session (
           actor, current_route->node_rid, current_route->binding_generation,
           current_route->authority_owner_generation, current_route->owner_lease_generation,
-          encode_bound_session_frame (stream_runtime, header, payload), std::move (stage_trace));
+          encode_bound_session_frame (stream_runtime, header, payload), std::move (stage_trace),
+          channel);
         const auto result =
           one_way_native_submit_result (submitted, "Framework Actor bound Session send");
         if (!result)

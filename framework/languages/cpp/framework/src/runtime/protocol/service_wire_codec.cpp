@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/protocol/relocation_wire_object.hpp"
 
 #include "runtime/transport/endpoint_notation.hpp"
@@ -853,42 +854,67 @@ actor_message_header_t decode_actor_message_header (std::span<const std::uint8_t
     return result;
 }
 
-template <typename Buffer>
-Buffer encode_bound_session_send_into (const bound_session_send_t &record)
+static void encode_bound_session_send_head (generated::detail::writer_t &writer,
+                                            bound_session_send_t record)
 {
-    auto result =
-      allocate_wire_buffer<Buffer> (prefix_size + 1 + record.actor.actor_id.size () + 8 + 1
-                                    + record.actor.target_node_routing_id.size () + 24 + 8);
-    result.insert (result.end (), {magic[0], magic[1], wire_major,
-                                   static_cast<std::uint8_t> (command::boundSessionSend), 0});
-    append_actor_route_fence (result, record.actor, "bound session Actor ID");
-    append_nonzero_u64 (result, record.expected_binding_generation, "expected binding generation");
-    return result;
+    namespace wire = generated::detail;
+    auto &actor = record.actor;
+    writer.data.clear ();
+    writer.data.reserve (prefix_size + 1 + actor.actor_id.size () + 8 + 1
+                         + actor.target_node_routing_id.size () + 24 + 8
+                         + record.channel.has_value ());
+    wire::boundSessionSend_36_t send{
+      .flags = static_cast<std::uint8_t> (record.channel ? flag::unreliable : flag{}),
+      .actor = {{{std::move (actor.actor_id)}, {actor.object_generation}},
+                {std::move (actor.target_node_routing_id)},
+                {actor.target_node_generation},
+                {actor.authority_owner_generation},
+                {actor.owner_lease_generation}},
+      .expectedBindingGeneration = {record.expected_binding_generation}};
+    if (record.channel)
+        send.channel.emplace (*record.channel);
+    if (wire::encode_head_boundSessionSend_36 (writer, send) != wire::error_code::ok)
+        throw service_wire_error_t ("invalid bound Session send head");
 }
 
-std::vector<std::uint8_t> encode_bound_session_send (const bound_session_send_t &record)
+std::vector<std::uint8_t> encode_bound_session_send (bound_session_send_t record)
 {
-    return encode_bound_session_send_into<std::vector<std::uint8_t>> (record);
+    generated::detail::writer_t writer;
+    encode_bound_session_send_head (writer, std::move (record));
+    return std::move (writer.data);
 }
 
-zlink::message_t encode_bound_session_send_message (const bound_session_send_t &record)
+zlink::message_t encode_bound_session_send_message (bound_session_send_t record)
 {
-    return encode_bound_session_send_into<native_wire_writer_t> (record).take ();
+    // The generated encoder writes to a vector. Reuse its storage and let the
+    // binding allocate the native message directly.
+    thread_local auto writer = [] {
+        constexpr auto max_field = std::numeric_limits<std::uint8_t>::max ();
+        generated::detail::writer_t scratch;
+        scratch.data.reserve (prefix_size + 1 + max_field + 8 + 1 + max_field + 24 + 8 + 1);
+        return scratch;
+    } ();
+    encode_bound_session_send_head (writer, std::move (record));
+    auto message = zlink::message_t::from (std::span<const std::uint8_t> (writer.data));
+    if (!message.valid ())
+        throw std::bad_alloc ();
+    return message;
 }
 
 bound_session_send_t decode_bound_session_send (std::span<const std::uint8_t> bytes)
 {
-    const auto header = decode_header (bytes);
-    if (header.kind != command::boundSessionSend || header.flags != 0)
-        throw service_wire_error_t ("record is not a bound Session send command");
-    std::size_t offset = prefix_size;
-    bound_session_send_t result;
-    result.actor = read_actor_route_fence (bytes, offset, "bound session Actor ID");
-    result.expected_binding_generation =
-      read_nonzero_u64 (bytes, offset, "expected binding generation");
-    if (offset != bytes.size ())
-        throw service_wire_error_t ("bound Session send command has trailing bytes");
-    return result;
+    namespace wire = generated::detail;
+    wire::reader_t reader (bytes);
+    wire::boundSessionSend_36_t send;
+    if (wire::decode_head_boundSessionSend_36 (reader, send) != wire::error_code::ok)
+        throw service_wire_error_t ("invalid bound Session send head");
+    auto &actor = send.actor;
+    return {{std::move (actor.actor.actorId.value), actor.actor.objectGeneration.value,
+             std::move (actor.targetNodeRid.value), actor.targetNodeGeneration.value,
+             actor.expectedAuthorityOwnerGeneration.value, actor.expectedOwnerLeaseGeneration.value},
+            send.expectedBindingGeneration.value,
+            send.channel ? std::optional (static_cast<std::uint8_t> (send.channel->value))
+                         : std::nullopt};
 }
 
 std::vector<std::uint8_t> encode_bound_session_bind (const bound_session_bind_t &record)
