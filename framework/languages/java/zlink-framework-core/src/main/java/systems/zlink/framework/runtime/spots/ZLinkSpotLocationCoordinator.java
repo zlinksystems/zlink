@@ -6,8 +6,10 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStat
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -39,6 +41,11 @@ final class ZLinkSpotLocationCoordinator {
 
     boolean isOwnerLeaseValid(ZLinkLocationOwnerToken owner) {
         return lifecycle != null && lifecycle.isOwnerLeaseValid(owner);
+    }
+
+    Optional<Instant> ownerAdmissionDeadline(ZLinkLocationOwnerToken owner) {
+        var current = lifecycle;
+        return current == null ? Optional.empty() : current.ownerAdmissionDeadline(owner);
     }
 
     String publisherChannelName(RoutingId nodeRid) {

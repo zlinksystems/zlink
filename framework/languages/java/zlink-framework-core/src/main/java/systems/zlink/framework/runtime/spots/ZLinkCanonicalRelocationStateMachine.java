@@ -6,6 +6,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
@@ -48,6 +49,7 @@ import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -91,6 +93,7 @@ final class ZLinkCanonicalRelocationStateMachine
     final ZLinkSpotRetireControl.TargetEndpoint target;
     private final RetentionScheduler retentionScheduler;
     private final LongSupplier monotonicNanos;
+    private final InstantSource sourceClock;
     private final DelayScheduler delayScheduler;
     private final ZLinkRelocationPayloadTransfer.Options transferOptions;
     private final ZLinkRelocationPayloadTransfer.Budget budget;
@@ -317,7 +320,8 @@ final class ZLinkCanonicalRelocationStateMachine
                 System::nanoTime,
                 ZLinkCanonicalRelocationStateMachine::scheduleAfter,
                 shutdownAdmissionSealed,
-                dispatchErrors);
+                dispatchErrors,
+                InstantSource.system());
     }
 
     ZLinkCanonicalRelocationStateMachine(
@@ -344,7 +348,8 @@ final class ZLinkCanonicalRelocationStateMachine
                 monotonicNanos,
                 delayScheduler,
                 () -> false,
-                dispatchErrors);
+                dispatchErrors,
+                InstantSource.system());
     }
 
     private ZLinkCanonicalRelocationStateMachine(
@@ -371,10 +376,11 @@ final class ZLinkCanonicalRelocationStateMachine
                 monotonicNanos,
                 delayScheduler,
                 shutdownAdmissionSealed,
-                null);
+                null,
+                InstantSource.system());
     }
 
-    private ZLinkCanonicalRelocationStateMachine(
+    ZLinkCanonicalRelocationStateMachine(
             ZLinkInternalMeshNode node,
             String meshName,
             String entrySpotId,
@@ -386,7 +392,9 @@ final class ZLinkCanonicalRelocationStateMachine
             LongSupplier monotonicNanos,
             DelayScheduler delayScheduler,
             java.util.function.BooleanSupplier shutdownAdmissionSealed,
-            ZLinkDispatchErrorReporter dispatchErrors) {
+            ZLinkDispatchErrorReporter dispatchErrors,
+            InstantSource sourceClock) {
+        this.sourceClock = Objects.requireNonNull(sourceClock, "sourceClock");
         this.shutdownAdmissionSealed =
                 Objects.requireNonNull(shutdownAdmissionSealed, "shutdownAdmissionSealed");
         this.node = Objects.requireNonNull(node, "node");
@@ -561,19 +569,29 @@ final class ZLinkCanonicalRelocationStateMachine
             ZLinkSpotRetireControl.Fence fence,
             Instant preserveAt,
             Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline) {
+        return settleAuthority(targetNodeRid, fence, preserveAt, onStopDeadline, null);
+    }
+
+    @Override
+    public CompletionStage<AuthoritySettlement> settleAuthority(
+            RoutingId targetNodeRid,
+            ZLinkSpotRetireControl.Fence fence,
+            Instant preserveAt,
+            Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
+            ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt) {
         Objects.requireNonNull(preserveAt, "preserveAt");
         Fence key = Fence.from(fence);
         SourceAttempt attempt = requireSource(key, targetNodeRid);
         if (openSourceQuiescenceWindows.incrementAndGet() == 1) {
             sourceQuiescenceChanged.run();
         }
-        SettleRun run = new SettleRun(onStopDeadline);
+        SettleRun run = new SettleRun(preserveAt, onStopDeadline, receipt);
         boolean admitted = inStateLane(() -> !sourceSettlementClosed && settleRuns.add(run));
         if (!admitted) {
             releaseSourceQuiescenceWindow();
             return failed(sourceSettlementClosed());
         }
-        settleSource(attempt, preserveAt, run);
+        settleSource(attempt, run);
         Instant deadline = stopDeadline;
         if (deadline != null) armStop(run, deadline);
         return run.terminal.whenComplete(
@@ -684,8 +702,15 @@ final class ZLinkCanonicalRelocationStateMachine
         final CompletableFuture<AuthoritySettlement> result = new CompletableFuture<>();
         final CompletableFuture<AuthoritySettlement> terminal;
         final AtomicBoolean stopArmed = new AtomicBoolean();
+        final Instant restoreDeadline;
+        final ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt;
 
-        SettleRun(Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline) {
+        SettleRun(
+                Instant restoreDeadline,
+                Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
+                ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt) {
+            this.restoreDeadline = restoreDeadline;
+            this.receipt = receipt;
             terminal =
                     onStopDeadline == null
                             ? result
@@ -704,7 +729,7 @@ final class ZLinkCanonicalRelocationStateMachine
         }
     }
 
-    private void settleSource(SourceAttempt attempt, Instant preserveAt, SettleRun run) {
+    private void settleSource(SourceAttempt attempt, SettleRun run) {
         CompletableFuture<AuthoritySettlement> result = run.result;
         if (result.isDone() || settlementStopped(run)) return;
         var prepare = attempt.prepare();
@@ -712,13 +737,14 @@ final class ZLinkCanonicalRelocationStateMachine
         // Host relocation §14 starts Preserve when shutdown seals admission.
         // Settlement Store requests keep their independent cancellation scope.
         boolean fence =
-                shutdownAdmissionSealed.getAsBoolean() || !Instant.now().isBefore(preserveAt);
+                shutdownAdmissionSealed.getAsBoolean()
+                        || !sourceClock.instant().isBefore(run.restoreDeadline);
         CompletionStage<Optional<AuthoritySettlement>> step =
                 locations
                         .read(key, OPEN)
                         .thenCompose(
                                 read ->
-                                        sourceSettlementOf(read, attempt.request())
+                                        sourceSettlementOf(read, attempt, run)
                                                 .thenCompose(
                                                         observed -> {
                                                             if (observed.isPresent()) {
@@ -764,7 +790,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                     attempt.batch().resubmitted(route.selectedGeneration());
                                 delayScheduler.schedule(
                                         STORE_RETRY_DELAY,
-                                        () -> settleSource(attempt, preserveAt, run));
+                                        () -> settleSource(attempt, run));
                             });
                 });
     }
@@ -794,10 +820,11 @@ final class ZLinkCanonicalRelocationStateMachine
                                     if (expected.equals(current.storeVersion())) {
                                         return preserveSource(
                                                 key,
-                                                attempt.request(),
+                                                attempt,
                                                 expected,
                                                 current,
-                                                relocation);
+                                                relocation,
+                                                run);
                                     }
                                 }
                             }
@@ -824,10 +851,11 @@ final class ZLinkCanonicalRelocationStateMachine
     /** Preserve races NewOwner on the current version of the same relocation (§10). */
     private CompletionStage<Optional<AuthoritySettlement>> preserveSource(
             String key,
-            ZLinkSpotRetireControl.StageRequest request,
+            SourceAttempt attempt,
             String expected,
             ZLinkAuthoritySnapshot current,
-            ZLinkAuthorityRelocation relocation) {
+            ZLinkAuthorityRelocation relocation,
+            SettleRun run) {
         return locations
                 .compareExchange(
                         key,
@@ -845,18 +873,29 @@ final class ZLinkCanonicalRelocationStateMachine
                                                         Settlement.SOURCE_PRESERVED, null)));
                             }
                             return written instanceof ZLinkAuthorityConflict conflict
-                                    ? sourceSettlementOf(conflict.current(), request)
+                                    ? sourceSettlementOf(conflict.current(), attempt, run)
                                     : CompletableFuture.completedFuture(Optional.empty());
                         });
     }
 
     private CompletionStage<Optional<AuthoritySettlement>> sourceSettlementOf(
-            ZLinkAuthorityReadResult read, ZLinkSpotRetireControl.StageRequest request) {
-        var ownerSettlement = ownerSettlementOf(read, request);
-        if (ownerSettlement.isPresent() || !(read instanceof ZLinkAuthoritySnapshot snapshot)) {
+            ZLinkAuthorityReadResult read, SourceAttempt attempt, SettleRun run) {
+        if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
+            Instant missingAt = sourceClock.instant();
+            return ZLinkHandlerStages.fromStageSupplier(
+                            () -> settleMissingSource(attempt, missingAt, run))
+                    .whenComplete(
+                            (settlement, failure) -> {
+                                if (failure != null) {
+                                    run.result.completeExceptionally(unwrap(failure));
+                                }
+                            });
+        }
+        var ownerSettlement = ownerSettlementOf(snapshot, attempt.request());
+        if (ownerSettlement.isPresent()) {
             return CompletableFuture.completedFuture(ownerSettlement);
         }
-        var relocation = sourceRelocationOf(snapshot, request);
+        var relocation = sourceRelocationOf(snapshot, attempt.request());
         // A different relocation with the same owner is reobserved until settlement or stop.
         if (relocation == null || !relocation.aborted()) {
             return CompletableFuture.completedFuture(Optional.empty());
@@ -871,6 +910,49 @@ final class ZLinkCanonicalRelocationStateMachine
                                                         ? Settlement.SOURCE_PRESERVED
                                                         : Settlement.SOURCE_LEASE_EXPIRED,
                                                 null)));
+    }
+
+    /** Retains the first Missing observation and waits on membership, the deadline or stop. */
+    private CompletionStage<Optional<AuthoritySettlement>> settleMissingSource(
+            SourceAttempt attempt, Instant missingAt, SettleRun run) {
+        if (settlementStopped(run)) return failed(new CancellationException());
+        var expired = Optional.of(new AuthoritySettlement(Settlement.SOURCE_LEASE_EXPIRED, null));
+        var receipt = run.receipt;
+        if (receipt == null) return CompletableFuture.completedFuture(expired);
+        var leaseDeadline = receipt.ownerAdmissionDeadline();
+        if (leaseDeadline.isEmpty()) return CompletableFuture.completedFuture(expired);
+        Instant deadline =
+                leaseDeadline.get().isBefore(run.restoreDeadline)
+                        ? leaseDeadline.get()
+                        : run.restoreDeadline;
+        // Sample time before observing the registry so a receipt recorded by the deadline wins.
+        Instant now = sourceClock.instant();
+        return receipt.observe()
+                .thenCompose(
+                        observation -> {
+                            if (settlementStopped(run)) return failed(new CancellationException());
+                            Instant arrived = observation.arrivedAt();
+                            if (arrived != null
+                                    && attempt.cutover() != null
+                                    && (!arrived.isAfter(missingAt) || arrived.isBefore(deadline))) {
+                                return CompletableFuture.completedFuture(
+                                        Optional.of(new AuthoritySettlement(
+                                                Settlement.TARGET_COMMITTED, null)));
+                            }
+                            if (!now.isBefore(deadline) || observation.wake() == null) {
+                                return CompletableFuture.completedFuture(expired);
+                            }
+                            var deadlineWake = new CompletableFuture<Void>();
+                            Duration remaining = Duration.between(sourceClock.instant(), deadline);
+                            delayScheduler.schedule(
+                                    remaining.isNegative() ? Duration.ZERO : remaining,
+                                    () -> deadlineWake.complete(null));
+                            var wake = arrived == null
+                                    ? CompletableFuture.anyOf(run.result, deadlineWake, observation.wake())
+                                    : CompletableFuture.anyOf(run.result, deadlineWake);
+                            return wake.thenCompose(
+                                    ignored -> settleMissingSource(attempt, missingAt, run));
+                        });
     }
 
     private static ZLinkAuthorityRelocation sourceRelocationOf(

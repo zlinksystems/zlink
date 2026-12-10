@@ -138,7 +138,7 @@ final class ZLinkRelocationHandOff {
             Instant restoreDeadline,
             ZLinkRelocationMetricOperation metrics) {
         return runToReady(
-                client, request, relayCapturedIngress, timeout, restoreDeadline, metrics, null);
+                client, request, relayCapturedIngress, timeout, restoreDeadline, metrics, null, null);
     }
 
     static CompletionStage<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> runToReady(
@@ -149,7 +149,8 @@ final class ZLinkRelocationHandOff {
             Duration timeout,
             Instant restoreDeadline,
             ZLinkRelocationMetricOperation metrics,
-            Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline) {
+            Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
+            ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt) {
         return runToAuthorityReady(
                         client,
                         request,
@@ -157,7 +158,8 @@ final class ZLinkRelocationHandOff {
                         timeout,
                         restoreDeadline,
                         metrics,
-                        onStopDeadline)
+                        onStopDeadline,
+                        receipt)
                 .thenApply(ready -> ready.thenApply(AuthoritySettlement::outcome));
     }
 
@@ -175,6 +177,7 @@ final class ZLinkRelocationHandOff {
                         timeout,
                         restoreDeadline,
                         metrics,
+                        null,
                         null)
                 .thenCompose(stage -> stage);
     }
@@ -189,7 +192,8 @@ final class ZLinkRelocationHandOff {
             Duration timeout,
             Instant restoreDeadline,
             ZLinkRelocationMetricOperation metrics,
-            Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline) {
+            Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
+            ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt) {
         Objects.requireNonNull(client, "client");
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(relayCapturedIngress, "relayCapturedIngress");
@@ -217,7 +221,8 @@ final class ZLinkRelocationHandOff {
                                                                     targetRid,
                                                                     request.fence(),
                                                                     restoreDeadline,
-                                                                    onStopDeadline))
+                                                                    onStopDeadline,
+                                                                    receipt))
                                             .whenComplete(
                                                     (result, failure) -> {
                                                         if (failure == null)

@@ -4287,6 +4287,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return spotLocations.isOwnerLeaseValid(owner);
     }
 
+    Optional<Instant> ownerAdmissionDeadline(ZLinkLocationOwnerToken owner) {
+        return spotLocations.ownerAdmissionDeadline(owner);
+    }
+
     public void setLocationLifecycle(ZLinkLocationLifecycle lifecycle) {
         spotLocations.setLifecycle(lifecycle);
     }

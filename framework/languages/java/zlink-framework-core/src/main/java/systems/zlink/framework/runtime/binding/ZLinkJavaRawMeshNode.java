@@ -4497,9 +4497,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         new IllegalStateException("local Actor Left handler is unavailable"));
             }
             try {
+                var descriptor = localDescriptor;
+                long senderGeneration = descriptor == null ? 0L : descriptor.lifecycleGeneration();
                 CompletionStage<Void> started =
                         Objects.requireNonNull(
-                                handler.handle(routingId, command),
+                                handler.handle(routingId, senderGeneration, command),
                                 "Actor Left handler returned null");
                 observeActorLeftCompletion(started);
                 return CompletableFuture.completedFuture(null);
@@ -6584,7 +6586,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 return;
             }
             if (command == ServiceWireConstants.COMMAND_ACTOR_LEFT) {
-                dispatchActorLeft(inbound);
+                dispatchActorLeft(
+                        inbound, record.currentSource.descriptor().lifecycleGeneration());
                 return;
             }
             if (isCanonicalRelocationControl(command)) {
@@ -7120,7 +7123,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         });
     }
 
-    private void dispatchActorLeft(ZLinkJavaRawServicePort.Inbound inbound) {
+    private void dispatchActorLeft(
+            ZLinkJavaRawServicePort.Inbound inbound, long senderGeneration) {
         if (inbound.requestSequence() != null || inbound.frames().size() != 1) {
             return;
         }
@@ -7137,7 +7141,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         try {
             CompletionStage<Void> completion =
                     Objects.requireNonNull(
-                            handler.handle(inbound.source(), left),
+                            handler.handle(inbound.source(), senderGeneration, left),
                             "Actor Left handler returned null");
             observeActorLeftCompletion(completion);
         } catch (RuntimeException failure) {

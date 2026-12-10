@@ -50,11 +50,13 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAcce
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -323,6 +325,12 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 Scenario.TARGET_AUTHORITY_MISSING);
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(MissingNotice.class)
+    void actorLeftSettlesMissingSourceAuthority(MissingNotice notice) throws Exception {
+        runCanonicalJoin(Scenario.TARGET_AUTHORITY_MISSING, null, null, false, false, notice);
+    }
+
     @org.junit.jupiter.api.Test
     void targetAcceptedDoesNotWaitForSourceLeaveSubmission() throws Exception {
         actualHostsUseOneCanonicalOwnerForB1B2D1AndLifecycleOrdering(
@@ -420,6 +428,17 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             boolean raceExpiry,
             boolean delayTargetLane)
             throws Exception {
+        runCanonicalJoin(scenario, scheduler, latePrepare, raceExpiry, delayTargetLane, null);
+    }
+
+    private void runCanonicalJoin(
+            Scenario scenario,
+            ZLinkRelocatedTimerRebindTest.ManualScheduler scheduler,
+            Boolean latePrepare,
+            boolean raceExpiry,
+            boolean delayTargetLane,
+            MissingNotice notice)
+            throws Exception {
         var releaseTargetLane = new CompletableFuture<Void>();
         currentScenario = scenario;
         nextJoined = new CompletableFuture<>();
@@ -440,7 +459,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         RESTORE_GATE.set(CompletableFuture.completedFuture(null));
         var locationStore = new ZLinkInMemoryLocationStore();
         var relocationStore = new InMemoryRelocationStore();
-        var releaseSettlement = new CompletableFuture<Void>();
+        var missingAuthority = new MissingAuthorityReadGate();
+        var missingDeadline = notice != null && notice.controlsDeadline() ? new MissingDeadline() : null;
         Duration sourceRetention =
                 switch (scenario) {
                     case NORMAL -> Duration.ofMillis(100);
@@ -501,7 +521,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             releaseAssembly.complete(null);
                             releaseTargetLane.complete(null);
                             PUSH_TERMINAL.get().complete(null);
-                            releaseSettlement.complete(null);
+                            missingAuthority.release.complete(null);
                         }) {
             awaitInitialFixedRidRetry(targetHost);
             awaitInitialFixedRidRetry(sourceHost);
@@ -712,41 +732,33 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             (ignored, generations) -> CompletableFuture.completedFuture(null));
             link.endpoint.set(endpoint);
 
+            var sourceRepository =
+                    scenario == Scenario.TARGET_AUTHORITY_MISSING
+                            ? missingAuthority.wrap(observed)
+                            : observed;
             var sourceMachine =
-                    new ZLinkCanonicalRelocationStateMachine(
-                            link.sourceNode(),
-                            MESH,
-                            sourceRegistration.entrySpotId(),
-                            scenario == Scenario.TARGET_AUTHORITY_MISSING
-                                    ? (ZLinkLocationRepository)
-                                            Proxy.newProxyInstance(
-                                                    ZLinkLocationRepository.class.getClassLoader(),
-                                                    new Class<?>[] {ZLinkLocationRepository.class},
-                                                    (proxy, method, arguments) -> {
-                                                        if (method.getName().equals("read")
-                                                                && EVENTS.contains(
-                                                                        "canonical.ready")
-                                                                && arguments[0].equals(
-                                                                        ZLinkAuthorityKeyCodec
-                                                                                .actor(ACTOR_ID)))
-                                                            return releaseSettlement.thenCompose(
-                                                                    ignored ->
-                                                                            repository.read(
-                                                                                    ZLinkAuthorityKeyCodec
-                                                                                            .actor(
-                                                                                                    ACTOR_ID),
-                                                                                    OPEN));
-                                                        try {
-                                                            return method.invoke(
-                                                                    observed, arguments);
-                                                        } catch (
-                                                                InvocationTargetException failure) {
-                                                            throw failure.getCause();
-                                                        }
-                                                    })
-                                    : observed,
-                            coordinator,
-                            ZLinkSpotRuntimeTestAccess.unusedRelocationTarget());
+                    missingDeadline == null
+                            ? new ZLinkCanonicalRelocationStateMachine(
+                                    link.sourceNode(),
+                                    MESH,
+                                    sourceRegistration.entrySpotId(),
+                                    sourceRepository,
+                                    coordinator,
+                                    ZLinkSpotRuntimeTestAccess.unusedRelocationTarget())
+                            : new ZLinkCanonicalRelocationStateMachine(
+                                    link.sourceNode(),
+                                    MESH,
+                                    sourceRegistration.entrySpotId(),
+                                    sourceRepository,
+                                    coordinator,
+                                    ZLinkSpotRuntimeTestAccess.unusedRelocationTarget(),
+                                    sourceSpots::scheduleRelocationCleanup,
+                                    ZLinkRelocationPayloadTransfer.Options.defaults(),
+                                    System::nanoTime,
+                                    missingDeadline::schedule,
+                                    () -> false,
+                                    null,
+                                    missingDeadline);
             var holdFirstPrepare = new AtomicBoolean(Boolean.FALSE.equals(latePrepare));
             ZLinkSpotRetireControl.TargetEndpoint observedEndpoint =
                     new ZLinkSpotRetireControl.TargetEndpoint() {
@@ -1085,7 +1097,11 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             }
             CompletableFuture<ZLinkActorJoinRelocationPort.Submission> moved =
                     sourceJoin
-                            .relocate(goal, TIMEOUT)
+                            .relocate(
+                                    goal,
+                                    scenario == Scenario.TARGET_AUTHORITY_MISSING
+                                            ? Duration.ofSeconds(3)
+                                            : TIMEOUT)
                             .thenCompose(
                                     submission ->
                                             scenario == Scenario.TARGET_AUTHORITY_MISSING
@@ -1258,22 +1274,73 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                 .get(4, TimeUnit.SECONDS));
                 assertTrue(EVENTS.contains("client.closed"));
                 assertInstanceOf(
-                        systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing
-                                .class,
+                        ZLinkAuthorityMissing.class,
                         repository
                                 .read(ZLinkAuthorityKeyCodec.actor(ACTOR_ID), OPEN)
                                 .toCompletableFuture()
                                 .get(4, TimeUnit.SECONDS));
-                releaseSettlement.complete(null);
+                missingAuthority.started.get(4, TimeUnit.SECONDS);
+                long senderGeneration = targetDescriptor.lifecycleGeneration();
+                CompletionStage<Void> duplicateNotice = null;
+                if (notice == MissingNotice.BEFORE_MISSING) {
+                    duplicateNotice = link.submitMissingNotice(notice, senderGeneration);
+                }
+                if (notice == MissingNotice.NO_SOURCE_LIFECYCLE) {
+                    sourceSpots.setLocationLifecycle(null);
+                }
+                missingAuthority.release.complete(null);
                 var handoff = moved.get(4, TimeUnit.SECONDS);
-                var cleanupFailure =
-                        assertThrows(
-                                java.util.concurrent.ExecutionException.class,
-                                () ->
-                                        handoff.sourceCleanup()
-                                                .toCompletableFuture()
-                                                .get(4, TimeUnit.SECONDS));
-                assertInstanceOf(ZLinkFrameworkException.class, cleanupFailure.getCause());
+                var sourceCleanup = handoff.sourceCleanup().toCompletableFuture();
+                if (notice != null && notice.sendAfterMissing()) {
+                    duplicateNotice = link.submitMissingNotice(notice, senderGeneration);
+                }
+                if (notice == MissingNotice.STOP) {
+                    sourceMachine.stopAt(Instant.now());
+                }
+                if (missingDeadline != null) {
+                    missingDeadline.expire(sourceCleanup);
+                }
+                if (notice == MissingNotice.BEFORE_MISSING || notice == MissingNotice.AFTER_MISSING) {
+                    sourceCleanup.get(4, TimeUnit.SECONDS);
+                    LEAVE_ENTERED.get().get(4, TimeUnit.SECONDS);
+                    assertNotNull(duplicateNotice);
+                    assertFalse(
+                            duplicateNotice.toCompletableFuture().isDone(),
+                            "duplicate notice must observe the running leave");
+                    LEAVE_GATE.get().complete(null);
+                    duplicateNotice.toCompletableFuture().get(4, TimeUnit.SECONDS);
+                    link.leftCompletion.get().toCompletableFuture().get(4, TimeUnit.SECONDS);
+                    assertEquals(1, EVENTS.stream().filter("source.leave"::equals).count());
+                    assertFalse(sourceActors.localActor(ACTOR_ID).isPresent());
+                    assertFalse(sourceActors.hasMessageFollowSource(ACTOR_ID));
+                } else {
+                    var cleanupFailure =
+                            assertThrows(
+                                    java.util.concurrent.ExecutionException.class,
+                                    () -> sourceCleanup.get(
+                                            notice == MissingNotice.NO_SOURCE_LIFECYCLE ? 1 : 4,
+                                            TimeUnit.SECONDS));
+                    if (notice == MissingNotice.STOP) {
+                        assertInstanceOf(
+                                ZLinkAuthorityUnsettledAtStopException.class,
+                                cleanupFailure.getCause());
+                    } else {
+                        assertEquals(
+                                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                assertInstanceOf(
+                                                ZLinkFrameworkException.class, cleanupFailure.getCause())
+                                        .kind());
+                    }
+                    if (notice == MissingNotice.AFTER_DEADLINE
+                            || notice == MissingNotice.STOP
+                            || notice == MissingNotice.NO_SOURCE_LIFECYCLE) {
+                        link.submitMissingNotice(notice, senderGeneration)
+                                .toCompletableFuture().get(4, TimeUnit.SECONDS);
+                    }
+                    assertEquals(0, EVENTS.stream().filter("source.leave"::equals).count());
+                }
+                assertEquals(1, missingAuthority.reads.get(), "Missing must end authority reads");
+                assertEquals(0, sourceJoin.sourceAttemptCountForTest());
                 assertEquals(1, EVENTS.stream().filter("target.completion"::equals).count());
                 assertEquals(1, targetCommits.get());
                 return;
@@ -2010,7 +2077,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         NORMAL(LeaveMode.DELIVER),
         JOINED_YIELD(LeaveMode.DELIVER),
         ASYNC_PREFIX_ADMISSION(LeaveMode.DELIVER),
-        TARGET_AUTHORITY_MISSING(LeaveMode.DELIVER),
+        TARGET_AUTHORITY_MISSING(LeaveMode.DROP),
         NEXT_DEFERRED_JOIN(LeaveMode.DELIVER),
         LEAVE_FAILED_FUTURE(LeaveMode.FAILED_FUTURE),
         SOURCE_LEAVE_PENDING_ACCEPTANCE(LeaveMode.PENDING),
@@ -2056,11 +2123,99 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         }
     }
 
+    private enum MissingNotice {
+        BEFORE_MISSING,
+        AFTER_MISSING,
+        WRONG_SENDER,
+        WRONG_LIFECYCLE,
+        WRONG_OBJECT_GENERATION,
+        WRONG_OWNER_GENERATION,
+        AFTER_DEADLINE,
+        NO_SOURCE_LIFECYCLE,
+        STOP;
+
+        boolean controlsDeadline() {
+            return switch (this) {
+                case WRONG_SENDER, WRONG_LIFECYCLE, WRONG_OBJECT_GENERATION,
+                        WRONG_OWNER_GENERATION, AFTER_DEADLINE -> true;
+                default -> false;
+            };
+        }
+
+        boolean sendAfterMissing() {
+            return switch (this) {
+                case AFTER_MISSING, WRONG_SENDER, WRONG_LIFECYCLE, WRONG_OBJECT_GENERATION,
+                        WRONG_OWNER_GENERATION -> true;
+                default -> false;
+            };
+        }
+    }
+
     private enum LeaveMode {
         DELIVER,
+        DROP,
         FAILED_FUTURE,
         THROW,
         PENDING
+    }
+
+    /** Advances the source clock only after settlement has armed the existing deadline wait. */
+    private static final class MissingDeadline implements InstantSource {
+        private final AtomicReference<Instant> advanced = new AtomicReference<>();
+        private final CompletableFuture<Runnable> scheduled = new CompletableFuture<>();
+
+        @Override
+        public Instant instant() {
+            Instant value = advanced.get();
+            return value == null ? Instant.now() : value;
+        }
+
+        void schedule(Duration delay, Runnable wake) {
+            Instant deadline = instant().plus(delay);
+            assertTrue(
+                    scheduled.complete(
+                            () -> {
+                                advanced.set(deadline);
+                                wake.run();
+                            }),
+                    "the source should arm one wait up to the restore deadline");
+        }
+
+        void expire(CompletableFuture<Void> cleanup) throws Exception {
+            Runnable wake = scheduled.get(4, TimeUnit.SECONDS);
+            assertFalse(cleanup.isDone(), "source settled without matching evidence before expiry");
+            wake.run();
+        }
+    }
+
+    /** Holds only the source settlement read so target commit and destroy can both finish. */
+    private static final class MissingAuthorityReadGate {
+        private final CompletableFuture<Void> started = new CompletableFuture<>();
+        private final CompletableFuture<Void> release = new CompletableFuture<>();
+        private final AtomicInteger reads = new AtomicInteger();
+
+        ZLinkLocationRepository wrap(ZLinkLocationRepository repository) {
+            String key = ZLinkAuthorityKeyCodec.actor(ACTOR_ID);
+            return (ZLinkLocationRepository)
+                    Proxy.newProxyInstance(
+                            ZLinkLocationRepository.class.getClassLoader(),
+                            new Class<?>[] {ZLinkLocationRepository.class},
+                            (proxy, method, arguments) -> {
+                                if (method.getName().equals("read")
+                                        && key.equals(arguments[0])
+                                        && EVENTS.contains("canonical.ready")) {
+                                    reads.incrementAndGet();
+                                    var delayed = release.thenCompose(ignored -> repository.read(key, OPEN));
+                                    started.complete(null);
+                                    return delayed;
+                                }
+                                try {
+                                    return method.invoke(repository, arguments);
+                                } catch (InvocationTargetException failure) {
+                                    throw failure.getCause();
+                                }
+                            });
+        }
     }
 
     private static final class CanonicalLink {
@@ -2465,6 +2620,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                     invokeSourceLeft(lastLeft);
                                                     yield CompletableFuture.completedFuture(null);
                                                 }
+                                                case DROP -> CompletableFuture.completedFuture(null);
                                                 case FAILED_FUTURE ->
                                                         CompletableFuture.failedFuture(
                                                                 new IllegalStateException(
@@ -2489,12 +2645,42 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             invokeSourceLeft(lastLeft);
         }
 
+        private CompletionStage<Void> submitMissingNotice(
+                MissingNotice notice, long senderGeneration) throws Exception {
+            assertNotNull(lastLeft);
+            var left = lastLeft;
+            var actor = left.actor();
+            if (notice == MissingNotice.WRONG_OBJECT_GENERATION) {
+                actor = new ZLinkServiceM6BWireCodec.ActorIdentity(
+                        actor.actorId(), actor.generation() + 1);
+            }
+            var received = new ZLinkServiceM6BWireCodec.ActorLeft(
+                    actor,
+                    left.previousSpotId(),
+                    left.previousSpotGeneration(),
+                    notice == MissingNotice.WRONG_OWNER_GENERATION
+                            ? sourceAuthority.authorityOwnerGeneration()
+                            : left.currentAuthorityOwnerGeneration());
+            var sender = notice == MissingNotice.WRONG_SENDER ? SOURCE_RID : TARGET_RID;
+            long generation = notice == MissingNotice.WRONG_LIFECYCLE
+                    ? senderGeneration + 1 : senderGeneration;
+            invokeSourceLeft(sender, generation, received);
+            return invokeSourceLeft(sender, generation, received);
+        }
+
         private void invokeSourceLeft(ZLinkServiceM6BWireCodec.ActorLeft left) throws Exception {
+            invokeSourceLeft(TARGET_RID, target.status().lifecycleGeneration(), left);
+        }
+
+        private CompletionStage<Void> invokeSourceLeft(
+                RoutingId sender, long senderGeneration, ZLinkServiceM6BWireCodec.ActorLeft left)
+                throws Exception {
             var handler = sourceLeftHandler.get();
             assertNotNull(handler);
             EVENTS.add("leave.handler");
-            CompletionStage<Void> completion = handler.handle(TARGET_RID, left);
+            CompletionStage<Void> completion = handler.handle(sender, senderGeneration, left);
             leftCompletion.compareAndSet(null, completion);
+            return completion;
         }
     }
 
