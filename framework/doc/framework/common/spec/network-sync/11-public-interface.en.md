@@ -412,6 +412,14 @@ public readonly ref struct NetworkSyncObjectView<TObject>
     public int Count { get; }
     public bool TryGet(NetworkSyncObjectId id, out TObject value);
     public Enumerator GetEnumerator();   // (NetworkSyncObjectId, TObject)
+    // Cell candidate search over this capture. The same capture reuses the first grid for the same cellSize and position.
+    public NetworkSyncCells Cells(float cellSize, Func<TObject, Vector3> position);
+}
+
+public readonly ref struct NetworkSyncCells
+{
+    // Adds to destination the IDs of objects in cells overlapping the box center ± radius on each axis.
+    public void Near(Vector3 center, float radius, List<NetworkSyncObjectId> destination);
 }
 
 public readonly ref struct NetworkSyncInterestWriter
@@ -423,7 +431,8 @@ public readonly ref struct NetworkSyncInterestWriter
 ```
 
 - `Select(actorId, objects, interest)`: from the objects received through `CaptureObjects` at this opportunity (`objects`), choose the objects visible to that receiver with `interest.Show`. `objects` and `interest` are valid only inside this call. Showing the same ID twice uses the later weight. A weight that is not a finite value greater than 0 is an `ArgumentOutOfRangeException`. Showing an ID that is not in `objects` is an `ArgumentException` (a tick processing error, §2.1).
-- The optional cell grid candidate search helper is defined in the Korean-only document 13.
+- `objects.Cells(cellSize, position)`: an optional cell (spatial grid) candidate search helper; its behavior is defined in the Korean-only document 13 §4. The result is valid only within this `Select` call. A `cellSize` that is not a positive finite value, a non-finite coordinate returned by `position`, or a cell index outside the 32-bit integer range is `ArgumentOutOfRangeException`; a null `position` is `ArgumentNullException`; an exception thrown by `position` propagates as is. All are tick processing errors (§2.1).
+- `Near(center, radius, destination)`: a `radius` that is not a non-negative finite value or a non-finite `center` is `ArgumentOutOfRangeException`; a null `destination` is `ArgumentNullException` (tick processing errors, §2.1).
 - The 0.36.0 `CaptureFor(recipientActorId)`, `INetworkSyncDeltaEncoder`, and `INetworkSyncDeltaDecoder` are gone (no compatibility, §12).
 
 ## 9. Not in the public interface
@@ -528,6 +537,7 @@ This section records only what changed in the public interface from 0.35.x to 0.
 | Values made non-public | The game can change `WakeupBudget`, `MaxInterpolationDelay`, and `OverloadPolicy` | Internal values | A game that changed them loses the value. Whether any game changes these has not been checked (unverified) | Approved 07:05 (v2 §2.2) |
 | Input hold | Fixed at 5 ticks | `InputHold` 150 milliseconds (`⌈InputHold / tick length⌉` ticks) | Same at 30 ticks per second, 9 ticks at 60 | Approved 07:05 (v2 §2.2) |
 | Missing input | `GetMissingInput` is `abstract` | `MissingInput`, `virtual`, default `default(TInput)` | The old name was removed. A newly written game that forgets to implement it gets no compile error and `default(TInput)` is used. If `TInput` is a reference type it becomes `null` and `Step` may throw `NullReferenceException` | Approved 07:05 (v2 §2.1). Removing the old name: the owner's decision 2026-12-07 08:27 |
+| Cell candidate search helper | None (undecided) | `NetworkSyncObjectView.Cells`, `NetworkSyncCells.Near` (#31, former #6863) | Optional; games that did not use it are unaffected | PM decision 12-11 03:13 |
 | Input view | `NetworkSyncInputs` (`Count`, indexer), the `epoch` argument of `Step`, `LastAppliedInputTick` | `NetworkSyncStep` (`Epoch`, `Tick`, `DeltaTime`, `Players`), per-player `LastAppliedInputTick` kept | Code that read it becomes a compile error. The `epoch` and `LastAppliedInputTick` values remain | Approved 07:05 (v2 §2.1); restoring `Epoch` and `LastAppliedInputTick` is a 07:52 recommended decision. `readonly struct` elements of `Players`: 07:52 recommended decision (v2 has `ref struct`) |
 | Input source | `UsedFallbackInput` (bool) | `Source` (`Received`, `Held`, `Missing`) | The old property was removed. The wire `used_fallback_input` stays | Approved 07:05 (v2 §2.1). Removing the old property: the owner's decision 2026-12-07 08:27 |
 | Tick length | The game must know `TickRate` separately | `DeltaTime` of the input view | An addition, so no impact | Approved 07:05 (v2 §2.1) |
