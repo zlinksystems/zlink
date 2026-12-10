@@ -121,6 +121,8 @@ The following are sent as reliable `NetworkSyncObjectsV2`, possibly in several f
 - Removal and leaving the area of interest: the `removed` list. Leaving means the object disappeared for that receiver, so to the client it is the same as removal. When it becomes visible again, its absolute value is sent as on join.
 - An object over the unreliable limit (§4.2)
 
+The size bound of reliable packets is the 64 KiB physical limit (UDP reliable message), kept separate from the starting size of unreliable fragments (§4.2). If the first fragment of the initial-state packet is not accepted, that receiver sends the initial state again at the next opportunity. A send failure for one receiver is recorded as that receiver's send failure only and does not close the Spot (it is not a tick processing error).
+
 ### 4.4 Client application
 
 The client records, for each object, the last (tick, value) or (removal tick). A received record or removal whose tick is at or below that object's recorded tick is dropped, and only that entry. Fragments do not wait for each other and are applied independently. So a late unreliable value cannot revive a removed object, and an object that becomes visible again is applied with an absolute value of a larger tick.
