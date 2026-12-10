@@ -9,7 +9,8 @@ import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -87,8 +88,11 @@ final class PerfMultiStream {
              StreamPacket packet = new StreamPacket();
              EchoDispatcher dispatcher = new EchoDispatcher(targetConnections,
                  stopRequested, () -> readEcho(server, packet, stopRequested),
-                 echo -> server.send(echo.routingId()).message(echo.frame()).submit())) {
-            new EchoTurn(poller, dispatcher, stopRequested, drainTimeoutMs()).start().join();
+                 echo -> server.send(echo.routingId()).message(echo.frame()).submit());
+             var executor = Executors.newSingleThreadExecutor(
+                 Thread.ofPlatform().daemon().name("stream-echo").factory())) {
+            new EchoTurn(executor, poller, dispatcher, stopRequested, drainTimeoutMs())
+                .start().join();
         }
     }
 
@@ -135,19 +139,19 @@ final class PerfMultiStream {
     }
 
     /**
-     * One finite readiness wait and dispatch per task on the shared runtime.
-     * The next turn owns the same poller and FIFO after this turn yields.
+     * One finite readiness wait and dispatch per active task on the echo executor.
      */
     private static final class EchoTurn implements Runnable {
+        private final Executor executor;
         private final PerfSocketPollSet poller;
         private final EchoDispatcher dispatcher;
         private final AtomicBoolean stopRequested;
         private final int drainTimeoutMs;
         private final CompletableFuture<Void> finished = new CompletableFuture<>();
-        private Long drainDeadlineNanos;
 
-        EchoTurn(PerfSocketPollSet poller, EchoDispatcher dispatcher,
+        EchoTurn(Executor executor, PerfSocketPollSet poller, EchoDispatcher dispatcher,
                  AtomicBoolean stopRequested, int drainTimeoutMs) {
+            this.executor = executor;
             this.poller = poller;
             this.dispatcher = dispatcher;
             this.stopRequested = stopRequested;
@@ -155,8 +159,12 @@ final class PerfMultiStream {
         }
 
         CompletableFuture<Void> start() {
-            ForkJoinPool.commonPool().execute(this);
+            schedule();
             return finished;
+        }
+
+        private void schedule() {
+            executor.execute(this);
         }
 
         @Override
@@ -165,10 +173,11 @@ final class PerfMultiStream {
                 if (!stopRequested.get()) {
                     pollActive();
                 }
-                if (!stopRequested.get() || drainPending()) {
-                    ForkJoinPool.commonPool().execute(this);
-                } else {
+                if (stopRequested.get()) {
+                    drainPending();
                     finished.complete(null);
+                } else {
+                    schedule();
                 }
             } catch (RuntimeException | Error failure) {
                 finished.completeExceptionally(failure);
@@ -188,24 +197,24 @@ final class PerfMultiStream {
             }
         }
 
-        private boolean drainPending() {
-            if (drainDeadlineNanos == null) {
-                drainDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(drainTimeoutMs);
-                poller.setEvents(0, PollEventFlags.POLLCOMPLETION);
+        private void drainPending() {
+            long drainDeadlineNanos =
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(drainTimeoutMs);
+            poller.setEvents(0, PollEventFlags.POLLCOMPLETION);
+            while (dispatcher.hasPendingEchoes()) {
+                // Reconcile a completed admission even at the deadline.
+                dispatcher.submitQueued(drainDeadlineNanos);
+                if (!dispatcher.hasPendingEchoes()) {
+                    return;
+                }
+                long remainingNanos = drainDeadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0) {
+                    String reason = "stream_stop_undelivered";
+                    System.err.println("multi_server_error:stream_echo:" + reason);
+                    throw new IllegalStateException(reason);
+                }
+                poller.poll((int) (TimeUnit.NANOSECONDS.toMillis(remainingNanos - 1) + 1));
             }
-            // Reconcile a completed admission even on the deadline turn.
-            dispatcher.submitQueued(drainDeadlineNanos);
-            if (!dispatcher.hasPendingEchoes()) {
-                return false;
-            }
-            long remainingNanos = drainDeadlineNanos - System.nanoTime();
-            if (remainingNanos <= 0) {
-                String reason = "stream_stop_undelivered";
-                System.err.println("multi_server_error:stream_echo:" + reason);
-                throw new IllegalStateException(reason);
-            }
-            poller.poll((int) (TimeUnit.NANOSECONDS.toMillis(remainingNanos - 1) + 1));
-            return true;
         }
     }
 
@@ -263,7 +272,7 @@ final class PerfMultiStream {
                         SendSubmission submission = submit.apply(fifo.getFirst());
                         if (PerfMultiAsyncSendLoop.isBackpressured(submission)) {
                             // The binding owns the frame and its WRITABLE retry.
-                            // Keep its FIFO slot until the admission stage settles.
+                            // The echo turn observes admission and releases the FIFO slot.
                             admission = submission.admitted().toCompletableFuture();
                             return;
                         }
