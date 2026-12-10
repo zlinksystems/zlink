@@ -276,9 +276,10 @@ record/sequence-counter/index multi-key script to one hash slot also pins the wh
 blob domain to one hash slot, so that any multi-key operation within this domain stays atomic even
 under Cluster.
 
-`retention` is applied via Redis's `PSETEX` or `SET`'s `PX` option, and the provider implements the
-§3 retention contract using this native Redis expiry feature. `Renew` sets a new `PX` on the same
-key.
+`retention` is applied as an absolute expiry (`SET`'s `PXAT`, `PEXPIREAT`) from `nowMs`, read once with `TIME` in the
+script, and the provider implements the §3 retention contract using this native Redis expiry feature. `Renew` sets a new
+absolute expiry on the same key. The expiry check (`PEXPIRETIME ≤ nowMs`) and the result's StoreNow use the same `nowMs` —
+a relative TTL (`PX`, `PEXPIRE`) is based on the script start time and can disagree with `TIME` at a millisecond boundary.
 
 There's no backward-compatible path that reads a payload already stored in Redis under the old key
 format and converts it to the new `zlink-relocation-v1` format. A deployment upgrading to this
@@ -339,7 +340,7 @@ verifies with the store record golden fixture. Each item leads to one test.
 - The Redis provider's public declaration has no relocation phase/manifest DTOs, or script and key
   layout types.
 - A payload's Redis key follows the `{prefix}:{zlink-relocation-v1}:blob:{reference}` format and
-  is stored as a raw-bytes `STRING` using `PSETEX` or `SET`'s `PX` option — this vector is provided
+  is stored as a raw-bytes `STRING` using `SET`'s `PXAT` (absolute expiry from the script's `TIME`) — this vector is provided
   by the store record golden fixture
   (`framework/runtime/wire/golden/store-record-v1.json`).
 - An unrecognized payload format fails explicitly, and there's no backward-compatible path that
