@@ -130,13 +130,47 @@ public sealed class ObjectWireTests
         Assert.True(client.Objects.RemovedCount <= 3);
     }
 
+    [Fact]
+    public async Task IncreasedInterpolationDelayDoesNotResurrectAnExpiredRemoval()
+    {
+        var (connector, transport) = TestConnector.Create();
+        ulong now = 0;
+        using var client = new NetworkSyncClient<int, int, int>(() => now);
+        client.Attach(connector, "match");
+
+        await client.Advance(TimeSpan.Zero, 0);
+        now = 1_000;
+        await transport.Receive("NetworkSyncPongV1",
+            Pong(tick: 100, probe: 0, t1: 0));
+
+        await transport.ReceiveObjects(Packet(100, 0, [new SnapshotRecord(7, "1"u8.ToArray())], tickUs: 10_000));
+        await transport.ReceiveObjects(Packet(110, 0, [], [7], reliable: true, tickUs: 10_000));
+        await transport.ReceiveObjects(Packet(120, 0, [], tickUs: 10_000));
+        await transport.ReceiveObjects(Packet(121, 0, [], tickUs: 10_000));
+        await transport.ReceiveObjects(Packet(122, 0, [], tickUs: 10_000));
+        Assert.Equal(0, client.Objects.RemovedCount);
+
+        now = 1_000_000;
+        await client.Advance(TimeSpan.Zero, 1);
+        now = 1_501_000;
+        await transport.Receive("NetworkSyncPongV1",
+            Pong(tick: 122, probe: 1, t1: 1_000_000));
+
+        await transport.ReceiveObjects(Packet(110, 1, [new SnapshotRecord(7, "2"u8.ToArray())], tickUs: 10_000));
+
+        Assert.False(client.Objects.TryGet(new NetworkSyncObjectId(7), out _));
+    }
+
     private static ObjectPacket Packet(ulong tick, ushort index, SnapshotRecord[] records, uint[]? removed = null,
-        bool reliable = false) =>
+        bool reliable = false, ulong tickUs = 50_000) =>
         new()
         {
-            MatchId = "match", Epoch = 1, Tick = tick, TickUs = 50_000, Index = index,
+            MatchId = "match", Epoch = 1, Tick = tick, TickUs = tickUs, Index = index,
             Reliable = reliable, Records = records, Removed = removed ?? Array.Empty<uint>(),
         };
+
+    private static string Pong(ulong tick, ulong probe, ulong t1) =>
+        $$"""{"anchor":{"match_id":"match","epoch":"1","tick":"{{tick}}","tick_us":"10000","since_tick_us":"0"},"probe_id":"{{probe}}","t1_us":"{{t1}}","hold_us":"0"}""";
 
     private static ulong? OptionalInteger(JsonElement fields, string name) =>
         fields.TryGetProperty(name, out var value) ? value.GetUInt64() : null;
