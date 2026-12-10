@@ -545,6 +545,17 @@
       "requiresStoreManager": false
     },
     {
+      "id": "spi.retention-upper-bound",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/02-location-store-redis.ko.md",
+        "section": "10"
+      },
+      "expectedObservation": "`StoreNow`에 retention을 더한 만료 시각이 9,223,372,036,854이면 commit되고, 1 ms 더 크면 argument validation error이며 mutation은 0이다.",
+      "level": "contract",
+      "infrastructure": ["provider-adapter", "postgresql-18"],
+      "requiresStoreManager": false
+    },
+    {
       "id": "spi.unknown-commit-reconstruction",
       "spec": {
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/02-location-store-redis.ko.md",
@@ -892,6 +903,17 @@
       "level": "contract",
       "infrastructure": ["redis-cluster", "provider-adapter", "postgresql-18"],
       "requiresStoreManager": false
+    },
+    {
+      "id": "relocation.retention-upper-bound",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "`Put`·`Renew`에서 provider 현재 시각에 retention을 더한 만료 시각이 9,223,372,036,854이면 성공하고, 1 ms 더 크면 argument validation error이며 payload와 만료 시각이 바뀌지 않는다.",
+      "level": "contract",
+      "infrastructure": ["redis-cluster", "provider-adapter", "postgresql-18"],
+      "requiresStoreManager": false
     }
   ],
   "excludedRequirements": [
@@ -980,7 +1002,7 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
         "section": "9"
       },
-      "expectedObservation": "Payload의 Redis key가 `{prefix}:{zlink-relocation-v1}:blob:{reference}` 형식을 따르고, raw-bytes `STRING`으로 `PSETEX` 또는 `SET`의 `PX` option을 사용해 저장된다 — 이 벡터는 store record golden fixture(`framework/runtime/wire/golden/store-record-v1.json`)가 제공한다.",
+      "expectedObservation": "Payload의 Redis key가 `{prefix}:{zlink-relocation-v1}:blob:{reference}` 형식을 따르고, raw-bytes `STRING`으로 `SET`의 `PXAT`(script `TIME` 기준 절대 만료)을 사용해 저장된다 — 이 벡터는 store record golden fixture(`framework/runtime/wire/golden/store-record-v1.json`)가 제공한다.",
       "reason": "Framework의 Redis provider 시험이 판정한다."
     },
     {
