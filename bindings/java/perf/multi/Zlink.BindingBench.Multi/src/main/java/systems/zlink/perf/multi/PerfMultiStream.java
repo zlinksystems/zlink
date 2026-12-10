@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -13,6 +14,7 @@ import java.util.function.Supplier;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRecvException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.messaging.Message;
@@ -23,6 +25,7 @@ import systems.zlink.contracts.sockets.RecvResult;
 import systems.zlink.contracts.sockets.SocketType;
 import systems.zlink.contracts.sockets.StreamRecvMode;
 import systems.zlink.contracts.sockets.StreamSocket;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.perf.PerfControl;
 import systems.zlink.perf.PerfErrno;
 import systems.zlink.perf.PerfSocketPollSet;
@@ -178,21 +181,27 @@ final class PerfMultiStream {
 
         void submitQueued() {
             while (!stopRequested.get() && !fifo.isEmpty()) {
-                if (admission == null) {
-                    SendSubmission submission = submit.apply(fifo.getFirst());
-                    if (PerfMultiAsyncSendLoop.isBackpressured(submission)) {
-                        // The binding owns the frame and its WRITABLE retry.
-                        // Keep its FIFO slot until the admission stage settles.
-                        admission = submission.admitted().toCompletableFuture();
-                        return;
+                try {
+                    if (admission == null) {
+                        SendSubmission submission = submit.apply(fifo.getFirst());
+                        if (PerfMultiAsyncSendLoop.isBackpressured(submission)) {
+                            // The binding owns the frame and its WRITABLE retry.
+                            // Keep its FIFO slot until the admission stage settles.
+                            admission = submission.admitted().toCompletableFuture();
+                            return;
+                        }
+                    } else {
+                        if (!admission.isDone()) {
+                            return;
+                        }
+                        admission.getNow(null);
                     }
-                } else {
-                    if (!admission.isDone()) {
-                        return;
+                } catch (ZlinkSubmitException | CompletionException failure) {
+                    if (!isStaleRoute(PerfMultiAsyncSendLoop.completionCause(failure))) {
+                        throw failure;
                     }
-                    admission.getNow(null);
-                    admission = null;
                 }
+                admission = null;
                 fifo.removeFirst().frame().close();
             }
         }
@@ -203,6 +212,12 @@ final class PerfMultiStream {
                 fifo.removeFirst().frame().close();
             }
         }
+    }
+
+    private static boolean isStaleRoute(Throwable failure) {
+        return failure instanceof ZlinkSubmitException submit
+            && (submit.getResult() == SubmitResult.NOT_CONNECTED
+                || submit.getResult() == SubmitResult.NOT_FOUND);
     }
 
     private static boolean recvPacket(StreamSocket server,

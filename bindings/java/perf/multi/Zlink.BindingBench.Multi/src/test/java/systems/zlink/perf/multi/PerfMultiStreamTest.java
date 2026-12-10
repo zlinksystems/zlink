@@ -5,18 +5,23 @@ package systems.zlink.perf.multi;
 import java.io.BufferedReader;
 import java.io.DataInputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.ByteBuffer;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
+import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -24,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.StreamPacket;
@@ -36,6 +42,7 @@ import systems.zlink.perf.PerfStopToken;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -43,6 +50,12 @@ class PerfMultiStreamTest {
     private static final int TIMEOUT_MS = 10_000;
     private static final int NO_DATA_MS = 200;
     private static final int CLIENTS = 2;
+    private static final int PRESSURE_BODY_SIZE = 16384;
+    private static final int PRESSURE_RECORDS = 64;
+    private static final int PRESSURE_SEND_HWM = 8192;
+    private static final int PRESSURE_BUFFER_SIZE = 4096;
+    // PERF_MULTI_TEST_POLICY.md and run_benchmarks.sh default shutdown budget.
+    private static final int SERVER_SHUTDOWN_TIMEOUT_MS = 5000;
 
     @ParameterizedTest
     @ValueSource(ints = {1, 2, 4})
@@ -54,10 +67,10 @@ class PerfMultiStreamTest {
              var received = new StreamPacket()) {
             context.options().autoHwmEnabled(false);
             server.options().recvMode(StreamRecvMode.PACKET);
-            server.options().sendHwm(8192);
-            server.options().sendBuffer(4096);
+            server.options().sendHwm(PRESSURE_SEND_HWM);
+            server.options().sendBuffer(PRESSURE_BUFFER_SIZE);
             server.bind("tcp://127.0.0.1:0");
-            peer.setReceiveBufferSize(4096);
+            peer.setReceiveBufferSize(PRESSURE_BUFFER_SIZE);
             connect(peer, server.options().lastEndpoint());
             try (var poller = PerfSocketPollSet.fromSockets(List.of(server),
                     PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION)) {
@@ -71,8 +84,8 @@ class PerfMultiStreamTest {
 
                 // Synthetic ingress provides enough records to exercise HWM
                 // even with the TCP peer withholding reads.
-                int recordCount = 64;
-                int bodySize = 16384;
+                int recordCount = PRESSURE_RECORDS;
+                int bodySize = PRESSURE_BODY_SIZE;
                 int[] pulled = {0};
                 int[] firstPressure = {-1};
                 int[] submissions = {0};
@@ -116,6 +129,164 @@ class PerfMultiStreamTest {
                 }
             }
         }
+    }
+
+    @Test
+    void disconnectedPendingRouteReleasesFifoAndOtherRouteKeepsEchoing() throws Exception {
+        try (var context = Zlink.createContext();
+             var server = context.createStreamSocket();
+             var blocked = new Socket();
+             var healthy = new Socket();
+             var received = new StreamPacket()) {
+            context.options().autoHwmEnabled(false);
+            server.options().recvMode(StreamRecvMode.PACKET);
+            server.options().sendHwm(PRESSURE_SEND_HWM);
+            server.options().sendBuffer(PRESSURE_BUFFER_SIZE);
+            server.bind("tcp://127.0.0.1:0");
+            String endpoint = server.options().lastEndpoint();
+            blocked.setReceiveBufferSize(PRESSURE_BUFFER_SIZE);
+            connect(blocked, endpoint);
+            connect(healthy, endpoint);
+            try (var poller = PerfSocketPollSet.fromSockets(List.of(server),
+                    PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION)) {
+                byte[] probe = frame(new byte[0], new byte[] {1});
+                blocked.getOutputStream().write(probe);
+                assertEquals(1, poller.poll(TIMEOUT_MS));
+                assertTrue(server.recvPacket(received, RecvFlags.DONT_WAIT));
+                var staleRoute = received.routingId().orElseThrow();
+                poller.setEvents(0, PollEventFlags.POLLCOMPLETION);
+
+                byte[] pressureFrame = frame(new byte[0], new byte[PRESSURE_BODY_SIZE]);
+                byte[] healthyFrame = frame(new byte[] {2}, new byte[] {3, 4});
+                var ingress = new ArrayDeque<PerfMultiStream.PendingEcho>();
+                var pending = new ArrayList<CompletableFuture<Void>>();
+                var immediateFailures = new ArrayList<ZlinkSubmitException>();
+                try (var dispatcher = new PerfMultiStream.EchoDispatcher(CLIENTS,
+                        new AtomicBoolean(), ingress::pollFirst, echo -> {
+                            try {
+                                var submission = server.send(echo.routingId()).message(echo.frame()).submit();
+                                if (submission.result() == SubmitResult.BACKPRESSURED) {
+                                    pending.add(submission.admitted().toCompletableFuture());
+                                }
+                                return submission;
+                            } catch (ZlinkSubmitException failure) {
+                                immediateFailures.add(failure);
+                                throw failure;
+                            }
+                        })) {
+                    for (int sent = 0; sent < PRESSURE_RECORDS && pending.isEmpty(); sent++) {
+                        ingress.addLast(new PerfMultiStream.PendingEcho(staleRoute,
+                            Message.from(pressureFrame)));
+                        dispatcher.drainReady();
+                    }
+                    assertEquals(1, pending.size(), "native STREAM never backpressured");
+                    var admission = pending.getFirst();
+                    assertFalse(admission.isDone());
+                    ingress.addLast(new PerfMultiStream.PendingEcho(staleRoute,
+                        Message.from(pressureFrame)));
+                    dispatcher.drainReady();
+                    assertFalse(dispatcher.hasRoom());
+                    assertFalse(admission.isDone());
+
+                    // Abort this TCP connection while its head still awaits admission.
+                    blocked.setSoLinger(true, 0);
+                    blocked.close();
+                    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
+                    while (!admission.isDone()) {
+                        long remaining = deadline - System.nanoTime();
+                        assertTrue(remaining > 0, "disconnect did not settle admission");
+                        poller.poll((int) Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining)));
+                    }
+                    var terminal = assertThrows(CompletionException.class, admission::join);
+                    var error = assertInstanceOf(ZlinkSubmitException.class, terminal.getCause());
+                    assertDisconnected(error);
+
+                    // The second queued packet hits the same route after it has closed.
+                    dispatcher.submitQueued();
+                    assertEquals(1, immediateFailures.size());
+                    assertDisconnected(immediateFailures.getFirst());
+                    assertTrue(dispatcher.hasRoom());
+
+                    poller.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
+                    healthy.getOutputStream().write(healthyFrame);
+                    assertEquals(1, poller.poll(TIMEOUT_MS));
+                    assertTrue(poller.readyHasEventAt(0, PollEventFlags.POLLIN));
+                    assertTrue(server.recvPacket(received, RecvFlags.DONT_WAIT));
+                    var healthyRoute = received.routingId().orElseThrow();
+                    ingress.addLast(new PerfMultiStream.PendingEcho(healthyRoute,
+                        Message.from(healthyFrame)));
+                    dispatcher.drainReady();
+                    assertEcho(healthy, healthyFrame);
+                }
+            }
+        }
+    }
+
+    private static void assertDisconnected(ZlinkSubmitException error) {
+        assertTrue(error.getResult() == SubmitResult.NOT_CONNECTED
+            || error.getResult() == SubmitResult.NOT_FOUND, error::toString);
+    }
+
+    @Test
+    void stdinStopExitsWhileBackpressuredPeerWithholdsEchoReads() throws Exception {
+        try (var runner = new StreamProcess(CLIENTS, PRESSURE_BODY_SIZE,
+                    "--send-hwm", Integer.toString(PRESSURE_SEND_HWM),
+                    "--sndbuf", Integer.toString(PRESSURE_BUFFER_SIZE),
+                    "--sndtimeo", Integer.toString(TIMEOUT_MS));
+             var channel = SocketChannel.open();
+             var healthy = new Socket();
+             var selector = Selector.open()) {
+            Socket peer = channel.socket();
+            peer.setReceiveBufferSize(PRESSURE_BUFFER_SIZE);
+            peer.setSendBufferSize(PRESSURE_BUFFER_SIZE);
+            connect(peer, runner.endpoint);
+            connect(healthy, runner.endpoint);
+            runner.command("START," + PRESSURE_BODY_SIZE);
+            runner.until("SERVER_START_READY," + PRESSURE_BODY_SIZE)
+                .get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+
+            byte[] probe = frame(new byte[0], new byte[] {1});
+            healthy.getOutputStream().write(probe);
+            assertEcho(healthy, probe);
+
+            byte[] packet = frame(new byte[0], new byte[PRESSURE_BODY_SIZE]);
+            // Deliberately exceed the benchmark client's one outstanding echo.
+            // The small TCP buffers and send HWM force native admission pressure.
+            ByteBuffer burst = ByteBuffer.allocate(packet.length * PRESSURE_RECORDS);
+            for (int record = 0; record < PRESSURE_RECORDS; record++) {
+                burst.put(packet);
+            }
+            var written = CompletableFuture.runAsync(() -> {
+                try {
+                    peer.getOutputStream().write(burst.array());
+                } catch (IOException failure) {
+                    throw new CompletionException(failure);
+                }
+            });
+            written.get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            channel.configureBlocking(false);
+            channel.register(selector, SelectionKey.OP_READ);
+            assertTrue(selector.select(TIMEOUT_MS) > 0, "server produced no echo output");
+            // Wait until the unread echoes also block progress on the other
+            // route, since the first readable echo can precede backpressure.
+            awaitEchoStall(healthy, probe);
+            runner.stop();
+        }
+    }
+
+    private static void awaitEchoStall(Socket healthy, byte[] probe) throws IOException {
+        long deadline = System.nanoTime()
+            + TimeUnit.MILLISECONDS.toNanos(SERVER_SHUTDOWN_TIMEOUT_MS);
+        healthy.setSoTimeout(NO_DATA_MS);
+        while (System.nanoTime() < deadline) {
+            healthy.getOutputStream().write(probe);
+            try {
+                assertEcho(healthy, probe);
+            } catch (SocketTimeoutException stalled) {
+                return;
+            }
+        }
+        throw new AssertionError("the unread echoes never blocked the other route");
     }
 
     @Test
@@ -218,14 +389,25 @@ class PerfMultiStreamTest {
         private final String endpoint;
 
         StreamProcess(int clients) throws Exception {
+            this(clients, 64);
+        }
+
+        StreamProcess(int clients, int size, String... pressureOptions) throws Exception {
             try (var port = new ServerSocket(0)) {
                 endpoint = "tcp://127.0.0.1:" + port.getLocalPort();
             }
-            process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            var command = new ArrayList<>(List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
-                PerfMain.class.getName(), "--multi-server", "STREAM", "tcp", "64",
-                "--endpoint", endpoint, "--clients", Integer.toString(clients))
-                .redirectErrorStream(true).start();
+                PerfMain.class.getName(), "--multi-server", "STREAM", "tcp", Integer.toString(size),
+                "--endpoint", endpoint, "--clients", Integer.toString(clients)));
+            command.addAll(List.of(pressureOptions));
+            var builder = new ProcessBuilder(command).redirectErrorStream(true);
+            if (pressureOptions.length > 0) {
+                builder.environment().put("PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES", "1");
+                builder.environment().put("PERF_CTX_AUTO_HWM_ENABLE", "0");
+            }
+            process = builder.start();
             output = process.inputReader(StandardCharsets.UTF_8);
             try {
                 until("READY," + endpoint).get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -261,11 +443,13 @@ class PerfMultiStreamTest {
 
         void stop() throws Exception {
             command("STOP");
+            process.getOutputStream().close();
             awaitExit();
         }
 
         void awaitExit() throws Exception {
-            assertTrue(process.waitFor(TIMEOUT_MS, TimeUnit.MILLISECONDS), "server did not stop");
+            assertTrue(process.waitFor(SERVER_SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS),
+                "server did not stop within the runner's " + SERVER_SHUTDOWN_TIMEOUT_MS + " ms budget");
             assertEquals(0, process.exitValue(), () -> output.lines().toList().toString());
         }
 
