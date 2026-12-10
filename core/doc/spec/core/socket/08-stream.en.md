@@ -45,11 +45,9 @@ typedef enum zlink_stream_option_t
 {
     ZLINK_STREAM_OPT_NOTIFY    = 0x3501, // RAW-mode connect/disconnect notification records (int 0|1)
     ZLINK_STREAM_OPT_RECV_MODE = 0x3502, // zlink_stream_recv_mode_t, set before first bind
-    ZLINK_STREAM_OPT_UDP_PRIVATE_KEY          = 0x3503, // udp:// current connect token key, 32 bytes, required before bind
-    ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY = 0x3504, // udp:// previous key, 32 bytes; NULL and 0 clear it
-    ZLINK_STREAM_OPT_UDP_PROTOCOL_ID          = 0x3505, // udp:// protocol ID (uint64_t, host order), required before bind
     ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY  = 0x3506, // read-only uint32_t, §4.1
-    ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS       = 0x3507  // udp:// server address in the connect token (string host:port), required for a wildcard bind
+    ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS      = 0x3508  // concurrent connection limit of one udp:// listener (int, default 10000), set before the first bind
+    // 0x3503-0x3505, 0x3507: 0.36.0 udp:// connect token options, removed in 0.37.0. The values are never reused.
 } zlink_stream_option_t;
 
 typedef enum zlink_stream_recv_mode_t {
@@ -144,25 +142,28 @@ for the complete result mapping.
 
 ### 4.1 UDP endpoint and unreliable send
 
-> **Experimental — not supported (decided 2026-12-09).** The `udp://` transport in this section is an experimental implementation on the yojimbo/netcode connection layer. Its per-listener connection count (connection limit below) and throughput fall far short of the per-node target (10,000 connections, as for TCP), so it is not supported for production use. The next version replaces it with a QUIC-based transport (msquic on the server, ngtcp2 on clients); the options and wire format in this section may change incompatibly.
+> **QUIC transport from 0.37.0.** It replaces the 0.36.0 yojimbo/netcode experimental implementation (not supported, 2026-12-09). A 0.36.0 client and a 0.37.0 server do not connect to each other (different wire, no compatibility layer).
 
-STREAM also binds `udp://host:port`. One UDP connection is one STREAM connection with one routing ID.
+STREAM also binds `udp://host:port`. The wire is QUIC v1 (RFC 9000) with the DATAGRAM extension (RFC 9221). One QUIC connection is one STREAM connection with one routing ID.
 UDP is used only in the PACKET receive mode. Binding `udp://` in RAW mode fails with `ZLINK_BIND_NOT_SUPPORTED`+`ENOTSUP`
-without endpoint side effects. The connect token and connection layer rules belong to the Framework UDP transport spec (zlink-docs
-`zlink/draft/framework/server/02-udp-transport.md` §3).
+without endpoint side effects. The connect token's format, verification and consumption belong to the Framework (Framework UDP transport spec, zlink-docs
+`zlink/draft/framework/server/02-udp-transport.md` §3). Core never opens the token.
 
-- **Options before bind:** `ZLINK_STREAM_OPT_UDP_PRIVATE_KEY` (exactly 32 bytes) and `ZLINK_STREAM_OPT_UDP_PROTOCOL_ID` (`uint64_t`) are required.
-  If either is missing, a `udp://` bind fails with `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`. `ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY` is set only during key rotation
-  and is cleared with NULL and length 0. A key whose length is not 32 fails with `ZLINK_CONFIG_INVALID_ARGUMENT`+`EINVAL`. Key values are never written to logs, diagnostics, or getters.
-  The values are the same key and protocol ID the Framework uses to issue and verify connect tokens.
-  `ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS` is the server address (`host:port`) written in the connect tokens clients receive; a connection whose token does not list it is not accepted.
-  It can differ from the bind address (for example `udp://0.0.0.0:port`), so it is set separately. The Framework passes it from the one Spot address (`SpotAddress`, Framework UDP transport spec §3.1) and keeps no copy.
-  If the bind address is a wildcard (`0.0.0.0`, `::`) and this option is missing, a `udp://` bind fails with `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`; with a concrete bind address the bind address is used when it is missing.
-- **Connection limit:** one `udp://` listener accepts at most 64 concurrent connections (the connection layer's yojimbo `MaxClients`, `core/udp/external/yojimbo/include/yojimbo_constants.h:32`). While 64 are connected, a 65th connection request is rejected immediately by the connection layer with a connection-denied packet; it never becomes a connection and gets no routing ID. The 64 existing connections are not affected. More concurrent connections are not supported; this is a known limit (decided 2026-12-09; raising it is follow-up work).
-- **Reliable channel:** one message on the connection layer's reliable channel (yojimbo channel 0) carries one PACKET frame of [§6.1](#61-wire-framing) byte for byte.
-  The receive, send, completion, and connection-termination contracts are the same as for a TCP connection (`zlink_send_rid`, `zlink_stream_recv_packet`).
-- **Events:** a connection that presents an accepted token raises `ZLINK_EVENT_ACCEPTED` and `ZLINK_EVENT_CONNECTION_READY`; a closed one raises `ZLINK_EVENT_DISCONNECTED`.
-  A token verification failure observed by the server raises `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH` without a routing ID.
+- **Setup before bind:** a `udp://` bind uses the same socket's `ZLINK_OPT_TLS_CERT` and `ZLINK_OPT_TLS_KEY` ([socket common options](README.en.md)) for QUIC TLS 1.3.
+  Without a certificate and key, a `udp://` bind fails with `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`. ALPN is the fixed string `zlink-stream/1` and is not configurable. 0-RTT and resumption are not used.
+- **Connection limit:** one listener accepts concurrent connections up to `ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS` (default 10000). Once the limit is reached, a new connection attempt is refused before the QUIC handshake;
+  that attempt creates no connection, routing ID or event. Existing connections are not affected. The time limit for completing the handshake is `ZLINK_OPT_HANDSHAKE_IVL` ([socket common options](README.en.md)).
+- **Reliable path:** one bidirectional stream opened by the client carries the [§6.1](#61-wire-framing) PACKET frames byte for byte, back to back. The server allows exactly one client bidirectional stream
+  and no unidirectional streams. Stream read boundaries are unrelated to frame boundaries. The receive, send, completion and connection-termination contracts, and SNDHWM, RCVHWM and WRITABLE, are the same as for a TCP connection
+  (`zlink_send_rid`, `zlink_stream_recv_packet`).
+- **Events:** when the QUIC handshake (TLS 1.3, ALPN, peer DATAGRAM support check) completes, `ZLINK_EVENT_ACCEPTED` and `ZLINK_EVENT_CONNECTION_READY` are raised (at the same point as for a TLS connection);
+  a closed connection raises `ZLINK_EVENT_DISCONNECTED`. If the peer does not advertise DATAGRAM (`max_datagram_frame_size`) or the ALPN differs, the handshake fails
+  with `ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL` (errno `EPROTO`) without a routing ID. With client certificate verification enabled, a verification failure is `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH` (`EACCES`), as for TLS.
+  A rejected connect token is not a Core event: the Framework closes that routing ID as an authentication failure (as for TLS and WSS).
+- **Close:** once a connection is closed, a new send to its routing ID fails with `ENOTCONN` and pending unreliable messages are dropped. Reliable sends already accepted follow `ZLINK_OPT_LINGER`.
+  `zlink_close` returns at once as it does today, and `zlink_ctx_term` returns after the QUIC shutdown of every `udp://` connection completes. With a finite LINGER, connections still open when it expires are closed silently.
+  An infinite LINGER (-1) still ends: if the peer stops responding, a connection whose sent packets go unacknowledged for 16 seconds ends as disconnected (QUIC disconnect timeout),
+  and the closing side completes shutdown three PTOs after CONNECTION_CLOSE (the closing period, RFC 9000 §10.2). A routing ID is not reused before its shutdown completes.
 
 ```c
 ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
@@ -172,37 +173,37 @@ ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
 ```
 
 `body_` is the `header | payload` of a PACKET frame, split at `header_length_`. On success the call copies it.
-It is carried on the connection layer's unreliable channel (yojimbo channel 1) as big-endian `version:u8=1 | channel:u8 | seq:u32 | binding_generation:u16 | header_len:u16 | header | payload`
-(the same layout as Framework UDP transport spec §3.3). Each connection keeps only the latest unsent message per `channel_`; a new call replaces the older one.
+On a `udp://` connection one QUIC DATAGRAM carries one message as big-endian `version:u8=1 | channel:u8 | seq:u32 | binding_generation:u16 | header_len:u16 | header | payload`
+(never split). Each connection keeps only the latest unsent message per `channel_`; a new call replaces the older one.
 On a `tcp`, `tls`, `ws`, `wss` or `ipc` connection the message goes into the same per-connection queue but without the unreliable prefix;
 `body_` is written as an ordinary length-prefixed message (no core wire change). The Framework header (`Unreliable` kind) carries the channel
 and binding generation, so core doesn't use `binding_generation_` there. Right before a write, the engine takes one message at a time
 alternately from the reliable and unreliable queues. The unreliable queue doesn't count toward SNDHWM or writability, and a new connection
 starts with an empty queue (what was left on a dropped connection isn't resent).
-That message leaves on the next server send tick (the connection layer configuration owns the tick period, Framework UDP transport spec §3.4). `channel_` may be any value 0-255 and there is no per-connection channel count limit; the pending memory is at most 256 × (890 + 10) bytes per connection.
+On a `udp://` connection the message taken out is handed to the QUIC send path; if congestion control or pacing keeps it from leaving at once, the QUIC layer drops it (it is never sent late or retried).
+A dropped message is counted in the drop metric. `channel_` may be any value 0-255 and there is no per-connection channel count limit; the pending memory is at most 256 × (890 + 10) bytes per connection.
 `seq` starts at 0 per channel on each connection, increases by 1, and wraps from `2^32` to 0. The receiving core accepts the first packet of a channel as is; after that it accepts a packet as newer only when `(seq - last accepted seq) mod 2^32` is at least 1 and less than `2^31` (serial number arithmetic). Equal or older packets are dropped. An accepted packet is restored to a PACKET frame and handed to the normal receive path.
 There is no ordering between the reliable and unreliable channels.
 
-`ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` returns the largest `body_size_`. The value is 890: the 900-byte inline limit for an unreliable connection-layer message minus the 10-byte unreliable prefix
-(owned by `zlink::unreliable::InlinePayloadBytes`, `ChannelLayer::PrefixBytes` and `MaxUnreliableBodyBytes` in `core/src/runtime/sockets/stream/unreliable_channel_queue.hpp`).
-The same 890 bound applies on every path and is checked in one place.
-It is smaller than the 1000-byte starting point the Framework UDP transport spec recommends because the 1200-byte connection-layer packet (`maxPacketSize`) also holds the netcode and yojimbo headers and room for bundling.
+`ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` returns the public maximum `body_size_`, 890 (owned by `zlink::unreliable::MaxUnreliableBodyBytes` in `core/src/runtime/sockets/stream/unreliable_channel_queue.hpp`).
+On a `udp://` connection the size that connection can actually carry may be smaller: connection limit = min(890, the DATAGRAM size the peer and path allow − 10), or 0 if that is negative.
+A submit above the connection limit fails with `EMSGSIZE` in the table below. If the path shrinks after a message is queued so that it no longer fits, it is dropped and counted in the drop metric.
+Other paths (`tcp`, `tls`, `ws`, `wss`, `ipc`) keep the 890 limit, and every path is checked in one place.
 
 | Case | Result | errno |
 |---|---|---|
 | Queued (including replacing an older unsent message on the same channel) | `ZLINK_SUBMIT_OK` | — |
 | `stream_` is not a STREAM handle or is closed | `ZLINK_SUBMIT_INVALID_HANDLE` | `EFAULT` |
-| `body_size_` > `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` | `ZLINK_SUBMIT_INVALID_ARGUMENT` | `EMSGSIZE` |
+| `body_size_` > that connection's limit (paragraph above; 890 outside `udp://`) | `ZLINK_SUBMIT_INVALID_ARGUMENT` | `EMSGSIZE` |
 | `body_` is NULL, `body_size_ == 0`, `header_length_ == 0`, or `header_length_ > body_size_` | `ZLINK_SUBMIT_INVALID_ARGUMENT` | `EINVAL` |
 | No connection for `target_rid_`, or it is closing | `ZLINK_SUBMIT_NOT_CONNECTED` | `ENOTCONN` |
 | Context terminated | `ZLINK_SUBMIT_TERMINATED` | `ETERM` |
 
-On a core built without `ZLINK_HAVE_UDP`, a `udp://` bind fails like any unsupported transport with `ZLINK_BIND_NOT_SUPPORTED`+`EPROTONOSUPPORT` ([socket common bind](README.en.md)), and setting or getting a UDP stream option fails with `ZLINK_CONFIG_NOT_SUPPORTED`+`ENOTSUP`.
+On a core built without the QUIC server (a client build), a `udp://` bind fails like any unsupported transport with `ZLINK_BIND_NOT_SUPPORTED`+`EPROTONOSUPPORT` ([socket common bind](README.en.md)), and setting or getting a UDP stream option (`UDP_MAX_CONNECTIONS`, `UDP_MAX_UNRELIABLE_BODY`) fails with `ZLINK_CONFIG_NOT_SUPPORTED`+`ENOTSUP`.
 
 Core owns the per-channel latest queue on every connection; the Framework owns the unreliable frame kind (`Unreliable`) and the
 binding generation check ([stream-connector §5.1 and §5.6](../../../../../framework/doc/framework/common/spec/stream-connector/32-stream-connector.en.md#51-message-kind)).
-There is no queue wait limit: only the latest message per channel remains and it leaves on the next send tick, so a limit would have nothing to drop.
-This is decided again when the send budget (§3.4) is added.
+There is no queue wait limit: only the latest message per channel remains, and on `udp://` the QUIC layer drops what it cannot send, so a limit would have nothing to drop.
 
 ## 5. Raw receive
 
@@ -325,8 +326,8 @@ dropping and counting packets whose generation differs from the current one is d
 | Case | Result | `info_` |
 |---|---|---|
 | Header from the unreliable path | `ZLINK_CONFIG_OK` | `unreliable = 1`; `channel`, `sequence`, `binding_generation` copied from the prefix |
-| Header from the UDP reliable channel, and every header on a TCP, TLS, WS, WSS or IPC connection (including ones sent through the unreliable queue — the Framework header carries the channel) | `ZLINK_CONFIG_OK` | every field except `size` is 0 |
-| Core built without `ZLINK_HAVE_UDP` | `ZLINK_CONFIG_OK` | always the reliable case (every field 0) |
+| Header from the UDP reliable stream, and every header on a TCP, TLS, WS, WSS or IPC connection (including ones sent through the unreliable queue — the Framework header carries the channel) | `ZLINK_CONFIG_OK` | every field except `size` is 0 |
+| Core built without the QUIC server | `ZLINK_CONFIG_OK` | always the reliable case (every field 0) |
 | `header_` or `info_` is NULL | `ZLINK_CONFIG_INVALID_ARGUMENT` | unchanged, `errno == EINVAL` |
 | `info_->size` smaller than this version (12 bytes) | `ZLINK_CONFIG_INVALID_ARGUMENT` | unchanged, `errno == EINVAL` |
 

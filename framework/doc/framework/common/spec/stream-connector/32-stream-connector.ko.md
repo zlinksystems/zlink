@@ -70,6 +70,7 @@ connector를 사용한다.** 브라우저 샌드박스에서 OS 소켓을 열 �
 | `tls://` | TLS over TCP |
 | `ws://` | WebSocket |
 | `wss://` | WebSocket over TLS |
+| `udp://` | QUIC — 서버 인증서 검증은 `tls://`와 같다(zlink `core/doc/spec/core/socket/08-stream.ko.md` §4.1, Framework UDP 전송 스펙) |
 
 - **transport를 명시하지 않으면 endpoint scheme이 transport를 결정한다.** 위 표가 그 대응이며,
   option의 고정 기본값이 scheme을 덮어쓰지 않는다. `ws://` endpoint 하나만 지정한 구성은 추가
@@ -301,9 +302,9 @@ connector는 이를 연결 종료로 관찰한다.
 
 예외는 transport가 정한 물리 한도뿐이다. 비신뢰 메시지는 모든 연결에서 header와 payload를 합쳐 890 bytes(zlink
 `core/doc/spec/core/socket/08-stream.ko.md` §4.1)이며 Core가 경로와 관계없이 한 곳에서 검사한다. TCP·TLS·WS 연결의
-`Unreliable` header는 `Send`보다 3바이트 길므로 같은 payload가 UDP보다 3바이트 적게 들어간다. UDP 연결([§3.1](#31-endpoint-scheme--transport))에서
-신뢰 메시지 한 건은 최대 64 KiB(65536 bytes, 연결 계층 블록 크기)다. 넘으면 송신이 transport write 전에 `ValidationFailed`(§9)로
-실패하고 연결은 유지된다. 64 KiB를 넘는 데이터는 TCP·TLS·WS 연결이나 HTTP로 보낸다.
+`Unreliable` header는 `Send`보다 3바이트 길므로 같은 payload가 UDP보다 3바이트 적게 들어간다. UDP(QUIC) 연결([§3.1](#31-endpoint-scheme--transport))은
+경로가 허용하는 DATAGRAM 크기에 따라 그 연결의 비신뢰 한도가 890 bytes보다 작을 수 있다(Core STREAM §4.1). 넘으면 송신이 transport write 전에
+`ValidationFailed`(§9)로 실패하고 연결은 유지된다. 신뢰 메시지에는 transport 한도가 없다.
 
 wire 형식의 길이 필드(§4.1의 header 길이 2 byte, payload 길이 4 byte)와 언어의 배열 최대 크기도 물리 한도다. 이를 넘는 송신은
 같은 `ValidationFailed`로 실패하고, 이를 넘는 길이를 선언한 수신 frame은 `FrameDecodeFailed`이다. 이 판정은 언어마다 frame
@@ -617,7 +618,7 @@ await connector.Close.Async(cancellationToken);    // callback 밖에서는 공�
 | [dispatch mode](../server/00-foundation/02-glossary.ko.md#dispatch-mode) | `Manual`(§7) |
 | codec | JSON(§5.4) |
 | 압축 | Lz4(§8) |
-| payload 크기 | 한도 없음(UDP는 transport 한도만), [§4.7](#47-payload-크기) |
+| payload 크기 | 한도 없음(비신뢰만 transport 한도), [§4.7](#47-payload-크기) |
 | TLS 인증서 검증 | 켜짐 — 검증 생략 option의 기본값은 꺼짐이며 테스트의 자체 서명 인증서에만 사용한다 |
 
 ### 6.2 종료 사유
@@ -735,7 +736,7 @@ handler 하나가 종료를 막지 못한다.**
 |---|---|
 | `Disconnected` | 연결이 없거나 끊김 |
 | `ConfigurationError` | 구성이 잘못됨(scheme 불일치, **환경이 지원하지 않는 transport** 등) |
-| `ValidationFailed` | 검증 실패 — 전송 전 검증(metadata 한도 초과, UDP transport 크기 한도 초과 §4.7), option 값이 허용 범위를 벗어난 구성 검증(§6.3), 대기 표면의 관측 조건 위반(§10.1)을 함께 덮는다 |
+| `ValidationFailed` | 검증 실패 — 전송 전 검증(metadata 한도 초과, 비신뢰 transport 크기 한도 초과 §4.7), option 값이 허용 범위를 벗어난 구성 검증(§6.3), 대기 표면의 관측 조건 위반(§10.1)을 함께 덮는다 |
 | `RequestTimeout` | request timeout 안에 reply를 받지 못함 |
 | `ConnectTimeout` | 연결 시간 초과 |
 | `FrameDecodeFailed` | frame·header decode 실패(§4.5), 또는 구조가 올바른 Error frame의 JSON payload가 §5.3을 충족하지 않음 |
@@ -918,7 +919,7 @@ Unity WebGL UPM package는 새 wire runtime을 만들지 않는다. npm package 
 | typed request/reply | correlation과 매칭 규칙이 §5.2를 따른다 |
 | error 응답 | `Error` payload가 §5.3의 JSON object이고, `request_seq` 유무에 따라 pending 실패와 stream 오류로 달라진다 |
 | pending request 정리 | timeout·close·disconnect에서 pending이 모두 실패하고 제거된다(§5.2). Transport write 실패는 연결을 끝내고 종료 사유를 `TransportError`로 남기며, 실패한 write의 operation은 `SendFailed`, 다른 진행 중 operation은 `Disconnected`로 끝난다(§9) |
-| payload 크기 | 크기 때문에 송신·수신이 실패하지 않는다. transport 한도(UDP 신뢰 64 KiB, 모든 경로 비신뢰 890 B)만 **transport write 전에** `ValidationFailed`(§4.7) |
+| payload 크기 | 크기 때문에 송신·수신이 실패하지 않는다. transport 한도(모든 경로 비신뢰 890 B, UDP(QUIC)는 연결 한도가 더 작을 수 있음)만 **transport write 전에** `ValidationFailed`(§4.7) |
 | metadata | 한도·중복·빈 key 검증(§4.4) |
 | packet name | UTF-8 길이 제한(§4.2), `$zlink.` prefix 예약(§4.6), 언어별 exact interface의 기본 이름·override 규칙 |
 | codec | connector option 주입, codec 번호 공유와 browser/server dependency 분리(§5.4) |

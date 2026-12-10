@@ -80,6 +80,7 @@ language can open an OS socket in a browser sandbox.
 | `tls://` | TLS over TCP |
 | `ws://` | WebSocket |
 | `wss://` | WebSocket over TLS |
+| `udp://` | QUIC — server certificate verification is the same as for `tls://` (zlink `core/doc/spec/core/socket/08-stream.en.md` §4.1, Framework UDP transport spec) |
 
 - **If transport isn't specified, the endpoint scheme decides the
   transport.** The table above is that mapping, and an option's fixed
@@ -352,12 +353,11 @@ connection one unreliable message is at most 890 bytes of header plus payload
 (zlink `core/doc/spec/core/socket/08-stream.en.md` §4.1), checked by Core in
 one place regardless of the path. The `Unreliable` header on TCP, TLS and WS
 connections is 3 bytes longer than `Send`, so the same payload fits 3 bytes
-less than on UDP. On a UDP connection ([§3.1](#31-endpoint-scheme--transport))
-one reliable message is at most 64 KiB (65536 bytes, the connection layer
-block size). Over a bound, the send fails
+less than on UDP. On a UDP (QUIC) connection ([§3.1](#31-endpoint-scheme--transport))
+the unreliable limit of that connection can be below 890 bytes, depending on
+the DATAGRAM size the path allows (Core STREAM §4.1). Over a bound, the send fails
 before the transport write as `ValidationFailed` (§9) and the connection
-stays open. Data larger than 64 KiB goes over a TCP, TLS or WS connection or
-HTTP.
+stays open. Reliable messages have no transport bound.
 
 The wire format's length fields (the 2-byte header length and 4-byte
 payload length in §4.1) and the language's maximum array size are also
@@ -754,7 +754,7 @@ the same across every language.**
 | [Dispatch mode](../server/00-foundation/02-glossary.en.md#dispatch-mode) | `Manual` (§7) |
 | Codec | JSON (§5.4) |
 | Compression | Lz4 (§8) |
-| Payload size | No bound (UDP has only its transport bound), [§4.7](#47-payload-size) |
+| Payload size | No bound (only unreliable messages have a transport bound), [§4.7](#47-payload-size) |
 | TLS certificate validation | On — the default of the validation-skip option is off, used only for a test's self-signed certificate |
 
 ### 6.2 Close Reason
@@ -912,7 +912,7 @@ connector does not wait in its place.
 |---|---|
 | `Disconnected` | No connection, or dropped |
 | `ConfigurationError` | Invalid configuration (scheme mismatch, **a transport the environment doesn't support**, etc.) |
-| `ValidationFailed` | A validation failure — covers pre-send validation (metadata bound exceeded, UDP transport size bound exceeded §4.7), option validation for a value outside its allowed range (§6.3), and a violation of a wait surface's observation condition (§10.1) |
+| `ValidationFailed` | A validation failure — covers pre-send validation (metadata bound exceeded, unreliable transport size bound exceeded §4.7), option validation for a value outside its allowed range (§6.3), and a violation of a wait surface's observation condition (§10.1) |
 | `RequestTimeout` | No reply within the request timeout |
 | `ConnectTimeout` | Connect time exceeded |
 | `FrameDecodeFailed` | Frame/header decode failure (§4.5), or a structurally valid Error frame's JSON payload doesn't satisfy §5.3 |
@@ -1127,7 +1127,7 @@ test name differs, the meaning must be the same.
 | Typed request/reply | Correlation and matching rule follows §5.2 |
 | Error response | The `Error` payload is §5.3's JSON object, and splits into pending failure / stream error depending on `request_seq` presence |
 | Pending request cleanup | On timeout/close/disconnect, every pending fails and is removed (§5.2). A transport write failure ends the connection with close reason `TransportError`; the failed write's operation ends with `SendFailed`, and other in-progress operations end with `Disconnected` (§9) |
-| Payload size | Neither send nor receive fails because of size. Only the transport bound (UDP reliable 64 KiB, unreliable 890 B on every path) fails **before the transport write** as `ValidationFailed` (§4.7) |
+| Payload size | Neither send nor receive fails because of size. Only the transport bound (unreliable 890 B on every path; a UDP (QUIC) connection's limit can be lower) fails **before the transport write** as `ValidationFailed` (§4.7) |
 | Metadata | Bound/duplicate/empty-key validation (§4.4) |
 | Packet name | UTF-8 length limit (§4.2), `$zlink.` prefix reservation (§4.6), the per-language exact interface's default name/override rule |
 | Codec | Connector option injection, codec number sharing, and browser/server dependency separation (§5.4) |

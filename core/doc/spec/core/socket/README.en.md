@@ -397,7 +397,7 @@ typedef enum zlink_option_t {
   ZLINK_OPT_IPV6                      = 0x301A,  // Enable IPv6 on the socket (int; only 0 or 1 accepted, other values EINVAL; default 0)
   ZLINK_OPT_CONFLATE                  = 0x301B,  // PUB/SUB keep only the latest message per topic (int; only 0 or 1 accepted; DEALER cannot enable it; default 0)
   ZLINK_OPT_TOS                       = 0x301C,  // IP Type-of-Service value (int; default 0)
-  ZLINK_OPT_HANDSHAKE_IVL             = 0x301D,  // ZMTP handshake timeout (ms, int; default 30000)
+  ZLINK_OPT_HANDSHAKE_IVL             = 0x301D,  // ZMTP and QUIC handshake timeout (ms, int; default 30000)
   ZLINK_OPT_INVERT_MATCHING           = 0x3020,  // Invert topic matching (int)
   ZLINK_OPT_CONNECT_TIMEOUT           = 0x3024,  // Connection timeout (ms, int; default 0=OS default)
   ZLINK_OPT_TCP_MAXRT                 = 0x3025,  // Maximum TCP retransmission timeout (ms, int; default 0=OS default)
@@ -899,7 +899,7 @@ Binds the socket to a local endpoint. The endpoint string uses the format
 - `ws://interface:port` (WebSocket)
 - `wss://interface:port` (WebSocket over TLS; only in `ZLINK_HAVE_WSS` builds)
 - `tls://interface:port` (TLS-encrypted TCP; only in `ZLINK_HAVE_TLS` builds)
-- `udp://interface:port` (connect-token UDP; STREAM PACKET-mode bind only, only in `ZLINK_HAVE_UDP` builds, [STREAM §4.1](08-stream.en.md#41-udp-endpoint-and-unreliable-send))
+- `udp://interface:port` (QUIC; STREAM PACKET-mode bind only, only in builds that include the QUIC server, [STREAM §4.1](08-stream.en.md#41-udp-endpoint-and-unreliable-send))
 
 First parse the address portion of an IP-based bind address as a numeric IP
 address. If it parses, use that address without looking up a NIC address or

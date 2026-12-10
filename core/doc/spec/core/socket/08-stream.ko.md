@@ -44,11 +44,9 @@ typedef enum zlink_stream_option_t
 {
     ZLINK_STREAM_OPT_NOTIFY    = 0x3501, // RAW mode 연결·해제 알림 record (int 0|1)
     ZLINK_STREAM_OPT_RECV_MODE = 0x3502, // zlink_stream_recv_mode_t, 첫 bind 전 설정
-    ZLINK_STREAM_OPT_UDP_PRIVATE_KEY          = 0x3503, // udp:// 현재 접속 토큰 키 32 byte, bind 전 필수
-    ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY = 0x3504, // udp:// 이전 키 32 byte, NULL·0으로 해제
-    ZLINK_STREAM_OPT_UDP_PROTOCOL_ID          = 0x3505, // udp:// protocol ID (uint64_t, host order), bind 전 필수
     ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY  = 0x3506, // 읽기 전용 uint32_t, §4.1
-    ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS       = 0x3507  // udp:// 접속 토큰의 서버 주소(문자열 host:port), 와일드카드 bind면 필수
+    ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS      = 0x3508  // udp:// 리스너 하나의 동시 연결 상한 (int, 기본 10000), 첫 bind 전 설정
+    // 0x3503-0x3505, 0x3507: 0.36.0 udp:// 접속 토큰 option, 0.37.0에서 제거. 값은 다시 쓰지 않는다.
 } zlink_stream_option_t;
 
 typedef enum zlink_stream_recv_mode_t {
@@ -137,25 +135,28 @@ peer 연결의 종료를 요청한다. 성공 시 이 입력 슬롯도 소비된
 
 ### 4.1 UDP endpoint와 비신뢰 송신
 
-> **실험 기능 — 지원하지 않음(2026-12-09 결정).** 이 절의 `udp://` 전송은 연결 계층으로 yojimbo/netcode를 쓰는 실험 구현이다. 리스너 하나가 받는 연결 수(아래 연결 수 상한)와 처리량이 node 하나의 목표(TCP와 같은 1만 연결)에 크게 못 미쳐 운영 용도로 지원하지 않는다. 다음 버전에서 QUIC 기반 전송(서버 msquic, client ngtcp2)으로 바뀌며 이 절의 option·wire는 호환되지 않게 바뀔 수 있다.
+> **0.37.0부터 QUIC 전송.** 0.36.0의 yojimbo/netcode 실험 구현(지원하지 않음, 2026-12-09)을 대체한다. 0.36.0 client와 0.37.0 서버는 서로 붙지 않는다(wire가 다름, 호환 계층 없음).
 
-STREAM은 `udp://host:port`에도 bind한다. UDP 연결 하나가 STREAM 연결 하나이고 routing ID 하나를 받는다.
+STREAM은 `udp://host:port`에도 bind한다. wire는 QUIC v1(RFC 9000)과 DATAGRAM 확장(RFC 9221)이다. QUIC 연결 하나가 STREAM 연결 하나이고 routing ID 하나를 받는다.
 UDP는 PACKET 수신 모드에서만 쓴다. RAW mode에서 `udp://`를 bind하면 endpoint side effect 없이
-`ZLINK_BIND_NOT_SUPPORTED`+`ENOTSUP`이다. 접속 토큰과 연결 계층의 규칙은 Framework UDP 전송 스펙(zlink-docs
-`zlink/draft/framework/server/02-udp-transport.md` §3)이 소유한다.
+`ZLINK_BIND_NOT_SUPPORTED`+`ENOTSUP`이다. 접속 토큰의 형식·검증·소비는 Framework가 소유한다(Framework UDP 전송 스펙 zlink-docs
+`zlink/draft/framework/server/02-udp-transport.md` §3). Core는 토큰을 열지 않는다.
 
-- **bind 전 option:** `ZLINK_STREAM_OPT_UDP_PRIVATE_KEY`(정확히 32 byte)와 `ZLINK_STREAM_OPT_UDP_PROTOCOL_ID`(`uint64_t`)는 필수이다.
-  둘 중 하나가 없으면 `udp://` bind는 `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`이다. `ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY`는 키 교대 중에만 설정하고
-  NULL과 길이 0으로 해제한다. 키 길이가 32가 아니면 `ZLINK_CONFIG_INVALID_ARGUMENT`+`EINVAL`이다. 키 값은 로그·진단·getter로 내보내지 않는다.
-  값은 Framework의 접속 토큰 발급·검증 설정과 같은 키와 protocol ID이다.
-  `ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS`는 client가 받는 접속 토큰에 적힌 서버 주소(`host:port`)이다. 토큰의 주소 목록에 이 값이 없으면 연결을 받지 않는다.
-  bind 주소(`udp://0.0.0.0:port` 등)와 다를 수 있어 따로 받는다. Framework는 이 값을 Spot 주소(Framework UDP 전송 스펙 §3.1의 `SpotAddress`) 한 곳에서 넘기고 사본을 두지 않는다.
-  bind 주소가 와일드카드(`0.0.0.0`·`::`)인데 이 option이 없으면 `udp://` bind는 `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`이다. 구체적인 bind 주소면 없을 때 bind 주소를 쓴다.
-- **연결 수 상한:** `udp://` 리스너 하나는 동시에 최대 64개 연결을 받는다(연결 계층 yojimbo의 `MaxClients`, `core/udp/external/yojimbo/include/yojimbo_constants.h:32`). 64개가 연결된 상태의 65번째 접속 요청은 연결 계층이 거절 packet(connection denied)으로 바로 거절하고, 그 요청에는 연결과 routing ID가 생기지 않는다. 이미 연결된 64개에는 영향이 없다. 더 많은 동시 연결은 지원하지 않는 알려진 한계이다(2026-12-09 결정, 상향은 다음 작업).
-- **신뢰 채널:** 연결 계층의 신뢰 채널(yojimbo 채널 0) 메시지 하나에 [§6.1](#61-wire-framing)의 PACKET frame 하나를 바이트 그대로 싣는다.
-  수신·송신·완료·연결 종료 계약은 TCP 연결과 같다(`zlink_send_rid`, `zlink_stream_recv_packet`).
-- **이벤트:** 토큰을 받아 연결되면 `ZLINK_EVENT_ACCEPTED`와 `ZLINK_EVENT_CONNECTION_READY`, 끊기면 `ZLINK_EVENT_DISCONNECTED`이다.
-  서버가 관측한 토큰 검증 실패는 routing ID 없는 `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH`이다.
+- **bind 전 설정:** `udp://` bind는 같은 socket의 `ZLINK_OPT_TLS_CERT`·`ZLINK_OPT_TLS_KEY`([소켓 공통 option](README.ko.md))를 QUIC TLS 1.3에 쓴다.
+  인증서·키가 없으면 `udp://` bind는 `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`이다. ALPN은 고정 문자열 `zlink-stream/1`이고 설정하지 않는다. 0-RTT와 resumption은 쓰지 않는다.
+- **연결 수 상한:** 리스너 하나의 동시 연결은 `ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS`(기본 10000)까지다. 상한에 닿은 뒤 새 접속은 QUIC 핸드셰이크 전에 거절되고,
+  그 시도에는 연결·routing ID·이벤트가 생기지 않는다. 이미 연결된 연결에는 영향이 없다. 핸드셰이크 완료까지의 시간 상한은 `ZLINK_OPT_HANDSHAKE_IVL`이다([소켓 공통 option](README.ko.md)).
+- **신뢰 경로:** client가 여는 양방향 stream 하나에 [§6.1](#61-wire-framing)의 PACKET frame을 바이트 그대로 이어 싣는다. 서버는 client 양방향 stream 1개만 허용하고
+  단방향 stream은 허용하지 않는다. stream의 읽기 경계와 frame 경계는 서로 상관없다. 수신·송신·완료·연결 종료와 SNDHWM·RCVHWM·WRITABLE 계약은 TCP 연결과 같다
+  (`zlink_send_rid`, `zlink_stream_recv_packet`).
+- **이벤트:** QUIC 핸드셰이크(TLS 1.3, ALPN, 상대 DATAGRAM 지원 확인)가 끝나면 `ZLINK_EVENT_ACCEPTED`와 `ZLINK_EVENT_CONNECTION_READY`(TLS 연결과 같은 시점),
+  끊기면 `ZLINK_EVENT_DISCONNECTED`이다. 상대가 DATAGRAM(`max_datagram_frame_size`)을 광고하지 않거나 ALPN이 다르면 핸드셰이크 실패이고
+  routing ID 없는 `ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL`(errno `EPROTO`)이다. client 인증서 검증을 켠 경우의 실패는 TLS와 같이 `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH`(`EACCES`)이다.
+  접속 토큰 거절은 Core 이벤트가 아니다 — Framework가 인증 실패로 그 routing ID를 끊는다(TLS·WSS와 같음).
+- **종료:** 연결을 닫으면 그 routing ID의 새 송신은 `ENOTCONN`이고 대기 중인 비신뢰 건은 버린다. 이미 받은 신뢰 송신은 `ZLINK_OPT_LINGER`를 따른다.
+  `zlink_close`는 지금처럼 바로 돌아오고, `zlink_ctx_term`은 모든 `udp://` 연결의 QUIC 종료 완료 뒤 돌아온다. LINGER가 유한하면 그 시간이 지나 남은 연결을 조용히 닫는다.
+  LINGER가 무한(-1)이어도 끝이 있다: 상대가 응답하지 않으면 보낸 packet의 ACK를 16초 받지 못한 연결은 끊긴 것으로 끝나고(QUIC disconnect timeout),
+  연결을 닫은 쪽은 CONNECTION_CLOSE 뒤 PTO의 3배(closing period, RFC 9000 §10.2)가 지나면 종료를 완료한다. 종료 완료 전에는 그 routing ID를 다시 쓰지 않는다.
 
 ```c
 ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
@@ -165,36 +166,36 @@ ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
 ```
 
 `body_`는 PACKET frame의 `header | payload`이고 `header_length_`가 그 경계이다. 성공하면 호출 안에서 사본을 만든다.
-연결 계층의 비신뢰 채널(yojimbo 채널 1)에 big-endian `version:u8=1 | channel:u8 | seq:u32 | binding_generation:u16 | header_len:u16 | header | payload`로 싣는다
-(Framework UDP 전송 스펙 §3.3과 같은 배치). 연결마다 `channel_`별로 보내지 않은 최신 1건만 남기고, 새 호출이 옛 것을 바꾼다.
+`udp://` 연결에서는 QUIC DATAGRAM 하나에 big-endian `version:u8=1 | channel:u8 | seq:u32 | binding_generation:u16 | header_len:u16 | header | payload` 한 건을 싣는다
+(나누지 않는다). 연결마다 `channel_`별로 보내지 않은 최신 1건만 남기고, 새 호출이 옛 것을 바꾼다.
 `tcp`·`tls`·`ws`·`wss`·`ipc` 연결에서는 같은 연결별 큐에 넣되 비신뢰 prefix를 붙이지 않고 `body_`를 그대로 일반 길이 prefix 메시지로
 쓴다(core wire 변경 없음). 채널과 binding 세대는 Framework header(`Unreliable` kind)가 나르므로 core는 `binding_generation_`을 쓰지 않는다.
 엔진은 쓰기 직전에 신뢰 큐와 비신뢰 큐에서 1건씩 번갈아 꺼낸다. 비신뢰 큐는 SNDHWM·쓰기 가능 판정에 들어가지 않고, 새 연결은 빈
 큐로 시작한다(끊긴 연결의 남은 것은 다시 보내지 않는다).
-남은 1건은 다음 서버 송신 틱에 나간다(틱 주기는 연결 계층 설정이 소유한다, Framework UDP 전송 스펙 §3.4). `channel_`은 0~255 모두 쓸 수 있고 연결마다 채널 수 상한은 따로 두지 않는다. 대기 메모리는 연결마다 최대 256 × (890 + 10) byte이다.
+`udp://` 연결에서 꺼낸 1건은 QUIC 송신에 넘기고, 혼잡 제어·pacing 때문에 바로 보낼 수 없으면 QUIC 계층이 그 건을 버린다(늦게 보내지 않는다, 다시 시도하지 않는다).
+버린 건은 폐기 지표에 센다. `channel_`은 0~255 모두 쓸 수 있고 연결마다 채널 수 상한은 따로 두지 않는다. 대기 메모리는 연결마다 최대 256 × (890 + 10) byte이다.
 `seq`는 연결마다 채널별로 0에서 시작해 1씩 늘고 `2^32`에서 0으로 돈다. 받는 쪽 core는 채널의 첫 packet을 그대로 받고, 그 뒤로는 `(seq - 마지막으로 받은 seq) mod 2^32`가 1 이상 `2^31` 미만일 때만 새 packet으로 받는다(serial number arithmetic). 같거나 오래된 packet은 버린다. 받은 packet은 PACKET frame으로 복원해 일반 수신 경로로 넘긴다.
 신뢰 채널과 비신뢰 채널 사이에는 순서가 없다.
 
-`ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY`는 `body_size_`의 최대값을 돌려준다. 값은 연결 계층 비신뢰 메시지의 인라인 상한 900 byte에서
-비신뢰 prefix 10 byte를 뺀 890이다(`core/src/runtime/sockets/stream/unreliable_channel_queue.hpp`의 `zlink::unreliable::InlinePayloadBytes`·`ChannelLayer::PrefixBytes`·`MaxUnreliableBodyBytes`가 소유자다).
-같은 890 상한을 모든 경로에 적용하고 한 곳에서 검사한다.
-Framework UDP 전송 스펙의 권장 출발점 1000 byte보다 작은 이유는 연결 계층 packet 1200 byte(`maxPacketSize`) 안에 netcode·yojimbo 헤더와 묶음 여유를 남기기 때문이다.
+`ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY`는 `body_size_`의 공개 최대값 890을 돌려준다(`core/src/runtime/sockets/stream/unreliable_channel_queue.hpp`의 `zlink::unreliable::MaxUnreliableBodyBytes`가 소유자다).
+`udp://` 연결에서는 그 연결이 실제로 실을 수 있는 크기가 더 작을 수 있다: 연결 한도 = min(890, 상대·경로가 허용하는 DATAGRAM 크기 − 10), 0 아래면 0.
+제출 때 연결 한도를 넘으면 아래 표의 `EMSGSIZE`이다. 큐에 들어간 뒤 경로가 줄어 그 1건을 실을 수 없으면 버리고 폐기 지표에 센다.
+다른 경로(`tcp`·`tls`·`ws`·`wss`·`ipc`)의 한도는 890 그대로이고, 모든 경로를 한 곳에서 검사한다.
 
 | 경우 | 결과 | errno |
 |---|---|---|
 | 큐에 넣음(같은 채널의 보내지 않은 옛 것을 바꾼 경우 포함) | `ZLINK_SUBMIT_OK` | — |
 | `stream_`이 STREAM handle이 아니거나 닫힘 | `ZLINK_SUBMIT_INVALID_HANDLE` | `EFAULT` |
-| `body_size_` > `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` | `ZLINK_SUBMIT_INVALID_ARGUMENT` | `EMSGSIZE` |
+| `body_size_` > 그 연결의 한도(위 문단, `udp://` 밖에서는 890) | `ZLINK_SUBMIT_INVALID_ARGUMENT` | `EMSGSIZE` |
 | `body_`가 NULL, `body_size_ == 0`, `header_length_ == 0` 또는 `header_length_ > body_size_` | `ZLINK_SUBMIT_INVALID_ARGUMENT` | `EINVAL` |
 | `target_rid_`의 연결이 없거나 종료 중 | `ZLINK_SUBMIT_NOT_CONNECTED` | `ENOTCONN` |
 | context 종료 | `ZLINK_SUBMIT_TERMINATED` | `ETERM` |
 
-`ZLINK_HAVE_UDP` 없이 빌드한 core에서 `udp://` bind는 다른 미지원 transport와 같이 `ZLINK_BIND_NOT_SUPPORTED`+`EPROTONOSUPPORT`이고([소켓 공통 bind](README.ko.md)), UDP stream option 설정·조회는 `ZLINK_CONFIG_NOT_SUPPORTED`+`ENOTSUP`이다.
+QUIC 서버 없이 빌드한 core(client용 빌드)에서 `udp://` bind는 다른 미지원 transport와 같이 `ZLINK_BIND_NOT_SUPPORTED`+`EPROTONOSUPPORT`이고([소켓 공통 bind](README.ko.md)), UDP stream option(`UDP_MAX_CONNECTIONS`·`UDP_MAX_UNRELIABLE_BODY`) 설정·조회는 `ZLINK_CONFIG_NOT_SUPPORTED`+`ENOTSUP`이다.
 
 모든 연결의 채널별 최신 큐는 core가 소유하고, 비신뢰 frame 종류(`Unreliable` kind)와 binding 세대 판정은 Framework가 소유한다
 ([stream-connector §5.1·§5.6](../../../../../framework/doc/framework/common/spec/stream-connector/32-stream-connector.ko.md#51-message-kind)).
-큐 대기 시간 상한은 두지 않는다. 채널별 최신 1건만 남고 다음 송신 틱에 나가므로 상한이 따로 버릴 packet이 없다.
-송신 예산(§3.4)을 넣을 때 다시 판정한다.
+큐 대기 시간 상한은 두지 않는다. 채널별 최신 1건만 남고, `udp://`에서는 보낼 수 없으면 QUIC 계층이 버리므로 상한이 따로 버릴 packet이 없다.
 
 ## 5. Raw receive
 
@@ -314,8 +315,8 @@ ZLINK_EXPORT zlink_config_result_t zlink_stream_get_udp_message_info (
 | 경우 | 결과 | `info_` |
 |---|---|---|
 | 비신뢰 경로 header | `ZLINK_CONFIG_OK` | `unreliable = 1`, `channel`·`sequence`·`binding_generation`은 prefix 값 그대로 |
-| 신뢰 경로 header(UDP 신뢰 채널), 그리고 TCP·TLS·WS·WSS·IPC 연결의 모든 header(비신뢰 큐로 보낸 것 포함 — 채널은 Framework header가 나른다) | `ZLINK_CONFIG_OK` | `size`를 뺀 모든 필드 0 |
-| `ZLINK_HAVE_UDP` 없이 빌드한 core | `ZLINK_CONFIG_OK` | 늘 신뢰 경로와 같다(모든 필드 0) |
+| 신뢰 경로 header(UDP 신뢰 stream), 그리고 TCP·TLS·WS·WSS·IPC 연결의 모든 header(비신뢰 큐로 보낸 것 포함 — 채널은 Framework header가 나른다) | `ZLINK_CONFIG_OK` | `size`를 뺀 모든 필드 0 |
+| QUIC 서버 없이 빌드한 core | `ZLINK_CONFIG_OK` | 늘 신뢰 경로와 같다(모든 필드 0) |
 | `header_` 또는 `info_`가 NULL | `ZLINK_CONFIG_INVALID_ARGUMENT` | 바꾸지 않음, `errno == EINVAL` |
 | `info_->size` < 이 판의 크기(12 byte) | `ZLINK_CONFIG_INVALID_ARGUMENT` | 바꾸지 않음, `errno == EINVAL` |
 
