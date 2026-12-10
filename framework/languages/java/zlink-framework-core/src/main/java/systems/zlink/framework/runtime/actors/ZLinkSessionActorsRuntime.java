@@ -531,6 +531,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                         return null;
                     }
                     relocationStopped = true;
+                    // Pushes stop when the STREAM lane retires this Session's index entries;
+                    // until then a push for the current binding is still submitted (§8.1).
                     CompletionStage<Void> retired = retireBoundSessionPushes();
                     relocationFailed = timeoutTerminal != null || failedRoute != null;
                     List<HeldIngress> held = new ArrayList<>();
