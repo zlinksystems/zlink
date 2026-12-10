@@ -29,6 +29,7 @@ public sealed class ObjectWireFixturesTests
                 TickUs = fields.GetProperty("tick_us").GetUInt64(),
                 SinceTickUs = fields.GetProperty("since_tick_us").GetUInt64(),
                 Index = fields.GetProperty("index").GetUInt16(),
+                Reliable = fields.GetProperty("reliable").GetBoolean(),
                 ContentType = fields.GetProperty("codec").GetString()!,
                 SnapshotUs = OptionalInteger(fields, "snapshot_us"),
                 Records = fields.GetProperty("records").EnumerateArray().Select(record =>
