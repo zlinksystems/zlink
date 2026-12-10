@@ -1328,7 +1328,14 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         return true;
     }
 
-    public ValueTask<TReply> RequestToNodeAsync<TReply>(
+    public ValueTask<ZLinkBackendRouteReceived> RequestToOwnerNodeAsync(
+        RoutingId targetNodeRid,
+        IReadOnlyList<Message> parts,
+        TimeSpan timeout,
+        CancellationToken cancellationToken
+    ) => _node.RequestToOwnerNodeAsync(targetNodeRid, parts, timeout, cancellationToken);
+
+    public ValueTask<TReply> RequestToNodeDirectAsync<TReply>(
         RoutingId targetNodeRid,
         IReadOnlyList<Message> parts,
         SendFlags flags,
