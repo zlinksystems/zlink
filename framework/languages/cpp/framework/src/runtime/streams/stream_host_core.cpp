@@ -648,7 +648,8 @@ stream_host_service_t::listener_t::get_or_create_core_session (
         return {};
     }
     auto &actors = scope.provider ().get_required<session_actor_manager_t> ();
-    auto stream = _runtime.open_session (_stream.name, {}, _connect_token_verification);
+    auto stream = _runtime.open_session (
+      _stream.name, _shutdown_cancellation, _connect_token_verification);
     _runtime.attach_unreliable_receive (stream, [listener = weak_from_this ()] {
         if (const auto owner = listener.lock ())
             owner->record_unreliable_drop ("stale_binding");
