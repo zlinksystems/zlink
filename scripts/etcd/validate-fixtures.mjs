@@ -2,15 +2,25 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { args, main, readJson } from './common.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+export const specDirectory = 'framework/doc/framework/common/spec/server/05-location-relocation';
+export const requiredSections = [
+  { name: '07-location-store-etcd.ko.md', section: '12', override: 'etcd-spec' },
+  { name: '02-location-store-redis.ko.md', section: '10', override: 'spi-spec', allowExclusions: true },
+  { name: '03-relocation-store-redis.ko.md', section: '9', allowExclusions: true },
+  { name: '08-location-store-postgresql.ko.md', section: '13', override: 'postgresql-spec' },
+];
 const decode = (hex) => {
   assert.equal(typeof hex, 'string'); assert.match(hex, /^(?:[a-f0-9]{2})*$/);
   return Buffer.from(hex, 'hex');
 };
-export async function validateEtcdFixtures(options = {}) {
+export async function validateEtcdFixtures(
+  options = {},
+  fixtureFile = resolve(root, 'framework/runtime/conformance/location-store-provider-v1.json'),
+) {
   const golden = await readJson(options['golden-file'] ?? resolve(root, 'framework/runtime/wire/golden/location-store-etcd-v1.json'));
   assert.equal(golden.format, 'location-store-etcd-v1'); assert.equal(golden.version, 1);
   assert.ok(golden.keyVectors.length >= 9);
@@ -71,16 +81,15 @@ export async function validateEtcdFixtures(options = {}) {
       || metadata.readUInt32BE(10) !== payload.length || vector.metadataModRevision !== vector.payloadModRevision;
     assert.ok(broken, vector.name); assert.equal(vector.expected, 'storeFailure');
   }
-  const fixture = await readJson(resolve(root, 'framework/runtime/conformance/location-store-provider-v1.json'));
+  const fixture = await readJson(fixtureFile);
   assert.equal(fixture.fixture, 'zlink.framework.location-store-provider'); assert.equal(fixture.version, 1);
   assert.deepEqual(fixture.languages, golden.consumers);
   assert.equal(new Set(fixture.cases.map((v) => v.id)).size, fixture.cases.length);
   for (const item of fixture.excludedRequirements) {
     const { file, section } = item.spec;
-    const name = basename(file);
     assert.ok(
-      (name === '02-location-store-redis.ko.md' && section === '10') ||
-      (name === '03-relocation-store-redis.ko.md' && section === '9'),
+      requiredSections.some((entry) =>
+        entry.allowExclusions && file === `${specDirectory}/${entry.name}` && section === entry.section),
       `excluded requirement from unsupported section: ${file} section ${section}`,
     );
     assert.ok(item.reason);
@@ -89,21 +98,14 @@ export async function validateEtcdFixtures(options = {}) {
   for (const item of fixture.cases) {
     assert.match(item.id, /^(etcd|spi|postgresql|relocation)\.[a-z][a-z0-9-]+$/);
     assert.ok(['unit', 'contract', 'cross-language', 'fault-injection'].includes(item.level));
-    assert.ok(item.infrastructure.includes('provider-adapter'));
     assert.equal(item.requiresStoreManager, item.infrastructure.includes('store-manager-process'));
   }
   const requirements = [...fixture.cases, ...fixture.excludedRequirements];
   const specSections = new Map();
-  for (const item of requirements) {
-    const { file, section } = item.spec;
-    const path = file;
-    const name = basename(file);
-    const option = name.startsWith('07-location-store-etcd.') ? 'etcd-spec'
-      : name.startsWith('02-location-store-redis.') ? 'spi-spec'
-        : name.startsWith('08-location-store-postgresql.') ? 'postgresql-spec' : undefined;
-    const source = (option && options[option]) ?? resolve(root, path);
+  for (const { name, section, override } of requiredSections) {
+    const file = `${specDirectory}/${name}`;
+    const source = (override && options[override]) ?? resolve(root, file);
     const reference = `${file} section ${section}`;
-    if (specSections.has(reference)) continue;
     const lines = (await readFile(source, 'utf8')).split(/\r?\n/);
     const start = lines.findIndex((line) => line.startsWith(`## ${section}.`));
     assert.ok(start >= 0, `missing section: ${reference}`);

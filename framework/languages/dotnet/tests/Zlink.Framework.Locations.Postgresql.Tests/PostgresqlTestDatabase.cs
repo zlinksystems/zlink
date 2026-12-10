@@ -109,6 +109,20 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
         CancellationToken cancellationToken = default
     )
     {
+        await using var admin = StartProcess(command, configPath, configFlag);
+        var process = admin.Child;
+        var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
+        await process.WaitForExitAsync(cancellationToken);
+        return new(process.ExitCode, await stdout, await stderr);
+    }
+
+    internal PostgresqlAdminProcess StartProcess(
+        string command,
+        string? configPath = null,
+        string configFlag = "--config"
+    )
+    {
         var start = new ProcessStartInfo("dotnet")
         {
             RedirectStandardOutput = true,
@@ -119,27 +133,13 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
         start.ArgumentList.Add(command);
         start.ArgumentList.Add(configFlag);
         start.ArgumentList.Add(configPath ?? ConfigPath);
-        using var process =
+        var process =
             Process.Start(start)
             ?? throw new InvalidOperationException("Could not start PostgreSQL admin tool.");
-        var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken);
-        return new(process.ExitCode, await stdout, await stderr);
+        return new(process);
     }
 
-    public Process StartRunProcess()
-    {
-        var start = new ProcessStartInfo("dotnet") { UseShellExecute = false };
-        start.ArgumentList.Add(AdminToolPath);
-        start.ArgumentList.Add("run");
-        start.ArgumentList.Add("--config");
-        start.ArgumentList.Add(ConfigPath);
-        return Process.Start(start)
-            ?? throw new InvalidOperationException("Could not start PostgreSQL admin tool.");
-    }
-
-    public PostgresqlAdminRun StartClockProcess() => new(StartRunProcess());
+    internal PostgresqlAdminProcess StartClockProcess() => StartProcess("run");
 
     private static string AdminToolPath =>
         Path.Combine(
@@ -177,28 +177,44 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
     );
 }
 
-public sealed class PostgresqlAdminRun(Process process) : IAsyncDisposable
+internal sealed class PostgresqlAdminProcess(Process process) : IAsyncDisposable
 {
+    internal static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(8);
+
+    internal Process Child => process;
+
+    internal async Task StopAsync(string signal)
+    {
+        using var sender =
+            Process.Start(
+                new ProcessStartInfo("kill")
+                {
+                    ArgumentList = { "-" + signal, process.Id.ToString() },
+                    UseShellExecute = false,
+                }
+            ) ?? throw new InvalidOperationException("Could not stop PostgreSQL admin tool.");
+        await sender.WaitForExitAsync().WaitAsync(WaitTimeout);
+        Assert.Equal(0, sender.ExitCode);
+        await process.WaitForExitAsync().WaitAsync(WaitTimeout);
+    }
+
     public async ValueTask DisposeAsync()
     {
         try
         {
-            if (process.HasExited)
-                return;
-            using var sender =
-                Process.Start(
-                    new ProcessStartInfo("kill")
-                    {
-                        ArgumentList = { "-INT", process.Id.ToString() },
-                        UseShellExecute = false,
-                    }
-                ) ?? throw new InvalidOperationException("Could not stop PostgreSQL admin tool.");
-            await sender.WaitForExitAsync();
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
+            if (!process.HasExited && !OperatingSystem.IsWindows())
+                await StopAsync("INT");
         }
         finally
         {
-            process.Dispose();
+            using (process)
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill();
+                    await process.WaitForExitAsync().WaitAsync(WaitTimeout);
+                }
+            }
         }
     }
 }
