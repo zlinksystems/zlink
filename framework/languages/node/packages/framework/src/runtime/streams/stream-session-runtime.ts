@@ -88,11 +88,13 @@ import { boundSessionErrorPayload } from './bound-session-response-target';
 import {
   streamSessionIdFromRoutingId,
   ZLinkManagedStream,
+  ZLinkStreamRoute,
   type ZLinkNativeSessionRoute
 } from './managed-stream';
 import {
   decodeStreamHeader,
   messageToBytes,
+  rejectUnreliableOnDatagram,
   streamCodecContentType,
   ZLINK_STREAM_HEARTBEAT_PING,
   ZLINK_STREAM_HEARTBEAT_PONG,
@@ -463,7 +465,25 @@ export class ZLinkStreamSessionRuntime {
     remoteAddr?: string,
     connectedAt = this.livenessClock.now()
   ): void {
-    this.serial.executeControl(async () => this.markConnected(connectedAt, localAddr, remoteAddr));
+    // The route is set here, outside the serial lane: a kind 6 packet already running in that lane
+    // waits for it, so setting it from a lane job queued behind that packet would never finish.
+    try {
+      this.stream.updateAddresses(localAddr, remoteAddr);
+    } catch (error) {
+      this.closeForUnknownTransport(error);
+      return;
+    }
+    this.serial.executeControl(async () => this.markConnected(connectedAt));
+  }
+
+  /** Core reported a connection whose transport sets no unreliable route: close it, not run it. */
+  private closeForUnknownTransport(error: unknown): void {
+    this.options.onError?.(error);
+    const diagnostic = error instanceof Error ? error.message : String(error);
+    void this.stream
+      .closeForReason(ZLinkStreamCloseReasonCode.TransportError, diagnostic)
+      .catch((closeError) => this.options.onError?.(closeError))
+      .finally(() => this.enqueueDisconnected(undefined, 'transport_error'));
   }
 
   recordInbound(): void {
@@ -481,7 +501,7 @@ export class ZLinkStreamSessionRuntime {
       reject: (reason: 'queueRequired' | 'unavailable') => Promise<void>;
       used: () => void;
     },
-    unreliable?: ZLinkBackendStreamPacket['unreliable']
+    unreliable?: ZLinkStreamUnreliableInfo
   ): void {
     this.recordInbound();
     this.lastApplicationActivityAt = this.lastInboundFrameAt;
@@ -784,12 +804,24 @@ export class ZLinkStreamSessionRuntime {
     }
   }
 
-  private async markConnected(
-    connectedAt: number,
-    localAddr?: string,
-    remoteAddr?: string
-  ): Promise<void> {
-    this.stream.updateAddresses(localAddr, remoteAddr);
+  /**
+   * A kind 6 packet without the Core prefix reaches here before its connection's route may be
+   * known. Only this session waits for it (its own serial lane); other sessions keep receiving.
+   * Kind 6 on a datagram route is a decode error and closes the connection.
+   */
+  private async acceptUnreliableKind(): Promise<boolean> {
+    const route = await this.stream.routeKnown();
+    if (route === undefined) return false;
+    if (route !== ZLinkStreamRoute.Datagram) return true;
+    try {
+      rejectUnreliableOnDatagram(ZLinkStreamMessageKind.Unreliable);
+    } catch (error) {
+      this.closeForProtocolError(error);
+    }
+    return false;
+  }
+
+  private async markConnected(connectedAt: number): Promise<void> {
     if (this.connected) {
       return;
     }
@@ -811,13 +843,14 @@ export class ZLinkStreamSessionRuntime {
     completeAdmission?: () => void,
     ticketUsed?: () => void,
     releasePermit?: () => void,
-    unreliable?: ZLinkBackendStreamPacket['unreliable']
+    unreliable?: ZLinkStreamUnreliableInfo
   ): Promise<void> {
     let dispatchPayload = payload;
     let enteredDispatch = false;
     try {
       const session = await this.session;
       if (session === undefined || this.stream.isShutdownForced()) return;
+      if (unreliable?.fromUnreliableKind === true && !await this.acceptUnreliableKind()) return;
       if (
         unreliable !== undefined &&
         this.context.udpBindingGenerationForSlot(decodedHeader.actorSlot) !==
@@ -1092,6 +1125,12 @@ export class ZLinkStreamSessionRuntime {
    * transport's check of an uncompressed message: the connection is dropped, nothing is delivered
    * and no reply is sent.
    */
+  private closeForProtocolError(error: unknown): void {
+    if (this.disconnected || this.stream.shutdownTransportClosed) return;
+    this.options.onError?.(error);
+    void this.close().catch((closeError) => this.options.onError?.(closeError));
+  }
+
   private closeForMessageSize(error: ZLinkStreamMessageTooLargeError): void {
     if (this.disconnected || this.stream.shutdownTransportClosed) return;
     this.options.onError?.(error);
@@ -1384,6 +1423,12 @@ function streamDispatchMessageKind(kind: ZLinkStreamMessageKind): ZLinkDispatchM
       return ZLinkDispatchMessageKind.Send;
   }
 }
+
+/** Channel and generation of an unreliable packet, from the Core UDP prefix or a kind 6 header. */
+type ZLinkStreamUnreliableInfo = Pick<
+  NonNullable<ZLinkBackendStreamPacket['unreliable']>,
+  'channel' | 'bindingGeneration'
+> & { readonly fromUnreliableKind?: true };
 
 interface StreamConnectionMetadata {
   readonly localAddr?: string;
@@ -1726,14 +1771,27 @@ export class ZLinkStreamSessionNodeRuntime {
           header.data(),
           this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
         );
+        // A packet with the Core unreliable prefix came over UDP, where kind 6 is a decode error.
+        if (packet.unreliable !== undefined) rejectUnreliableOnDatagram(decodedHeader.kind);
       } catch (error) {
         session = this.getOrCreateSession(routingId);
         throw error;
       }
+      // Kind 6 carries channel and generation in its header; the UDP prefix carries them otherwise.
+      // Both take the same Send handler path and the same binding generation decision.
+      const unreliable: ZLinkStreamUnreliableInfo | undefined =
+        decodedHeader.kind === ZLinkStreamMessageKind.Unreliable
+          ? {
+              channel: decodedHeader.channel!,
+              bindingGeneration: decodedHeader.bindingGeneration!,
+              fromUnreliableKind: true
+            }
+          : packet.unreliable;
       const admission = this.options.authenticationAdmission;
       if (
-        packet.unreliable !== undefined &&
-        (decodedHeader.kind !== ZLinkStreamMessageKind.Send ||
+        unreliable !== undefined &&
+        ((decodedHeader.kind !== ZLinkStreamMessageKind.Send &&
+          decodedHeader.kind !== ZLinkStreamMessageKind.Unreliable) ||
           decodedHeader.name === enqueuePacketName ||
           admission?.matchesPacketName(decodedHeader.name) === true)
       ) {
@@ -1817,6 +1875,7 @@ export class ZLinkStreamSessionNodeRuntime {
       } else {
         if (
           decodedHeader.kind === ZLinkStreamMessageKind.Send ||
+          decodedHeader.kind === ZLinkStreamMessageKind.Unreliable ||
           decodedHeader.kind === ZLinkStreamMessageKind.Request
         ) {
           permit.markApplicationQueued();
@@ -1832,7 +1891,7 @@ export class ZLinkStreamSessionNodeRuntime {
         applicationPermit,
         releaseAuthentication,
         queueAdmission,
-        packet.unreliable
+        unreliable
       );
       releaseAuthentication = undefined;
       releasePermitOnFailure = false;

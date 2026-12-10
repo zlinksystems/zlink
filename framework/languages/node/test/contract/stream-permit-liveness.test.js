@@ -130,7 +130,7 @@ for (const transport of transports) {
           `initial application frame on ${tag}`
         );
         const rid = sessions.get(tag);
-        runtime.markConnected(rid);
+        runtime.markConnected(rid, 'tcp://local', 'tcp://remote');
         await clock.flush();
         return { peer, rid };
       }

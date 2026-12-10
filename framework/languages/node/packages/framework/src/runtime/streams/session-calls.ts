@@ -4,7 +4,11 @@ import type {
   ZLinkSessionSendCall
 } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
-import { ZLinkFrameworkInternalErrorKind } from '../framework-errors-internal';
+import {
+  ZLinkFrameworkInternalErrorKind
+} from '../framework-errors-internal';
+import type { ZLinkStreamFrameMessageFactory } from './stream-frame-factory';
+import type { ZLinkManagedStream } from './managed-stream';
 import { type ZLinkSubmitResult, requireOneWayCompletion } from '../messaging/submission-result';
 
 import {
@@ -29,9 +33,11 @@ export interface ZLinkBoundSessionSendRuntime {
 export interface ZLinkSessionCallContext {
   readonly stream: {
     writeRaw(payload: Message): boolean;
-    submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult>;
+    submitRaw(payload: Message): Promise<ZLinkSubmitResult>;
+    submitUnreliableFrame: ZLinkManagedStream['submitUnreliableFrame'];
   };
   readonly dispatchHeader: ZLinkStreamFrameHeader | undefined;
+  createJsonSendFrame: ZLinkStreamFrameMessageFactory['createJsonSendFrame'];
   createJsonFrameMessage(
     kind: ZLinkStreamMessageKind,
     packetName: string,
@@ -150,22 +156,31 @@ export class DefaultZLinkSessionSendCall implements ZLinkSessionSendCall {
   async submit(): Promise<void> {
     ensureSingleSubmit(this.executed);
     const packetName = resolvePacketName(this.message, this.selectedPacketName);
-    this.executed = true;
-    const message = this.context.createJsonFrameMessage(
-      ZLinkStreamMessageKind.Send,
-      packetName,
-      this.selectedMetadata,
-      this.compressionEnabled,
-      undefined,
-      this.message
-    );
-    try {
-      const result = await this.context.stream.submitRaw(message, this.unreliableChannel);
-      requireOneWayCompletion(result, 'STREAM session send');
-      this.context.traceFrameWritten?.(ZLinkStreamMessageKind.Send, packetName, undefined);
-    } finally {
-      message.close();
+    if (this.unreliableChannel !== undefined && this.compressionEnabled) {
+      throw new TypeError('A session send cannot combine unreliable delivery with compression.');
     }
+    this.executed = true;
+    let result: ZLinkSubmitResult;
+    if (this.unreliableChannel !== undefined) {
+      const frame = this.context.createJsonSendFrame(packetName, this.selectedMetadata, this.message);
+      result = await this.context.stream.submitUnreliableFrame(frame, this.unreliableChannel);
+    } else {
+      const message = this.context.createJsonFrameMessage(
+        ZLinkStreamMessageKind.Send,
+        packetName,
+        this.selectedMetadata,
+        this.compressionEnabled,
+        undefined,
+        this.message
+      );
+      try {
+        result = await this.context.stream.submitRaw(message);
+      } finally {
+        message.close();
+      }
+    }
+    requireOneWayCompletion(result, 'STREAM session send');
+    this.context.traceFrameWritten?.(ZLinkStreamMessageKind.Send, packetName, undefined);
   }
 }
 
