@@ -37,6 +37,11 @@ REQUIRED_RESULT_METRICS = (
 REQUIRED_RESULT_METRIC_COUNT = len(REQUIRED_RESULT_METRICS)
 PATTERN_SEPARATOR = "==============================================================================="
 STREAM_VARIANT_PATTERNS = ("STREAM",)
+STREAM_FAILURE_LINES = {
+    f"multi_server_error:stream_echo:{reason}": reason
+    for reason in ("stream_route_overflow", "stream_stop_undelivered")
+}
+DEFAULT_SERVER_SHUTDOWN_TIMEOUT_MS = 5000
 # C parity: bindings/c/perf/run_comparison.py:39. No multi pattern uses a
 # control plane today; the empty tuple keeps select_transports() identical.
 CONTROL_PLANE_PATTERNS = ()
@@ -1429,6 +1434,14 @@ def build_bench_cmd(binary_path, args):
     return [binary_path] + list(args)
 
 
+def stream_drain_timeout_ms():
+    path = os.path.join(SCRIPT_DIR, "multi", "stream_drain_timeout_ms.txt")
+    with open(path, encoding="ascii") as source:
+        default_ms = int(source.read())
+    override = parse_env_int("PERF_SERVER_SHUTDOWN_TIMEOUT_MS", default_ms)
+    return min(default_ms, override) if override >= 0 else default_ms
+
+
 def _resolve_server_timeouts(pattern_name, transport, ready_timeout_ms, shutdown_timeout_ms):
     del pattern_name, transport
     return ready_timeout_ms, shutdown_timeout_ms
@@ -1571,10 +1584,16 @@ def run_sizes_test_stream_shared(
     connect_ready_timeout_ms = max(
         0, parse_env_int("PERF_MULTI_CONNECT_READY_TIMEOUT_MS", 10000)
     )
-    shutdown_timeout_ms = max(0, parse_env_int("PERF_SERVER_SHUTDOWN_TIMEOUT_MS", 5000))
+    shutdown_timeout_ms = max(
+        0,
+        parse_env_int("PERF_SERVER_SHUTDOWN_TIMEOUT_MS", DEFAULT_SERVER_SHUTDOWN_TIMEOUT_MS),
+    )
     ready_timeout_ms, shutdown_timeout_ms = _resolve_server_timeouts(
         pattern_name, transport, ready_timeout_ms, shutdown_timeout_ms
     )
+    drain_timeout_ms = stream_drain_timeout_ms()
+    # Give the server time to observe STOP in its poll loop and exit.
+    shutdown_grace_ms = max(shutdown_timeout_ms, drain_timeout_ms + 1000)
     bind_port = max(0, parse_env_int("PERF_SERVER_BIND_PORT", 0))
     expected_sizes = set(sizes)
 
@@ -1627,6 +1646,7 @@ def run_sizes_test_stream_shared(
     client_env = env.copy()
     server_env["PERF_MULTI_COMPONENT"] = "server"
     client_env["PERF_MULTI_COMPONENT"] = "client"
+    set_env_pair(server_env, "PERF_SERVER_SHUTDOWN_TIMEOUT_MS", drain_timeout_ms)
     server_env["PERF_MULTI_TRANSPORT"] = transport
     client_env["PERF_MULTI_TRANSPORT"] = transport
     set_env_pair(server_env, "PERF_IO_THREADS", server_io_threads_int)
@@ -1638,6 +1658,7 @@ def run_sizes_test_stream_shared(
     capture_limit = resolve_output_capture_limit()
     server_stdout_buffer = BoundedTextBuffer(capture_limit)
     server_stderr_buffer = BoundedTextBuffer(capture_limit)
+    server_failure_reason = ""
     out_queue = queue.Queue()
     reader_threads = []
     debug_transitions = os.getenv("PERF_DEBUG_TRANSITIONS") is not None
@@ -1732,6 +1753,15 @@ def run_sizes_test_stream_shared(
         emit_result_metrics_from_line(
             line, transport, expected_sizes, result_line_callback
         )
+
+    def append_server_stderr_line(line):
+        nonlocal server_failure_reason
+        if not server_failure_reason:
+            server_failure_reason = STREAM_FAILURE_LINES.get(line.rstrip("\n"), "")
+        server_stderr_buffer.append(line)
+        if debug_transitions:
+            sys.stderr.write(f"[server] {line}")
+
     def stop_server():
         nonlocal server_proc
         if not server_proc:
@@ -1750,9 +1780,7 @@ def run_sizes_test_stream_shared(
                         report_runner_warning("server-stdin-close", exc)
             except Exception as exc:
                 report_runner_warning("server-stop", exc)
-            wait_sec = shutdown_timeout_ms / 1000.0
-            if wait_sec <= 0:
-                wait_sec = 0.1
+            wait_sec = shutdown_grace_ms / 1000.0
             try:
                 server_proc.wait(timeout=wait_sec)
             except subprocess.TimeoutExpired:
@@ -1790,9 +1818,7 @@ def run_sizes_test_stream_shared(
             if stream_name == "stdout":
                 append_server_stdout_line(line)
             else:
-                server_stderr_buffer.append(line)
-                if debug_transitions:
-                    sys.stderr.write(f"[server] {line}")
+                append_server_stderr_line(line)
 
     def pump_server_output_nonblocking():
         while True:
@@ -1805,9 +1831,7 @@ def run_sizes_test_stream_shared(
             if stream_name == "stdout":
                 append_server_stdout_line(line)
             else:
-                server_stderr_buffer.append(line)
-                if debug_transitions:
-                    sys.stderr.write(f"[server] {line}")
+                append_server_stderr_line(line)
 
     try:
         server_proc = subprocess.Popen(
@@ -1873,7 +1897,7 @@ def run_sizes_test_stream_shared(
                 if use_control_plane and parsed_ctrl_ep:
                     control_endpoint = parsed_ctrl_ep
             else:
-                server_stderr_buffer.append(line)
+                append_server_stderr_line(line)
 
         if early_status in ("unsupported", "skip"):
             stop_server()
@@ -1904,6 +1928,8 @@ def run_sizes_test_stream_shared(
             )
             if startup_detail:
                 reason = f"{reason}::{startup_detail}"
+            if server_proc.returncode not in (0, None) and server_failure_reason:
+                reason = server_failure_reason
             return {
                 "status": "fail",
                 "parsed": {},
@@ -1971,9 +1997,7 @@ def run_sizes_test_stream_shared(
                 if stream_name == "stdout":
                     append_server_stdout_line(queued_line)
                 else:
-                    server_stderr_buffer.append(queued_line)
-                    if debug_transitions:
-                        sys.stderr.write(f"[server] {queued_line}")
+                    append_server_stderr_line(queued_line)
             return control_connected[0]
 
         def on_client_stdout_line(line):
@@ -2104,58 +2128,52 @@ def run_sizes_test_stream_shared(
             start_barrier_incomplete = bool(
                 pending_ready_sizes or requested_start_sizes
             )
-        if stream_handshake_errors or start_barrier_incomplete:
+        reason = ""
+        timed_out = False
+        returncode = sampled.get("returncode", -1)
+        if server_rc not in (0, None) and server_failure_reason:
+            reason = server_failure_reason
+            parsed.clear()
+            returncode = server_rc
+        elif stream_handshake_errors or start_barrier_incomplete:
             reason = (
                 stream_handshake_errors[0]
                 if stream_handshake_errors
                 else "stream_start_barrier_incomplete"
             )
-            return {
-                "status": "fail",
-                "parsed": parsed,
-                "timed_out": bool(sampled.get("timed_out", False)),
-                "returncode": sampled.get("returncode", -1),
-                "reason": reason,
-                "warnings": warnings,
-                **progress_meta,
-            }
-
-        if sampled.get("timed_out", False):
-            return {
-                "status": "fail",
-                "parsed": parsed,
-                "timed_out": True,
-                "returncode": sampled.get("returncode", -1),
-                "reason": "timeout",
-                "warnings": warnings,
-                **progress_meta,
-            }
-        if sampled.get("returncode", 0) != 0:
-            detail = summarize_server_startup_detail(client_stdout, client_stderr)
-            reason = f"non_zero_exit_{sampled.get('returncode', -1)}"
+            timed_out = bool(sampled.get("timed_out", False))
+        elif sampled.get("timed_out", False):
+            reason = "timeout"
+            timed_out = True
+        elif sampled.get("returncode", 0) != 0:
+            # Server protocol lines in client output are diagnostic noise.
+            detail = summarize_server_startup_detail(
+                *(
+                    "\n".join(
+                        line for line in output.splitlines()
+                        if line.strip() not in STREAM_FAILURE_LINES
+                    )
+                    for output in (client_stdout, client_stderr)
+                )
+            )
+            reason = f"non_zero_exit_{returncode}"
             if detail:
                 reason = f"{reason}_{detail}"
-            return {
-                "status": "fail",
-                "parsed": parsed,
-                "timed_out": False,
-                "returncode": sampled.get("returncode", -1),
-                "reason": reason,
-                "warnings": warnings,
-                **progress_meta,
-            }
-        if server_rc not in (0, None):
+        elif server_rc not in (0, None):
             detail = summarize_server_startup_detail(
                 server_stdout_buffer.text(), server_stderr_buffer.text()
             )
             reason = f"server_non_zero_exit_{server_rc}"
             if detail:
                 reason = f"{reason}::{detail}"
+            returncode = server_rc
+
+        if reason:
             return {
                 "status": "fail",
                 "parsed": parsed,
-                "timed_out": False,
-                "returncode": server_rc,
+                "timed_out": timed_out,
+                "returncode": returncode,
                 "reason": reason,
                 "warnings": warnings,
                 **progress_meta,
@@ -2261,7 +2279,10 @@ def run_sizes_test_split(
             timeout_sec += 120 * size_count
 
     ready_timeout_ms = max(0, parse_env_int("PERF_SERVER_READY_TIMEOUT_MS", 10000))
-    shutdown_timeout_ms = max(0, parse_env_int("PERF_SERVER_SHUTDOWN_TIMEOUT_MS", 5000))
+    shutdown_timeout_ms = max(
+        0,
+        parse_env_int("PERF_SERVER_SHUTDOWN_TIMEOUT_MS", DEFAULT_SERVER_SHUTDOWN_TIMEOUT_MS),
+    )
     ready_timeout_ms, shutdown_timeout_ms = _resolve_server_timeouts(
         pattern_name, transport, ready_timeout_ms, shutdown_timeout_ms
     )
@@ -3017,7 +3038,7 @@ def run_sizes_test(
         "reason": "",
         "warnings": [],
     }
-    for size_index, size in enumerate(size_list):
+    for size in size_list:
         isolated = None
         if size_start_callback is not None:
             try:
@@ -3029,10 +3050,15 @@ def run_sizes_test(
         merged["parsed"].update(isolated.get("parsed", {}))
 
         if isolated.get("status") != "success":
+            reason = isolated.get("reason", "size_case_failed")
+            if pattern_name in STREAM_VARIANT_PATTERNS and reason in STREAM_FAILURE_LINES.values():
+                merged.setdefault("stream_failures", {})[size] = reason
+                if FAIL_FAST:
+                    break
+                continue
             merged["status"] = isolated.get("status", "fail")
             merged["timed_out"] = isolated.get("timed_out", False)
             merged["returncode"] = isolated.get("returncode", -1)
-            reason = isolated.get("reason", "size_case_failed")
             merged["reason"] = f"{reason}_size_{size}"
             return merged
 
@@ -3046,10 +3072,8 @@ def run_sizes_test(
 
 
 def defer_live_multi_rows(pattern_name):
-    # No pattern currently defers its live streaming row to a merged
-    # size_result; every pattern's live callback fires immediately.
-    del pattern_name
-    return False
+    # STREAM can fail after the client has already printed all its metrics.
+    return pattern_name in STREAM_VARIANT_PATTERNS
 
 
 def run_single_test(binary_name, lib_name, transport, size, pattern_name=""):
@@ -3433,9 +3457,21 @@ def collect_data(binary_name, lib_name, pattern_name, num_runs, transports=None,
                 for key, value in parsed.items():
                     metrics_raw.setdefault(key, []).append(value)
 
+                stream_failures = outcome.get("stream_failures", {})
+                for sz, reason in stream_failures.items():
+                    failures.append((pattern_name, lib_name, tr, sz, reason))
+                    run_failed_sizes.add(sz)
+                    emit_size_row(sz, "fail")
+                if stream_failures and FAIL_FAST:
+                    return final_stats, failures
+                remaining_sizes = [sz for sz in sizes if sz not in stream_failures]
+                if not remaining_sizes:
+                    maybe_cooldown()
+                    continue
+
                 timed_out_run = outcome.get("timed_out", False)
                 if timed_out_run and not parsed:
-                    for sz in sizes:
+                    for sz in remaining_sizes:
                         if sz in live_emitted_sizes:
                             continue
                         failures.append((pattern_name, lib_name, tr, sz, "timeout"))
@@ -3451,7 +3487,7 @@ def collect_data(binary_name, lib_name, pattern_name, num_runs, transports=None,
                     reason = base_reason if base_reason else (
                         f"no_data_rc_{rc}" if rc not in (0, None) else "no_data"
                     )
-                    for sz in sizes:
+                    for sz in remaining_sizes:
                         if sz in live_emitted_sizes:
                             continue
                         failures.append((pattern_name, lib_name, tr, sz, reason))
@@ -3462,7 +3498,7 @@ def collect_data(binary_name, lib_name, pattern_name, num_runs, transports=None,
                     maybe_cooldown()
                     continue
 
-                for sz in sizes:
+                for sz in remaining_sizes:
                     tp_key = f"{tr}|{sz}|throughput"
                     bw_key = f"{tr}|{sz}|bandwidth"
                     lat_key = f"{tr}|{sz}|latency"
@@ -4123,7 +4159,11 @@ def build_effective_option_items(args, selected_patterns):
                 ("server_ready_timeout_ms", str(args["server_ready_timeout_ms"])),
                 (
                     "server_shutdown_timeout_ms",
-                    str(args["server_shutdown_timeout_ms"]),
+                    str(
+                        args["server_shutdown_timeout_ms"]
+                        if args["server_shutdown_timeout_ms"] is not None
+                        else DEFAULT_SERVER_SHUTDOWN_TIMEOUT_MS
+                    ),
                 ),
                 ("server_bind_port", str(args["server_bind_port"])),
                 ("transport_transition_ms", str(args["transport_transition_ms"])),
@@ -4167,6 +4207,8 @@ def build_effective_option_items(args, selected_patterns):
             ]
         )
 
+    if any(pattern in STREAM_VARIANT_PATTERNS for pattern in selected_patterns):
+        items.append(("stream_drain_timeout_ms", str(stream_drain_timeout_ms())))
     return items
 
 
@@ -4360,9 +4402,9 @@ def parse_args():
     server_ready_timeout_ms = max(
         0, parse_env_int("PERF_SERVER_READY_TIMEOUT_MS", 10000)
     )
-    server_shutdown_timeout_ms = max(
-        0, parse_env_int("PERF_SERVER_SHUTDOWN_TIMEOUT_MS", 5000)
-    )
+    server_shutdown_timeout_ms = parse_env_int("PERF_SERVER_SHUTDOWN_TIMEOUT_MS", None)
+    if server_shutdown_timeout_ms is not None:
+        server_shutdown_timeout_ms = max(0, server_shutdown_timeout_ms)
     server_bind_port = max(0, parse_env_int("PERF_SERVER_BIND_PORT", 0))
 
     i = 1
@@ -4567,7 +4609,7 @@ def parse_args():
         ("multi-server-ready-timeout-ms", server_ready_timeout_ms),
         ("multi-server-shutdown-timeout-ms", server_shutdown_timeout_ms),
     ):
-        if value < 0:
+        if value is not None and value < 0:
             print(f"Error: --{key} must be >= 0.", file=sys.stderr)
             sys.exit(1)
     if server_bind_port < 0 or server_bind_port > 65535:
@@ -4627,14 +4669,15 @@ def main():
         os.environ["PERF_MULTI_MONITOR_HWM_BYTES"] = value
     timeout_env_values = {
         "PERF_SERVER_READY_TIMEOUT_MS": str(args["server_ready_timeout_ms"]),
-        "PERF_SERVER_SHUTDOWN_TIMEOUT_MS": str(
-            args["server_shutdown_timeout_ms"]
-        ),
         "PERF_SERVER_BIND_PORT": str(args["server_bind_port"]),
     }
     for env_key, env_value in timeout_env_values.items():
         base_env[env_key] = env_value
         os.environ[env_key] = env_value
+    if args["server_shutdown_timeout_ms"] is not None:
+        key = "PERF_SERVER_SHUTDOWN_TIMEOUT_MS"
+        set_env_pair(base_env, key, args["server_shutdown_timeout_ms"])
+        set_env_pair(os.environ, key, args["server_shutdown_timeout_ms"])
 
     comparisons = list(MULTI_COMPARISONS if IS_MULTI_MODE else SINGLE_COMPARISONS)
 
@@ -4835,9 +4878,18 @@ def main():
             time.sleep(pattern_transition_ms / 1000.0)
 
     print_effective_options("result", effective_options)
-    if current_results:
+    unique_failures = sorted(
+        set(all_failures), key=lambda item: (item[0], item[2], item[3], item[4])
+    )
+    stream_failures = [
+        failure for failure in unique_failures
+        if failure[0] in STREAM_VARIANT_PATTERNS and failure[4] in STREAM_FAILURE_LINES.values()
+    ]
+    if current_results or stream_failures:
         print("\n## Result Data")
         emit_result_lines(current_results)
+        for pattern, lib_name, tr, size, reason in stream_failures:
+            print(f"FAIL,{lib_name},{pattern},{tr},{size},{reason}")
 
     run_status = "complete" if expected_result_lines == actual_result_lines else "partial"
     should_update_baseline = run_status == "complete" and is_default_full_matrix(
@@ -4867,7 +4919,6 @@ def main():
 
     if all_failures:
         print("\n## Failures")
-        unique_failures = sorted(set(all_failures), key=lambda item: (item[0], item[2], item[3], item[4]))
         for pattern, lib_name, tr, sz, reason in unique_failures:
             print(
                 f"- {display_pattern_name(pattern)} {lib_name} "
