@@ -4680,7 +4680,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_store_counters.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_location_store_counters)
   target_link_libraries(test_cpp_framework_location_store_counters PRIVATE zlink::framework)
-  target_include_directories(test_cpp_framework_location_store_counters PRIVATE framework/src)
+  target_include_directories(test_cpp_framework_location_store_counters PRIVATE framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_location_store_counters)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_location_store_counters
