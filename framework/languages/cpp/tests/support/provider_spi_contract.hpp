@@ -487,8 +487,14 @@ TEST_P (RelocationSpiContract, PutIdentity)
     const auto stored =
       std::get<blob_stored_t> (store->put (reference, payload, 30s).result ().value ());
     EXPECT_GT (stored.expires_at, stored.store_now);
-    EXPECT_TRUE (std::holds_alternative<blob_already_stored_t> (
-      store->put (reference, payload, 30s).result ().value ()));
+    constexpr auto longer_retention = 60s;
+    const auto duplicate = store->put (reference, payload, longer_retention).result ().value ();
+    ASSERT_TRUE (std::holds_alternative<blob_already_stored_t> (duplicate));
+    const auto &already_stored = std::get<blob_already_stored_t> (duplicate);
+    const auto expected_expiry = already_stored.store_now + longer_retention;
+    EXPECT_EQ (already_stored.expires_at, expected_expiry);
+    const auto read = std::get<blob_found_t> (store->read (reference).result ().value ());
+    EXPECT_EQ (read.expires_at, expected_expiry);
     EXPECT_TRUE (std::holds_alternative<blob_conflict_t> (
       store->put (reference, spi_bytes ("different"), 30s).result ().value ()));
 }
