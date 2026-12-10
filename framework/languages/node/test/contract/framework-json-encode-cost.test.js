@@ -44,7 +44,9 @@ mixed.padding = 'x'.repeat(65_536 - Buffer.byteLength(stringifyFrameworkJsonV1(m
 test('typed encode does not read Symbol.toStringTag from a Proxy DTO', () => {
   const value = new Proxy({ n: 3 }, {
     get(target, key, receiver) {
-      if (key === Symbol.toStringTag) throw new RangeError('tag lookup');
+      if (key === Symbol.toStringTag || key === Symbol.toPrimitive || key === 'valueOf') {
+        throw new RangeError(`unexpected wrapper lookup: ${String(key)}`);
+      }
       return Reflect.get(target, key, receiver);
     }
   });
@@ -56,6 +58,8 @@ test('typed encode does not read Symbol.toStringTag from a Proxy DTO', () => {
   };
 
   assert.equal(stringifyFrameworkJsonV1(value, schema), '{"n":3}');
+  value.n = 4;
+  assert.equal(stringifyFrameworkJsonV1(value, schema), '{"n":4}');
 });
 
 for (const [label, value, properties, size] of [

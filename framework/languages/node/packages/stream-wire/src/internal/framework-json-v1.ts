@@ -196,19 +196,25 @@ const jsonPrimitiveBrands = (
   }
 ).process?.getBuiltinModule?.('node:util').types;
 
+// An object's wrapper slots are fixed at creation. Remember negative fallback
+// checks by identity to avoid repeating the throwing probes on later encodes.
+const nonWrapperObjects = jsonPrimitiveBrands === undefined ? new WeakSet<object>() : undefined;
+const numberValueOf = Number.prototype.valueOf;
+const stringValueOf = String.prototype.valueOf;
+const booleanValueOf = Boolean.prototype.valueOf;
+const apply = Reflect.apply;
+
 const isNumberObject =
-  jsonPrimitiveBrands?.isNumberObject ??
-  ((value: object) => hasPrimitiveSlot(value, Number.prototype.valueOf));
+  jsonPrimitiveBrands?.isNumberObject ?? ((value: object) => hasPrimitiveSlot(value, numberValueOf));
 const isStringObject =
-  jsonPrimitiveBrands?.isStringObject ??
-  ((value: object) => hasPrimitiveSlot(value, String.prototype.valueOf));
+  jsonPrimitiveBrands?.isStringObject ?? ((value: object) => hasPrimitiveSlot(value, stringValueOf));
 const isBooleanObject =
   jsonPrimitiveBrands?.isBooleanObject ??
-  ((value: object) => hasPrimitiveSlot(value, Boolean.prototype.valueOf));
+  ((value: object) => hasPrimitiveSlot(value, booleanValueOf));
 
 function hasPrimitiveSlot(value: object, valueOf: (this: object) => unknown): boolean {
   try {
-    valueOf.call(value);
+    apply(valueOf, value, []);
     return true;
   } catch {
     return false;
@@ -217,10 +223,12 @@ function hasPrimitiveSlot(value: object, valueOf: (this: object) => unknown): bo
 
 function unboxJsonPrimitive(value: unknown): unknown {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+  if (nonWrapperObjects?.has(value) === true) return value;
   // Brand checks inspect internal slots. Only confirmed wrappers undergo coercion.
   if (isNumberObject(value)) return +(value as unknown as number);
   if (isStringObject(value)) return String(value);
-  if (isBooleanObject(value)) return Boolean.prototype.valueOf.call(value);
+  if (isBooleanObject(value)) return apply(booleanValueOf, value, []);
+  nonWrapperObjects?.add(value);
   return value;
 }
 
