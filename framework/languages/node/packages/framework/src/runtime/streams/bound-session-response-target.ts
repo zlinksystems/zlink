@@ -27,7 +27,9 @@ export interface ZLinkBoundSessionResponseContext {
     captureBoundSessionSubmission?(
       actorId: string, unreliableChannel?: number, slot?: ZLinkBoundSessionSlot
     ): (payload: Message) => Promise<ZLinkSubmitResult>;
-    submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult>;
+    submitRaw(
+      payload: Message, unreliableChannel?: number, slot?: ZLinkBoundSessionSlot
+    ): Promise<ZLinkSubmitResult>;
   };
 }
 
@@ -39,7 +41,8 @@ export function captureBoundSessionSubmission(
 ): (payload: Message) => Promise<ZLinkSubmitResult> {
   return (
     context.stream.captureBoundSessionSubmission?.(actorId, unreliableChannel, slot) ??
-    ((payload) => context.stream.submitRaw(payload, unreliableChannel))
+    // Same entry as the capture above: the slot's generation, not generation 0.
+    ((payload) => context.stream.submitRaw(payload, unreliableChannel, slot))
   );
 }
 

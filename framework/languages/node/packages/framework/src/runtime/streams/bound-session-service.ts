@@ -83,11 +83,11 @@ export class ZLinkBoundSessionService {
     unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     throwIfAborted(signal);
+    // An unreliable send never becomes a reliable one: no local route is the result.
     if (unreliableChannel !== undefined) {
-      const result = await this.submitLocalBoundSession(
+      return await this.submitLocalBoundSession(
         actorId, message, packetName, metadata, signal, unreliableChannel
       );
-      if (result.status !== ZLinkSubmitStatus.TargetNotFound) return result;
     }
     const route = await this.routes.requireRoute(actorId);
     const frame = this.frameMessages.createJsonFrameMessage(

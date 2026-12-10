@@ -180,6 +180,7 @@ var ZlinkStreamConnectorBundle = (() => {
     ZlinkStreamMessageKind2[ZlinkStreamMessageKind2["Response"] = 3] = "Response";
     ZlinkStreamMessageKind2[ZlinkStreamMessageKind2["Error"] = 4] = "Error";
     ZlinkStreamMessageKind2[ZlinkStreamMessageKind2["Control"] = 5] = "Control";
+    ZlinkStreamMessageKind2[ZlinkStreamMessageKind2["Unreliable"] = 6] = "Unreliable";
     return ZlinkStreamMessageKind2;
   })(ZlinkStreamMessageKind || {});
   var ZlinkStreamHeaderFlags = /* @__PURE__ */ ((ZlinkStreamHeaderFlags2) => {
@@ -242,6 +243,7 @@ var ZlinkStreamConnectorBundle = (() => {
   var UINT64_MAX = 0xffffffffffffffffn;
   var UINT32_MAX = 4294967295;
   var ZLINK_STREAM_FRAME_PREFIX_BYTES = UINT16_BYTES + UINT32_BYTES;
+  var UNRELIABLE_FIELDS_BYTES = 1 + UINT16_BYTES;
   var ZLINK_STREAM_MAX_PACKET_NAME_BYTES = UINT8_MAX;
   var ZLINK_STREAM_MAX_METADATA_BYTES = 1024;
   var FLOW_ID_BYTES = 36;
@@ -272,6 +274,15 @@ var ZlinkStreamConnectorBundle = (() => {
     } catch (cause) {
       throw new Error("Actor id is not valid UTF-8.", { cause });
     }
+  }
+  function decodeStreamWireActorGenerationPayload(payload) {
+    if (payload.length !== ACTOR_GENERATION_BYTES || payload[0] !== CONTROL_PAYLOAD_VERSION) {
+      throw new Error("Actor generation payload is invalid.");
+    }
+    const slot = readUInt16BE(payload, ACTOR_SLOT_OFFSET);
+    const generation = readUInt16BE(payload, ACTOR_GENERATION_OFFSET);
+    if (slot === 0 || generation === 0) throw new Error("Actor generation payload is invalid.");
+    return { slot, generation };
   }
   function decodeStreamWireActorUnboundPayload(payload) {
     if (payload.length !== ACTOR_UNBOUND_BYTES || payload[0] !== CONTROL_PAYLOAD_VERSION) {
@@ -377,6 +388,7 @@ var ZlinkStreamConnectorBundle = (() => {
     };
   }
   function encodeStreamWireHeader(header, flagOverrides) {
+    var _a, _b, _c, _d;
     const flags = flagOverrides != null ? flagOverrides : defaultHeaderFlags;
     const reply = isReplyKind(header.kind);
     const packetName = reply ? "" : header.name;
@@ -407,14 +419,29 @@ var ZlinkStreamConnectorBundle = (() => {
     headerFlags = hasFlow ? headerFlags | flags.hasFlowId : headerFlags & ~flags.hasFlowId;
     headerFlags = hasActorSlot ? headerFlags | flags.hasActorSlot : headerFlags & ~flags.hasActorSlot;
     validateHeaderKindAndControl(header.kind, header.codec, header.flags | headerFlags);
+    const unreliable = header.kind === 6 /* Unreliable */;
+    if (unreliable) {
+      validateUnreliableFields(
+        header.flags | headerFlags,
+        (_a = header.channel) != null ? _a : 0,
+        (_b = header.bindingGeneration) != null ? _b : 0,
+        hasRequestSeq,
+        hasActorSlot
+      );
+    }
     const metadataBytes = hasMetadata ? encodeStreamWireMetadata(header.metadata) : new Uint8Array();
-    const size = 4 + (hasRequestSeq ? UINT64_BYTES : 0) + 1 + nameBytes.length + (hasMetadata ? UINT16_BYTES + metadataBytes.length : 0) + (hasCorrelation ? 1 + correlationBytes.length : 0) + (hasFlow ? FLOW_FIELDS_BYTES : 0) + (hasActorSlot ? UINT16_BYTES : 0);
+    const size = 4 + (unreliable ? UNRELIABLE_FIELDS_BYTES : 0) + (hasRequestSeq ? UINT64_BYTES : 0) + 1 + nameBytes.length + (hasMetadata ? UINT16_BYTES + metadataBytes.length : 0) + (hasCorrelation ? 1 + correlationBytes.length : 0) + (hasFlow ? FLOW_FIELDS_BYTES : 0) + (hasActorSlot ? UINT16_BYTES : 0);
     const buffer = new Uint8Array(size);
     let offset = 0;
     buffer[offset++] = ZLINK_STREAM_FORMAT_MARKER;
     buffer[offset++] = header.kind;
     buffer[offset++] = header.codec;
     buffer[offset++] = headerFlags;
+    if (unreliable) {
+      buffer[offset++] = (_c = header.channel) != null ? _c : 0;
+      writeUInt16BE(buffer, offset, (_d = header.bindingGeneration) != null ? _d : 0);
+      offset += UINT16_BYTES;
+    }
     if (hasRequestSeq) {
       if (header.requestSeq === 0n) {
         throw new Error("Request sequence must not be zero.");
@@ -466,6 +493,17 @@ var ZlinkStreamConnectorBundle = (() => {
     const hasActorSlot = (headerFlags & flags.hasActorSlot) !== 0;
     if ((headerFlags & ~HEADER_FLAG_MASK) !== 0) {
       throw new Error("Unknown mandatory stream header flag.");
+    }
+    let channel;
+    let bindingGeneration;
+    if (kind === 6 /* Unreliable */) {
+      if (header.length - offset < UNRELIABLE_FIELDS_BYTES) {
+        throw new Error("Unreliable channel and generation are incomplete.");
+      }
+      channel = header[offset++];
+      bindingGeneration = readUInt16BE(header, offset);
+      offset += UINT16_BYTES;
+      validateUnreliableFields(headerFlags, channel, bindingGeneration, hasRequestSeq, hasActorSlot);
     }
     let requestSeq;
     if (hasRequestSeq) {
@@ -542,8 +580,24 @@ var ZlinkStreamConnectorBundle = (() => {
       correlationId,
       flowId,
       flowOrigin,
-      actorSlot
+      actorSlot,
+      channel,
+      bindingGeneration
     };
+  }
+  function validateUnreliableFields(flags, channel, bindingGeneration, hasRequestSeq, hasActorSlot) {
+    if (hasRequestSeq || (flags & 4 /* PayloadCompressed */) !== 0) {
+      throw new Error("Unreliable packet must not have a request sequence or compression.");
+    }
+    if (!Number.isInteger(channel) || channel < 0 || channel > UINT8_MAX) {
+      throw new Error("Unreliable channel must be an integer from 0 to 255.");
+    }
+    if (!Number.isInteger(bindingGeneration) || bindingGeneration < 0 || bindingGeneration > UINT16_MAX) {
+      throw new Error("Unreliable binding generation must be a 16-bit integer.");
+    }
+    if (hasActorSlot !== (bindingGeneration !== 0)) {
+      throw new Error("Unreliable binding generation must be nonzero exactly when an Actor slot is present.");
+    }
   }
   function validateFlowId(flowId) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(flowId)) {
@@ -1399,6 +1453,7 @@ var ZlinkStreamConnectorBundle = (() => {
       this.connector = connector;
       this.payload = payload;
       __publicField(this, "state");
+      __publicField(this, "unreliableChannel");
       this.state = new ZlinkStreamCallBuilderState(name, actorSlot, validateActor);
     }
     packetName(name) {
@@ -1414,9 +1469,31 @@ var ZlinkStreamConnectorBundle = (() => {
       this.state.compress = true;
       return this;
     }
+    unreliable(channel) {
+      if (!Number.isInteger(channel) || channel < 0 || channel > 255) {
+        throw connectorError(
+          "validationFailed" /* ValidationFailed */,
+          "Unreliable channel must be an integer from 0 to 255."
+        );
+      }
+      this.unreliableChannel = channel;
+      return this;
+    }
     async submit(signal) {
       throwIfAborted(signal);
       this.state.ensureNotExecuted();
+      if (this.unreliableChannel !== void 0) {
+        this.connector.sendUnreliableEncoded(
+          this.state.resolveMessageName(),
+          this.payload,
+          this.state.metadata,
+          this.state.compress,
+          this.unreliableChannel,
+          signal,
+          this.state.actorSlot
+        );
+        return;
+      }
       await this.connector.sendEncoded(
         1 /* Send */,
         this.state.resolveMessageName(),
@@ -1834,7 +1911,9 @@ var ZlinkStreamConnectorBundle = (() => {
           name: header.name,
           metadata: header.metadata.values,
           correlationId: header.correlationId,
-          actorSlot: header.actorSlot
+          actorSlot: header.actorSlot,
+          channel: header.channel,
+          bindingGeneration: header.bindingGeneration
         });
       } catch (cause) {
         throw connectorError(
@@ -1857,7 +1936,9 @@ var ZlinkStreamConnectorBundle = (() => {
           name: wire.name,
           metadata,
           correlationId: wire.correlationId,
-          actorSlot: wire.actorSlot
+          actorSlot: wire.actorSlot,
+          channel: wire.channel,
+          bindingGeneration: wire.bindingGeneration
         };
         if (!isReplyKind2(decoded.kind)) {
           validateName(
@@ -1882,7 +1963,7 @@ var ZlinkStreamConnectorBundle = (() => {
   function streamWireErrorMessage(cause) {
     return cause instanceof Error ? cause.message : "Stream header is invalid.";
   }
-  function buildHeader(kind, name, codec, metadata, compress, requestSeq, correlationId, actorSlot) {
+  function buildHeader(kind, name, codec, metadata, compress, requestSeq, correlationId, actorSlot, unreliable) {
     let flags = 0 /* None */;
     if (requestSeq !== void 0) {
       flags |= 1 /* HasRequestSeq */;
@@ -1905,7 +1986,9 @@ var ZlinkStreamConnectorBundle = (() => {
       name,
       metadata,
       correlationId,
-      actorSlot
+      actorSlot,
+      channel: unreliable == null ? void 0 : unreliable.channel,
+      bindingGeneration: unreliable == null ? void 0 : unreliable.bindingGeneration
     };
   }
   function validateHeaderSemantics(header) {
@@ -1943,7 +2026,7 @@ var ZlinkStreamConnectorBundle = (() => {
     constructor(options) {
       this.options = options;
     }
-    encode(kind, name, payload, metadata, compress, requestSeq, correlationId, actorSlot) {
+    encode(kind, name, payload, metadata, compress, requestSeq, correlationId, actorSlot, unreliable) {
       const payloadBytes = compress ? compressPayload(payload.payload, this.options.compression, this.options.compressionCodec) : payload.payload;
       const header = buildHeader(
         kind,
@@ -1953,7 +2036,8 @@ var ZlinkStreamConnectorBundle = (() => {
         compress,
         requestSeq,
         correlationId,
-        actorSlot
+        actorSlot,
+        unreliable
       );
       return this.encodeFrame(header, payloadBytes);
     }
@@ -2471,6 +2555,7 @@ var ZlinkStreamConnectorBundle = (() => {
   // packages/stream-connector/src/Runtime/ZlinkStreamActors.ts
   var ACTOR_BOUND = ZlinkStreamControlPacket.ActorBound;
   var ACTOR_UNBOUND = ZlinkStreamControlPacket.ActorUnbound;
+  var ACTOR_GENERATION = ZlinkStreamControlPacket.ActorGeneration;
   var zlinkStreamActorBinding = Symbol("zlink.stream.actorBinding");
   var DefaultZlinkStreamActor = class {
     constructor(connector, actorId, slot) {
@@ -2478,6 +2563,11 @@ var ZlinkStreamConnectorBundle = (() => {
       this.actorId = actorId;
       this.slot = slot;
       __publicField(this, "bound", true);
+      /**
+       * The slot's binding generation, only from `$zlink.actor.generation` (spec 32 §5.6); the
+       * connector never makes one up. It is unset between `$zlink.actor.bound` and that control.
+       */
+      __publicField(this, "bindingGeneration");
     }
     get isBound() {
       return this.bound;
@@ -2536,7 +2626,26 @@ var ZlinkStreamConnectorBundle = (() => {
         this.unbind(payload, signal);
         return true;
       }
+      if (name === ACTOR_GENERATION) {
+        this.setBindingGeneration(payload);
+        return true;
+      }
       return false;
+    }
+    /** The bound Actor of a slot, or undefined; unlike {@link resolve} it never throws. */
+    findSlot(slot) {
+      return this.bySlot.get(slot);
+    }
+    setBindingGeneration(payload) {
+      let decoded;
+      try {
+        decoded = decodeStreamWireActorGenerationPayload(payload);
+      } catch (cause) {
+        throw invalidControl("Actor generation control payload is invalid.");
+      }
+      const actor = this.bySlot.get(decoded.slot);
+      if (actor === void 0) throw invalidControl(`Actor slot '${decoded.slot}' is not bound.`);
+      actor.bindingGeneration = decoded.generation;
     }
     resolve(slot) {
       const actor = this.bySlot.get(slot);
@@ -2964,6 +3073,7 @@ var ZlinkStreamConnectorBundle = (() => {
   };
 
   // packages/stream-connector/src/Runtime/ZlinkStreamFrameSender.ts
+  var ZLINK_STREAM_MAX_UNRELIABLE_BODY = 890;
   var ZlinkStreamConnectionWriteQueue = class {
     /**
      * @param writeFailed Ends the connection whose transport write failed (spec
@@ -2974,10 +3084,17 @@ var ZlinkStreamConnectorBundle = (() => {
       this.connection = connection;
       this.writeFailed = writeFailed;
       __publicField(this, "queue", /* @__PURE__ */ new Set());
+      // Only the latest unreliable frame per channel waits here; a newer one replaces it.
+      __publicField(this, "latestByChannel", /* @__PURE__ */ new Map());
+      __publicField(this, "unreliableTurn", false);
       __publicField(this, "active");
     }
     enqueue(operation) {
       this.queue.add(operation);
+      this.advance();
+    }
+    enqueueUnreliable(channel, operation) {
+      this.latestByChannel.set(channel, operation);
       this.advance();
     }
     cancel(operation, error) {
@@ -2992,14 +3109,15 @@ var ZlinkStreamConnectorBundle = (() => {
       const operations = Array.from(this.queue);
       if (this.active !== void 0) operations.unshift(this.active);
       this.queue.clear();
+      this.latestByChannel.clear();
       this.active = void 0;
       for (const operation of operations) operation.fail(error);
     }
     advance() {
       var _a;
-      if (this.active !== void 0) return;
-      for (const next of this.queue) {
-        this.queue.delete(next);
+      while (this.active === void 0) {
+        const next = this.takeNext();
+        if (next === void 0) return;
         try {
           (_a = next.beforeWrite) == null ? void 0 : _a.call(next);
         } catch (error) {
@@ -3007,8 +3125,29 @@ var ZlinkStreamConnectorBundle = (() => {
           continue;
         }
         this.start(next);
-        return;
       }
+    }
+    takeNext() {
+      const unreliable = () => {
+        for (const [channel, operation] of this.latestByChannel) {
+          this.latestByChannel.delete(channel);
+          return operation;
+        }
+        return void 0;
+      };
+      if (this.unreliableTurn) {
+        const turn = unreliable();
+        if (turn !== void 0) {
+          this.unreliableTurn = false;
+          return turn;
+        }
+      }
+      for (const next of this.queue) {
+        this.queue.delete(next);
+        this.unreliableTurn = true;
+        return next;
+      }
+      return unreliable();
     }
     start(next) {
       this.active = next;
@@ -3066,6 +3205,37 @@ var ZlinkStreamConnectorBundle = (() => {
         ),
         options
       );
+    }
+    /**
+     * Accepts one `Unreliable` (kind 6) message into the connection's latest-per-channel queue.
+     * Header plus payload over {@link ZLINK_STREAM_MAX_UNRELIABLE_BODY} fails before any write. The
+     * call completes on acceptance; nobody waits for the write and a replaced message is dropped.
+     */
+    sendUnreliable(connection, name, payload, metadata, compress, actorSlot, channel, bindingGeneration) {
+      const frame = this.protocol.encode(
+        6 /* Unreliable */,
+        name,
+        payload,
+        metadata,
+        compress,
+        void 0,
+        void 0,
+        actorSlot,
+        { channel, bindingGeneration }
+      );
+      const queue = this.queues.get(connection);
+      if (queue === void 0) {
+        throw connectorError("disconnected" /* Disconnected */, "Connector is not connected.");
+      }
+      if (frame.length - ZLINK_STREAM_FRAME_PREFIX_BYTES > ZLINK_STREAM_MAX_UNRELIABLE_BODY) {
+        throw connectorError(
+          "validationFailed" /* ValidationFailed */,
+          `An unreliable message exceeds ${ZLINK_STREAM_MAX_UNRELIABLE_BODY} bytes of header and payload.`
+        );
+      }
+      queue.enqueueUnreliable(channel, { frame, complete: () => {
+      }, fail: () => {
+      } });
     }
     createRequestSender(connection, name, payload, metadata, compress, correlationId, actorSlot) {
       let firstFrame;
@@ -3181,6 +3351,12 @@ var ZlinkStreamConnectorBundle = (() => {
       this.events = events;
       this.actors = actors;
       this.serverClosing = serverClosing;
+      __publicField(this, "unreliableDrops", {
+        admissionPush: 0,
+        unknownActorSlot: 0,
+        actorGenerationUnavailable: 0,
+        bindingGenerationMismatch: 0
+      });
     }
     /**
      * @param isCurrent Tells whether the connection this batch was read from is
@@ -3243,6 +3419,10 @@ var ZlinkStreamConnectorBundle = (() => {
     async dispatch(connection, header, payload, signal) {
       if (header.kind === 5 /* Control */) {
         await this.dispatchControl(connection, header, payload, signal);
+        return;
+      }
+      if (header.kind === 6 /* Unreliable */) {
+        this.dispatchUnreliable(header, payload, signal);
         return;
       }
       if (header.kind === 1 /* Send */ && (header.name === ADMISSION_POSITION || header.name === ADMISSION_TICKET)) {
@@ -3326,6 +3506,41 @@ var ZlinkStreamConnectorBundle = (() => {
           signal
         );
       }
+    }
+    dispatchUnreliable(header, payload, signal) {
+      if (header.name === ADMISSION_POSITION || header.name === ADMISSION_TICKET) {
+        this.unreliableDrops.admissionPush += 1;
+        return;
+      }
+      let actor;
+      let generation = 0;
+      if (header.actorSlot !== void 0) {
+        actor = this.actors.findSlot(header.actorSlot);
+        if (actor === void 0) {
+          this.unreliableDrops.unknownActorSlot += 1;
+          return;
+        }
+        if (actor.bindingGeneration === void 0) {
+          this.unreliableDrops.actorGenerationUnavailable += 1;
+          return;
+        }
+        generation = actor.bindingGeneration;
+      }
+      if (header.bindingGeneration !== generation) {
+        this.unreliableDrops.bindingGenerationMismatch += 1;
+        return;
+      }
+      this.receivedMessages.enqueue(
+        {
+          name: header.name,
+          metadata: header.metadata,
+          payload: { codec: header.codec, payload: this.protocol.decodePayload(header, payload) },
+          actorId: actor == null ? void 0 : actor.actorId,
+          unreliableChannel: header.channel,
+          [zlinkStreamActorBinding]: actor
+        },
+        signal
+      );
     }
     async dispatchControl(connection, header, payload, signal) {
       var _a;
@@ -4324,7 +4539,8 @@ var ZlinkStreamConnectorBundle = (() => {
             message.payload,
             messageType != null ? messageType : typeof nameOrType === "function" ? nameOrType : void 0
           ),
-          actorId: message.actorId
+          actorId: message.actorId,
+          unreliableChannel: message.unreliableChannel
         },
         signal
       );
@@ -4360,7 +4576,8 @@ var ZlinkStreamConnectorBundle = (() => {
             message.payload,
             messageType != null ? messageType : typeof nameOrType === "function" ? nameOrType : void 0
           ),
-          actorId: message.actorId
+          actorId: message.actorId,
+          unreliableChannel: message.unreliableChannel
         },
         signal
       );
@@ -4447,7 +4664,8 @@ var ZlinkStreamConnectorBundle = (() => {
                 name: message.name,
                 metadata: message.metadata,
                 payload: this.decodeWaitPayload(message.payload),
-                actorId: message.actorId
+                actorId: message.actorId,
+                unreliableChannel: message.unreliableChannel
               };
               if (!predicate(decoded)) {
                 return false;
@@ -4501,6 +4719,37 @@ var ZlinkStreamConnectorBundle = (() => {
         correlationId,
         actorSlot,
         { signal }
+      );
+    }
+    /**
+     * One-way unreliable send (stream-connector spec §5.1): the frame is built once as `Unreliable`
+     * (kind 6) and accepted into the connection's latest-per-channel queue. An Actor slot uses only
+     * the generation the server announced; without one the send is `ValidationFailed` (§5.6).
+     */
+    sendUnreliableEncoded(name, payload, metadata, compress, channel, signal, actorSlot) {
+      var _a;
+      throwIfAborted(signal);
+      const connection = this.lifecycle.connectionForSend();
+      let bindingGeneration = 0;
+      if (actorSlot !== void 0) {
+        const generation = (_a = this.boundActors.findSlot(actorSlot)) == null ? void 0 : _a.bindingGeneration;
+        if (generation === void 0) {
+          throw connectorError(
+            "validationFailed" /* ValidationFailed */,
+            "The Actor is no longer bound or its binding generation has not arrived."
+          );
+        }
+        bindingGeneration = generation;
+      }
+      this.frameSender.sendUnreliable(
+        connection,
+        name,
+        payload,
+        metadata,
+        compress,
+        actorSlot,
+        channel,
+        bindingGeneration
       );
     }
     /**

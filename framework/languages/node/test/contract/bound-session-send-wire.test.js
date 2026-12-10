@@ -296,6 +296,7 @@ test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', {
     return true;
   });
   const stream = new framework.ZLinkManagedStream(socket, sessionRid, undefined, service, completions);
+  stream.updateAddresses('udp://127.0.0.1:1', 'peer');
   const bindingRuntime = new framework.ZLinkStreamBindingRuntime();
   const sessionContext = bindingRuntime.createSessionContext(stream);
   const actorRef = { ...actor, meshName: 'mesh', objectGeneration: actor.generation };

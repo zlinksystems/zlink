@@ -14,6 +14,8 @@ import {
   encodeStreamWireSessionClosingPayload,
   lz4PickleUncompressed,
   lz4UnpicklePayload,
+  rejectStreamWireUnreliableOnDatagram,
+  streamWireSendFrameAsUnreliable,
   tryDecodeStreamWireFrame,
   streamCodecContentType as wireCodecContentType,
   streamCodecForContentType as wireCodecForContentType
@@ -30,6 +32,10 @@ export {
 } from '@zlink-systems/stream-wire';
 
 export { utf8Decode, utf8Encode } from '@zlink-systems/stream-wire';
+export {
+  rejectStreamWireUnreliableOnDatagram as rejectUnreliableOnDatagram,
+  streamWireSendFrameAsUnreliable as sendFrameAsUnreliable
+};
 
 const admissionTicketMetadataKey = '$zlink.admission.ticket';
 const actorRequestDeadlineMetadataKey = '$zlink.actor-request-deadline-unix-ms';
@@ -70,6 +76,9 @@ export interface ZLinkStreamFrameHeader {
   readonly flowId?: string;
   readonly flowOrigin?: ZLinkFlowOrigin;
   readonly actorSlot?: number;
+  /** `Unreliable` (kind 6) only. */
+  readonly channel?: number;
+  readonly bindingGeneration?: number;
 }
 
 export type ZLinkStreamReplyMessageKind =
@@ -191,7 +200,9 @@ export function encodeStreamHeader(header: ZLinkStreamFrameHeader): Uint8Array {
     correlationId: header.correlationId,
     flowId: header.flowId,
     flowOrigin: encodeFlowOrigin(header.flowOrigin),
-    actorSlot: header.actorSlot
+    actorSlot: header.actorSlot,
+    channel: header.channel,
+    bindingGeneration: header.bindingGeneration
   });
 }
 
@@ -213,7 +224,9 @@ export function decodeStreamHeader(header: Uint8Array, flowEnabled = true): ZLin
     correlationId: decoded.correlationId,
     flowId: decoded.flowId,
     flowOrigin: decodeFlowOrigin(decoded.flowOrigin),
-    actorSlot: decoded.actorSlot
+    actorSlot: decoded.actorSlot,
+    channel: decoded.channel,
+    bindingGeneration: decoded.bindingGeneration
   };
 }
 

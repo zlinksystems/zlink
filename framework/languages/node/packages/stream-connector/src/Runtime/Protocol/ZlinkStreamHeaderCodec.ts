@@ -47,7 +47,9 @@ export class ZlinkStreamHeaderCodec {
         name: header.name,
         metadata: header.metadata.values,
         correlationId: header.correlationId,
-        actorSlot: header.actorSlot
+        actorSlot: header.actorSlot,
+        channel: header.channel,
+        bindingGeneration: header.bindingGeneration
       });
     } catch (cause) {
       throw connectorError(
@@ -74,7 +76,9 @@ export class ZlinkStreamHeaderCodec {
         name: wire.name,
         metadata,
         correlationId: wire.correlationId,
-        actorSlot: wire.actorSlot
+        actorSlot: wire.actorSlot,
+        channel: wire.channel,
+        bindingGeneration: wire.bindingGeneration
       };
       if (!isReplyKind(decoded.kind)) {
         validateName(
@@ -112,7 +116,8 @@ export function buildHeader(
   compress: boolean,
   requestSeq: bigint | undefined,
   correlationId?: string,
-  actorSlot?: number
+  actorSlot?: number,
+  unreliable?: ZlinkStreamUnreliableFields
 ): ZlinkStreamHeader {
   let flags = ZlinkStreamHeaderFlags.None;
   if (requestSeq !== undefined) {
@@ -136,8 +141,16 @@ export function buildHeader(
     name,
     metadata,
     correlationId,
-    actorSlot
+    actorSlot,
+    channel: unreliable?.channel,
+    bindingGeneration: unreliable?.bindingGeneration
   };
+}
+
+/** Channel and binding generation of an `Unreliable` (kind 6) header (spec 32 §4.2). */
+export interface ZlinkStreamUnreliableFields {
+  readonly channel: number;
+  readonly bindingGeneration: number;
 }
 
 function validateHeaderSemantics(header: ZlinkStreamHeader): void {

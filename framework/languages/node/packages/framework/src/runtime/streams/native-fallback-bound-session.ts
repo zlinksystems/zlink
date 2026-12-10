@@ -132,9 +132,13 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         packetName,
         this.selectedMetadata,
         undefined,
-        remoteTarget === undefined || sameNodeBinding ? this.unreliableChannel : undefined
+        this.unreliableChannel
       );
-      if (localResult.status !== ZLinkSubmitStatus.TargetNotFound) {
+      // A same-node unreliable send that finds no local route fails; it is never sent reliably.
+      if (
+        localResult.status !== ZLinkSubmitStatus.TargetNotFound ||
+        (sameNodeBinding && this.unreliableChannel !== undefined)
+      ) {
         this.traceSubmitted(localResult, packetName);
         return localResult;
       }
@@ -149,7 +153,7 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         packetName,
         this.selectedMetadata,
         undefined,
-        sameNodeBinding ? undefined : this.unreliableChannel
+        this.unreliableChannel
       );
       this.traceSubmitted(result, packetName);
       return result;
@@ -165,7 +169,9 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
       this.options.actorId,
       this.message,
       packetName,
-      this.selectedMetadata
+      this.selectedMetadata,
+      undefined,
+      this.unreliableChannel
     );
     this.traceSubmitted(result, packetName);
     return result;

@@ -67,7 +67,7 @@ test('Session shutdown diagnostics pair boundaries, identify failures, and remai
       process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION = scenario === 'disabled' ? '0' : '1';
       const stopObserving = observeDiagnosticSubmissions(record => records.push(debugArguments(record)));
       try {
-        runtime.markConnected(sessionId);
+        runtime.markConnected(sessionId, 'tcp://local', 'tcp://remote');
         const context = await connection;
         await context.actors.bind({
           nodeRid: 'actor-node',

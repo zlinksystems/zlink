@@ -74,6 +74,7 @@ test('UDP binding submits the generation immediately after bound', async () => {
       return true;
     }
   }, 'session');
+  stream.updateAddresses('udp://127.0.0.1:1', 'peer');
   const announcement = stream.enqueueActorBound(0x1234, 'actor', 0x5678);
   const snapshot = ZLinkBufferMessage.from(encodeStreamFrame(header(0x1234), Buffer.from('{}')));
   try {
@@ -162,7 +163,7 @@ test('UDP options precede primary and alternate binds and use the verification s
   ]);
 });
 
-test('unreliable STREAM sends exact header and payload and lowers unsupported connections', async () => {
+test('unreliable STREAM sends exact header and payload and never lowers an unsupported connection to reliable', async () => {
   const bytes = encodeStreamFrame(header(), Buffer.from('{}'));
   const frame = ZLinkBufferMessage.from(bytes);
   const received = [];
@@ -172,16 +173,19 @@ test('unreliable STREAM sends exact header and payload and lowers unsupported co
     sendUnreliable(...args) { received.push(args); return supported; },
     async submit(_rid, message) { reliable.push(message.data()); }
   }, 'session');
+  stream.updateAddresses('udp://127.0.0.1:1', 'peer');
   try {
     assert.equal((await stream.submitRaw(frame, 0)).status, ZLinkSubmitStatus.Submitted);
     supported = false;
-    assert.equal((await stream.submitRaw(frame, 255)).status, ZLinkSubmitStatus.Submitted);
+    assert.notEqual(
+      (await stream.submitRaw(frame, 255).catch((error) => error)).status, ZLinkSubmitStatus.Submitted
+    );
     const { header: wireHeader } = decodeStreamFrame(bytes);
     assert.deepEqual(received, [
       ['session', 0, 0, wireHeader.length, Buffer.from(bytes.subarray(6))],
       ['session', 255, 0, wireHeader.length, Buffer.from(bytes.subarray(6))]
     ]);
-    assert.deepEqual(reliable.map((data) => Buffer.from(data)), [Buffer.from(bytes)]);
+    assert.deepEqual(reliable, []);
   } finally {
     frame.close();
   }
@@ -196,6 +200,7 @@ test('unreliable STREAM classifies Core errors like reliable STREAM without a fa
     async submit() { ++reliableAttempts; throw outcome; }
   };
   const stream = new ZLinkManagedStream(socket, 'session');
+  stream.updateAddresses('udp://127.0.0.1:1', 'peer');
   try {
     for (const [result, errno, status] of [
       [SubmitResult.NotConnected, constants.errno.ENOTCONN, ZLinkSubmitStatus.RouteNotConnected],
@@ -232,6 +237,7 @@ test('Node STREAM adapter translates binding submit errors for unreliable sends'
     close() {}
   });
   const stream = new ZLinkManagedStream(socket, zlink.RoutingId.from(Buffer.from([1])));
+  stream.updateAddresses('udp://127.0.0.1:1', 'peer');
   const frame = ZLinkBufferMessage.from(encodeStreamFrame(header(), new Uint8Array()));
   try {
     assert.deepEqual(await stream.submitRaw(frame, 0), { status: ZLinkSubmitStatus.RouteNotConnected });
@@ -258,6 +264,7 @@ test('oversized unreliable Send preserves the Core error for session and bound s
 
   const routingId = zlink.RoutingId.from(Buffer.from([1]));
   const stream = new ZLinkManagedStream(socket, routingId);
+  stream.updateAddresses('udp://127.0.0.1:1', 'peer');
   const frames = new ZLinkStreamFrameMessageFactory({ flowCreationEnabled: () => false });
   const routes = new framework.ZLinkActorSessionBindingRegistry();
   const service = new ZLinkBoundSessionService(routes, frames, {});
@@ -323,6 +330,7 @@ test('reliable STREAM submission completes without an extra promise turn', async
   const order = [];
   const socket = { submit: () => Promise.resolve() };
   const stream = new ZLinkManagedStream(socket, 'session');
+  stream.updateAddresses('udp://127.0.0.1:1', 'peer');
   await Promise.all([
     stream.submitRaw(undefined).then(() => order.push('managed')),
     submitStreamRaw(socket, 'session', undefined).then(() => order.push('direct'))
@@ -345,6 +353,7 @@ test('TCP binding submits bound, generation 1, and unbound on the reliable path'
       frames.push([decodeStreamHeader(frame.header).name, Buffer.from(frame.payload)]);
     }
   }, 'tcp-session');
+  stream.updateAddresses('udp://127.0.0.1:1', 'peer');
   const routes = new framework.ZLinkActorSessionBindingRegistry();
   const actor = { actorId: 'actor', ref: { actorId: 'actor' } };
   const context = {
@@ -464,6 +473,7 @@ test('local bound Send uses the generation announced by its binding', async () =
       return true;
     }
   }, 'session');
+  stream.updateAddresses('udp://127.0.0.1:1', 'peer');
   const context = {
     routingId: 'session',
     stream,
@@ -503,7 +513,7 @@ test('local bound Send uses the generation announced by its binding', async () =
   assert.deepEqual(datagrams, [[0, 1, 1], [255, 1, 2]]);
 });
 
-test('bound session without local egress lowers unreliable Send to its regular relay', async () => {
+test('bound session without local egress fails an unreliable Send; it is never relayed reliably', async () => {
   const { ZLinkBoundSessionService } = require('../../packages/framework/dist/runtime/streams/bound-session-service');
   const { ZLinkStreamFrameMessageFactory } = require('../../packages/framework/dist/runtime/streams/stream-frame-factory');
   const relayed = [];
@@ -530,13 +540,12 @@ test('bound session without local egress lowers unreliable Send to its regular r
   await service.sendBoundSession('actor', { position: 1 }, 'Snapshot', metadata);
   assert.equal((await service.sendBoundSession(
     'actor', { position: 1 }, 'Snapshot', metadata, undefined, 0
-  )).status, ZLinkSubmitStatus.Submitted);
-  assert.equal(relayed.length, 2);
-  assert.deepEqual(relayed[1], relayed[0]);
-  assert.equal(relayed[1][2].bindingToken, 'current');
+  )).status, ZLinkSubmitStatus.TargetNotFound);
+  assert.equal(relayed.length, 1);
+  assert.equal(relayed[0][2].bindingToken, 'current');
 });
 
-test('same-node bound session without local egress lowers unreliable Send to native Send', async () => {
+test('same-node bound session without local egress fails an unreliable Send; it is never a native Send', async () => {
   const native = [];
   let localStatus = ZLinkSubmitStatus.TargetNotFound;
   const actorRef = { actorId: 'actor', nodeRid: 'node', objectGeneration: 1n, bindingGeneration: 1n };
@@ -560,12 +569,12 @@ test('same-node bound session without local egress lowers unreliable Send to nat
   });
   const send = () => session.send({ position: 1 }).packetName('Snapshot');
   await send().submit();
-  await send().unreliable(0).submit();
-  assert.equal(native.length, 2);
-  assert.deepEqual(native[1], native[0]);
+  assert.equal(native.length, 1);
+  await assert.rejects(() => send().unreliable(0).submit());
+  assert.equal(native.length, 1);
   localStatus = ZLinkSubmitStatus.Submitted;
   await send().unreliable(0).submit();
-  assert.equal(native.length, 2);
+  assert.equal(native.length, 1);
 });
 
 test('BindingEnd retires a slot even if generation announcement and its cleanup fail', async () => {
@@ -581,6 +590,7 @@ test('BindingEnd retires a slot even if generation announcement and its cleanup 
       sent.push(name);
     }
   }, 'session');
+  stream.updateAddresses('udp://127.0.0.1:1', 'peer');
   const routes = new framework.ZLinkActorSessionBindingRegistry();
   const actor = { actorId: 'actor', ref: { actorId: 'actor' } };
   const context = {

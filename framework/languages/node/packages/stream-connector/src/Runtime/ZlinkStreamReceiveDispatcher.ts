@@ -13,7 +13,11 @@ import type { ZlinkStreamReceivedMessages } from './ZlinkStreamReceivedMessages'
 import { connectorError, toStreamError, utf8Decode } from './ZlinkStreamSupport';
 import { decodeSessionClosing, ZLINK_SESSION_CLOSING } from './Protocol/ZlinkSessionClosing';
 import type { ZlinkStreamCloseReason } from '../Contracts';
-import { zlinkStreamActorBinding, type ZlinkStreamActors } from './ZlinkStreamActors';
+import {
+  zlinkStreamActorBinding,
+  type DefaultZlinkStreamActor,
+  type ZlinkStreamActors
+} from './ZlinkStreamActors';
 import {
   ADMISSION_POSITION,
   ADMISSION_QUEUE_REQUIRED,
@@ -40,12 +44,27 @@ export class ZlinkStreamConnectionEnd extends Error {
   }
 }
 
+/** Counts of unreliable packets dropped without ending the connection (spec 32 §5.6). */
+export interface ZlinkStreamUnreliableDrops {
+  admissionPush: number;
+  unknownActorSlot: number;
+  actorGenerationUnavailable: number;
+  bindingGenerationMismatch: number;
+}
+
 export interface ZlinkStreamReceiveResult {
   readonly available: boolean;
   readonly inbound: boolean;
 }
 
 export class ZlinkStreamReceiveDispatcher {
+  readonly unreliableDrops: ZlinkStreamUnreliableDrops = {
+    admissionPush: 0,
+    unknownActorSlot: 0,
+    actorGenerationUnavailable: 0,
+    bindingGenerationMismatch: 0
+  };
+
   constructor(
     private readonly protocol: ZlinkStreamFrameProtocol,
     private readonly pendingRequests: ZlinkStreamPendingRequests,
@@ -129,6 +148,12 @@ export class ZlinkStreamReceiveDispatcher {
   ): Promise<void> {
     if (header.kind === ZlinkStreamMessageKind.Control) {
       await this.dispatchControl(connection, header, payload, signal);
+      return;
+    }
+    if (header.kind === ZlinkStreamMessageKind.Unreliable) {
+      // An Unreliable (kind 6) packet goes to the Send handlers; its channel and generation come
+      // from the header, where UDP carries them in the Core prefix (spec 32 §5.1, §5.6).
+      this.dispatchUnreliable(header, payload, signal);
       return;
     }
     if (
@@ -219,6 +244,50 @@ export class ZlinkStreamReceiveDispatcher {
         signal
       );
     }
+  }
+
+  private dispatchUnreliable(
+    header: ZlinkStreamHeader,
+    payload: Uint8Array,
+    signal: AbortSignal | undefined
+  ): void {
+    if (header.name === ADMISSION_POSITION || header.name === ADMISSION_TICKET) {
+      this.unreliableDrops.admissionPush += 1;
+      return;
+    }
+    // Only for equality with the slot's current generation, never by magnitude; a mismatch, a
+    // slot without a generation yet and an unknown slot are dropped, the connection stays.
+    let actor: DefaultZlinkStreamActor | undefined;
+    let generation = 0;
+    if (header.actorSlot !== undefined) {
+      actor = this.actors.findSlot(header.actorSlot);
+      if (actor === undefined) {
+        this.unreliableDrops.unknownActorSlot += 1;
+        return;
+      }
+      if (actor.bindingGeneration === undefined) {
+        this.unreliableDrops.actorGenerationUnavailable += 1;
+        return;
+      }
+      generation = actor.bindingGeneration;
+    }
+    if (header.bindingGeneration !== generation) {
+      this.unreliableDrops.bindingGenerationMismatch += 1;
+      return;
+    }
+    this.receivedMessages.enqueue(
+      {
+        name: header.name,
+        metadata: header.metadata,
+        payload: { codec: header.codec, payload: this.protocol.decodePayload(header, payload) },
+        actorId: actor?.actorId,
+        unreliableChannel: header.channel,
+        [zlinkStreamActorBinding]: actor
+      } as import('../Contracts').ZlinkStreamMessage<
+        import('../Contracts').ZlinkStreamEncodedPayload
+      >,
+      signal
+    );
   }
 
   private async dispatchControl(

@@ -18,6 +18,8 @@ export interface ZlinkStreamMessage<TPayload = unknown> {
   readonly metadata: ZlinkStreamMetadata;
   readonly payload: TPayload;
   readonly actorId?: string;
+  /** Set only on a message that arrived as an unreliable (kind 6) packet: the sender's channel. */
+  readonly unreliableChannel?: number;
 }
 
 export interface ZlinkStreamRequestSendingContext {
@@ -50,6 +52,9 @@ export interface ZlinkStreamHeader {
   readonly metadata: ZlinkStreamMetadata;
   readonly correlationId?: string;
   readonly actorSlot?: number;
+  /** `Unreliable` (kind 6) only. */
+  readonly channel?: number;
+  readonly bindingGeneration?: number;
 }
 
 export interface ZlinkStreamError {
