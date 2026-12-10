@@ -1004,6 +1004,9 @@ emit_effective_options_multi() {
   echo "- monitor_hwm_bytes: ${MONITOR_HWM_BYTES}"
   echo "- server_ready_timeout_ms: ${SERVER_READY_TIMEOUT_MS:-${PERF_MULTI_SERVER_READY_TIMEOUT_MS:-${PERF_SERVER_READY_TIMEOUT_MS:-10000}}}"
   echo "- server_shutdown_timeout_ms: ${SERVER_SHUTDOWN_TIMEOUT_MS:-${PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS:-${PERF_SERVER_SHUTDOWN_TIMEOUT_MS:-5000}}}"
+  if [[ " ${PATTERNS[*]} " == *" STREAM "* ]]; then
+    echo "- stream_drain_timeout_ms: ${STREAM_DRAIN_TIMEOUT_MS}"
+  fi
   echo "- server_bind_port: ${SERVER_BIND_PORT:-${PERF_MULTI_SERVER_BIND_PORT:-0}}"
   echo "- transport_transition_ms: ${TRANSPORT_TRANSITION_MS}"
   echo "- pattern_transition_ms: ${PATTERN_TRANSITION_MS}"
@@ -1077,16 +1080,31 @@ count_result_lines() {
 
 timeout_seconds_from_ms() {
   local millis="${1:-0}"
-  if [[ ! "${millis}" =~ ^[0-9]+$ || "${millis}" -le 0 ]]; then
+  if [[ ! "${millis}" =~ ^[0-9]+$ ]]; then
     echo 0
     return
   fi
-  echo $(((millis + 999) / 1000))
+  echo $(((10#${millis} + 999) / 1000))
 }
 
 SERVER_READY_TIMEOUT_SECONDS="$(timeout_seconds_from_ms "${PERF_MULTI_SERVER_READY_TIMEOUT_MS:-${PERF_SERVER_READY_TIMEOUT_MS:-10000}}")"
 SERVER_SHUTDOWN_TIMEOUT_SECONDS="$(timeout_seconds_from_ms "${PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS:-${PERF_SERVER_SHUTDOWN_TIMEOUT_MS:-5000}}")"
 ONE_WAY_CLIENT_READY_TIMEOUT=10
+if [[ " ${PATTERNS[*]} " == *" STREAM "* ]]; then
+  DEFAULT_STREAM_DRAIN_TIMEOUT_MS="$(<"${SCRIPT_DIR}/multi/stream_drain_timeout_ms.txt")"
+  STREAM_DRAIN_TIMEOUT_MS="${DEFAULT_STREAM_DRAIN_TIMEOUT_MS}"
+  stream_drain_override="${PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS:-${PERF_SERVER_SHUTDOWN_TIMEOUT_MS:-}}"
+  stream_drain_decimal="^\\+?0*([0-9]{1,${#DEFAULT_STREAM_DRAIN_TIMEOUT_MS}})$"
+  if [[ "${stream_drain_override}" =~ ${stream_drain_decimal} ]]; then
+    stream_drain_ms=$((10#${BASH_REMATCH[1]}))
+    if (( stream_drain_ms < DEFAULT_STREAM_DRAIN_TIMEOUT_MS )); then
+      STREAM_DRAIN_TIMEOUT_MS="${stream_drain_ms}"
+    fi
+  fi
+  # SECONDS can tick immediately after the wait starts. Allow one whole
+  # second beyond that rounding loss for STOP handling and process exit.
+  STREAM_SERVER_GRACE_SECONDS=$(( $(timeout_seconds_from_ms "${STREAM_DRAIN_TIMEOUT_MS}") + 2 ))
+fi
 
 forward_one_way_phases() {
     local pattern="$1" size="$2" deadline="$3"
@@ -1189,13 +1207,14 @@ kill_process_tree() {
 shutdown_server() {
   local pid="$1"
   local control_fd="$2"
+  local grace_seconds="$3"
   if [[ -n "${control_fd}" ]]; then
     if kill -0 "${pid}" 2>/dev/null; then
       { printf 'STOP\n' >&"${control_fd}"; } 2>/dev/null || true
     fi
     eval "exec ${control_fd}>&-"
   fi
-  if wait_for_pid "${pid}" "${SERVER_SHUTDOWN_TIMEOUT_SECONDS}"; then
+  if wait_for_pid "${pid}" "${grace_seconds}"; then
     wait "${pid}" 2>/dev/null
     return $?
   fi
@@ -1296,6 +1315,10 @@ run_multi_process_case() {
   local srv_out client_out client_err server_fifo ready_line endpoint
   local server_pid server_control_fd client_pid client_control_fd client_fifo client_ready_line server_start_ready_line
   local client_timeout case_status case_gomaxprocs
+  local server_grace_seconds="${SERVER_SHUTDOWN_TIMEOUT_SECONDS}"
+  if [[ "${pattern}" == "STREAM" ]] && (( STREAM_SERVER_GRACE_SECONDS > server_grace_seconds )); then
+    server_grace_seconds="${STREAM_SERVER_GRACE_SECONDS}"
+  fi
   local reqrep_client=0
   case_gomaxprocs="$(resolve_case_gomaxprocs "${pattern}" "${transport}" "${size}")"
   srv_out="$(mktemp "${TMP_DIR}/server.XXXXXX")"
@@ -1318,13 +1341,13 @@ run_multi_process_case() {
 
   ready_line="$(wait_for_ready_or_unsupported "${srv_out}" "${SERVER_READY_TIMEOUT_SECONDS}" || true)"
   if [[ "${ready_line}" == UNSUPPORTED,* ]]; then
-    shutdown_server "${server_pid}" "${server_control_fd}" || true
+    shutdown_server "${server_pid}" "${server_control_fd}" "${server_grace_seconds}" || true
     cat "${srv_out}" > "${case_log}"
     rm -f "${srv_out}" "${client_out}" "${client_err}"
     return 1
   fi
   if [[ "${ready_line}" != READY,* ]]; then
-    shutdown_server "${server_pid}" "${server_control_fd}" || true
+    shutdown_server "${server_pid}" "${server_control_fd}" "${server_grace_seconds}" || true
     cat "${srv_out}" > "${case_log}"
     printf 'FAIL,current,%s,%s,%s,server_ready_timeout\n' "${pattern}" "${transport}" "${size}" >> "${case_log}"
     rm -f "${srv_out}" "${client_out}" "${client_err}"
@@ -1353,26 +1376,26 @@ run_multi_process_case() {
 
     client_ready_line="$(wait_for_file_prefix "${client_out}" "CLIENT_READY," "${ONE_WAY_CLIENT_READY_TIMEOUT}" || true)"
     if [[ "${client_ready_line}" != "CLIENT_READY,${size}" ]]; then
-      case_status=1; LAST_CASE_FAIL_REASON=client_ready_timeout
+      case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:client_ready_timeout
       kill_process_tree "${client_pid}"
       wait "${client_pid}" 2>/dev/null || true
     else
       printf 'START,%s\n' "${size}" >&"${server_control_fd}" || true
       printf 'START,%s\n' "${size}" >&"${client_control_fd}" || true
       if ! forward_one_way_phases "${pattern}" "${size}" "$((SECONDS + client_timeout))"; then
-        case_status=1; LAST_CASE_FAIL_REASON=phase_timeout
+        case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:phase_timeout
         kill_process_tree "${client_pid}"
         wait "${client_pid}" 2>/dev/null || true
       elif ! wait_for_pid "${client_pid}" "${client_timeout}"; then
-        case_status=1; LAST_CASE_FAIL_REASON=client_timeout
+        case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:client_timeout
         kill_process_tree "${client_pid}"
         wait "${client_pid}" 2>/dev/null || true
       elif ! wait "${client_pid}"; then
-        case_status=1; LAST_CASE_FAIL_REASON=client_exit_nonzero
+        case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:client_exit_nonzero
       fi
     fi
     if [[ "${case_status}" -eq 0 ]] && ! wait_for_pid "${server_pid}" "${client_timeout}"; then
-      case_status=1; LAST_CASE_FAIL_REASON=server_timeout
+      case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:server_timeout
     fi
     exec {client_control_fd}>&- || true
   elif [[ "${pattern}" == "DEALER_ROUTER_REQREP" || "${pattern}" == "ROUTER_ROUTER_REQREP" ]]; then
@@ -1393,7 +1416,7 @@ run_multi_process_case() {
     rm -f "${client_fifo}"
     client_ready_line="$(wait_for_file_prefix "${client_out}" "CLIENT_DONE," "${client_timeout}" || true)"
     if [[ "${client_ready_line}" != "CLIENT_DONE,${size}" ]]; then
-      case_status=1; LAST_CASE_FAIL_REASON=client_done_timeout
+      case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:client_done_timeout
     fi
   elif [[ "${pattern}" == "STREAM" ]]; then
     # Shared C reference client; the Go binding has no STREAM client
@@ -1410,24 +1433,24 @@ run_multi_process_case() {
 
     client_ready_line="$(wait_for_file_prefix "${client_out}" "CLIENT_READY," "${ONE_WAY_CLIENT_READY_TIMEOUT}" || true)"
     if [[ "${client_ready_line}" != "CLIENT_READY,${size}" ]]; then
-      case_status=1; LAST_CASE_FAIL_REASON=client_ready_timeout
+      case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:client_ready_timeout
       kill_process_tree "${client_pid}"
       wait "${client_pid}" 2>/dev/null || true
     else
       printf 'START,%s\n' "${size}" >&"${server_control_fd}" || true
       server_start_ready_line="$(wait_for_file_prefix "${srv_out}" "SERVER_START_READY," "${ONE_WAY_CLIENT_READY_TIMEOUT}" || true)"
       if [[ "${server_start_ready_line}" != "SERVER_START_READY,${size}" ]]; then
-        case_status=1; LAST_CASE_FAIL_REASON=server_start_ready_timeout
+        case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:server_start_ready_timeout
         kill_process_tree "${client_pid}"
         wait "${client_pid}" 2>/dev/null || true
       else
         printf 'START,%s\n' "${size}" >&"${client_control_fd}" || true
         if ! wait_for_pid "${client_pid}" "${client_timeout}"; then
-          case_status=1; LAST_CASE_FAIL_REASON=client_timeout
+          case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:client_timeout
           kill_process_tree "${client_pid}"
           wait "${client_pid}" 2>/dev/null || true
         elif ! wait "${client_pid}"; then
-          case_status=1; LAST_CASE_FAIL_REASON=client_exit_nonzero
+          case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:client_exit_nonzero
         fi
       fi
     fi
@@ -1444,18 +1467,23 @@ run_multi_process_case() {
       > "${client_out}" 2> "${client_err}" &
     client_pid=$!
     if ! wait_for_pid "${client_pid}" "${client_timeout}"; then
-      case_status=1; LAST_CASE_FAIL_REASON=client_timeout
+      case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:client_timeout
       kill_process_tree "${client_pid}"
       wait "${client_pid}" 2>/dev/null || true
     elif ! wait "${client_pid}"; then
-      case_status=1; LAST_CASE_FAIL_REASON=client_exit_nonzero
+      case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:client_exit_nonzero
     fi
   fi
 
-  if ! shutdown_server "${server_pid}" "${server_control_fd}"; then
+  if ! shutdown_server "${server_pid}" "${server_control_fd}" "${server_grace_seconds}"; then
     case_status=1
+    if [[ "${pattern}" == "STREAM" ]]; then
+      local server_reason
+      server_reason="$(awk -F: '/^multi_server_error:stream_echo:(stream_route_overflow|stream_stop_undelivered)$/ { print $3; exit }' "${srv_out}")"
+      LAST_CASE_FAIL_REASON="${server_reason:-${LAST_CASE_FAIL_REASON}}"
+    fi
     if [[ -z "${LAST_CASE_FAIL_REASON}" ]]; then
-      LAST_CASE_FAIL_REASON=server_shutdown_failed
+      LAST_CASE_FAIL_REASON=exit_nonzero:server_shutdown_failed
     fi
   fi
   if (( reqrep_client )); then
@@ -1464,11 +1492,11 @@ run_multi_process_case() {
     { printf 'STOP\n' >&"${client_control_fd}"; } 2>/dev/null || true
     exec {client_control_fd}>&- || true
     if ! wait_for_pid "${client_pid}" "${SERVER_SHUTDOWN_TIMEOUT_SECONDS}"; then
-      case_status=1; LAST_CASE_FAIL_REASON=client_stop_timeout
+      case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:client_stop_timeout
       kill_process_tree "${client_pid}"
       wait "${client_pid}" 2>/dev/null || true
     elif ! wait "${client_pid}"; then
-      case_status=1; LAST_CASE_FAIL_REASON=client_exit_nonzero
+      case_status=1; LAST_CASE_FAIL_REASON=exit_nonzero:client_exit_nonzero
     fi
   fi
   {
@@ -1648,10 +1676,11 @@ for pattern_index in "${!PATTERNS[@]}"; do
             progress_case_row "${pattern}" "${size}" "${case_log}"
             continue
           fi
-          echo "FAIL,current,${pattern},${transport},${size},exit_nonzero:${LAST_CASE_FAIL_REASON:-unknown}" >> "${RAW_RESULTS_FILE}"
+          failure_reason="${LAST_CASE_FAIL_REASON:-exit_nonzero:unknown}"
+          echo "FAIL,current,${pattern},${transport},${size},${failure_reason}" >> "${RAW_RESULTS_FILE}"
           fail=$((fail + 1))
           transport_failures=$((transport_failures + 1))
-          FAILURES+=("${pattern} current ${transport} ${size}B: exit_nonzero:${LAST_CASE_FAIL_REASON:-unknown}")
+          FAILURES+=("${pattern} current ${transport} ${size}B: ${failure_reason}")
 		  if [[ "${PERF_GO_DUMP_FAILURE_LOG:-0}" == "1" ]]; then
 		    echo "--- failed case log: ${pattern} ${transport} ${size}B run ${run} ---" >&2
 		    cat "${case_log}" >&2

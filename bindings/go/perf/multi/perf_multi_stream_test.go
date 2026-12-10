@@ -120,7 +120,7 @@ func TestMultiStreamRouteDispatchFailsCellOnSecondPendingPacket(t *testing.T) {
 	dispatch.enqueue(route, second)
 	close(release)
 	err := dispatch.stop()
-	if err == nil || !strings.Contains(err.Error(), "client contract violation") {
+	if err == nil || !strings.HasPrefix(err.Error(), "multi_server_error:stream_echo:stream_route_overflow\n") {
 		t.Fatalf("stop() = %v, want client contract violation for the occupied route", err)
 	}
 	if got := awaitMultiStreamTest(t, dispatch.errors); got != err {
@@ -128,6 +128,40 @@ func TestMultiStreamRouteDispatchFailsCellOnSecondPendingPacket(t *testing.T) {
 	}
 	if len(submitting) != 0 || second.Size() != 0 {
 		t.Fatal("rejected packet was submitted or still owns its payload")
+	}
+}
+
+func TestMultiStreamStopFailsWithUnadmittedEcho(t *testing.T) {
+	t.Setenv("PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS", "20")
+	submitted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	dispatch := newMultiStreamRouteDispatchWithSubmit(
+		func(_ zlink.RoutingID, _ *zlink.Message) (zlink.SendSubmission, error) {
+			submitted <- struct{}{}
+			return testSendSubmission{result: zlink.SubmitBackpressured, release: release}, nil
+		},
+	)
+	defer func() {
+		close(release)
+		dispatch.senders.Wait()
+	}()
+	dispatch.enqueue(zlink.NewRoutingIDString("unread"), newMultiStreamTestPacket(t, "echo"))
+	awaitMultiStreamTest(t, submitted)
+	started := time.Now()
+	err := dispatch.stop()
+	if err == nil || !strings.HasPrefix(err.Error(), "multi_server_error:stream_echo:stream_stop_undelivered\n") {
+		t.Fatalf("stop() = %v, want stream_stop_undelivered", err)
+	}
+	if elapsed := time.Since(started); elapsed < 20*time.Millisecond {
+		t.Fatalf("drain returned after %v, want at least the configured 20ms", elapsed)
+	}
+}
+
+func TestMultiStreamStopWithNoOutstandingEcho(t *testing.T) {
+	t.Setenv("PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS", "0")
+	dispatch := newMultiStreamRouteDispatchWithSubmit(nil)
+	if err := dispatch.stop(); err != nil {
+		t.Fatalf("stop() = %v with no outstanding echo", err)
 	}
 }
 

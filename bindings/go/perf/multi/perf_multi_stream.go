@@ -2,15 +2,22 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	zlink "zlink.systems/zlink"
 	"zlink.systems/zlink/perf/internal/perfcommon"
 )
+
+// The runner reads the same default for the grace period before SIGTERM.
+//
+//go:embed stream_drain_timeout_ms.txt
+var multiStreamDrainTimeoutMS string
 
 // PERF_MULTI_TEST_POLICY / perf_multi_stream_server.cpp: the measured
 // surface for STREAM is the Go STREAM *server* / packet pull loop.
@@ -46,19 +53,18 @@ func runMultiStreamServer(cfg multiConfig) {
 	}))
 	perfcommon.Must(ctx.RecalculateAutoHwm())
 	flushControlLine("SERVER_START_READY,%d", cfg.msgSize)
-	var activeErr error
 	select {
 	case <-control.stop:
-	case activeErr = <-senderErrors:
+	case <-senderErrors:
 	}
 	perfcommon.PrintMultiSocketAutoHWMDetail(
 		server, monitor, cfg.pattern, cfg.transport, "server", "endpoint", zlink.SocketTypeStream, cfg.msgSize,
 	)
-	stopErr := stopSender()
-	if activeErr != nil {
-		perfcommon.Must(activeErr)
-	}
-	perfcommon.Must(stopErr)
+	perfcommon.Must(stopSender())
+}
+
+func multiStreamFailure(token, detail string) error {
+	return fmt.Errorf("multi_server_error:stream_echo:%s\n%s", token, detail)
 }
 
 func multiStreamExpectedClients(cfg multiConfig) int {
@@ -234,22 +240,27 @@ func (r *multiStreamRouteSender) enqueue(packet *zlink.Message) (bool, error) {
 	if r.stopping {
 		return false, nil
 	}
-	occupied := r.packet != nil
-	if r.pending != nil {
-		// Poller.Wait can finish admission before the sender goroutine wakes.
-		// Check the public terminal before declaring the slot occupied.
-		admitted, err := multiSendAdmissionReady(r.pending)
-		if err != nil {
-			return false, nil // The sender handles the terminal error.
-		}
-		occupied = occupied || !admitted
+	occupied, err := r.echoOutstanding()
+	if err != nil {
+		return false, nil // The sender handles the terminal error.
 	}
 	if occupied {
-		return false, fmt.Errorf("multi stream server: client contract violation: second packet before echo admission on route %s", r.source)
+		return false, multiStreamFailure("stream_route_overflow",
+			fmt.Sprintf("multi stream server: client contract violation: second packet before echo admission on route %s", r.source))
 	}
 	r.packet = packet
 	r.ready.Signal()
 	return true, nil
+}
+
+// The caller holds r.mu. Poller.Wait can finish admission before the sender
+// wakes, so check the public terminal before declaring an echo outstanding.
+func (r *multiStreamRouteSender) echoOutstanding() (bool, error) {
+	if r.pending == nil {
+		return r.packet != nil, nil
+	}
+	admitted, err := multiSendAdmissionReady(r.pending)
+	return r.packet != nil || !admitted, err
 }
 
 func (r *multiStreamRouteSender) run() {
@@ -335,29 +346,43 @@ func (d *multiStreamRouteDispatch) stop() error {
 
 	timer := time.NewTimer(multiStreamShutdownTimeout())
 	defer timer.Stop()
+	var drainErr error
 	select {
 	case <-done:
-		d.mu.Lock()
-		err := d.firstErr
-		d.mu.Unlock()
-		return err
 	case <-timer.C:
-		return fmt.Errorf("multi stream server send drain timed out")
+		for _, route := range routes {
+			route.mu.Lock()
+			outstanding, _ := route.echoOutstanding()
+			route.mu.Unlock()
+			if outstanding {
+				drainErr = multiStreamFailure("stream_stop_undelivered", "multi stream server send drain timed out")
+				break
+			}
+		}
+		if drainErr == nil {
+			<-done
+		}
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.firstErr != nil {
+		return d.firstErr
+	}
+	return drainErr
 }
 
 func multiStreamShutdownTimeout() time.Duration {
-	const fallback = 5 * time.Second
+	maxMillis, err := strconv.Atoi(strings.TrimSpace(multiStreamDrainTimeoutMS))
+	if err != nil || maxMillis <= 0 {
+		panic("invalid embedded STREAM drain timeout")
+	}
 	raw := os.Getenv("PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS")
 	if raw == "" {
 		raw = os.Getenv("PERF_SERVER_SHUTDOWN_TIMEOUT_MS")
 	}
-	if raw == "" {
-		return fallback
-	}
-	milliseconds, err := strconv.Atoi(raw)
-	if err != nil || milliseconds < 0 {
-		return fallback
+	milliseconds, err := strconv.ParseUint(strings.TrimPrefix(raw, "+"), 10, 64)
+	if err != nil || milliseconds > uint64(maxMillis) {
+		milliseconds = uint64(maxMillis)
 	}
 	return time.Duration(milliseconds) * time.Millisecond
 }
