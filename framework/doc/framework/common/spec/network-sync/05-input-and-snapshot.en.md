@@ -99,7 +99,7 @@ If there is no receiver, `CaptureObjects` is not called. A receiver whose fragme
 
 ### 4.1 Object selector
 
-For each receiver r and each object o visible to it, the server keeps an accumulated score s(r,o). At each opportunity every visible o adds priority × interest weight to s. `Put` gives the priority, default 1. The area of interest ([13](13-area-of-interest.ko.md), Korean only) gives the interest weight; without an area of interest every object is visible with weight 1. An o that has just become visible is packed first at that opportunity. Within the per-opportunity fragment budget K (option `SnapshotFragments`, default 4), objects are packed in descending s, and each packed o has the score it had when packed subtracted from s (score accumulated while sending remains).
+For each receiver r and each object o visible to it, the server keeps an accumulated score s(r,o). At each opportunity every visible o adds priority × interest weight to s. `Put` gives the priority, default 1. The priority and the interest weight must be finite values greater than 0; otherwise it is an `ArgumentOutOfRangeException` (a tick processing error). The area of interest ([13](13-area-of-interest.ko.md), Korean only) gives the interest weight; without an area of interest every object is visible with weight 1. An o that has just become visible is packed first at that opportunity. Within the per-opportunity fragment budget K (option `SnapshotFragments`, default 4), objects are packed in descending s, and each packed o has the score it had when packed subtracted from s (score accumulated while sending remains).
 
 s(r,o) is created at 0 when o first becomes visible to r and is removed when o is removed, when o leaves r's area of interest, when r leaves or reconnects, or when the epoch changes. After a reconnect or epoch change, the receiver restarts from a reliable full packet (§4.3).
 
@@ -124,6 +124,8 @@ The following are sent as reliable `NetworkSyncObjectsV2`, possibly in several f
 ### 4.4 Client application
 
 The client records, for each object, the last (tick, value) or (removal tick). A received record or removal whose tick is at or below that object's recorded tick is dropped, and only that entry. Fragments do not wait for each other and are applied independently. So a late unreliable value cannot revive a removed object, and an object that becomes visible again is applied with an absolute value of a larger tick.
+
+The client drops, regardless of object, records in unreliable fragments whose tick is below (latest received anchor tick − interpolation retention ticks). The interpolation retention ticks are the internal maximum interpolation delay ([Public interface §3](11-public-interface.en.md#3-server-match-options)) rounded up to ticks; older samples are never drawn. So a removal record is deleted once its removal tick is older than that bound — an older unreliable value is dropped first and cannot revive the object. Reliable packets (initial state, removal, leaving) are exempt from this rule, and the records are all cleared on an epoch change or reconnect.
 
 ## 6. Transport channels
 
