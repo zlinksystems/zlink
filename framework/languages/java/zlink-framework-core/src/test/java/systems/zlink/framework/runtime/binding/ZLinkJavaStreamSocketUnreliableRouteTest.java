@@ -311,6 +311,37 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
     }
 
     @Test
+    void anInterruptedReaderStillStopsItsHandlerThread() throws Exception {
+        try (var context = Zlink.createContext();
+                var stream = new ZLinkJavaStreamSocket(
+                        context.createStreamSocket(), new ZLinkStateLane(), new Admission())) {
+            var stillInterrupted = new java.util.concurrent.atomic.AtomicBoolean();
+            var deliverer = new java.util.concurrent.atomic.AtomicReference<Thread>();
+            var readerRef = new java.util.concurrent.atomic.AtomicReference<Thread>();
+            var reader = new Thread(() -> {
+                stream.receiveMonitorEvents(
+                        monitorOf(List.of(event(MonitorEventType.CONNECTION_READY, PEER))),
+                        (peer, type, code, message) -> {
+                            deliverer.set(Thread.currentThread());
+                            readerRef.get().interrupt();
+                        });
+                stillInterrupted.set(Thread.currentThread().isInterrupted());
+            });
+            readerRef.set(reader);
+            reader.start();
+            reader.join(5000);
+            assertTrue(!reader.isAlive(), "the reader did not return");
+            assertTrue(stillInterrupted.get(), "the interrupt flag was lost");
+            var handlerThread = deliverer.get();
+            assertTrue(handlerThread != null, "the monitor event was not delivered");
+            handlerThread.join(5000);
+            assertTrue(!handlerThread.isAlive(),
+                    "the handler thread outlived its reader: "
+                            + java.util.Arrays.toString(handlerThread.getStackTrace()));
+        }
+    }
+
+    @Test
     void boundActorFrameTakesTheSessionsRouteInOneEncode() throws Exception {
         for (boolean byteStream : List.of(true, false)) {
             var admission = new Admission();

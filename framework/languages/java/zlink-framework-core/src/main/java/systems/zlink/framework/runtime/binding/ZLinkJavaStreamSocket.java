@@ -473,30 +473,49 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                 ZLinkBackendSocketMonitorEvent delivering = event;
                 MonitorEventType deliveringType = eventType;
                 try {
-                    queue.put(
-                            (Runnable)
-                                    () ->
-                                            deliverMonitorEvent(
-                                                    handler,
-                                                    routingId,
-                                                    deliveringType,
-                                                    delivering,
-                                                    routeFailure));
+                    Runnable work =
+                            () ->
+                                    deliverMonitorEvent(
+                                            handler,
+                                            routingId,
+                                            deliveringType,
+                                            delivering,
+                                            routeFailure);
+                    // A full queue stops the reader; a handler thread that died (an Error from
+                    // a handler) must not leave the reader waiting for it.
+                    while (!queue.offer(work, 100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                        if (!deliverer.isAlive()) {
+                            return;
+                        }
+                    }
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     return;
                 }
             }
         } finally {
+            // The handler thread must always be told to stop, also when the reader leaves by
+            // interrupt: clear the flag for the hand-over and restore it afterwards.
+            boolean interrupted = Thread.interrupted();
             try {
-                queue.put(stop);
+                while (deliverer.isAlive()
+                        && !queue.offer(stop, 100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    // the queue is full: the handler thread is still draining it
+                }
                 deliverer.join();
-            } catch (InterruptedException interrupted) {
+            } catch (InterruptedException again) {
+                interrupted = true;
+                deliverer.interrupt();
+            }
+            if (interrupted) {
                 Thread.currentThread().interrupt();
             }
         }
     }
 
+    // Back pressure is the purpose of the bound, not throughput: it only has to absorb a burst of
+    // events (a listener accepting many connections at once) while one handler is busy. No other
+    // STREAM queue limit applies to monitor events, so this value is owned here.
     private static final int MONITOR_EVENT_QUEUE_CAPACITY = 1024;
 
     private void deliverMonitorEvent(
@@ -517,7 +536,10 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                 throw routeFailure;
             }
         } catch (Throwable failure) {
-            // Whatever a handler throws, the next event is still delivered.
+            if (failure instanceof VirtualMachineError fatal) {
+                throw fatal;
+            }
+            // Any other Throwable is logged and the next event is still delivered.
             ZLinkTelemetryOwner.log(
                     telemetryHost,
                     LOGGER,
@@ -527,6 +549,9 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             try {
                 disconnectPeer(routingId);
             } catch (Throwable disconnectFailure) {
+                if (disconnectFailure instanceof VirtualMachineError fatal) {
+                    throw fatal;
+                }
                 if (!closed.get()) {
                     ZLinkTelemetryOwner.log(
                             telemetryHost,
