@@ -12,7 +12,7 @@ metadata description=Official PostgreSQL Location and Relocation Store provider.
 metadata id=Zlink.Framework.Locations.Postgresql
 metadata license=LICENSE type=file
 metadata licenseUrl=https://aka.ms/deprecateLicenseUrl
-metadata projectUrl=https://github.com/zlink-systems/zlink
+metadata projectUrl=https://github.com/zlinksystems/zlink
 metadata version={VERSION}
 metadata repository commit={COMMIT} type=git
 dependency-group targetFramework=net10.0
