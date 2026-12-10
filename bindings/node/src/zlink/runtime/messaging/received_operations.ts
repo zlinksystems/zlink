@@ -12,27 +12,30 @@ import type {
   SendSubmission,
   SendSubmitOperation,
 } from '../../contracts/messaging/operations';
-import { PartOperationBase } from './send_operation_base';
+import { PartOperationBase, type OperationPayloadValue } from './send_operation_base';
 
-class RuntimeReceivedSendOperation
+export interface ReceivedSendOperations<Target> {
+  send(target: Target, payload: OperationPayloadValue<Message>): void;
+  sendManaged(target: Target, payload: OperationPayloadValue<Message>): SendSubmission;
+}
+
+class RuntimeReceivedSendOperation<Target>
   extends PartOperationBase<Message | BufferLike, Message>
   implements SendOperation, SendSubmitOperation {
 
   constructor(
-    private readonly _invoke: (parts: readonly Message[]) => void,
-    private readonly _invokeAsync: (parts: readonly Message[]) => SendSubmission
+    private readonly _target: Target,
+    private readonly _operations: ReceivedSendOperations<Target>
   ) {
     super((message) => message instanceof Message ? message : Message.from(message));
   }
 
   submit(): SendSubmission {
-    return this._invokeAsync(this.consumeParts());
+    return this._operations.sendManaged(this._target, this.consumePayload());
   }
 
   submit_sync(): void {
-    const parts = this.consumeParts();
-    this._invoke(parts);
-    for (const part of parts) consumeSubmittedMessage(part);
+    this._operations.send(this._target, this.consumePayload());
   }
 }
 
@@ -55,11 +58,11 @@ class RuntimeReceivedReplyOperation
   }
 }
 
-export function createReceivedSendOperation(
-  invoke: (parts: readonly Message[]) => void,
-  invokeAsync: (parts: readonly Message[]) => SendSubmission
+export function createReceivedSendOperation<Target>(
+  target: Target,
+  operations: ReceivedSendOperations<Target>
 ): SendOperation {
-  return new RuntimeReceivedSendOperation(invoke, invokeAsync);
+  return new RuntimeReceivedSendOperation(target, operations);
 }
 
 export function createReceivedReplyOperation(

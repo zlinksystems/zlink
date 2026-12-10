@@ -20,6 +20,7 @@ import { configCall, submitNativeError } from '../errors/native_errors';
 import { getNativeHandle } from '../handles/native_handle';
 import { completionOwnerOf, consumeSubmittedMessages } from '../messaging/completion_owner';
 import { requireNative } from '../native/native';
+import type { OperationPayloadValue } from '../messaging/send_operation_base';
 import {
   RoutedMessageSocket,
   RuntimeReplyOperation,
@@ -92,7 +93,7 @@ export class RouterSocket extends RoutedMessageSocket {
 
   protected sendReceivedManaged(
     routingId: Buffer,
-    parts: readonly import('../../contracts').Message[]
+    parts: OperationPayloadValue<import('../../contracts').Message>
   ): SendSubmission {
     return completionOwnerOf(this).submitSend(parts, routingId);
   }
