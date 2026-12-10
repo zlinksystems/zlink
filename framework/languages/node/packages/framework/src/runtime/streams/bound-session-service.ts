@@ -3,7 +3,8 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { ZLinkBufferMessage as ZLinkBindingMessage } from '../backend/runtime-message';
-import type { ActorRef } from '../../contracts';
+import type { ActorRef, RoutingId } from '../../contracts';
+import { streamFrameWithActorSlot } from '../foundation/service-session-binding-ingress-port';
 import { ZLinkSubmitStatus, type ZLinkSubmitResult } from '../messaging/submission-result';
 import type { Message } from '../../contracts/Common/Message';
 import { throwIfAborted } from '../abort';
@@ -139,12 +140,24 @@ export class ZLinkBoundSessionService {
       return (
         (await this.routes.submitCurrent(actorId, route.bindingToken, (current) => {
           throwIfAborted(signal);
-          const generation = unreliableChannel === undefined
-            ? undefined
-            : current.context.udpBindingGenerationForSlot(current.actorSlot);
-          return captureBoundSessionSubmission(current.context, actorId, unreliableChannel, generation)(frame);
+          return captureBoundSessionSubmission(current.context, actorId, unreliableChannel, current)(frame);
         })) ?? { status: ZLinkSubmitStatus.TargetNotFound }
       );
+    } finally {
+      frame.close();
+    }
+  }
+
+  async submitRemoteUnreliableInTurn(
+    actorId: string, sessionRid: RoutingId, payload: Uint8Array, channel: number
+  ): Promise<boolean> {
+    const route = await this.routes.routeForSessionBinding(actorId, sessionRid);
+    if (route?.actorSlot === undefined) return false;
+    const { stream } = route.context;
+    if (stream.submitBoundSessionInTurn === undefined) return false;
+    const frame = ZLinkBindingMessage.fromOwned(streamFrameWithActorSlot(payload, route.actorSlot));
+    try {
+      return await stream.submitBoundSessionInTurn(frame, channel, route);
     } finally {
       frame.close();
     }

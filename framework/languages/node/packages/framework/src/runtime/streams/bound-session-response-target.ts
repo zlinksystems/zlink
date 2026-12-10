@@ -5,6 +5,7 @@ import { ZLinkRouteDisconnectedError } from '../channels/route-disconnected-erro
 import { ZLinkSubmitStatus, type ZLinkSubmitResult } from '../messaging/submission-result';
 import { ZLinkStreamMessageKind } from './protocol';
 import type { ZLinkStreamFrameMessageFactory } from './stream-frame-factory';
+import type { ZLinkBoundSessionSlot } from './managed-stream';
 
 export interface ZLinkBoundSessionResponseTarget {
   sendResponse(
@@ -24,7 +25,7 @@ export interface ZLinkBoundSessionResponseTarget {
 export interface ZLinkBoundSessionResponseContext {
   readonly stream: {
     captureBoundSessionSubmission?(
-      actorId: string, unreliableChannel?: number, generation?: number
+      actorId: string, unreliableChannel?: number, slot?: ZLinkBoundSessionSlot
     ): (payload: Message) => Promise<ZLinkSubmitResult>;
     submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult>;
   };
@@ -34,10 +35,10 @@ export function captureBoundSessionSubmission(
   context: ZLinkBoundSessionResponseContext,
   actorId: string,
   unreliableChannel?: number,
-  generation?: number
+  slot?: ZLinkBoundSessionSlot
 ): (payload: Message) => Promise<ZLinkSubmitResult> {
   return (
-    context.stream.captureBoundSessionSubmission?.(actorId, unreliableChannel, generation) ??
+    context.stream.captureBoundSessionSubmission?.(actorId, unreliableChannel, slot) ??
     ((payload) => context.stream.submitRaw(payload, unreliableChannel))
   );
 }

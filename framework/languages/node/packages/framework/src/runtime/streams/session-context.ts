@@ -52,11 +52,13 @@ import {
 } from './session-calls';
 import { ZLinkSessionLocalActorBindings } from './session-local-actors';
 import { SessionConnectTokens, type ConnectTokenVerification } from './connect-token-verification';
+import type { ZLinkManagedStream } from './managed-stream';
 
 export interface ZLinkSessionContextStream extends ZLinkStream {
   readonly shutdownTransportClosed?: boolean;
   isShutdownForced?(): boolean;
-  captureBoundSessionSubmission?(actorId: string): (payload: Message) => Promise<ZLinkSubmitResult>;
+  captureBoundSessionSubmission?: ZLinkManagedStream['captureBoundSessionSubmission'];
+  submitBoundSessionInTurn?: ZLinkManagedStream['submitBoundSessionInTurn'];
   writeRaw(payload: Message, flags?: number): boolean;
   submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult>;
   enqueueActorBound?(actorSlot: number, actorId: string, generation: number): Promise<void>;

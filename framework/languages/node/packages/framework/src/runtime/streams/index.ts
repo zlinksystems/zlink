@@ -402,7 +402,7 @@ export class ZLinkStreamRuntimeManager {
           const bindingOwner = actorSessionBindingRuntimeOwner(this.options.bindingRuntime);
           registerServiceSessionBindingIngressPort(service, {
             actorSlot: bindingOwner.actorSlot,
-            unreliableTarget: bindingOwner.unreliableTarget
+            submitUnreliableInTurn: bindingOwner.submitUnreliableInTurn
           });
           nativeSessionRoutes.set(meshName, {
             service,
@@ -649,8 +649,8 @@ export class ZLinkStreamBindingRuntime {
       clearSessionRelocationResults: () => this.routes.clearSessionRelocationResults(),
       actorSlot: async (actorId, sessionRid) =>
         (await this.routes.routeForSessionBinding(actorId, sessionRid))?.actorSlot,
-      unreliableTarget: (actorId, sessionRid) =>
-        this.routes.routeForSessionBinding(actorId, sessionRid),
+      submitUnreliableInTurn: (actorId, sessionRid, frame, channel) =>
+        this.boundSessions.submitRemoteUnreliableInTurn(actorId, sessionRid, frame, channel),
       relocationSnapshot: (actorId, sealId) => this.routes.relocationSnapshot(actorId, sealId),
       applyRelocation: (...args) => this.routes.applyRelocation(...args),
       observeRelocationTerminal: (...args) => this.routes.observeRelocationTerminal(...args),

@@ -78,7 +78,10 @@ test('UDP binding submits the generation immediately after bound', async () => {
   const snapshot = ZLinkBufferMessage.from(encodeStreamFrame(header(0x1234), Buffer.from('{}')));
   try {
     await stream.captureBoundSessionSubmission('actor')(snapshot);
-    await stream.captureBoundSessionSubmission('actor', 0, 0x5678)(snapshot);
+    await stream.captureBoundSessionSubmission('actor', 0, {
+      actorSlot: 0x1234,
+      context: { udpBindingGenerationForSlot: () => 0x5678 }
+    })(snapshot);
   } finally {
     snapshot.close();
     boundPending.resolve();

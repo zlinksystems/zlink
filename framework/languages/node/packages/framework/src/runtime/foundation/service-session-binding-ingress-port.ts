@@ -1,17 +1,26 @@
+import {
+  decodeStreamWireFrame,
+  decodeStreamWireHeader,
+  encodeStreamWireFrame,
+  encodeStreamWireHeader
+} from '@zlink-systems/stream-wire';
 import type { RoutingId } from '../../contracts';
-import type { Message } from '../../contracts/Common/Message';
-import type { ZLinkSubmitResult } from '../messaging/submission-result';
 
 export interface ServiceSessionBindingIngressPort {
   actorSlot(actorId: string, sessionRid: RoutingId): Promise<number | undefined>;
-  unreliableTarget?(actorId: string, sessionRid: RoutingId): Promise<{
-    readonly actorSlot?: number;
-    readonly context: {
-      readonly stream: {
-        submitRaw(payload: Message, channel: number): Promise<ZLinkSubmitResult>;
-      };
-    };
-  } | undefined>;
+  submitUnreliableInTurn?(
+    actorId: string, sessionRid: RoutingId, frame: Uint8Array, channel: number
+  ): Promise<boolean>;
+}
+
+export function streamFrameWithActorSlot(frame: Uint8Array, actorSlot: number): Buffer {
+  const decodedFrame = decodeStreamWireFrame(frame);
+  const decodedHeader = decodeStreamWireHeader(decodedFrame.header);
+  const encoded = encodeStreamWireFrame(
+    encodeStreamWireHeader({ ...decodedHeader, actorSlot }),
+    decodedFrame.payload
+  );
+  return Buffer.from(encoded.buffer, encoded.byteOffset, encoded.byteLength);
 }
 
 const ports = new WeakMap<object, ServiceSessionBindingIngressPort>();

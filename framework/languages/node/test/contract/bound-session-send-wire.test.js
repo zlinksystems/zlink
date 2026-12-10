@@ -3,12 +3,14 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const delivery = require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
+const { currentOrCreateFlow, runWithFlow } = require('../../packages/framework/dist/runtime/diagnostics/flow-context');
 const observation = require('./fixtures/message-flow-observation.cjs')(delivery);
 test.after(() => observation.close());
 
 const net = require('node:net');
 const { EventEmitter, on, once } = require('node:events');
 const zlink = require('@zlink-systems/zlink');
+const { encodeStreamWireFrame } = require('@zlink-systems/stream-wire');
 const { RequestResult } = zlink;
 const framework = require('../../packages/framework/dist/internal');
 const { goldenPath } = require('../../scripts/wire-paths');
@@ -29,6 +31,10 @@ const streamProtocol = require('../../packages/framework/dist/runtime/streams/pr
 const { ZLinkDispatchErrorReporter } = require('../../packages/framework/dist/runtime/channels/dispatch-error-reporter');
 const { ZLinkMeshCompletionTable } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
 const { registerServiceSessionBindingIngressPort } = require('../../packages/framework/dist/runtime/foundation/service-session-binding-ingress-port');
+const { actorSessionBindingRuntimeOwner } = require('../../packages/framework/dist/runtime/streams/actor-session-binding-runtime-owner');
+const { ZLinkStreamSessionRuntime } = require('../../packages/framework/dist/runtime/streams/stream-session-runtime');
+const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
+const { SubmitResult, ZLinkBackendResultError } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
 
 const golden = require(goldenPath('bound-session-send-v1.json'));
@@ -165,7 +171,7 @@ function startMesh(t, nodeRid, lifecycleGeneration, queue, onProtocolError) {
   return runtime;
 }
 
-test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session owner', { timeout: 5000 }, async t => {
+test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', { timeout: 5000 }, async t => {
   await observation.reset();
   const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
   const protocolErrors = [];
@@ -254,12 +260,13 @@ test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session
     ownerLeaseGeneration: 4n
   };
   stateful.rememberActorRoute(fence);
+  let bindingGeneration = expectedBindingGeneration;
   t.mock.method(sessionNode, 'requestService', async (_target, parts) => {
     const bind = statefulWire.decodeStatefulHeader(parts[0]);
     assert.equal(bind.kind, 'boundSessionBind');
     return [statefulWire.encodeStatefulReply(bind.correlation, RequestResult.Ok, 0, {
       kind: 'streamBind',
-      bindingGeneration: expectedBindingGeneration,
+      bindingGeneration,
       authorityOwnerGeneration: 3n
     })];
   });
@@ -270,19 +277,32 @@ test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session
   const service = mesh.createStreamSessionService(nativeSocket);
   service.start();
   t.after(() => { service.close(); completions.dispose(); });
-  const stream = new framework.ZLinkManagedStream(wrapSocket(nativeSocket), sessionRid, 'stream');
-  t.mock.method(stream, 'submitRaw', async (part, channel) => {
+  const socket = wrapSocket(nativeSocket);
+  // Keep real TCP for mesh ingress and reliable data. Observe the unreliable
+  // datagram at the STREAM socket boundary, with the slot controls in order.
+  const controls = [];
+  t.mock.method(socket, 'submit', async (_rid, message) => {
+    const { header, payload } = streamProtocol.decodeStreamFrame(message.data());
+    controls.push({ name: streamProtocol.decodeStreamHeader(header).name, payload });
+  });
+  t.mock.method(socket, 'sendUnreliable', (rid, channel, generation, headerLength, body) => {
     assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
-    if (channel === 10) return { status: ZLinkSubmitStatus.Backpressured };
-    submissions.push({ part: Buffer.from(part.data()), channel });
-    return { status: ZLinkSubmitStatus.Submitted };
+    if (channel === 10) throw new ZLinkBackendResultError('submit', SubmitResult.Backpressured);
+    if (channel === 11) throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
+    submissions.push({
+      rid, channel, generation, headerLength, body: Buffer.from(body),
+      part: encodeStreamWireFrame(body.subarray(0, headerLength), body.subarray(headerLength))
+    });
+    return true;
   });
-  registerServiceSessionBindingIngressPort(service, {
-    async actorSlot() { return 1; },
-    async unreliableTarget() { return { actorSlot: 1, context: { stream } }; }
-  });
-  const bound = await completions.submit(() => service.bindActor(sessionRid, actor, 1000));
-  assert.equal(bound.terminalResult, RequestResult.Ok);
+  const stream = new framework.ZLinkManagedStream(socket, sessionRid, undefined, service, completions);
+  const bindingRuntime = new framework.ZLinkStreamBindingRuntime();
+  const sessionContext = bindingRuntime.createSessionContext(stream);
+  const actorRef = { ...actor, meshName: 'mesh', objectGeneration: actor.generation };
+  registerServiceSessionBindingIngressPort(service, actorSessionBindingRuntimeOwner(bindingRuntime));
+  await stream.bindActor(actorRef, 1000);
+  await bindingRuntime.routes.bind(sessionContext, { actorId: actor.actorId, ref: actorRef }, 'first',
+    undefined, sessionRid);
 
   const transportFrames = [];
   let received = Buffer.alloc(0);
@@ -312,16 +332,39 @@ test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session
   const enqueue = stateful.enqueueSessionDelivery.bind(stateful);
   const blocked = t.mock.method(stateful, 'enqueueSessionDelivery', (delivery, submit) =>
     enqueue(delivery, async () => { enterQueue(); await waiting; return submit(); }));
-  await source.send({ value: 'push' }).packetName('Push').metadata('seq', '3').unreliable(9).submit();
+  const flow = currentOrCreateFlow('Application');
+  await runWithFlow(flow, () =>
+    source.send({ value: 'push' }).packetName('Push').metadata('seq', '3').unreliable(9).submit()
+  );
   const pending = receivePush();
+  let following;
   try {
     await Promise.race([queued, pending]);
     assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
+    following = service.captureSubmission(stream.actorBinding(actor.actorId))(async () => submissions.length);
   } finally {
     startDelivery();
   }
   assert.equal(await pending, 'application');
   blocked.mock.restore();
+  const remote = submissions[0];
+  const announced = Buffer.from(controls.find(control => control.name === '$zlink.actor.generation').payload);
+  const generation = announced.readUInt16BE(3);
+  await t.test('a: record 36 uses the announced UDP slot generation', () => {
+    assert.notEqual(generation, 0);
+    assert.equal(remote.generation, generation);
+  });
+  await t.test('c: remote submission completes inside its FIFO turn before the following job', async () => {
+    assert.equal(await following, 1);
+    assert.equal(remote.generation, generation);
+  });
+  const local = await runWithFlow(flow, () => bindingRuntime.submitLocalBoundSession(
+    actor.actorId, { value: 'push' }, 'Push', new Map([['seq', '3']]), undefined, 9
+  ));
+  await t.test('d: local push and record 36 pass identical arguments to the socket', () => {
+    assert.equal(local.status, ZLinkSubmitStatus.Submitted);
+    assert.deepEqual(submissions[1], remote);
+  });
   await source.send({ value: 'push' }).packetName('Push').unreliable(10).submit();
   assert.equal(await receivePush(), 'dropped');
   assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
@@ -356,21 +399,15 @@ test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session
   await observation.observed();
   assert.equal(events().length, beforeMalformed);
   assert.equal(protocolErrors.length, 2);
-  assert.deepEqual(drops.map(drop => ({
+  const rejectionFields = drops.map(drop => ({
     outcome: drop.outcome,
     action: drop.action,
     reason: drop.reason,
     session: drop.stream_session_id,
     packetName: drop.packet_name
-  })), ['backpressure', 'stale_target', 'stale_target', 'stale_target'].map(reason => ({
-    outcome: 'dropped',
-    action: 'drop',
-    reason,
-    session: reason === 'backpressure' ? sessionRid.toHex().toLowerCase() : undefined,
-    packetName: undefined
-  })));
-  assert.deepEqual(submissions.map(value => value.channel), [9]);
-  for (const [part, seq] of [[transportFrames[0], '1'], [submissions[0].part, '3']]) {
+  }));
+  assert.deepEqual(submissions.map(value => value.channel), [9, 9]);
+  for (const [part, seq] of [[transportFrames[0], '1'], [remote.part, '3']]) {
     const decoded = streamProtocol.decodeStreamFrame(part);
     const header = streamProtocol.decodeStreamHeader(decoded.header);
     assert.equal(header.actorSlot, 1);
@@ -378,4 +415,77 @@ test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session
     assert.equal(header.kind, streamProtocol.ZLinkStreamMessageKind.Send);
     assert.deepEqual(JSON.parse(Buffer.from(decoded.payload).toString('utf8')), { value: 'push' });
   }
+
+  await t.test('b: rebind drops the old record and uses the new slot for current UDP pushes', async () => {
+    await bindingRuntime.routes.unbind(actor.actorId, sessionContext, 'first');
+    bindingGeneration++;
+    await stream.bindActor(actorRef, 1000);
+    await bindingRuntime.routes.bind(sessionContext, { actorId: actor.actorId, ref: actorRef }, 'second',
+      undefined, sessionRid);
+    const generationControl = controls.filter(control => control.name === '$zlink.actor.generation').at(-1);
+    const next = Buffer.from(generationControl.payload);
+    const oldRecord = rawSend.mock.calls[1].arguments[1];
+    assert.equal(await actorNode.sendApplication('session-owner', oldRecord), true);
+    assert.equal(await receivePush(), 'dropped');
+    assert.equal(submissions.length, 2);
+    const currentHead = Buffer.from(oldRecord[0]);
+    currentHead.writeBigUInt64BE(bindingGeneration, 49);
+    assert.equal(await actorNode.sendApplication('session-owner', [currentHead, oldRecord[1]]), true);
+    assert.equal(await receivePush(), 'application');
+    const current = submissions[2];
+    const header = streamProtocol.decodeStreamHeader(current.body.subarray(0, current.headerLength));
+    assert.notEqual(next.readUInt16BE(1), announced.readUInt16BE(1));
+    assert.equal(header.actorSlot, next.readUInt16BE(1));
+
+    const handled = [];
+    const receiver = new ZLinkStreamSessionRuntime({
+      socket: {},
+      bindingRuntime: new framework.ZLinkStreamBindingRuntime(),
+      sessionFactory: context => ({
+        context,
+        async onDispatch(_dispatch, payload) { handled.push(payload.decode()); }
+      })
+    }, 'udp-receiver');
+    const receivingSession = await receiver.session;
+    receivingSession.context.bindLocal({ actorId: actor.actorId }, 'first',
+      announced.readUInt16BE(1), generation);
+    receivingSession.context.unbindLocal(actor.actorId, 'first');
+    receivingSession.context.bindLocal({ actorId: actor.actorId }, 'second',
+      next.readUInt16BE(1), next.readUInt16BE(3));
+    for (const [index, packet] of [remote, current].entries()) {
+      const decoded = streamProtocol.decodeStreamFrame(packet.part);
+      await new Promise(resolve => receiver.enqueuePacket(
+        ZLinkBufferMessage.from(decoded.payload),
+        streamProtocol.decodeStreamHeader(decoded.header),
+        { close: resolve },
+        undefined, undefined, undefined,
+        { channel: packet.channel, sequence: index + 1, bindingGeneration: packet.generation }
+      ));
+      assert.deepEqual(handled, index === 0 ? [] : [{ value: 'push' }]);
+    }
+  });
+  assert.deepEqual(rejectionFields, ['backpressure', 'stale_target', 'stale_target', 'stale_target'].map(reason => ({
+    outcome: 'dropped',
+    action: 'drop',
+    reason,
+    session: reason === 'backpressure' ? sessionRid.toHex().toLowerCase() : undefined,
+    packetName: undefined
+  })));
+  await t.test('unreliable peer failure uses the STREAM disconnect lifecycle', async () => {
+    const disconnect = t.mock.method(nativeSocket, 'disconnectRid');
+    const [oldHead, payload] = rawSend.mock.calls[1].arguments[1];
+    const head = Buffer.from(oldHead);
+    head.writeBigUInt64BE(bindingGeneration, 49);
+    head[head.length - 1] = 11;
+    const firstDrop = events().length;
+    assert.equal(await actorNode.sendApplication('session-owner', [head, payload]), true);
+    assert.equal(await receivePush(), 'dropped');
+    await observation.observed();
+    assert.equal(disconnect.mock.callCount(), 1);
+    assert.equal(disconnect.mock.calls[0].arguments[0].toHex(), sessionRid.toHex());
+    assert.equal(events().length - firstDrop, 1);
+    assert.equal(events().at(-1).reason, 'stale_target');
+    assert.equal(events().at(-1).stream_session_id, sessionRid.toHex().toLowerCase());
+    assert.equal(events().at(-1).packet_name, undefined);
+  });
 });
