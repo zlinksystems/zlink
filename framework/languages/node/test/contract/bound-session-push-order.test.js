@@ -161,25 +161,25 @@ for (const [name, send] of Object.entries(operations)) {
   });
 }
 
-test('in-turn STREAM fallback returns the socket completion without allocating a continuation', () => {
-  const pending = Promise.resolve();
-  const seen = [];
-  pending.then = function (onFulfilled, onRejected) {
-    seen.push(onFulfilled, onRejected);
-    return Promise.prototype.then.call(this, onFulfilled, onRejected);
-  };
+test('in-turn unreliable STREAM send allocates no continuation and never falls back to a reliable submit', () => {
+  const submitted = [];
+  const unreliable = [];
+  let accept = true;
   const stream = new ZLinkManagedStream({
-    sendUnreliable: () => false,
-    submit: () => pending
+    sendUnreliable: (...args) => { unreliable.push(args); return accept; },
+    submit: (...args) => { submitted.push(args); return Promise.resolve(); }
   }, 'session');
+  stream.updateAddresses('tcp://127.0.0.1:1', 'peer');
   const frame = ZLinkBufferMessage.from(encodeActorBoundFrame(1, 'actor'));
+  const slot = { actorSlot: 1, context: { udpBindingGenerationForSlot: () => 9 } };
   try {
-    const result = stream.submitBoundSessionInTurn(frame, 7, {
-      actorSlot: 1,
-      context: { udpBindingGenerationForSlot: () => 9 }
-    });
-    assert.equal(seen.length, 0, 'zero per-push Promise continuations');
-    assert.equal(result, pending);
+    // Accepted by Core: synchronous, no Promise, no reliable submit.
+    assert.equal(stream.submitBoundSessionInTurn(frame, 7, slot), undefined);
+    assert.equal(unreliable.length, 1);
+    // Core NotSupported (INPROC) is a failure; it is not turned into a reliable send.
+    accept = false;
+    assert.throws(() => stream.submitBoundSessionInTurn(frame, 7, slot));
+    assert.equal(submitted.length, 0);
   } finally {
     frame.close();
   }
