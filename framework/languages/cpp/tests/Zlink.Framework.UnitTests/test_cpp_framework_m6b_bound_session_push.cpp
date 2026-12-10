@@ -81,7 +81,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
       node_rid_t::from_string ("dst"), "player", "actor-a", 1);
     std::vector<detail::stream_header_t> writes;
     if (roundtrip) {
-        streams.attach_udp_transport (stream, {});
+        streams.attach_unreliable_receive (stream, {});
         detail::session_actor_manager_access_t::attach (session_actors, stream);
         detail::session_actor_manager_access_t::bind_disconnect (
           session_actors, {}, {}, std::shared_ptr<stateful::stream_session_registry_t> (

@@ -278,7 +278,7 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
     bind_stream_serializers (builder, serializers);
     auto streams = stream_runtime_t::from (builder);
     auto stream = streams.open_session ("trace");
-    streams.attach_udp_transport (stream, {});
+    streams.attach_unreliable_receive (stream, {});
     actor_gateway_runtime_t gateway;
     gateway.bind_serializers (serializers);
     auto manager = gateway.manager ();
