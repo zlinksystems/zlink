@@ -28,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicIntegerArray;
@@ -40,8 +41,7 @@ final class PerfMultiSocketReqRep {
     /** C reference perf_aux_poll_wait_ms() (perf_multi_poll.hpp:39). */
     private static final int AUX_POLL_WAIT_MS = 100;
     private static final long NS_PER_SECOND = 1_000_000_000L;
-    private static final long LATENCY_SETTLE_NS = 500_000_000L;
-    private static final double TARGET_RATE_FRACTION = 0.8d;
+    private static final long NS_PER_MS = 1_000_000L;
     /**
      * Opt-in submit instrumentation. Off by default so measured runs keep the
      * plain submission and completion callbacks.
@@ -202,8 +202,9 @@ final class PerfMultiSocketReqRep {
             + config.durationSeconds() * 1_000_000_000L;
         int latencySeconds = PerfUtil.intEnv("PERF_MULTI_LATENCY_DURATION_SECONDS",
             config.durationSeconds());
-        AtomicLong pacedEpoch = new AtomicLong();
-        AtomicLong activeReplies = new AtomicLong();
+        CompletionMetrics completions = new CompletionMetrics(metrics,
+            config.size(), activeEnd, latencySeconds * NS_PER_SECOND);
+        AtomicLong activeAccepted = new AtomicLong();
         int requestTimeoutMs = resolveRequestTimeoutMs();
         Duration timeout = Duration.ofMillis(requestTimeoutMs);
         int clientCount = clients.size();
@@ -213,23 +214,8 @@ final class PerfMultiSocketReqRep {
                 long receivedAt = System.nanoTime();
                 Message payload = error == null
                     ? PerfUtil.measurementPayload(parts) : null;
-                int messagePhase = payload == null ? -1
-                    : PerfUtil.headerPhase(payload, config.size());
-                if (error == null && payload != null
-                    && messagePhase == PHASE_ACTIVE && receivedAt < activeEnd) {
-                    metrics.recordEvent();
-                    activeReplies.incrementAndGet();
-                } else if (error == null && payload != null
-                    && messagePhase == PHASE_LATENCY) {
-                    long sentAt = PerfUtil.decodeHeader(payload, config.size(),
-                        receivedAt).sentTsNanos();
-                    long epoch = pacedEpoch.get();
-                    long sampleStart = epoch + LATENCY_SETTLE_NS;
-                    long sampleEnd = sampleStart + latencySeconds * NS_PER_SECOND;
-                    if (sentAt >= sampleStart && sentAt < sampleEnd
-                        && receivedAt >= sentAt) {
-                        metrics.recordLatencySampleNanos((receivedAt - sentAt) / 2L);
-                    }
+                if (payload != null) {
+                    completions.recordCompletion(payload, receivedAt);
                 } else if (error != null) {
                     Throwable cause = PerfMultiAsyncSendLoop.completionCause(
                         error);
@@ -280,7 +266,9 @@ final class PerfMultiSocketReqRep {
                     submitted = true;
                     SubmitResult result = submission.result();
                     if (result == SubmitResult.OK) {
-                        // Remains eligible for the next round-robin turn.
+                        if (System.nanoTime() < activeEnd) {
+                            activeAccepted.incrementAndGet();
+                        }
                     } else {
                         if (result != SubmitResult.BACKPRESSURED) {
                             throw new IllegalStateException(
@@ -296,6 +284,8 @@ final class PerfMultiSocketReqRep {
                             if (error != null) {
                                 failure.compareAndSet(null,
                                     PerfMultiAsyncSendLoop.completionCause(error));
+                            } else if (System.nanoTime() < activeEnd) {
+                                activeAccepted.incrementAndGet();
                             }
                             backpressured.set(socketIndex, 0);
                             pendingAdmissions.decrementAndGet();
@@ -328,16 +318,14 @@ final class PerfMultiSocketReqRep {
                 throw new IllegalStateException("multi socket reqrep failed",
                     failure.get());
             }
-            long completedActive = activeReplies.get();
+            long completedActive = metrics.eventCount();
             if (completedActive <= 0) {
                 throw new IllegalStateException("multi socket reqrep had no active replies");
             }
             long epoch = System.nanoTime();
-            pacedEpoch.set(epoch);
-            double rate = completedActive / (double) config.durationSeconds()
-                * TARGET_RATE_FRACTION;
-            long pacedEnd = epoch + LATENCY_SETTLE_NS
-                + latencySeconds * NS_PER_SECOND;
+            long pacedEnd = completions.startPaced(epoch);
+            double rate = PerfMultiPacing.targetRate(completedActive, config.durationSeconds());
+            PacedAdmissions pacedAdmissions = new PacedAdmissions();
             int nextSender = 0;
             long pacedSubmitted = 0;
             while (System.nanoTime() < pacedEnd && failure.get() == null) {
@@ -345,8 +333,8 @@ final class PerfMultiSocketReqRep {
                 long sendDue = epoch + (long) (pacedSubmitted
                     * NS_PER_SECOND / rate);
                 if (now < sendDue) {
-                    completionPoller.poll((int) Math.min(50,
-                        Math.max(0, (sendDue - now) / 1_000_000L)));
+                    completionPoller.poll((int) Math.min(PerfMultiPacing.MAX_WAIT_MS,
+                        (sendDue - now) / NS_PER_MS));
                     continue;
                 }
                 int selected = -1;
@@ -369,19 +357,28 @@ final class PerfMultiSocketReqRep {
                     timeout, outstanding, diagnostics == null ? completion
                         : diagnostics.beforeSubmit(selected));
                 pacedSubmitted++;
-                if (submission.result() == SubmitResult.BACKPRESSURED) {
+                SubmitResult result = submission.result();
+                if (result == SubmitResult.BACKPRESSURED) {
                     backpressured.set(selected, 1);
                     pendingAdmissions.incrementAndGet();
+                    if (diagnostics != null) {
+                        diagnostics.recordBackpressure();
+                    }
                     int socketIndex = selected;
                     submission.admitted().whenComplete((ignored, error) -> {
-                        if (error != null) failure.compareAndSet(null,
-                            PerfMultiAsyncSendLoop.completionCause(error));
+                        if (error != null) {
+                            failure.compareAndSet(null,
+                                PerfMultiAsyncSendLoop.completionCause(error));
+                        } else {
+                            pacedAdmissions.record(sendDue);
+                        }
                         backpressured.set(socketIndex, 0);
                         pendingAdmissions.decrementAndGet();
                     });
-                } else if (submission.result() != SubmitResult.OK) {
-                    throw new IllegalStateException("async request returned "
-                        + submission.result());
+                } else if (result == SubmitResult.OK) {
+                    pacedAdmissions.record(sendDue);
+                } else {
+                    throw new IllegalStateException("async request returned " + result);
                 }
                 completionPoller.poll(0);
             }
@@ -396,6 +393,16 @@ final class PerfMultiSocketReqRep {
                 throw new IllegalStateException("multi socket reqrep paced phase failed",
                     failure.get());
             }
+            double activeSeconds = config.durationSeconds();
+            double pacedReceivedRate = latencySeconds > 0
+                ? completions.pacedReceived.get() / (double) latencySeconds : 0.0;
+            System.out.printf(Locale.ROOT,
+                "BENCH_DIAG,%s,%d,active_sender_rate,%.12g,target_sender_rate,%.12g"
+                    + ",latency_sends,%d,late_sends_gt_1ms,%d,received_rate,%.12g"
+                    + ",paced_received_rate,%.12g,caught_up,no,catch_up_seconds,-1%n",
+                config.pattern(), config.size(), activeAccepted.get() / activeSeconds,
+                rate, pacedAdmissions.accepted.get(), pacedAdmissions.late.get(),
+                completedActive / activeSeconds, pacedReceivedRate);
         }
         // Diagnostic only: the aggregate never sees this line. A timed-out
         // request is dropped from the measurement, so the count states how
@@ -404,9 +411,66 @@ final class PerfMultiSocketReqRep {
         if (diagnostics != null) {
             diagnostics.report(config, System.err);
         }
+        if (metrics.latencySampleCount() == 0) {
+            throw new NoLatencySamples();
+        }
         // No wire stop token here: PERF_POLICY.md:481 keeps STOP a runner
         // orchestration command, and the C request/reply server terminates on
         // the runner stdin STOP alone.
+    }
+
+    static final class NoLatencySamples extends RuntimeException {}
+
+    static final class CompletionMetrics {
+        private final PerfUtil.Metrics metrics;
+        private final int size;
+        private final long activeEnd;
+        private final long latencyNs;
+        private final AtomicLong pacedReceived = new AtomicLong();
+        private volatile long sampleStart;
+
+        CompletionMetrics(PerfUtil.Metrics metrics, int size, long activeEnd,
+                          long latencyNs) {
+            this.metrics = metrics;
+            this.size = size;
+            this.activeEnd = activeEnd;
+            this.latencyNs = latencyNs;
+        }
+
+        long startPaced(long epoch) {
+            long start = epoch + PerfMultiPacing.SETTLE_NS;
+            sampleStart = start;
+            return start + latencyNs;
+        }
+
+        void recordCompletion(Message payload, long receivedAt) {
+            int phase = PerfUtil.headerPhase(payload, size);
+            if (phase == PHASE_ACTIVE && receivedAt < activeEnd) {
+                metrics.recordEvent();
+            } else if (phase == PHASE_LATENCY) {
+                long sentAt = PerfUtil.decodeHeader(payload, size, receivedAt).sentTsNanos();
+                long start = sampleStart;
+                long end = start + latencyNs;
+                if (receivedAt >= start && receivedAt < end) {
+                    pacedReceived.incrementAndGet();
+                }
+                if (sentAt >= start && sentAt < end && receivedAt >= sentAt) {
+                    metrics.recordLatencySampleNanos((receivedAt - sentAt) / 2L);
+                }
+            }
+        }
+    }
+
+    private static final class PacedAdmissions {
+        private final AtomicLong accepted = new AtomicLong();
+        private final AtomicLong late = new AtomicLong();
+
+        void record(long due) {
+            if (System.nanoTime() - due > NS_PER_MS) {
+                late.incrementAndGet();
+            }
+            accepted.incrementAndGet();
+        }
     }
 
     /**
