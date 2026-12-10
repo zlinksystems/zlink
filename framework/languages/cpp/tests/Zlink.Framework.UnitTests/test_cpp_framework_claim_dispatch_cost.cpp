@@ -360,7 +360,7 @@ bool verify_cost (host::public_host_runtime_t &target, bool channel, bool owning
     const dispatch_t callback =
       owning_callback
         ? dispatch_t ([invoke, padding = std::array<std::uint64_t, 8>{}] (
-                        const auto &ready, const auto &record, auto parts, auto permit) {
+                        const auto &ready, auto &record, auto parts, auto permit) {
               require (padding.front () == 0, "callback capture changed");
               invoke (ready, record, std::move (parts), std::move (permit));
           })

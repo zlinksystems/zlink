@@ -599,7 +599,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
               [weak = std::weak_ptr (node), registration, services = _services,
                serializers = _serializers, filters = _filters, options = _dispatch_options,
                executor = _application_dispatch.get ()] (
-                const host::ready_record_t &owner, const host::receive_record_t &record,
+                const host::ready_record_t &owner, host::receive_record_t &record,
                 std::vector<zlink::message_t> parts, application_job_queue_t::permit_t permit) {
                   const auto node = weak.lock ();
                   if (!node)
@@ -868,7 +868,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                        take = std::move (take)] () mutable -> std::optional<serial_prefix_work_t> {
                           std::optional<serial_prefix_work_t> item;
                           take ([&] (const host::ready_record_t &owner,
-                                     const host::receive_record_t &record,
+                                     host::receive_record_t &record,
                                      std::vector<zlink::message_t> parts,
                                      application_job_queue_t::permit_t permit) {
                               node->application_work_enqueued ();
@@ -877,17 +877,32 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                               item->options.application_record = record.application_record;
                               if (record.before_application_handler || permit)
                                   record.application_record->admission.retain_initial (
-                                    handler_entry_t (record.before_application_handler,
-                                                     std::move (permit)));
+                                    handler_entry_t (
+                                      std::exchange (record.before_application_handler, {}),
+                                      std::move (permit)));
                               record.application_record->retire_invocation =
                                 [node] (result_t<void>) {
                                     node->application_work_started ();
                                     node->application_work_finished ();
                                 };
-                              auto accepted_record = record;
-                              accepted_record.before_application_handler = {};
-                              item->work = [node, registration, owner,
-                                            record = std::move (accepted_record),
+                              item->cancel = [node, kind = record.kind,
+                                              reply_host = record.reply_token.host,
+                                              accepted = record.application_record] {
+                                  node->application_work_started ();
+                                  application_dispatch_terminal_owner_t terminal (
+                                    node, [&accepted] { accepted->settle_native_dispatch (); });
+                                  host::reply_token_t reply_token;
+                                  reply_token.host = reply_host;
+                                  reply_token.local_reply = [&accepted] (const auto &parts) {
+                                      return accepted->native_reply
+                                             && accepted->native_reply (
+                                               protocol::application_payload_t::from_parts (parts));
+                                  };
+                                  reject_application_request (
+                                    kind, reply_token, {}, framework_error_kind_t::shutting_down,
+                                    "Actor private application queue is stopping");
+                              };
+                              item->work = [node, registration, owner, record = std::move (record),
                                             parts = std::move (parts), services, serializers,
                                             filters, options] (auto complete) mutable {
                                   record.application_record->retire_invocation = {};
@@ -895,20 +910,6 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                   dispatch_application (
                                     node, registration, owner, record, std::move (parts), false,
                                     services, serializers, filters, *options, std::move (complete));
-                              };
-                              item->cancel = [node, record] {
-                                  node->application_work_started ();
-                                  application_dispatch_terminal_owner_t terminal (
-                                    node, record.complete_stateful_dispatch, {});
-                                  auto parts = stateful::with_accepted_application (
-                                    *record.application_record->payload (),
-                                    [] (auto, const auto &application) {
-                                        return protocol::decode_application_parts (application);
-                                    });
-                                  reject_application_request (
-                                    record, std::move (parts),
-                                    framework_error_kind_t::shutting_down,
-                                    "Actor private application queue is stopping");
                               };
                           });
                           return item;

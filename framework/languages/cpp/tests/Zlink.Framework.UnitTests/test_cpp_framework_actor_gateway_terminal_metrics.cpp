@@ -194,6 +194,7 @@ int actor_native_terminal_cause (std::string_view cause,
                      .to_string ()
                  : std::string ("payload");
     record.application_record = accepted_actor_fifo_record (fence, 1, header, payload);
+    const auto accepted_identity = std::weak_ptr (record.application_record);
     record.retain_mailbox_reservation = [&] {
         ++retained;
         // Host invokes this only after the Actor queue has taken this record.
@@ -295,7 +296,8 @@ int actor_native_terminal_cause (std::string_view cause,
         assert (completed.wait_for (5s) == std::future_status::ready);
         auto backlog = spots.take_actor_handoff_backlog (actor);
         assert (backlog.size () == 1);
-        assert (backlog.front ().application_record == record.application_record);
+        assert (backlog.front ().application_record
+                && backlog.front ().application_record == accepted_identity.lock ());
         assert (backlog.front ().packet_name == header.message_name);
         assert (!backlog.front ().is_request);
         {

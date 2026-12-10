@@ -9,6 +9,13 @@ namespace zlink::framework::runtime
 {
 struct mesh_node_host_service_test_access_t
 {
+    static void reject_application (const host::ready_record_t &owner,
+                                    host::receive_record_t &record)
+    {
+        mesh_node_host_service_t::dispatch_application (
+          {}, {}, owner, record, {}, true, nullptr, nullptr, nullptr, {});
+    }
+
     static void selection_services (mesh_node_host_service_t &service, service_provider_t &provider)
     {
         service._services = &provider;
