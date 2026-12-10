@@ -1,3 +1,4 @@
+import { submitResultReason } from '../messaging/submission-result';
 import type { ApplicationIngressRecordOwner } from '../application-jobs/application-ingress-record-owner';
 import { ZLinkStateLane, startOutsideStateLane } from '../execution/state-lane';
 import { requestTerminalError } from '../messaging/request-deadline';
@@ -2520,9 +2521,7 @@ export class ServiceStatefulRuntime {
       payload,
       unreliableChannel
     );
-    return this.submitOneWay(binding.sessionOwnerNodeRid, parts.map(
-      frame => Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength)
-    ));
+    return this.submitOneWay(binding.sessionOwnerNodeRid, parts);
   }
 
   expireOperations(nowMs: number, turnDeadlineMs: number): number {
@@ -4666,15 +4665,9 @@ export class ServiceStatefulRuntime {
       // Mesh ingress owns protocol errors and unexpected infrastructure exceptions.
       // Local callers receive those same exceptions directly.
       if (result === undefined) throw error;
-      const reason =
-        result === SubmitResult.Backpressured || result === SubmitResult.NotAdmitted
-          ? ZLinkDispatchErrorReason.Backpressure
-          : result === SubmitResult.Terminated
-            ? ZLinkDispatchErrorReason.Shutdown
-            : result === SubmitResult.NotFound || result === SubmitResult.NotConnected
-              ? ZLinkDispatchErrorReason.StaleTarget
-              : ZLinkDispatchErrorReason.HandlerException;
-      this.traceRejectedBoundSessionSend(actor.actorId, sourceRid, sessionRid, reason, error);
+      this.traceRejectedBoundSessionSend(
+        actor.actorId, sourceRid, sessionRid, submitResultReason(result), error
+      );
       return result;
     } finally {
       job?.close();
@@ -5282,12 +5275,12 @@ export class ServiceStatefulRuntime {
 
   private async submitOneWay(
     targetNodeRid: string,
-    parts: readonly Buffer[],
+    wireParts: readonly Uint8Array[],
     targetNodeGeneration?: bigint
   ): Promise<number> {
     this.requireOpen();
     if (targetNodeRid === this.nodeRid) {
-      parts = copyRetainedServiceFrames(parts);
+      const parts = copyRetainedServiceFrames(wireParts);
       const applicationJobOwner = await this.raw.reserveLocalIngress();
       if (captureZLinkExecutionTurn() !== undefined) {
         //  The sender is inside a Spot serial turn. Running ingress inline
@@ -5336,7 +5329,7 @@ export class ServiceStatefulRuntime {
         applicationJobOwner.close();
       }
     }
-    return (await this.raw.sendApplication(targetNodeRid, parts, targetNodeGeneration))
+    return (await this.raw.sendApplication(targetNodeRid, wireParts, targetNodeGeneration))
       ? SubmitResult.Ok
       : SubmitResult.NotConnected;
   }
@@ -7361,7 +7354,7 @@ function emptyPayload(): ServiceApplicationPayload {
   };
 }
 
-function copyRetainedServiceFrames(parts: readonly Buffer[]): Buffer[] {
+function copyRetainedServiceFrames(parts: readonly Uint8Array[]): Buffer[] {
   return parts.map((part) => copyPayloadBytes(part));
 }
 

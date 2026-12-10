@@ -58,7 +58,7 @@ export interface ZLinkSessionContextStream extends ZLinkStream {
   readonly shutdownTransportClosed?: boolean;
   isShutdownForced?(): boolean;
   captureBoundSessionSubmission?: ZLinkManagedStream['captureBoundSessionSubmission'];
-  submitBoundSessionInTurn?: ZLinkManagedStream['submitBoundSessionInTurn'];
+  submitBoundSessionInTurn: ZLinkManagedStream['submitBoundSessionInTurn'];
   writeRaw(payload: Message, flags?: number): boolean;
   submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult>;
   enqueueActorBound?(actorSlot: number, actorId: string, generation: number): Promise<void>;

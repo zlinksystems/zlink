@@ -184,11 +184,10 @@ export class ZLinkManagedStream implements ZLinkStream {
   /** Submits from the caller's Session egress turn without entering the FIFO again. */
   submitBoundSessionInTurn(
     payload: Message, channel: number, slot: ZLinkBoundSessionSlot
-  ): boolean | Promise<boolean> {
+  ): false | Promise<void> | undefined {
     const generation = slot.context.udpBindingGenerationForSlot(slot.actorSlot);
     if (generation === undefined) return false;
-    const pending = this.submitUnreliable(payload, channel, generation);
-    return pending === undefined ? true : pending.then(() => true);
+    return this.submitUnreliable(payload, channel, generation);
   }
 
   private boundActorEgress(actorId: string) {
@@ -209,7 +208,7 @@ export class ZLinkManagedStream implements ZLinkStream {
     try {
       if (slot === undefined) {
         await this.submitUnreliable(payload, channel, 0);
-      } else if (!await this.submitBoundSessionInTurn(payload, channel, slot)) {
+      } else if ((await this.submitBoundSessionInTurn(payload, channel, slot)) === false) {
         return { status: ZLinkSubmitStatus.TargetNotFound };
       }
       return submittedResult;
