@@ -105,6 +105,22 @@ def test_send_batch_validation_submits_nothing(pair):
         assert not receiver.recv_into(ordinary, flags=zlink.RecvFlags.DONT_WAIT)
 
 
+def test_stream_send_batch_rejects_invalid_routing_id_before_native_submit(monkeypatch):
+    import zlink._runtime.sockets.socket_base as socket_base
+
+    with zlink.create_context() as context, zlink.create_stream_socket(context) as stream:
+        calls = []
+        monkeypatch.setattr(
+            socket_base._native_extension,
+            "send_batch",
+            lambda *args: calls.append(args),
+        )
+        with pytest.raises(zlink.SubmitError) as error:
+            stream.send_batch([(b"short", (b"payload",))])
+        assert error.value.result is zlink.SubmitResult.INVALID_ARGUMENT
+        assert calls == []
+
+
 def test_receive_batch_relays_received_records(managed_link):
     sender, receiver, ordinary, route = managed_link
     expected = [b"multipart", b"", b"relay"]

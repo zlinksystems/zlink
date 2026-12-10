@@ -2206,7 +2206,8 @@ static PyObject *py_recv_batch (PyObject *self, PyObject *args)
         PyErr_SetString (PyExc_ValueError, "max_records must be at least 1");
         return NULL;
     }
-    recv_batch_record_t *records = PyMem_Calloc ((size_t) limit, sizeof (*records));
+    Py_ssize_t capacity = limit < 4 ? limit : 4;
+    recv_batch_record_t *records = calloc ((size_t) capacity, sizeof (*records));
     if (!records)
         return PyErr_NoMemory ();
 
@@ -2214,6 +2215,22 @@ static PyObject *py_recv_batch (PyObject *self, PyObject *args)
     int rc = ZLINK_RECV_OK, err = 0;
     Py_BEGIN_ALLOW_THREADS
     for (; count < limit; ++count) {
+        if (count == capacity) {
+            Py_ssize_t next = capacity > PY_SSIZE_T_MAX / 2 ? limit : capacity * 2;
+            if (next > limit)
+                next = limit;
+            recv_batch_record_t *grown = realloc (
+              records, (size_t) next * sizeof (*records));
+            if (!grown) {
+                rc = ZLINK_RECV_INTERNAL_ERROR;
+                err = ENOMEM;
+                break;
+            }
+            memset (grown + capacity, 0,
+                    (size_t) (next - capacity) * sizeof (*records));
+            records = grown;
+            capacity = next;
+        }
         recv_batch_record_t *record = &records[count];
         void *socket_handle = (void *) (uintptr_t) handle;
         rc = packet ? receive_packet_record (socket_handle, record, &err)
@@ -2257,7 +2274,7 @@ static PyObject *py_recv_batch (PyObject *self, PyObject *args)
         if (records[i].count)
             zlink_multipart_close (records[i].parts, records[i].count);
     }
-    PyMem_Free (records);
+    free (records);
     return rows ? Py_BuildValue ("Nii", rows, rc, err) : NULL;
 }
 
@@ -3727,9 +3744,16 @@ static PyObject *py_send_batch (PyObject *self, PyObject *args)
                 PyErr_Clear ();
         }
     }
-    if (error_type)
+    if (error_type) {
+        PyObject *accepted_value = PyLong_FromSsize_t (accepted);
+        if (accepted_value) {
+            if (PyObject_SetAttrString (error, "accepted_count", accepted_value) < 0)
+                PyErr_Clear ();
+            Py_DECREF (accepted_value);
+        } else
+            PyErr_Clear ();
         PyErr_Restore (error_type, error, traceback);
-    else
+    } else
         result = Py_BuildValue ("nii", accepted, rc, err);
 done:
     for (Py_ssize_t i = 0; i < length; ++i) {

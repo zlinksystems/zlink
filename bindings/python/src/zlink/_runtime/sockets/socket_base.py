@@ -718,7 +718,7 @@ class _PythonMessageSocket(_Socket):
                     raise SubmitError(SubmitResult.INVALID_ARGUMENT, _errno.EINVAL)
                 if len(parts) != 1:
                     raise SubmitError(SubmitResult.NOT_SUPPORTED, _errno.ENOTSUP)
-                if len(target) != 4:
+                if len(target) != ctypes.sizeof(ctypes.c_uint32):
                     raise SubmitError(SubmitResult.INVALID_ARGUMENT, _errno.EINVAL)
             for part in parts:
                 if (
