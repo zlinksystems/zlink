@@ -119,7 +119,6 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
                 bind, codec.decodeBoundSessionBindHeader(codec.encodeBoundSessionBindHeader(bind)));
     }
 
-
     @Test
     void command38RoundTripsActiveAndTombstoneTransitions() {
         var active =

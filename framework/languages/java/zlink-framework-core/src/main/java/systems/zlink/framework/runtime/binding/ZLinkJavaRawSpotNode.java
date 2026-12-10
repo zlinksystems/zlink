@@ -3323,7 +3323,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         }
     }
 
-
     private CompletionStage<Void> removeStreamBinding(
             RoutingId sessionRid,
             ZLinkBackendActorRef actor,

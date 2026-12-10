@@ -68,13 +68,13 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkCanonicalActorJoinReplyCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceAdmissionGuard;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
@@ -93,8 +93,8 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.runtime.spots.ZLinkSpotFlowFrame;
-import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
+import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -6986,7 +6986,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         : ServiceWireConstants.recoverRequestCorrelation(
                                 inbound.frames().getFirst());
         if (inbound.requestSequence() == null || correlation == null) {
-            messageMetrics.dropped(surface, ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED.traceName());
+            messageMetrics.dropped(
+                    surface, ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED.traceName());
             return;
         }
         port.reply(
@@ -9084,8 +9085,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             (accepted, failure) -> {
                                 if (failure != null) {
                                     ZLinkTelemetryOwner.logParameters(
-                                            telemetryHost, LOGGER, Level.WARNING,
-                                            "Bound Session push submission failed: {0}", failure);
+                                            telemetryHost,
+                                            LOGGER,
+                                            Level.WARNING,
+                                            "Bound Session push submission failed: {0}",
+                                            failure);
                                 }
                             });
         }

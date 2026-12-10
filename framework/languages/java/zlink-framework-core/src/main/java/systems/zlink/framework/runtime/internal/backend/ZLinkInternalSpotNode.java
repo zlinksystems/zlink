@@ -372,7 +372,8 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
     default CompletionStage<Void> sendRemoteActorBoundSession(
             ZLinkBackendActorRef actor, List<Message> parts, int channel) {
         if (channel >= 0) {
-            return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
+            return CompletableFuture.failedFuture(
+                    new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
         }
         try {
             return sendActorBoundSession(actor, parts, SendFlags.DONT_WAIT)

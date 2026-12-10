@@ -74,9 +74,10 @@ public final class ZLinkRelocationRawSessionFixture implements AutoCloseable {
             assertNotNull(inbound);
             assertEquals(2, inbound.frames().size());
             assertArrayEquals(
-                    HexFormat.of().parseHex(
-                            "5a4d012400076163746f722d6100000000000000040b7461726765742d6e6f6465"
-                                    + "0000000000000011000000000000000800000000000000170000000000000021"),
+                    HexFormat.of()
+                            .parseHex(
+                                    "5a4d012400076163746f722d6100000000000000040b7461726765742d6e6f6465"
+                                            + "0000000000000011000000000000000800000000000000170000000000000021"),
                     inbound.frames().getFirst());
             var sent = ZLinkBoundSessionPushCodec.decode(inbound.frames()).header();
             assertEquals("actor-a", sent.actor().actor().actorId());

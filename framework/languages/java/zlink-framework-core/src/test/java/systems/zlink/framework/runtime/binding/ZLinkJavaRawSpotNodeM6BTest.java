@@ -3817,8 +3817,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             while (pushed.size() < 3 && System.nanoTime() < deadline) {
                 Thread.sleep(1);
             }
-            assertEquals(
-                    List.of("push-one", "push-after-unsettled", "push-two"), pushed);
+            assertEquals(List.of("push-one", "push-after-unsettled", "push-two"), pushed);
             assertEquals(List.of(1, 1, 1), pushedSlots);
 
             stream.unbindActor(sessionRid, actor.actorId())

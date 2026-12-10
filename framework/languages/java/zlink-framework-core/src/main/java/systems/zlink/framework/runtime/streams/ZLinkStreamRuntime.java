@@ -42,8 +42,8 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
@@ -1043,18 +1043,22 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         var permit = ZLinkApplicationJobContext.transferToQueuedJob();
         CompletionStage<CompletionStage<Boolean>> ordered;
         try {
-            ordered = stateLane.runAsync(
-                    () -> {
-                        if (permit != null) permit.close();
-                        List<? extends BoundSessionSendOwner> owners =
-                                sessionStates()
-                                        .filter(state -> state.actorRuntime() != null)
-                                        .map(state -> new SessionBoundSessionSendOwner(
-                                                state.actorRuntime(), state.routingId()))
-                                        .toList();
-                        return dispatchBoundSessionSend(
-                                owners, flow, sourceNodeRid, command, payload);
-                    });
+            ordered =
+                    stateLane.runAsync(
+                            () -> {
+                                if (permit != null) permit.close();
+                                List<? extends BoundSessionSendOwner> owners =
+                                        sessionStates()
+                                                .filter(state -> state.actorRuntime() != null)
+                                                .map(
+                                                        state ->
+                                                                new SessionBoundSessionSendOwner(
+                                                                        state.actorRuntime(),
+                                                                        state.routingId()))
+                                                .toList();
+                                return dispatchBoundSessionSend(
+                                        owners, flow, sourceNodeRid, command, payload);
+                            });
         } catch (RuntimeException | Error failure) {
             if (permit != null) permit.close();
             throw failure;
@@ -1075,21 +1079,26 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         List<? extends BoundSessionSendOwner> matches =
                 owners.stream().filter(owner -> owner.matches(command)).toList();
         BoundSessionSendOwner owner = matches.size() == 1 ? matches.getFirst() : null;
-        CompletionStage<Boolean> accepted = owner == null
-                ? CompletableFuture.completedFuture(false)
-                : owner.acceptAsync(command, payload);
+        CompletionStage<Boolean> accepted =
+                owner == null
+                        ? CompletableFuture.completedFuture(false)
+                        : owner.acceptAsync(command, payload);
         return accepted.handle(
                 (admitted, failure) -> {
-                    Throwable cause = failure instanceof java.util.concurrent.CompletionException
-                            ? failure.getCause() : failure;
+                    Throwable cause =
+                            failure instanceof java.util.concurrent.CompletionException
+                                    ? failure.getCause()
+                                    : failure;
                     if (cause != null && !(cause instanceof ZlinkSubmitException)) {
                         throw new java.util.concurrent.CompletionException(cause);
                     }
                     boolean submitted = Boolean.TRUE.equals(admitted);
                     if (!submitted && flow != null) {
                         flow.traceBoundSessionPushDrop(
-                                sourceNodeRid, command.actor().actor().actorId(),
-                                owner == null ? null : owner.sessionRid(), cause);
+                                sourceNodeRid,
+                                command.actor().actor().actorId(),
+                                owner == null ? null : owner.sessionRid(),
+                                cause);
                     }
                     return submitted;
                 });
@@ -1105,7 +1114,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 ZLinkServiceM6AWireCodec.ApplicationPayload payload);
     }
 
-    private record SessionBoundSessionSendOwner(ZLinkSessionActorsRuntime runtime, RoutingId sessionRid)
+    private record SessionBoundSessionSendOwner(
+            ZLinkSessionActorsRuntime runtime, RoutingId sessionRid)
             implements BoundSessionSendOwner {
         @Override
         public boolean matches(ZLinkBoundSessionPushCodec.Header command) {

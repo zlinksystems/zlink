@@ -148,9 +148,14 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
     }
 
     default CompletionStage<Void> sendBoundSessionPushAsync(
-            RoutingId routingId, int actorSlot, List<Message> parts, int channel, int udpGeneration) {
+            RoutingId routingId,
+            int actorSlot,
+            List<Message> parts,
+            int channel,
+            int udpGeneration) {
         if (channel >= 0) {
-            return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
+            return CompletableFuture.failedFuture(
+                    new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
         }
         return sendBoundSessionPushAsync(routingId, actorSlot, parts);
     }

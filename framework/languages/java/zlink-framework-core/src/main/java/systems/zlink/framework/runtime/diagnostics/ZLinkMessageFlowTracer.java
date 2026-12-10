@@ -5,7 +5,6 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.event.Level;
 
 import systems.zlink.contracts.core.RoutingId;
-
 import systems.zlink.framework.configuration.ZLinkLogLevel;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -65,25 +64,25 @@ public final class ZLinkMessageFlowTracer {
         var details = ZLinkDispatchErrorReporter.errorDetails(failure);
         point.trace(
                 new ZLinkMessageFlowEvent(
-                        ZLinkMessageFlowOutcome.DROPPED,
-                        ZLinkDispatchErrorSurface.STREAM_SESSION,
-                        ZLinkDispatchMessageKind.SEND,
-                        null,
-                        null,
-                        null,
-                        null,
-                        source.toHex(),
-                        null,
-                        actorId,
-                        null,
-                        failure == null
-                                ? ZLinkDispatchErrorReason.STALE_TARGET
-                                : ZLinkDispatchErrorReporter.reasonFrom(failure, 0),
-                        null,
-                        details.type(),
-                        details.message(),
-                        null,
-                        null)
+                                ZLinkMessageFlowOutcome.DROPPED,
+                                ZLinkDispatchErrorSurface.STREAM_SESSION,
+                                ZLinkDispatchMessageKind.SEND,
+                                null,
+                                null,
+                                null,
+                                null,
+                                source.toHex(),
+                                null,
+                                actorId,
+                                null,
+                                failure == null
+                                        ? ZLinkDispatchErrorReason.STALE_TARGET
+                                        : ZLinkDispatchErrorReporter.reasonFrom(failure, 0),
+                                null,
+                                details.type(),
+                                details.message(),
+                                null,
+                                null)
                         .withStreamSessionId(sessionRid == null ? null : sessionRid.toHex()));
     }
 

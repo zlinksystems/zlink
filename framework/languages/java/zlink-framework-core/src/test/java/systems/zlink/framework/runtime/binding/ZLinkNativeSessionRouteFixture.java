@@ -4,8 +4,8 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.ApplicationPayload;
 import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec.Header;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.ApplicationPayload;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -54,10 +54,7 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
     }
 
     record Push(
-            RoutingId source,
-            long sourceGeneration,
-            Header header,
-            ApplicationPayload payload) {}
+            RoutingId source, long sourceGeneration, Header header, ApplicationPayload payload) {}
 
     public Push firstPush() throws Exception {
         return firstPush(-1);
@@ -77,13 +74,22 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
                         17,
                         11,
                         true);
-        try (var message = channel < 0
-                ? Message.from("first-push")
-                : Message.from(systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec.encode(
-                        systems.zlink.framework.streams.ZLinkStreamMessageKind.SEND,
-                        systems.zlink.framework.streams.ZLinkStreamCodec.RAW,
-                        java.util.Optional.empty(), "Push",
-                        "first-push".getBytes(java.nio.charset.StandardCharsets.UTF_8)))) {
+        try (var message =
+                channel < 0
+                        ? Message.from("first-push")
+                        : Message.from(
+                                systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec
+                                        .encode(
+                                                systems.zlink.framework.streams
+                                                        .ZLinkStreamMessageKind.SEND,
+                                                systems.zlink.framework.streams.ZLinkStreamCodec
+                                                        .RAW,
+                                                java.util.Optional.empty(),
+                                                "Push",
+                                                "first-push"
+                                                        .getBytes(
+                                                                java.nio.charset.StandardCharsets
+                                                                        .UTF_8)))) {
             target.sendBoundSession(binding, List.of(message), channel)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);

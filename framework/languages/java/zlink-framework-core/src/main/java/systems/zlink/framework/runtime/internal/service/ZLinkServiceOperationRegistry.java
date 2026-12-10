@@ -251,11 +251,13 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
                             () -> {
                                 if (closed) return false;
                                 UUID id = ZLinkServiceOperationIds.next();
-                                Entry<Void> entry = registerEntry(0, id, Kind.SEND, completion, null);
+                                Entry<Void> entry =
+                                        registerEntry(0, id, Kind.SEND, completion, null);
                                 CompletionStage<Void> transportAdmission;
                                 try {
                                     transportAdmission =
-                                            Objects.requireNonNull(admitted.get(), "binding admission");
+                                            Objects.requireNonNull(
+                                                    admitted.get(), "binding admission");
                                 } catch (RuntimeException | Error failure) {
                                     transportAdmission = CompletableFuture.failedStage(failure);
                                 }
@@ -275,7 +277,8 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         registration.whenComplete(
                 (accepted, failure) -> {
                     if (failure != null || !accepted) {
-                        var rejection = releaseSend(release, failure == null ? closeFailure : failure);
+                        var rejection =
+                                releaseSend(release, failure == null ? closeFailure : failure);
                         ZLinkServiceCompletionDispatcher.deliver(
                                 CompletableFuture.failedStage(rejection), completion);
                     }
