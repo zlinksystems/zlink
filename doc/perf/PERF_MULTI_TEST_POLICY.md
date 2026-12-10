@@ -1257,6 +1257,15 @@ bindings/c/perf/run_benchmarks_multi.sh --pattern STREAM --transports tcp --msg-
 - STREAM current wss 65536B: timeout
 ```
 
+STREAM echo 서버가 원인을 아는 실패는 종료 코드 토큰(`process_exit_nonzero` 등) 대신 원인 토큰을 쓴다. 네 runner(C++·.NET·Java·Go)가 같은 토큰을 쓴다.
+
+| 원인 토큰 | 뜻 |
+|---|---|
+| `stream_route_overflow` | 미완료 echo가 있는 route에 두 번째 packet이 왔다(raw client 계약 위반, 위 STREAM packet echo 서버의 FIFO 용량) |
+| `stream_stop_undelivered` | STOP 뒤 종료 drain 한도(10초, 위 replier backpressure 정책) 안에 수락받지 못한 echo가 남았다 |
+
+서버가 원인 토큰으로 끝나 client가 연결 끊김으로 nonzero 종료해도 그 칸의 Failures에는 서버 원인 토큰을 먼저 쓴다.
+
 ---
 
 ## 11. 결과 저장 (multi 전용)
