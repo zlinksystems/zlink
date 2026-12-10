@@ -543,6 +543,7 @@ record golden fixture. Each item maps to one test.
   1,000-item/4 MiB bound.
 - After cancellation or result loss, whether it committed can be
   reconstructed via an exact read and version.
+- An expiry of `StoreNow` plus retention equal to 9,223,372,036,854 commits, and one millisecond more returns an argument validation error with zero mutations.
 - The Redis provider's public declaration has no authority/reservation/
   aggregate DTO, script, or key-layout type.
 - The Location Store and Relocation Store can each be registered and used
