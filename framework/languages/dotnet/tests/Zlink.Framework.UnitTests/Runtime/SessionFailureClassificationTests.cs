@@ -139,7 +139,11 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             Assert.Null(diagnostic.PacketName);
             Assert.Equal(reason, diagnostic.Reason);
-            Assert.NotNull(diagnostic.ErrorType);
+            // error_type is the runtime type name of the recorded exception
+            // (06-observability/03-message-flow-tracing.en.md:190): the exception the
+            // session write raised, with the transport failure wrapped inside it.
+            Assert.Equal(nameof(ZLinkFrameworkException), diagnostic.ErrorType);
+            Assert.StartsWith("Session write failed", diagnostic.ErrorMessage);
 
             // Ingress runs in order: once the second push is recorded the first one's
             // operation has completed, including anything the node would report after it.
