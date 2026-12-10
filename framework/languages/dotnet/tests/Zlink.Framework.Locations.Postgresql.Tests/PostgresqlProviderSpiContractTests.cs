@@ -6,18 +6,12 @@ using Zlink.Framework.Tests;
 namespace Zlink.Framework.Locations.Postgresql.Tests;
 
 [Collection("postgresql")]
-public sealed class PostgresqlProviderSpiContractTests
+public sealed class PostgresqlProviderSpiContractTests : PostgresqlTestBase
 {
-    private static ZLinkPostgresqlLocationOptions Options() => new()
-    {
-        ConnectionString = Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_CONNECTION_STRING")!,
-        Namespace = "p6841i-test",
-        OperationTimeout = TimeSpan.FromSeconds(20)
-    };
-
     [Fact]
     public async Task LocationSpi()
     {
+        await using var adminRun = Database.StartClockProcess();
         await using var store = new ZLinkPostgresqlLocationStore(Options());
         await ProviderSpiContract.LocationAsync(store);
     }
@@ -25,6 +19,7 @@ public sealed class PostgresqlProviderSpiContractTests
     [Fact]
     public async Task RelocationSpi()
     {
+        await using var adminRun = Database.StartClockProcess();
         await using var store = new ZLinkPostgresqlRelocationStore(Options());
         await ProviderSpiContract.RelocationAsync(store);
     }
@@ -54,8 +49,8 @@ public sealed class PostgresqlProviderSpiContractTests
         }
         options.ConnectionString = builder.ConnectionString;
         await using var store = new ZLinkPostgresqlLocationStore(options);
-        var failure = await Record.ExceptionAsync(
-            () => store.ReadAsync(new ZLinkStoreKey("unreachable")).AsTask()
+        var failure = await Record.ExceptionAsync(() =>
+            store.ReadAsync(new ZLinkStoreKey("unreachable")).AsTask()
         );
         Assert.NotNull(failure);
         Assert.False(failure is ArgumentException or OperationCanceledException);
