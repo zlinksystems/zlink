@@ -2,20 +2,34 @@
 
 package systems.zlink.perf.multi;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkRecvException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.eventing.MonitorEventType;
+import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.SendSubmission;
 import systems.zlink.contracts.messaging.StreamPacket;
 import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RecvResult;
 import systems.zlink.contracts.sockets.SocketType;
 import systems.zlink.contracts.sockets.StreamRecvMode;
 import systems.zlink.contracts.sockets.StreamSocket;
-import systems.zlink.contracts.errors.ZlinkRecvException;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.perf.PerfControl;
 import systems.zlink.perf.PerfErrno;
 import systems.zlink.perf.PerfSocketPollSet;
@@ -56,7 +70,7 @@ final class PerfMultiStream {
 
             AtomicBoolean stopRequested =
                 PerfControl.watchStopSignal("multi stream server");
-            runPullEcho(server, stopRequested);
+            runPullEcho(server, stopRequested, config.clients());
             return PerfUtil.Result.silent(config);
         }
     }
@@ -67,29 +81,229 @@ final class PerfMultiStream {
     }
 
     private static void runPullEcho(StreamSocket server,
-                                    AtomicBoolean stopRequested) {
+                                    AtomicBoolean stopRequested,
+                                    int targetConnections) {
         try (PerfSocketPollSet poller = PerfSocketPollSet.fromSockets(List.of(server),
-                 systems.zlink.contracts.eventing.PollEventFlags.POLLIN);
-             StreamPacket packet = new StreamPacket()) {
-            while (!stopRequested.get()) {
-                int ready = poller.poll(50);
-                if (ready <= 0 || !poller.readyHasEventAt(0,
-                        systems.zlink.contracts.eventing.PollEventFlags.POLLIN)) {
-                    continue;
+                 PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
+             StreamPacket packet = new StreamPacket();
+             EchoDispatcher dispatcher = new EchoDispatcher(targetConnections,
+                 stopRequested, () -> readEcho(server, packet, stopRequested),
+                 echo -> server.send(echo.routingId()).message(echo.frame()).submit());
+             var executor = Executors.newSingleThreadExecutor(
+                 Thread.ofPlatform().daemon().name("stream-echo").factory())) {
+            new EchoTurn(executor, poller, dispatcher, stopRequested, drainTimeoutMs())
+                .start().join();
+        }
+    }
+
+    private static int drainTimeoutMs() {
+        int defaultMs;
+        try (var resource = PerfMultiStream.class.getResourceAsStream(
+                "/stream_drain_timeout_ms.txt")) {
+            if (resource == null) {
+                throw new IllegalStateException("missing STREAM drain timeout resource");
+            }
+            defaultMs = Integer.parseInt(new String(resource.readAllBytes(),
+                StandardCharsets.US_ASCII).strip());
+        } catch (IOException failure) {
+            throw new IllegalStateException("cannot read STREAM drain timeout resource", failure);
+        }
+        String override = System.getenv("PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS");
+        if (override == null || override.isEmpty()) {
+            override = System.getenv("PERF_SERVER_SHUTDOWN_TIMEOUT_MS");
+        }
+        if (override != null) {
+            try {
+                int configuredMs = Integer.parseInt(override);
+                if (configuredMs >= 0) {
+                    return Math.min(defaultMs, configuredMs);
                 }
-                while (!stopRequested.get() && recvPacket(server, packet)) {
-                    if (PerfStopToken.isStopTokenMessage(packet.body())) {
-                        stopRequested.set(true);
-                        break;
-                    }
-                    RoutingId routingId = packet.routingId().orElseThrow();
-                    try (Message frame = buildPacketFrame(
-                             packet.header(), packet.body())) {
-                        server.send(routingId).message(frame).submit_sync();
-                    }
-                }
+            } catch (NumberFormatException ignored) {
+                // A direct invocation with an invalid override uses the policy limit.
             }
         }
+        return defaultMs;
+    }
+
+    private static PendingEcho readEcho(StreamSocket server, StreamPacket packet,
+                                        AtomicBoolean stopRequested) {
+        if (!recvPacket(server, packet)) {
+            return null;
+        }
+        if (PerfStopToken.isStopTokenMessage(packet.body())) {
+            stopRequested.set(true);
+            return null;
+        }
+        return new PendingEcho(packet.routingId().orElseThrow(),
+            buildPacketFrame(packet.header(), packet.body()));
+    }
+
+    /**
+     * One finite readiness wait and dispatch per active task on the echo executor.
+     */
+    private static final class EchoTurn implements Runnable {
+        private final Executor executor;
+        private final PerfSocketPollSet poller;
+        private final EchoDispatcher dispatcher;
+        private final AtomicBoolean stopRequested;
+        private final int drainTimeoutMs;
+        private final CompletableFuture<Void> finished = new CompletableFuture<>();
+
+        EchoTurn(Executor executor, PerfSocketPollSet poller, EchoDispatcher dispatcher,
+                 AtomicBoolean stopRequested, int drainTimeoutMs) {
+            this.executor = executor;
+            this.poller = poller;
+            this.dispatcher = dispatcher;
+            this.stopRequested = stopRequested;
+            this.drainTimeoutMs = drainTimeoutMs;
+        }
+
+        CompletableFuture<Void> start() {
+            schedule();
+            return finished;
+        }
+
+        private void schedule() {
+            executor.execute(this);
+        }
+
+        @Override
+        public void run() {
+            try {
+                if (!stopRequested.get()) {
+                    pollActive();
+                }
+                if (stopRequested.get()) {
+                    drainPending();
+                    finished.complete(null);
+                } else {
+                    schedule();
+                }
+            } catch (RuntimeException | Error failure) {
+                finished.completeExceptionally(failure);
+            }
+        }
+
+        private void pollActive() {
+            if (dispatcher.hasRoom()) {
+                poller.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
+            } else {
+                poller.setEvents(0, PollEventFlags.POLLCOMPLETION);
+            }
+            int ready = poller.poll(50);
+            dispatcher.submitQueued();
+            if (ready > 0 && poller.readyHasEventAt(0, PollEventFlags.POLLIN)) {
+                dispatcher.drainReady();
+            }
+        }
+
+        private void drainPending() {
+            long drainDeadlineNanos =
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(drainTimeoutMs);
+            poller.setEvents(0, PollEventFlags.POLLCOMPLETION);
+            while (dispatcher.hasPendingEchoes()) {
+                // Reconcile a completed admission even at the deadline.
+                dispatcher.submitQueued(drainDeadlineNanos);
+                if (!dispatcher.hasPendingEchoes()) {
+                    return;
+                }
+                long remainingNanos = drainDeadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0) {
+                    String reason = "stream_stop_undelivered";
+                    System.err.println("multi_server_error:stream_echo:" + reason);
+                    throw new IllegalStateException(reason);
+                }
+                poller.poll((int) (TimeUnit.NANOSECONDS.toMillis(remainingNanos - 1) + 1));
+            }
+        }
+    }
+
+    record PendingEcho(RoutingId routingId, Message frame) {}
+
+    static final class EchoDispatcher implements AutoCloseable {
+        private final int capacity;
+        private final AtomicBoolean stopRequested;
+        private final Supplier<PendingEcho> receive;
+        private final Function<PendingEcho, SendSubmission> submit;
+        private final ArrayDeque<PendingEcho> fifo = new ArrayDeque<>();
+        private CompletableFuture<Void> admission;
+
+        EchoDispatcher(int capacity, AtomicBoolean stopRequested,
+                       Supplier<PendingEcho> receive,
+                       Function<PendingEcho, SendSubmission> submit) {
+            this.capacity = capacity;
+            this.stopRequested = stopRequested;
+            this.receive = receive;
+            this.submit = submit;
+        }
+
+        boolean hasRoom() {
+            return fifo.size() < capacity;
+        }
+
+        void drainReady() {
+            while (!stopRequested.get() && hasRoom()) {
+                PendingEcho echo = receive.get();
+                if (echo == null) {
+                    return;
+                }
+                fifo.addLast(echo);
+                submitQueued();
+            }
+        }
+
+        boolean hasPendingEchoes() {
+            return !fifo.isEmpty();
+        }
+
+        void submitQueued() {
+            submitQueued(null);
+        }
+
+        private void submitQueued(Long drainDeadlineNanos) {
+            while (hasPendingEchoes()) {
+                try {
+                    if (admission == null) {
+                        boolean maySubmit = drainDeadlineNanos == null
+                            ? !stopRequested.get() : System.nanoTime() - drainDeadlineNanos < 0;
+                        if (!maySubmit) {
+                            return;
+                        }
+                        SendSubmission submission = submit.apply(fifo.getFirst());
+                        if (PerfMultiAsyncSendLoop.isBackpressured(submission)) {
+                            // The binding owns the frame and its WRITABLE retry.
+                            // The echo turn observes admission and releases the FIFO slot.
+                            admission = submission.admitted().toCompletableFuture();
+                            return;
+                        }
+                    } else {
+                        if (!admission.isDone()) {
+                            return;
+                        }
+                        admission.getNow(null);
+                    }
+                } catch (ZlinkSubmitException | CompletionException failure) {
+                    if (!isStaleRoute(PerfMultiAsyncSendLoop.completionCause(failure))) {
+                        throw failure;
+                    }
+                }
+                admission = null;
+                fifo.removeFirst().frame().close();
+            }
+        }
+
+        @Override
+        public void close() {
+            while (!fifo.isEmpty()) {
+                fifo.removeFirst().frame().close();
+            }
+        }
+    }
+
+    private static boolean isStaleRoute(Throwable failure) {
+        return failure instanceof ZlinkSubmitException submit
+            && (submit.getResult() == SubmitResult.NOT_CONNECTED
+                || submit.getResult() == SubmitResult.NOT_FOUND);
     }
 
     private static boolean recvPacket(StreamSocket server,
