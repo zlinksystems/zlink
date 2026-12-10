@@ -402,7 +402,11 @@ def node_workspace(temp):
     # CI pins package.json/lock and regenerates a tracked WebGL bundle. Give each
     # matrix entry the equivalent of its own checkout without touching source files.
     root = temp / "node"
-    command("git", "worktree", "prune")
+    # node() reuses this path for each matrix entry; if an earlier remove failed, its
+    # registration is still here. Drop only that entry, never other worktrees (prune would).
+    registered = git_output("worktree", "list", "--porcelain", "-z").split(b"\0")
+    if f"worktree {root}".encode() in registered:
+        command("git", "worktree", "remove", "--force", str(root))
     command("git", "worktree", "add", "--detach", str(root), "HEAD")
     try:
         changes = git_output("diff", "HEAD", "--name-only", "--no-renames", "-z")
