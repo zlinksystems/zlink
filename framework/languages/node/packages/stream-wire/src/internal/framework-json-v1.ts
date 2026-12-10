@@ -51,14 +51,7 @@ export function createFrameworkJsonV1Stringifier(
     if (schema !== undefined) {
       return primitiveBrands === undefined
         ? stringifyAndValidate(value, schema, encodeBytes, replacer, frameworkJsonV1Replacer)
-        : stringifyWithSchema(
-            value,
-            schema,
-            encodeBytes,
-            replacer,
-            frameworkJsonV1Replacer,
-            primitiveBrands
-          );
+        : stringifyWithSchema(value, schema, encodeBytes, replacer, primitiveBrands);
     }
     return stringifyProjectedJson(value, encodeBytes, replacer, frameworkJsonV1Replacer);
   };
