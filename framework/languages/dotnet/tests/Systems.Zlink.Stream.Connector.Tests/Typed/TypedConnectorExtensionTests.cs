@@ -10,6 +10,25 @@ using Type = System.Type;
 public sealed partial class StreamConnectorTests
 {
     [Fact]
+    public async Task TypedUnreliableCompressedSendFailsAtSubmitWithoutWriting()
+    {
+        var connection = new UnreliableTestConnection();
+        var compressionCodec = new RecordingCompressionCodec();
+        await using var connector = CreateUnreliableConnector(connection, compressionCodec);
+        await connector.Connect.Async();
+
+        var error = Assert.Throws<ZlinkStreamException>(() => connector
+            .Send(new JsonPayload("send"))
+            .Unreliable(1)
+            .Compress()
+            .Async());
+
+        Assert.Equal(ZlinkStreamErrorCode.ValidationFailed, error.Error.Code);
+        Assert.Equal(0, compressionCodec.CompressCalls);
+        Assert.False(connection.HasWrite);
+    }
+
+    [Fact]
     public async Task TypedConnectorUsesJsonByDefaultAndDecodeReply()
     {
         var connector = new RecordingConnector();
