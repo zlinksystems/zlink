@@ -14,7 +14,6 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
-#include "runtime/locations/sha256.hpp"
 #include "runtime/locations/source_creation_cleanup.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
@@ -104,34 +103,26 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     const std::vector<std::byte> creation_payload{std::byte{0x41}, std::byte{0x42}};
     const object_reserve_request_t reserve{
       .key = {placement_object_kind_t::user_spot, spot_id},
-      .intent = {.stable_type = "room",
-                 .request_content_reference = "inline-v1:QUI",
-                 .request_sha256 = zlink::framework::runtime::sha256 (creation_payload),
-                 .request_encoded_size = 2},
+      .intent = {.stable_type = "room"},
       .target = {.mesh_name = "m6b-mesh",
                  .node_rid = node_rid_t::from_string ("user-target"),
                  .node_lifecycle_generation = 1,
                  .owner = owner->token},
       .creating_payload = {std::byte{0x7f}},
-      .capacity_bundle = {
-        .spot_slots = 1,
-        .spot_type = spot_type_capacity_delta_t{
-          .object_kind = placement_object_kind_t::user_spot, .stable_type = "room", .slots = 1}}};
+      .capacity_bundle = {.spot_slots = 1,
+                          .spot_type =
+                            spot_type_capacity_delta_t{.object_kind =
+                                                         placement_object_kind_t::user_spot,
+                                                       .stable_type = "room",
+                                                       .slots = 1}},
+      .creation_request = creation_payload};
     const auto reserved = store->reserve (reserve).result ().value ();
     const auto *reservation = std::get_if<object_reserved_t> (&reserved);
     assert (reservation);
     assert (reservation->creating.pending_creation);
     assert (reservation->creating.pending_creation->reservation_id
             == reservation->fence.reservation_id);
-    assert (reservation->creating.pending_creation->request_content_reference
-            == reserve.intent.request_content_reference);
-    const std::string invalid_spot_id = "remote-room-invalid";
-    auto invalid_reserve = reserve;
-    invalid_reserve.key.global_id = invalid_spot_id;
-    invalid_reserve.intent.request_encoded_size = 3;
-    const auto invalid_reserved = store->reserve (invalid_reserve).result ().value ();
-    const auto *invalid_reservation = std::get_if<object_reserved_t> (&invalid_reserved);
-    assert (invalid_reservation);
+    assert (reservation->creating.pending_creation->request_content_reference == "record-v1");
     const std::string cleanup_spot_id = "remote-room-cleanup";
     auto cleanup_reserve = reserve;
     cleanup_reserve.key.global_id = cleanup_spot_id;
@@ -1114,45 +1105,79 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         assert (reply);
         return std::move (*reply);
     };
-    auto invalid_create = create;
-    invalid_create.operation = {98, 1};
-    invalid_create.spot_id = invalid_spot_id;
-    invalid_create.deadline_unix_ms =
-      static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
-                                    std::chrono::system_clock::now ().time_since_epoch () + 100ms)
-                                    .count ());
-    invalid_create.reservation = {
-      invalid_reservation->fence.reservation_id,
-      invalid_reservation->fence.expected_store_version,
-      invalid_reservation->fence.object_generation,
-      invalid_reservation->fence.authority_owner_generation,
-      target->status ().routing_id ().to_bytes (),
-      target->status ().lifecycle_generation (),
-      invalid_reservation->fence.target.owner.owner_id,
-      static_cast<std::uint64_t> (invalid_reservation->fence.target.owner.lease_generation),
-      invalid_reservation->fence.capacity_bundle.spot_slots};
-    std::optional<protocol::user_spot_create_reply_t> invalid_reply;
-    assert (source
-              ->create_user_spot_remote (
-                target->status ().routing_id (), invalid_create, 5s,
-                [&] (foundation::operation_terminal_t terminal,
-                     result_t<protocol::user_spot_create_reply_t> completion_reply,
-                     std::optional<protocol::application_payload_t>) {
-                    auto reply = std::move (completion_reply.value ());
-                    assert (terminal == foundation::operation_terminal_t::completed);
-                    invalid_reply = std::move (reply);
-                })
-              .result ()
-              .value ());
-    deadline = std::chrono::steady_clock::now () + 5s;
-    while (!invalid_reply && std::chrono::steady_clock::now () < deadline) {
-        (void) target->dispatch_ready (dispatch);
-        (void) source->dispatch_ready (dispatch);
-        std::this_thread::sleep_for (1ms);
+    enum class invalid_record_t
+    {
+        missing,
+        wrong_length,
+        wrong_sha256
+    };
+    std::uint64_t invalid_operation = 0;
+    for (const auto fault : {invalid_record_t::missing, invalid_record_t::wrong_length,
+                             invalid_record_t::wrong_sha256}) {
+        auto invalid_reserve = reserve;
+        invalid_reserve.key.global_id =
+          "remote-room-invalid-" + std::to_string (++invalid_operation);
+        const auto invalid_reserved = store->reserve (invalid_reserve).result ().value ();
+        const auto *invalid_reservation = std::get_if<object_reserved_t> (&invalid_reserved);
+        assert (invalid_reservation);
+        const auto &fence = invalid_reservation->fence;
+        store->creation_request_read_fault = [id = fence.reservation_id,
+                                              fault] (const auto &reservation_id, auto &bytes) {
+            if (reservation_id != id)
+                return;
+            assert (bytes && bytes->size () == 2);
+            switch (fault) {
+                case invalid_record_t::missing:
+                    bytes.reset ();
+                    break;
+                case invalid_record_t::wrong_length:
+                    bytes->push_back (std::byte{0});
+                    break;
+                case invalid_record_t::wrong_sha256:
+                    bytes->front () = std::byte{0};
+                    break;
+            }
+        };
+        auto invalid_create = create;
+        invalid_create.operation = {98, invalid_operation};
+        invalid_create.spot_id = invalid_reserve.key.global_id;
+        invalid_create.deadline_unix_ms =
+          static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                        std::chrono::system_clock::now ().time_since_epoch () + 5s)
+                                        .count ());
+        invalid_create.reservation = {
+          fence.reservation_id,
+          fence.expected_store_version,
+          fence.object_generation,
+          fence.authority_owner_generation,
+          target->status ().routing_id ().to_bytes (),
+          target->status ().lifecycle_generation (),
+          fence.target.owner.owner_id,
+          static_cast<std::uint64_t> (fence.target.owner.lease_generation),
+          fence.capacity_bundle.spot_slots};
+        const auto invalid_reply = send_create_and_wait (invalid_create);
+        assert (invalid_reply.header.terminal_result == 105);
+        assert (invalid_reply.header.failure_code
+                == static_cast<std::uint32_t> (protocol::framework_error_code::spotCreateFailed));
+        assert (materialize_count == 0);
+        store->creation_request_read_fault = {};
+        const auto stored =
+          store
+            ->read_creation_terminal (
+              {node_rid_t::from_string (source->status ().routing_id ().to_string ()),
+               source->status ().lifecycle_generation (),
+               {98, invalid_operation}})
+            .result ()
+            .value ();
+        assert (stored);
+        assert (std::holds_alternative<authority_missing_t> (
+          store->read_authority (runtime::spot_authority_key (invalid_create.spot_id))
+            .result ()
+            .value ()));
+        assert (!store->read_creation_request (*invalid_reservation->creating.pending_creation)
+                   .result ()
+                   .value ());
     }
-    assert (invalid_reply);
-    assert (invalid_reply->header.terminal_result == 105);
-    assert (materialize_count == 0);
     std::this_thread::sleep_for (80ms);
     auto mismatch_create = create;
     mismatch_create.operation = {97, 1};

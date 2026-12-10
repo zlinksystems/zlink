@@ -3,7 +3,6 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_store_limits.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/sha256.hpp"
 
@@ -225,7 +224,7 @@ TEST_P (LocationStoreCounters, CountsUniqueKeysAndRejectsRepeatedConditionKeys)
 
 TEST_P (LocationStoreCounters, CountsEncodedCounterOperands)
 {
-    constexpr std::size_t mebibyte = 1024 * 1024;
+    constexpr auto mebibyte = fwruntime::location_store_limits::value_bytes;
     const auto counter = key ("counter");
     store_write_request_t request{{store_sum_at_most_condition_t{{counter}, 0, 1}},
                                   {store_add_t{counter, 1}}};
@@ -285,10 +284,7 @@ TEST_P (LocationStoreCounters, ReserveStoresOneMiBCreationRequestRecord)
     object_reserve_request_t request;
     request.key = {placement_object_kind_t::actor, actor_id};
     request.intent.stable_type = "player";
-    request.intent.request_content_reference =
-      fwruntime::encode_inline_creation_content (creation_request);
-    request.intent.request_sha256 = fwruntime::sha256 (creation_request);
-    request.intent.request_encoded_size = creation_request.size ();
+    request.creation_request = creation_request;
     request.target = {mesh_name, node_rid_t::from_string (node_name), 1, owner->token};
     request.creating_payload = bytes ("creating");
     request.capacity_bundle.actor_slots = 1;
@@ -296,7 +292,8 @@ TEST_P (LocationStoreCounters, ReserveStoresOneMiBCreationRequestRecord)
     std::optional<object_reserve_result_t> reserved;
     try {
         reserved = repository.reserve (request).result ().value ();
-    } catch (const std::exception &failure) {
+    }
+    catch (const std::exception &failure) {
         FAIL () << "1 MiB creation request was not stored: " << failure.what ();
     }
     const auto *reservation = std::get_if<object_reserved_t> (&*reserved);
@@ -312,7 +309,7 @@ TEST_P (LocationStoreCounters, ReserveStoresOneMiBCreationRequestRecord)
     ASSERT_TRUE (snapshot->pending_creation);
     EXPECT_EQ (snapshot->pending_creation->reservation_id, reservation->fence.reservation_id);
     EXPECT_EQ (snapshot->pending_creation->request_encoded_size, request_size);
-    EXPECT_EQ (snapshot->pending_creation->request_sha256, request.intent.request_sha256);
+    EXPECT_EQ (snapshot->pending_creation->request_sha256, fwruntime::sha256 (creation_request));
     EXPECT_EQ (snapshot->pending_creation->request_content_reference, "record-v1");
     const store_key_t request_key{"creation-request:" + reservation->fence.reservation_id};
     const auto stored = read (request_key);
@@ -328,6 +325,7 @@ TEST_P (LocationStoreCounters, ReserveStoresOneMiBCreationRequestRecord)
     ASSERT_NE (ready, nullptr);
     EXPECT_EQ (ready->ready.allocation.state, placement_allocation_state_t::active);
     EXPECT_FALSE (ready->ready.pending_creation);
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (request_key)));
     (void) repository.release_owner_lease (owner->token).result ().value ();
 }
 

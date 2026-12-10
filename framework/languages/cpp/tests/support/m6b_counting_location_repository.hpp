@@ -4,8 +4,12 @@
 
 #include "runtime/locations/in_memory_location_store.hpp"
 #include <atomic>
+#include <cstddef>
+#include <functional>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace zlink::framework::test::m6b
 {
@@ -106,7 +110,20 @@ class counting_location_repository_t final
                         const zlink::framework::runtime::instance_spot_authority_payload_t &)>
       activation_recovery_write_observer;
 
+    std::function<void (const std::string &, std::optional<std::vector<std::byte>> &)>
+      creation_request_read_fault;
+
   private:
+    task_t<std::optional<std::vector<std::byte>>>
+    read_creation_request_bytes (std::string reservation_id) override
+    {
+        auto bytes =
+          co_await in_memory_location_repository_t::read_creation_request_bytes (reservation_id);
+        if (creation_request_read_fault)
+            creation_request_read_fault (reservation_id, bytes);
+        co_return std::move (bytes);
+    }
+
     std::mutex activation_recovery_writes_mutex;
     std::vector<std::pair<std::string, std::optional<std::uint64_t>>> activation_recovery_writes;
 };

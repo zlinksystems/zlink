@@ -863,8 +863,11 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
     if (cancellation.stop_requested ())
         co_return detail::result_access_t::failure<object_reserve_result_t> (
           detail::make_cancellation_exception ("location store operation was cancelled"));
-    if (request.creating_payload.size () > location_record_payload_limit
-        || request.intent.request_encoded_size > location_record_payload_limit)
+    if (request.creating_payload.size () > location_store_limits::value_bytes
+        || (request.key.kind == placement_object_kind_t::instance_spot
+              ? request.intent.request_encoded_size
+              : request.creation_request.size ())
+             > location_store_limits::value_bytes)
         throw std::invalid_argument ("object reservation payload exceeds 1 MiB");
     if (!bundle_matches (request.capacity_bundle, request.key.kind, request.intent.stable_type))
         throw std::invalid_argument (
@@ -956,18 +959,22 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
     fence.authority_owner_generation = *owner_generation;
     fence.target = creation_target;
     fence.capacity_bundle = request.capacity_bundle;
-    authority_snapshot_t creating{
-      aggregate_status::pending,
-      request.creating_payload,
-      *object_generation,
-      *owner_generation,
-      creation_target.owner,
-      {},
-      {placement_allocation_state_t::reserved, request.key.kind, request.intent.stable_type,
-       creation_target, request.capacity_bundle},
-      pending_object_creation_t{fence.reservation_id, request.intent.request_content_reference,
-                                request.intent.request_sha256,
-                                static_cast<std::uint32_t> (request.intent.request_encoded_size)}};
+    authority_snapshot_t creating{aggregate_status::pending,
+                                  request.creating_payload,
+                                  *object_generation,
+                                  *owner_generation,
+                                  creation_target.owner,
+                                  {},
+                                  {placement_allocation_state_t::reserved, request.key.kind,
+                                   request.intent.stable_type, creation_target,
+                                   request.capacity_bundle},
+                                  request.describe_creation (fence.reservation_id)};
+    if (request.key.kind != placement_object_kind_t::instance_spot) {
+        const auto request_key = key_creation_request (fence.reservation_id);
+        write_request.conditions.push_back (missing_condition (request_key));
+        write_request.mutations.push_back (
+          store_put_t{request_key, request.creation_request, std::nullopt});
+    }
     write_request.mutations.insert (
       write_request.mutations.begin (),
       store_put_t{authority_key, encode_authority (creating), std::nullopt});
@@ -1156,6 +1163,7 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
       {version_condition (authority_key, stored_authority.value.version),
        std::move (stale_owner_condition), std::move (*descriptor_condition)},
       {store_delete_t{authority_key}}};
+    add_creation_request_delete (write_request, current);
     if (target_descriptor_condition)
         write_request.conditions.push_back (std::move (*target_descriptor_condition));
     // §6.1: each ended-owner member is released in the same batch, fenced by its
@@ -1282,7 +1290,7 @@ provider_location_repository_t::complete_creation_core (object_complete_creation
           detail::make_cancellation_exception ("location store operation was cancelled"));
     const auto publication =
       std::visit ([] (const auto &value) { return value.terminal; }, request.completion);
-    if (publication.terminal_envelope.size () > location_record_payload_limit)
+    if (publication.terminal_envelope.size () > location_store_limits::value_bytes)
         throw std::invalid_argument ("creation terminal envelope is too large");
     const auto expires_at = publication.operation_deadline + creation_terminal_retention;
     const auto terminal_key = key_creation_terminal (publication.operation);
@@ -1381,7 +1389,7 @@ task_t<object_commit_result_t> provider_location_repository_t::commit_core (
         if (cancellation.stop_requested ())
             co_return detail::result_access_t::failure<object_commit_result_t> (
               detail::make_cancellation_exception ("location store operation was cancelled"));
-        if (request.ready_payload.size () > location_record_payload_limit)
+        if (request.ready_payload.size () > location_store_limits::value_bytes)
             throw std::invalid_argument ("object commit payload exceeds 1 MiB");
         const auto authority_key = key_authority (object_key (request.key));
         auto authority = co_await _store.read (authority_key);
@@ -1421,8 +1429,10 @@ task_t<object_commit_result_t> provider_location_repository_t::commit_core (
         }
         snapshot.payload = std::move (request.ready_payload);
         snapshot.allocation.state = placement_allocation_state_t::active;
+        add_creation_request_delete (write_request, snapshot);
         snapshot.pending_creation.reset ();
-        write_request.mutations.push_back (
+        write_request.mutations.insert (
+          write_request.mutations.begin (),
           store_put_t{authority_key, encode_authority (snapshot), std::nullopt});
         capacity_changes_t capacity;
         capacity.change (snapshot.allocation.target, snapshot.allocation.capacity_bundle, -1, 1);
@@ -1487,6 +1497,7 @@ provider_location_repository_t::abort (object_abort_request_t request,
            owner_condition (request.fence.target.owner),
            version_condition (target->key, target->provider_version)},
           {store_delete_t{authority_key}}};
+        add_creation_request_delete (write_request, snapshot);
         capacity_changes_t capacity;
         capacity.change (snapshot.allocation.target, snapshot.allocation.capacity_bundle, -1, 0);
         capacity.append_to (write_request);
@@ -2244,6 +2255,30 @@ store_key_t provider_location_repository_t::key_authority (std::string_view valu
     if (!decoded)
         throw std::invalid_argument ("authority store key requires a valid identity");
     return {preimage ({authority_domain, authority_kind_name (decoded->kind), decoded->object_id})};
+}
+
+// The provider applies the same physical namespace as for authority keys.
+store_key_t provider_location_repository_t::key_creation_request (std::string_view reservation_id)
+{
+    return {"creation-request:" + std::string (reservation_id)};
+}
+
+task_t<std::optional<std::vector<std::byte>>>
+provider_location_repository_t::read_creation_request_bytes (std::string reservation_id)
+{
+    auto read = co_await _store.read (key_creation_request (reservation_id));
+    if (auto *found = std::get_if<store_found_t> (&read))
+        co_return std::move (found->value.bytes);
+    co_return std::nullopt;
+}
+
+void provider_location_repository_t::add_creation_request_delete (
+  store_write_request_t &write, const authority_snapshot_t &snapshot)
+{
+    if (snapshot.allocation.object_kind != placement_object_kind_t::instance_spot
+        && snapshot.pending_creation)
+        write.mutations.push_back (
+          store_delete_t{key_creation_request (snapshot.pending_creation->reservation_id)});
 }
 
 store_key_t provider_location_repository_t::key_creation_terminal (

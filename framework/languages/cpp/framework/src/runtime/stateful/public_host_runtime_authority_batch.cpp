@@ -13,8 +13,8 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/locations/sha256.hpp"
+#include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -30,6 +30,7 @@
 #include <limits>
 #include <ranges>
 #include <runtime/locations/location_repository.hpp>
+#include <service_wire_codec_types.hpp>
 #include <service_wire_constants.hpp>
 #include <service_wire_pilot_codec.hpp>
 #include <sstream>
@@ -49,6 +50,15 @@ using ::zlink::framework::detail::mesh_trace_enabled;
 
 namespace
 {
+const std::vector<std::byte> &invalid_user_spot_creation_envelope ()
+{
+    namespace codec = protocol::generated::detail;
+    static const auto envelope = mesh_node_host_service_detail::actor_terminal_envelope (
+      codec::request_terminal_result_t::internalError,
+      codec::framework_error_code_t::spotCreateFailed, std::nullopt, std::nullopt, std::nullopt);
+    return envelope;
+}
+
 bool user_spot_operation_replay_expired (std::uint64_t deadline_unix_ms,
                                          std::int64_t now_unix_ms,
                                          std::chrono::milliseconds replay_retention)
@@ -1085,6 +1095,30 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                                                cached->application_reply);
                     continue;
                 }
+                const creation_operation_identity_t operation{
+                  node_rid_t::from_string (
+                    zlink::routing_id_t::from (request.source_node_routing_id).to_string ()),
+                  request.source_node_generation,
+                  {request.operation.high, request.operation.low}};
+                if (store) {
+                    const auto retained = co_await store->read_creation_terminal (operation);
+                    if (retained
+                        && retained->terminal_envelope == invalid_user_spot_creation_envelope ()) {
+                        (void) _transport->reply_user_spot_create (
+                          mailbox_record,
+                          protocol::user_spot_create_reply_t{
+                            {request.correlation,
+                             static_cast<std::uint32_t> (
+                               protocol::request_terminal_result::internalError),
+                             static_cast<std::uint32_t> (
+                               protocol::framework_error_code::spotCreateFailed)},
+                            protocol::user_spot_create_result_t::rejected,
+                            {},
+                            0},
+                          std::nullopt);
+                        continue;
+                    }
+                }
                 if (request.deadline_unix_ms <= unix_milliseconds_now ()) {
                     protocol::user_spot_create_reply_t reply{
                       {request.correlation, 101, 0},
@@ -1186,14 +1220,31 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       protocol::user_spot_create_result_t::rejected, {}, 0);
                     continue;
                 }
-                const auto creation_payload = runtime::decode_inline_creation_content (
-                  pending->request_content_reference, pending->request_sha256,
-                  pending->request_encoded_size);
+                const auto creation_payload = co_await store->read_creation_request (*pending);
                 if (!creation_payload) {
-                    terminal (
-                      static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                      static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed),
-                      protocol::user_spot_create_result_t::rejected, {}, 0);
+                    const creation_terminal_publication_t publication{
+                      operation, invalid_user_spot_creation_envelope (),
+                      std::chrono::system_clock::time_point (
+                        std::chrono::milliseconds (request.deadline_unix_ms))};
+                    const auto completed = co_await store->complete_creation (
+                      {{placement_object_kind_t::user_spot, global_id},
+                       fence,
+                       object_creation_failed_t{publication}});
+                    const auto *failed =
+                      std::get_if<object_creation_completed_result_t> (&completed);
+                    const auto *replayed =
+                      std::get_if<object_creation_already_completed_result_t> (&completed);
+                    const bool published =
+                      failed
+                      || (replayed
+                          && replayed->terminal.terminal_envelope == publication.terminal_envelope);
+                    terminal (static_cast<std::uint32_t> (
+                                published ? protocol::request_terminal_result::internalError
+                                          : protocol::request_terminal_result::conflict),
+                              static_cast<std::uint32_t> (
+                                published ? protocol::framework_error_code::spotCreateFailed
+                                          : protocol::framework_error_code::spotMoving),
+                              protocol::user_spot_create_result_t::rejected, {}, 0);
                     continue;
                 }
                 const stateful::object_ref_t exact_ref{

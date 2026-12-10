@@ -65,6 +65,9 @@ std::vector<std::byte> encode_actor_creation_intent (const std::string &content_
                                                      std::vector<std::uint8_t> body);
 
 std::optional<std::vector<std::byte>>
+decode_actor_creation_intent (const std::vector<std::byte> &stored);
+
+std::optional<std::vector<std::byte>>
 read_actor_creation_request (const std::shared_ptr<location_repository_t> &store,
                              const protocol::actor_create_header_t &request);
 

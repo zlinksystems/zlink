@@ -885,7 +885,7 @@ TEST (CppFrameworkOpaqueLocationStore, ReincarnateAtomicallyIssuesPairAndPreserv
     EXPECT_EQ (capacity_before, capacity_record (provider, descriptor));
 }
 
-TEST (CppFrameworkOpaqueLocationStore, ReservationLivesOnlyInReservedAuthorityRow)
+TEST (CppFrameworkOpaqueLocationStore, ReservationKeepsRequestBytesInSeparateRecord)
 {
     in_memory_location_store_t provider;
     provider_location_repository_t repository (provider);
@@ -916,9 +916,7 @@ TEST (CppFrameworkOpaqueLocationStore, ReservationLivesOnlyInReservedAuthorityRo
     object_reserve_request_t request;
     request.key = {placement_object_kind_t::actor, "single-row-actor"};
     request.intent.stable_type = "player";
-    request.intent.request_content_reference = "inline-v1:cmVxdWVzdA";
-    request.intent.request_sha256 = sha256 (bytes ("request"));
-    request.intent.request_encoded_size = 7;
+    request.creation_request = bytes ("request");
     request.target = {"single-row-mesh", node_rid_t::from_string ("single-row-node"), 1,
                       owner->token};
     request.creating_payload = bytes ("creating");
@@ -934,11 +932,15 @@ TEST (CppFrameworkOpaqueLocationStore, ReservationLivesOnlyInReservedAuthorityRo
     EXPECT_EQ (snapshot->allocation.state, placement_allocation_state_t::reserved);
     ASSERT_TRUE (snapshot->pending_creation);
     EXPECT_EQ (snapshot->pending_creation->reservation_id, reservation->fence.reservation_id);
-    EXPECT_EQ (snapshot->pending_creation->request_content_reference,
-               request.intent.request_content_reference);
-    EXPECT_EQ (snapshot->pending_creation->request_sha256, request.intent.request_sha256);
-    EXPECT_EQ (snapshot->pending_creation->request_encoded_size,
-               request.intent.request_encoded_size);
+    EXPECT_EQ (snapshot->pending_creation->request_content_reference, "record-v1");
+    EXPECT_EQ (snapshot->pending_creation->request_sha256, sha256 (request.creation_request));
+    EXPECT_EQ (snapshot->pending_creation->request_encoded_size, 7u);
+    const store_key_t request_key{"creation-request:" + reservation->fence.reservation_id};
+    const auto stored_request = provider.read (request_key).result ().value ();
+    const auto *stored_bytes = std::get_if<store_found_t> (&stored_request);
+    ASSERT_NE (stored_bytes, nullptr);
+    EXPECT_EQ (stored_bytes->value.bytes, request.creation_request);
+    EXPECT_FALSE (stored_bytes->value.expires_at);
 
     const auto reservation_rows =
       provider
@@ -955,6 +957,8 @@ TEST (CppFrameworkOpaqueLocationStore, ReservationLivesOnlyInReservedAuthorityRo
     ASSERT_NE (ready, nullptr);
     EXPECT_EQ (ready->ready.allocation.state, placement_allocation_state_t::active);
     EXPECT_FALSE (ready->ready.pending_creation);
+    EXPECT_TRUE (
+      std::holds_alternative<store_missing_t> (provider.read (request_key).result ().value ()));
 }
 
 TEST (CppFrameworkOpaqueLocationStore, RetargetUsesCapacityRowsAtomically)

@@ -3,6 +3,8 @@
 
 #include "runtime/operations/call_id.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/location_store_limits.hpp"
+#include "runtime/locations/sha256.hpp"
 
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/locations/diagnostics.hpp>
@@ -47,7 +49,6 @@ namespace zlink::framework
 
 inline constexpr std::size_t location_page_item_limit = 1000;
 inline constexpr auto creation_terminal_retention = std::chrono::minutes (5);
-inline constexpr std::size_t location_record_payload_limit = 1024u * 1024u;
 
 struct authority_key_t
 {
@@ -97,6 +98,8 @@ struct placement_allocation_t
 
 struct pending_object_creation_t
 {
+    static constexpr std::string_view record_reference = "record-v1";
+
     std::string reservation_id;
     std::string request_content_reference;
     std::array<std::byte, 32> request_sha256{};
@@ -327,6 +330,17 @@ struct object_reserve_request_t
     std::vector<std::byte> creating_payload;
     placement_capacity_bundle_t capacity_bundle;
     std::chrono::system_clock::time_point operation_deadline{};
+    std::vector<std::byte> creation_request;
+
+    pending_object_creation_t describe_creation (const std::string &reservation_id) const
+    {
+        if (key.kind == placement_object_kind_t::instance_spot)
+            return {reservation_id, intent.request_content_reference, intent.request_sha256,
+                    static_cast<std::uint32_t> (intent.request_encoded_size)};
+        return {reservation_id, std::string (pending_object_creation_t::record_reference),
+                runtime::sha256 (creation_request),
+                static_cast<std::uint32_t> (creation_request.size ())};
+    }
 };
 inline bool authority_matches_creation_type (const authority_snapshot_t &authority,
                                              const object_reserve_request_t &request)
@@ -660,6 +674,18 @@ class location_repository_t
         std::atomic_store (&_access, std::move (access));
     }
     virtual ~location_repository_t () = default;
+
+    task_t<std::optional<std::vector<std::byte>>>
+    read_creation_request (const pending_object_creation_t &pending)
+    {
+        if (pending.request_content_reference != pending_object_creation_t::record_reference)
+            co_return std::nullopt;
+        auto bytes = co_await read_creation_request_bytes (pending.reservation_id);
+        if (!bytes || bytes->size () != pending.request_encoded_size
+            || runtime::sha256 (*bytes) != pending.request_sha256)
+            co_return std::nullopt;
+        co_return std::move (bytes);
+    }
     virtual runtime::relocation_completion::repository_t *relocation_replies () noexcept
     {
         return nullptr;
@@ -932,6 +958,8 @@ class location_repository_t
     }
 
   private:
+    virtual task_t<std::optional<std::vector<std::byte>>>
+    read_creation_request_bytes (std::string reservation_id) = 0;
     std::shared_ptr<const access_t> _access;
     void require_admission () const
     {

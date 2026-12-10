@@ -6,10 +6,9 @@
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/location_runtime.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/locations/relocation_authority_payload.hpp"
-#include "runtime/locations/sha256.hpp"
 #include "runtime/locations/source_creation_cleanup.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
@@ -87,7 +86,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
     if (request) {
         const auto raw = detail::message_to_raw (*request, *_serializers);
         const auto bytes = raw.bytes ();
-        if (bytes.size () > 1024u * 1024u)
+        if (bytes.size () > location_store_limits::value_bytes)
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::not_configured, "User Spot creation request exceeds 1 MiB");
         application_bytes.assign (bytes.begin (), bytes.end ());
@@ -106,11 +105,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
         std::chrono::system_clock::now () + (deadline - std::chrono::steady_clock::now ()));
     reserve_request.key = key;
     reserve_request.intent.stable_type = stable_type;
-    reserve_request.intent.request_content_reference =
-      encode_inline_creation_content (application_bytes);
-    reserve_request.intent.request_sha256 = sha256 (application_bytes);
-    reserve_request.intent.request_encoded_size =
-      static_cast<std::uint64_t> (application_bytes.size ());
+    reserve_request.creation_request = std::move (application_bytes);
     reserve_request.creating_payload = creating_payload;
     reserve_request.capacity_bundle = {
       0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, stable_type, 1}};

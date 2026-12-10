@@ -422,6 +422,11 @@ class provider_location_repository_t final : public location_repository_t
 
     static store_key_t key_authority (std::string_view value);
 
+    task_t<std::optional<std::vector<std::byte>>>
+    read_creation_request_bytes (std::string reservation_id) override;
+    static store_key_t key_creation_request (std::string_view reservation_id);
+    static void add_creation_request_delete (store_write_request_t &write,
+                                             const authority_snapshot_t &snapshot);
     static store_key_t key_creation_terminal (const creation_operation_identity_t &operation);
 
     static store_key_t key_aggregate (std::string_view suffix);

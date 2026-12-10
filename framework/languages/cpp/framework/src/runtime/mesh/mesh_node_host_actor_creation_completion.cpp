@@ -9,7 +9,6 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/location_runtime.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -37,6 +36,10 @@ namespace terminal_codec = zlink::framework::runtime::protocol::generated::detai
  * decoding target (#549). */
 constexpr std::string_view framework_creation_packet_name = "ZLinkFrameworkCreationRequest";
 
+} // namespace
+
+namespace mesh_node_host_service_detail
+{
 std::optional<std::vector<std::byte>>
 decode_actor_creation_intent (const std::vector<std::byte> &stored)
 {
@@ -59,10 +62,7 @@ decode_actor_creation_intent (const std::vector<std::byte> &stored)
         return std::nullopt;
     }
 }
-} // namespace
 
-namespace mesh_node_host_service_detail
-{
 std::vector<std::byte> encode_actor_creation_intent (const std::string &content_type,
                                                      std::vector<std::uint8_t> body)
 {
@@ -106,9 +106,9 @@ read_actor_creation_request (const std::shared_ptr<location_repository_t> &store
     const auto target_rid = zlink::routing_id_t::from (request.reservation.target_node_routing_id);
     if (snapshot->allocation.target.node_rid.value () != target_rid.to_string ())
         return std::nullopt;
-    const auto payload = decode_inline_creation_content (
-      snapshot->pending_creation->request_content_reference,
-      snapshot->pending_creation->request_sha256, snapshot->pending_creation->request_encoded_size);
+    const auto payload = infrastructure_result ([&] {
+                             return store->read_creation_request (*snapshot->pending_creation);
+                         }).value ();
     if (!payload)
         return std::nullopt;
     return decode_actor_creation_intent (*payload);
