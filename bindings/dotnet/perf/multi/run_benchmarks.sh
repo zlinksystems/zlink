@@ -92,7 +92,8 @@ PART_COUNT="${PERF_PART_COUNT:-2}"
 RUNS="${PERF_RUNS:-1}"
 READY_TIMEOUT_MS="${PERF_MULTI_CONNECT_READY_TIMEOUT_MS:-${PERF_CONNECT_READY_TIMEOUT_MS:-10000}}"
 SERVER_READY_TIMEOUT_MS="${PERF_MULTI_SERVER_READY_TIMEOUT_MS:-10000}"
-SERVER_SHUTDOWN_TIMEOUT_MS="${PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS:-5000}"
+SERVER_SHUTDOWN_TIMEOUT_OVERRIDE="${PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS:-}"
+SERVER_SHUTDOWN_TIMEOUT_MS="${SERVER_SHUTDOWN_TIMEOUT_OVERRIDE:-5000}"
 RESULT_TIMEOUT_SECONDS="${PERF_MULTI_TIMEOUT_SECONDS:-60}"
 TIMEOUT_SECONDS_DISPLAY="${PERF_MULTI_TIMEOUT_SECONDS:-${PERF_TIMEOUT_SECONDS:-auto}}"
 TRANSPORT_TRANSITION_MS="${PERF_MULTI_TRANSPORT_TRANSITION_MS:-3000}"
@@ -853,7 +854,8 @@ terminate_running_pid_or_fail_if_exited() {
 }
 
 shutdown_timeout_seconds() {
-  printf '%s' "$(( (SERVER_SHUTDOWN_TIMEOUT_MS + 999) / 1000 ))"
+  local millis="${1:-${SERVER_SHUTDOWN_TIMEOUT_MS}}"
+  printf '%s' "$(( (10#${millis} + 999) / 1000 ))"
 }
 
 try_write_control_line() {
@@ -1326,6 +1328,7 @@ while [[ $# -gt 0 ]]; do
     --server-shutdown-timeout-ms)
       require_arg "$1" "${2:-}"
       SERVER_SHUTDOWN_TIMEOUT_MS="${2:-}"
+      SERVER_SHUTDOWN_TIMEOUT_OVERRIDE="${SERVER_SHUTDOWN_TIMEOUT_MS}"
       shift
       ;;
     --server-bind-port)
@@ -1474,6 +1477,22 @@ if [[ ! "${TRANSPORTS}" =~ ^[a-z]+(,[a-z]+)*$ ]]; then
 fi
 
 PATTERN="$(normalize_multi_pattern_csv "${PATTERN}")"
+if [[ ",${PATTERN}," == *,STREAM,* ]]; then
+  STREAM_DRAIN_TIMEOUT_MS="$(<"${SCRIPT_DIR}/stream_drain_timeout_ms.txt")"
+  stream_drain_decimal="^0*([0-9]{1,${#STREAM_DRAIN_TIMEOUT_MS}})$"
+  if [[ "${SERVER_SHUTDOWN_TIMEOUT_OVERRIDE}" =~ ${stream_drain_decimal} ]]; then
+    stream_drain_override=$((10#${BASH_REMATCH[1]}))
+    if (( stream_drain_override < STREAM_DRAIN_TIMEOUT_MS )); then
+      STREAM_DRAIN_TIMEOUT_MS="${stream_drain_override}"
+    fi
+  fi
+  # Allow for the SECONDS tick boundary and for STOP observation and exit.
+  STREAM_SERVER_GRACE_SECONDS=$(( $(shutdown_timeout_seconds "${STREAM_DRAIN_TIMEOUT_MS}") + 2 ))
+  server_shutdown_seconds="$(shutdown_timeout_seconds)"
+  if (( server_shutdown_seconds > STREAM_SERVER_GRACE_SECONDS )); then
+    STREAM_SERVER_GRACE_SECONDS="${server_shutdown_seconds}"
+  fi
+fi
 validate_reuse_outputs
 EFFECTIVE_MSG_SIZES_DISPLAY="$(effective_msg_sizes_display "${PATTERN}" "${MSG_SIZES}")"
 EFFECTIVE_CLIENTS_DISPLAY="$(effective_clients_display "${PATTERN}" "${CLIENTS}")"
@@ -1575,6 +1594,10 @@ run_multi_process() {
     role_io_threads="${CLIENT_IO_THREADS}"
   fi
   local effective_ready_timeout="${READY_TIMEOUT_MS}"
+  local server_shutdown_timeout_ms="${SERVER_SHUTDOWN_TIMEOUT_MS}"
+  if [[ "${pattern}" == "STREAM" && "${role}" == "server" ]]; then
+    server_shutdown_timeout_ms="${STREAM_DRAIN_TIMEOUT_MS}"
+  fi
   local env_prefix=(
     "PERF_PATTERN=${pattern}"
     "PERF_MULTI_PATTERN=${pattern}"
@@ -1592,7 +1615,7 @@ run_multi_process() {
     "PERF_MULTI_LATENCY_DURATION_SECONDS=${LATENCY_DURATION}"
     "PERF_MULTI_CONNECT_READY_TIMEOUT_MS=${effective_ready_timeout}"
     "PERF_MULTI_SERVER_READY_TIMEOUT_MS=${SERVER_READY_TIMEOUT_MS}"
-    "PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS=${SERVER_SHUTDOWN_TIMEOUT_MS}"
+    "PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS=${server_shutdown_timeout_ms}"
     "PERF_MULTI_SERVER_BIND_PORT=${SERVER_BIND_PORT}"
     "PERF_MULTI_SNDTIMEO_MS=${SNDTIMEO_MS}"
     "PERF_MULTI_RCVTIMEO_MS=${RCVTIMEO_MS}"
@@ -1768,6 +1791,9 @@ print_effective_options() {
   print_line "- monitor_hwm_bytes: ${MONITOR_HWM}"
   print_line "- server_ready_timeout_ms: ${SERVER_READY_TIMEOUT_MS}"
   print_line "- server_shutdown_timeout_ms: ${SERVER_SHUTDOWN_TIMEOUT_MS}"
+  if [[ ",${PATTERN}," == *,STREAM,* ]]; then
+    print_line "- stream_drain_timeout_ms: ${STREAM_DRAIN_TIMEOUT_MS}"
+  fi
   print_line "- server_bind_port: ${SERVER_BIND_PORT}"
   print_line "- transport_transition_ms: ${TRANSPORT_TRANSITION_MS}"
   print_line "- pattern_transition_ms: ${PATTERN_TRANSITION_MS}"
@@ -1956,30 +1982,44 @@ for (( run_index=1; run_index<=RUNS; run_index++ )); do
           fi
 
           if [[ -z "${stream_failure_reason}" ]]; then
-            if wait_for_pid_exit_zero "${client_pid}" "${RESULT_TIMEOUT_SECONDS}" \
-                "${pattern} client"; then
-              client_pid=0
-            else
-              client_rc=$?
-              stream_failure_reason="stream_client_exit_${client_rc}"
-            fi
+            wait_for_pid_exit_zero "${client_pid}" "${RESULT_TIMEOUT_SECONDS}" \
+              "${pattern} client" || stream_failure_reason="stream_client_exit_$?"
+            client_pid=0
           fi
 
-          if [[ -n "${stream_failure_reason}" ]]; then
-            if [[ "${client_pid}" -ne 0 ]]; then
-              printf 'STOP\n' >&${client_control_fd} 2>/dev/null || true
-              terminate_pid "${client_pid}"
-            fi
-            write_control_line "${server_control_fd}" 'STOP\n'
-            terminate_pid "${server_pid}"
-            exec {client_control_fd}>&-
-            exec {server_control_fd}>&-
+          if [[ "${client_pid}" -ne 0 ]]; then
+            printf 'STOP\n' >&${client_control_fd} 2>/dev/null || true
+            terminate_pid "${client_pid}"
+          fi
+          exec {client_control_fd}>&-
+          write_control_line "${server_control_fd}" 'STOP\n'
+          server_rc=0
+          wait_for_pid_exit_zero "${server_pid}" "${STREAM_SERVER_GRACE_SECONDS}" \
+            "${pattern} server" || server_rc=$?
+          exec {server_control_fd}>&-
+
+          server_failure_line=''
+          if [[ "${server_rc}" -ne 0 ]]; then
+            server_failure_line="$(grep -m1 -xE \
+              'multi_server_error:stream_echo:(stream_route_overflow|stream_stop_undelivered)'$'\r?' \
+              "${server_log}" || true)"
+          fi
+          if [[ -n "${server_failure_line}" ]]; then
+            server_failure_line="${server_failure_line%$'\r'}"
+            stream_failure_reason="${server_failure_line##*:}"
+            print_line "FAIL,current,STREAM,${transport},${size},${stream_failure_reason}"
+          elif [[ -n "${stream_failure_reason}" ]]; then
             if unsupported_line="$(extract_unsupported_line "${pattern}" "${transport}" "${client_log}" "${server_log}" 2>/dev/null)"; then
               print_line "${unsupported_line}"
               unsupported_count=$((unsupported_count + 1))
               expected_result_lines=$((expected_result_lines - 5))
               continue
             fi
+          elif [[ "${server_rc}" -ne 0 ]]; then
+            stream_failure_reason="process_exit_nonzero"
+          fi
+
+          if [[ -n "${stream_failure_reason}" ]]; then
             cat "${server_log}" >&2 || true
             cat "${client_log}" >&2 || true
             record_failure "${pattern}" "${transport}" "${size}" "${run_index}" \
@@ -1987,32 +2027,13 @@ for (( run_index=1; run_index<=RUNS; run_index++ )); do
             status=1
             continue
           fi
-
-          exec {client_control_fd}>&-
-          write_control_line "${server_control_fd}" 'STOP\n'
-          server_shutdown_ok=1
-          if ! wait_for_pid_exit_zero "${server_pid}" "$(shutdown_timeout_seconds)" \
-              "${pattern} server"; then
-            server_shutdown_ok=0
-          fi
-          if [[ "${server_shutdown_ok}" -ne 1 ]]; then
-            cat "${server_log}" >&2 || true
-            cat "${client_log}" >&2 || true
-            record_failure "${pattern}" "${transport}" "${size}" "${run_index}" \
-              "process_exit_nonzero"
-            status=1
-            exec {server_control_fd}>&-
-            continue
-          fi
           if ! extracted="$(extract_results_from_logs "${client_log}" "${server_log}" \
               "${pattern}" "${transport}" "${size}")"; then
             record_failure "${pattern}" "${transport}" "${size}" "${run_index}" \
               "invalid_or_missing_result_lines"
             status=1
-            exec {server_control_fd}>&-
             continue
           fi
-          exec {server_control_fd}>&-
         elif [[ "${pattern}" == "DEALER_ROUTER_REQREP" \
              || "${pattern}" == "ROUTER_ROUTER_REQREP" ]]; then
           # PERF_MULTI_TEST_POLICY.md:379-381 / PERF_POLICY.md:483-486:

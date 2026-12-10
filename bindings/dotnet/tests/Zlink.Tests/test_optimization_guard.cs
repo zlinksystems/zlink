@@ -318,16 +318,15 @@ public sealed class test_optimization_guard
         Assert.Contains("while (!replySender.Completion.IsCompleted)", relay,
             StringComparison.Ordinal);
 
-        string stream = File.ReadAllText(Path.Combine(sourceRoot,
-            "PerfMultiStreamServer.cs"));
-        Assert.Contains(
-            "completionPoller.Add(server, PollEventFlags.PollCompletion, 0)",
-            stream, StringComparison.Ordinal);
-        Assert.True(stream.IndexOf(
-                "completionPoller.Add(server, PollEventFlags.PollCompletion, 0)",
-                StringComparison.Ordinal)
-            < stream.IndexOf("Task dispatcher = DispatchSendsAsync",
-                StringComparison.Ordinal));
+        const string streamFile = "PerfMultiStreamServer.cs";
+        string stream = ReadSourceForOrderedChecks(Path.Combine(sourceRoot,
+            streamFile));
+        AssertSourceOrder(stream, streamFile,
+            "private static async Task DispatchAsync(",
+            "PollEventFlags.PollIn | PollEventFlags.PollCompletion;",
+            "poller.Add(server, inputEvents, 0);",
+            "SendSubmission submission = server.Send(packet.Route) .Message(packet.Payload).Async(cancellationToken);",
+            "await submission.Admitted.ConfigureAwait(false);");
     }
 
     [Fact]

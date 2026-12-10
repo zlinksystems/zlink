@@ -24,3 +24,6 @@ dotnet run --project "${SINGLE_CONTRACT_PROJECT}" -c "${CONFIGURATION}" --no-bui
 
 echo "[dotnet-tests] run test_single_batch_contract.sh"
 PERF_CONFIGURATION="${CONFIGURATION}" bash "${PERF_DIR}/tests/test_single_batch_contract.sh" --reuse-build
+
+echo "[dotnet-tests] run test_multi_stream_contract.py"
+python3 "${PERF_DIR}/tests/test_multi_stream_contract.py" --configuration "${CONFIGURATION}"

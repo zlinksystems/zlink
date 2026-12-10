@@ -1,9 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using Systems.Zlink;
 using static PerfRunner;
@@ -11,6 +10,8 @@ using static PerfRunner;
 internal static class PerfMultiStreamServer
 {
     private const string Pattern = "STREAM";
+    // Keep the existing finite completion wait for runner STOP observation.
+    private static readonly TimeSpan PollWait = TimeSpan.FromMilliseconds(50);
 
     internal static async Task<int> Run(PerfOptions options)
     {
@@ -21,8 +22,7 @@ internal static class PerfMultiStreamServer
                 "transport_not_supported");
         }
 
-        int ioTimeoutMs = Math.Max(ResolveMultiSndTimeoutMs(options),
-            ResolveMultiRcvTimeoutMs(options));
+        int drainTimeoutMs = ResolveDrainTimeoutMs();
         int readyTimeoutMs = ResolveMultiConnectReadyTimeoutMs(options);
         int clientCount = ResolveMultiClients(options);
         ulong monitorHwmBytes = ResolveMultiMonitorHwmBytes();
@@ -38,60 +38,12 @@ internal static class PerfMultiStreamServer
         ConfigureTlsServerIfNeeded(server, options.Transport);
         using var monitor = server.MonitorOpen(SocketEvent.ConnectionReady,
             monitorHwmBytes);
-        server.Options.ReceiveTimeout = TimeSpan.FromMilliseconds(ioTimeoutMs);
         server.Options.TcpNoDelay = true;
         server.Bind(endpoint);
         endpoint = server.Options.LastEndpoint;
 
-        var dispatchQueue = new StreamDispatchQueue();
-        var control = new ControlState(dispatchQueue.StopAccepting);
+        var control = new ControlState();
         StartControlWatcher(control, options.Size);
-        var sends = new SendTracker();
-        using var completionPoller = Zlink.CreatePoller();
-        completionPoller.Add(server, PollEventFlags.PollCompletion, 0);
-        var completionEvents = new PollEvent[1];
-        using var drainCancellation = new CancellationTokenSource();
-        Task dispatcher = DispatchSendsAsync(server, dispatchQueue, sends,
-            control, completionPoller, completionEvents,
-            drainCancellation.Token);
-        Task receiver = Task.Run(() =>
-        {
-            using var result = StreamPacket.Create();
-            while (Volatile.Read(ref control.StopRequested) == 0)
-            {
-                try
-                {
-                    if (!server.RecvPacket(result))
-                        continue;
-                    Message? header = result.Header;
-                    Message? bodyMessage = result.Body;
-                    RoutingId? routingId = result.RoutingId;
-                    if (header == null || bodyMessage == null || routingId == null)
-                        continue;
-                    ReadOnlySpan<byte> body = bodyMessage.AsReadOnlySpan();
-                    if (IsStopTokenPayload(body))
-                    {
-                        control.RequestStop();
-                        break;
-                    }
-
-                    Message packet = BuildStreamPacket(header, bodyMessage);
-                    if (!dispatchQueue.TryEnqueue(routingId.Value, packet))
-                        packet.Dispose();
-                }
-                catch (ZlinkException)
-                {
-                    if (Volatile.Read(ref control.StopRequested) == 0)
-                        continue;
-                }
-                catch (Exception ex)
-                {
-                    DebugFailure("stream packet receive", ex);
-                    control.Fail();
-                    break;
-                }
-            }
-        });
 
         Task<bool> readyTask = Task.Run(() => WaitConnectReadyCount(
             monitor, clientCount, readyTimeoutMs, () =>
@@ -103,55 +55,69 @@ internal static class PerfMultiStreamServer
         {
             if (Volatile.Read(ref control.StopRequested) == 0)
                 Console.Error.WriteLine("multi_server_error:no_start");
-            control.Fail();
+            control.RequestStop();
+            await readyTask.ConfigureAwait(false);
+            return 1;
         }
-        else
+
+        // Pair CLIENT_READY with the server's independent route readiness
+        // before freezing the connected Auto-HWM state.
+        if (!await readyTask.ConfigureAwait(false))
         {
-            // Pair the raw peer's CLIENT_READY with independent server-side
-            // route readiness before freezing the connected Auto-HWM state.
-            if (!await readyTask.ConfigureAwait(false))
-            {
-                Console.Error.WriteLine(
-                    "multi_server_error:connect_ready_timeout");
-                control.Fail();
-            }
-            else
-            {
-                try
-                {
-                    // Do not use the best-effort benchmark helper here: a
-                    // failed barrier recalculation must suppress the ACK.
-                    ctx.RecalculateAutoHwm();
-                    PrintAutoHwmSnapshot(server, "server-connected",
-                        options.Transport, options.Size);
-                    WriteStdoutLine($"SERVER_START_READY,{options.Size}");
-                }
-                catch (Exception ex)
-                {
-                    DebugFailure("stream connected Auto-HWM recalc", ex);
-                    control.Fail();
-                }
-            }
+            Console.Error.WriteLine("multi_server_error:connect_ready_timeout");
+            control.RequestStop();
+            return 1;
         }
-        await control.StopTask.ConfigureAwait(false);
 
-        await receiver.ConfigureAwait(false);
+        try
+        {
+            ctx.RecalculateAutoHwm();
+            PrintAutoHwmSnapshot(server, "server-connected", options.Transport,
+                options.Size);
+            WriteStdoutLine($"SERVER_START_READY,{options.Size}");
+        }
+        catch (Exception ex)
+        {
+            DebugFailure("stream connected Auto-HWM recalc", ex);
+            control.RequestStop();
+            return 1;
+        }
 
-        int drainTimeoutMs = Math.Max(1000, ioTimeoutMs * 4);
-        drainCancellation.CancelAfter(drainTimeoutMs);
+        using var drainCancellation = new CancellationTokenSource();
+        Task dispatcher = DispatchAsync(server, clientCount, control,
+            drainCancellation.Token);
+        await Task.WhenAny(dispatcher, control.StopTask).ConfigureAwait(false);
+        if (!dispatcher.IsCompleted)
+            drainCancellation.CancelAfter(drainTimeoutMs);
+
         try
         {
             await dispatcher.ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
+            when (ex.CancellationToken == drainCancellation.Token)
         {
-            control.Fail();
+            Console.Error.WriteLine(
+                "multi_server_error:stream_echo:stream_stop_undelivered");
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            DebugFailure("dispatch stream packets", ex);
+            control.RequestStop();
+            return 1;
         }
 
-        if (sends.Count != 0)
-            control.Fail();
+        return 0;
+    }
 
-        return control.ResultCode;
+    private static int ResolveDrainTimeoutMs()
+    {
+        using var reader = new StreamReader(typeof(PerfMultiStreamServer).Assembly
+            .GetManifestResourceStream("stream_drain_timeout_ms.txt")!);
+        int limit = int.Parse(reader.ReadToEnd(), CultureInfo.InvariantCulture);
+        return Math.Min(limit, PerfEnv.ReadNonNegative(
+            "PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS", limit));
     }
 
     private static void StartControlWatcher(ControlState control, int size)
@@ -258,75 +224,91 @@ internal static class PerfMultiStreamServer
         return packet;
     }
 
-    private static bool IsStopTokenPayload(ReadOnlySpan<byte> payload)
+    private static async Task DispatchAsync(IStreamSocket server, int capacity,
+        ControlState control, CancellationToken cancellationToken)
     {
-        return payload.SequenceEqual(MultiStopToken);
-    }
+        using var poller = Zlink.CreatePoller();
+        const PollEventFlags inputEvents =
+            PollEventFlags.PollIn | PollEventFlags.PollCompletion;
+        poller.Add(server, inputEvents, 0);
+        var events = new PollEvent[1];
+        // IPoller exposes a synchronous wait. Schedule only the finite
+        // readiness wait on the pool; the dispatcher resumes as a Task.
+        Func<bool> waitForInput = () => poller.Wait(events, PollWait) != 0
+            && (events[0].Revents & PollEventFlags.PollIn) != 0;
+        using var received = StreamPacket.Create();
+        var packets = new Queue<(RoutingId Route, Message Payload)>(capacity);
+        bool inputReady = false;
 
-    private static async Task DispatchSendsAsync(IStreamSocket server,
-        StreamDispatchQueue dispatchQueue, SendTracker sends,
-        ControlState control, IPoller completionPoller,
-        PollEvent[] completionEvents, CancellationToken cancellationToken)
-    {
         try
         {
-            while (true)
+            while (packets.Count != 0 || !control.IsStopping)
             {
-                while (dispatchQueue.Reader.TryRead(
-                           out PendingStreamPacket? packet))
-                {
-                    Task send = SendMessageAsync(server, packet.RoutingId,
-                        packet.Payload, cancellationToken);
-                    sends.Track(send, control);
-                    // Immediate Ok submissions need no wait. A zero-time turn
-                    // nevertheless drains any earlier backpressured submission.
-                    _ = completionPoller.Wait(completionEvents, TimeSpan.Zero);
-                }
+                if (packets.Count == 0 && !inputReady)
+                    inputReady = await Task.Run(waitForInput)
+                        .ConfigureAwait(false);
+                DrainInput();
 
-                if (sends.Count != 0)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    _ = completionPoller.Wait(completionEvents,
-                        TimeSpan.FromMilliseconds(50));
+                if (!packets.TryPeek(out var packet))
                     continue;
+
+                try
+                {
+                    SendSubmission submission = server.Send(packet.Route)
+                        .Message(packet.Payload).Async(cancellationToken);
+                    if (submission.Result == SubmitResult.Backpressured)
+                    {
+                        // The binding drains WRITABLE and retries the retained send.
+                        while (!submission.Admitted.IsCompleted && CanReceive())
+                        {
+                            inputReady = await Task.Run(waitForInput)
+                                .ConfigureAwait(false);
+                            DrainInput();
+                        }
+                        if (!submission.Admitted.IsCompleted)
+                        {
+                            poller.Modify(server, PollEventFlags.PollCompletion);
+                            while (!submission.Admitted.IsCompleted)
+                                await Task.Run(waitForInput).ConfigureAwait(false);
+                            poller.Modify(server, inputEvents);
+                        }
+                    }
+                    await submission.Admitted.ConfigureAwait(false);
+                }
+                catch (ZlinkSubmitException ex) when (IsStaleRoute(ex))
+                {
                 }
 
-                if (!await dispatchQueue.Reader.WaitToReadAsync(
-                        cancellationToken).ConfigureAwait(false))
-                    break;
+                packets.Dequeue().Payload.Dispose();
             }
+        }
+        finally
+        {
+            while (packets.TryDequeue(out var packet))
+                packet.Payload.Dispose();
+        }
 
-            while (sends.Count != 0)
+        bool CanReceive() => packets.Count < capacity && !control.IsStopping;
+
+        void DrainInput()
+        {
+            // Retain POLLIN across a full FIFO until admission frees a slot.
+            while (inputReady && CanReceive())
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = completionPoller.Wait(completionEvents,
-                    TimeSpan.FromMilliseconds(50));
-            }
-            await sends.DrainTask.WaitAsync(cancellationToken)
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            dispatchQueue.DisposeRemaining();
-        }
-    }
+                inputReady = server.RecvPacket(received, RecvFlags.DontWait);
+                if (!inputReady || control.IsStopping)
+                    break;
 
-    private static async Task SendMessageAsync(IStreamSocket server,
-        RoutingId routingId, Message payload,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            await server.Send(routingId).Message(payload)
-                .Async(cancellationToken).Admitted
-                .ConfigureAwait(false);
-        }
-        catch (ZlinkSubmitException ex) when (IsStaleRoute(ex))
-        {
-        }
-        finally
-        {
-            payload.Dispose();
+                Message header = received.Header!;
+                Message body = received.Body!;
+                if (IsStopTokenPayload(body.AsReadOnlySpan()))
+                {
+                    control.RequestStop();
+                    break;
+                }
+                packets.Enqueue((received.RoutingId!.Value,
+                    BuildStreamPacket(header, body)));
+            }
         }
     }
 
@@ -353,153 +335,16 @@ internal static class PerfMultiStreamServer
             || error.Result == ZlinkSubmitException.ErrorCode.NotFound;
     }
 
-    private sealed class PendingStreamPacket : IDisposable
-    {
-        internal PendingStreamPacket(RoutingId routingId, Message payload)
-        {
-            RoutingId = routingId;
-            Payload = payload;
-        }
-
-        internal RoutingId RoutingId { get; }
-        internal Message Payload { get; }
-
-        public void Dispose()
-        {
-            Payload.Dispose();
-        }
-    }
-
-    private sealed class StreamDispatchQueue
-    {
-        private readonly Channel<PendingStreamPacket> _channel =
-            Channel.CreateUnbounded<PendingStreamPacket>(
-                new UnboundedChannelOptions
-                {
-                    SingleReader = true,
-                    SingleWriter = false,
-                    AllowSynchronousContinuations = false,
-                });
-        private int _accepting = 1;
-
-        internal ChannelReader<PendingStreamPacket> Reader => _channel.Reader;
-
-        internal bool TryEnqueue(RoutingId routingId, Message payload)
-        {
-            if (Volatile.Read(ref _accepting) == 0)
-                return false;
-            return _channel.Writer.TryWrite(
-                new PendingStreamPacket(routingId, payload));
-        }
-
-        internal void StopAccepting()
-        {
-            if (Interlocked.Exchange(ref _accepting, 0) != 0)
-                _channel.Writer.TryComplete();
-        }
-
-        internal void DisposeRemaining()
-        {
-            while (_channel.Reader.TryRead(out PendingStreamPacket? packet))
-                packet.Dispose();
-        }
-    }
-
-    private sealed class SendTracker
-    {
-        private readonly object _sync = new();
-        private readonly Dictionary<long, Task> _sends = new();
-        private TaskCompletionSource _drained = CompletedSource();
-        private long _nextId;
-
-        internal int Count
-        {
-            get
-            {
-                lock (_sync)
-                    return _sends.Count;
-            }
-        }
-
-        internal Task DrainTask
-        {
-            get
-            {
-                lock (_sync)
-                    return _drained.Task;
-            }
-        }
-
-        internal void Track(Task send, ControlState control)
-        {
-            long id;
-            lock (_sync)
-            {
-                if (_sends.Count == 0)
-                    _drained = new TaskCompletionSource(
-                        TaskCreationOptions.RunContinuationsAsynchronously);
-                id = ++_nextId;
-                _sends.Add(id, send);
-            }
-            _ = ObserveAsync(id, send, control);
-        }
-
-        private async Task ObserveAsync(long id, Task send,
-            ControlState control)
-        {
-            try
-            {
-                await send.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                if (Volatile.Read(ref control.StopRequested) == 0)
-                    control.Fail();
-            }
-            catch (Exception ex)
-            {
-                DebugFailure("async echo send", ex);
-                control.Fail();
-            }
-            finally
-            {
-                TaskCompletionSource? drained = null;
-                lock (_sync)
-                {
-                    _sends.Remove(id);
-                    if (_sends.Count == 0)
-                        drained = _drained;
-                }
-                drained?.TrySetResult();
-            }
-        }
-
-        private static TaskCompletionSource CompletedSource()
-        {
-            var source = new TaskCompletionSource(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            source.SetResult();
-            return source;
-        }
-    }
-
     private sealed class ControlState
     {
         private readonly TaskCompletionSource _started = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _stopped = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly Action _stopAccepting;
-
-        internal ControlState(Action stopAccepting)
-        {
-            _stopAccepting = stopAccepting;
-        }
-
         internal int StartRequested;
         internal int StopRequested;
-        internal int ResultCode;
         internal Task StopTask => _stopped.Task;
+        internal bool IsStopping => Volatile.Read(ref StopRequested) != 0;
 
         internal void RequestStart()
         {
@@ -520,16 +365,9 @@ internal static class PerfMultiStreamServer
         {
             if (Interlocked.Exchange(ref StopRequested, 1) == 0)
             {
-                _stopAccepting();
                 _started.TrySetResult();
                 _stopped.TrySetResult();
             }
-        }
-
-        internal void Fail()
-        {
-            Interlocked.Exchange(ref ResultCode, 1);
-            RequestStop();
         }
     }
 }
