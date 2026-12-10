@@ -85,7 +85,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
 - 타입 인자: `TSpot`은 게임이 상속해 만든 Spot 자신이고, `TActor`는 게임의 Actor 타입이며, `TInput`은 매 틱 보내는 입력, `TAction`은 일회성 행동, `TObject`는 객체 하나의 값이다. 점수판 같은 전역 상태도 게임이 정한 고정 ID의 객체로 표현한다. 세 타입은 Framework의 코덱(옵션 `Codec`, §3)으로 직렬화된다. JSON 외에 Protobuf·MessagePack도 쓸 수 있다(`Codec` 참고). `TSpot`을 남기는 이유는 Framework가 timer handler 같은 Spot 연결의 타입이 Spot의 실제 타입과 정확히 같아야 한다고 검사하기 때문이다(`framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotDescriptorFactory.cs:223,261`, origin/main 기준).
 - 기반 클래스가 대신 하는 일: `network-sync-tick` timer 등록, 입력·ping handler 등록, 멤버십 관찰, 스냅샷 수신자의 생성과 정리, 입력 패킷을 Spot으로 넘기는 연결. 이 일을 위한 두 번째 생명주기 어휘는 없다. 게임은 Framework Spot의 이름(`Configure`, `OnInitializeAsync`, `OnActorJoinAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync`)을 재정의하고, 기반 클래스가 자기 처리를 한 뒤 그 virtual을 부른다(확정: 07:05 승인, v2 §2.2. 구현에서 이 호출 순서가 Framework와 맞지 않으면 호출 순서만 바꾸고 이름은 유지한다. 0.35.x에서는 `ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync`였다).
 - 등록: 매치 Spot은 SpotWide 실행 방식으로 등록하고 재배치를 꺼야 한다. 플러그인은 이를 검사하지 않는다([틱 루프 §5](04-tick-loop.ko.md#5-spot-등록)). 게임의 session handler가 `NetworkSyncSession.TryRelayAsync`를 부르는 것도 0.35.x와 같다(§5).
-- 코덱 등록: network-sync를 쓰는 서버 host는 Framework 설정에서 `options.Codecs.Use(new NetworkSyncWireCodec())`를 한 번 부른다(이름 공간 `Zlink.NetworkSync.Server`). 스냅샷 봉투(`NetworkSyncObjectsV2`)를 base64 없이 이진 그대로 보내기 위한 등록이며, Codec 레지스트리는 런타임 시작 때 고정되어 Spot이 대신 등록할 수 없다. 빠지면 `NetworkSyncSpot`이 구성 단계에서 `InvalidOperationException`("NetworkSyncWireCodec is not registered")을 던진다. `Codec`을 Protobuf·MessagePack으로 쓸 때 그 Framework 코덱을 host에 등록하는 것과 같은 자리이다(§3).
+- 코덱 등록: network-sync를 쓰는 서버 host는 Framework 설정에서 `options.Codecs.Use(new NetworkSyncWireCodec())`를 한 번 부른다(이름 공간 `Zlink.NetworkSync.Server`). 스냅샷 봉투(`NetworkSyncObjectsV2`)를 base64 없이 이진 그대로 보내기 위한 등록이며, Codec 레지스트리는 런타임 시작 때 고정되어 Spot이 대신 등록할 수 없다. 빠지면 첫 스냅샷 송신(수신자가 하나 이상일 때)에서 `InvalidOperationException`("NetworkSyncWireCodec is not registered")이 나고 틱 처리 오류 규칙(§2.1, Spot 닫기)을 따른다. Spot의 공개 Context에는 코덱 등록 조회가 없어 구성 단계에서는 알 수 없다. `Codec`을 Protobuf·MessagePack으로 쓸 때 그 Framework 코덱을 host에 등록하는 것과 같은 자리이다(§3).
 - 생성자는 Framework가 넘기는 `IZLinkSpotContext`와 로거를 받는다. `Context`로 Spot의 식별자(`SpotId`)와 timer, handler 등록, 닫기를 쓴다. `SpotId`가 wire의 `match_id`이다.
 
 ### 2.1 callback 호출 시점과 계약
@@ -506,7 +506,7 @@ public readonly ref struct NetworkSyncInterestWriter
 | client | `NetworkSyncFrame<TState>`(`From`·`To`·`Ratio`) | `NetworkSyncFrame`(`RenderTick`) + `Objects`(`NetworkSyncObjects<TObject>`, 객체별 표본·`Appeared`·`Removed`) |
 | 예측 | `Restore(TState?)`·`Matches(TState?, byte[])` | 객체 단위 `Restore(id, TObject?)`·`Matches(id, TObject?, byte[])` |
 | 옵션 | — | `SnapshotFragments`(기회당 조각 예산, 기본 4) |
-| host 등록 | — | `options.Codecs.Use(new NetworkSyncWireCodec())` 한 줄(없으면 구성 단계 오류) |
+| host 등록 | — | `options.Codecs.Use(new NetworkSyncWireCodec())` 한 줄(없으면 첫 스냅샷 송신에서 틱 처리 오류) |
 | wire | `NetworkSyncSnapshotV1`(JSON), 입력의 `last_snapshot_tick` | `NetworkSyncObjectsV2`(이진, 조각·레코드·삭제), `last_snapshot_tick` 없음 |
 
 옛 이름은 별칭 없이 없앤다.
