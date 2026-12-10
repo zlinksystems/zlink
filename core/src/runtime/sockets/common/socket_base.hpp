@@ -438,6 +438,8 @@ class socket_base_t : public own_t,
       uint64_t transport_pair_generation_) const;
     int test_process_commands_only ();
     uint32_t test_command_waiter_count ();
+    //  Publishes receive progress that enqueues no mailbox command.
+    void test_publish_receive_progress ();
     //  Reads the pipe's send-blocker causes without evaluating - and therefore
     //  without mutating - any of them.
     bool test_application_pipe_flow_probe (

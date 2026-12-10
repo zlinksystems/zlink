@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -1164,7 +1165,9 @@ void exercise_blocking_receive (blocking_receive_schedule_t schedule_)
                        || schedule_ == blocking_receive_schedule_t::after_drain;
     const bool redrive =
       schedule_ == blocking_receive_schedule_t::reply_slot_redrive;
-    const int timeout = 200;
+    // A missed wake runs the receive to this timeout; every bound below is a
+    // fraction of it so the wake is distinguished from a timeout under load.
+    const int timeout = kWaitMilliseconds;
     void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
     void *dealer_a = test_context_socket (ZLINK_SOCKET_DEALER);
     void *dealer_b = test_context_socket (ZLINK_SOCKET_DEALER);
@@ -1252,8 +1255,8 @@ void exercise_blocking_receive (blocking_receive_schedule_t schedule_)
     });
 
     const bool reached = pause
-                           ? gate.barrier.wait_until_entered (1000)
-                           : zlink_test_wait_until_step (100, 1, [&] {
+                           ? gate.barrier.wait_until_entered (kWaitMilliseconds)
+                           : zlink_test_wait_until_step (kWaitMilliseconds, 1, [&] {
                                  return core->test_command_waiter_count () != 0;
                              });
     const uint64_t epoch_before = receive_progress_epoch (core);
@@ -1288,7 +1291,7 @@ void exercise_blocking_receive (blocking_receive_schedule_t schedule_)
     bool completed = false;
     {
         std::unique_lock<std::mutex> lock (done_mutex);
-        completed = done_changed.wait_for (lock, milliseconds (1000),
+        completed = done_changed.wait_for (lock, milliseconds (2 * kWaitMilliseconds),
                                            [&] { return done; });
     }
     if (!completed)
@@ -1309,14 +1312,8 @@ void exercise_blocking_receive (blocking_receive_schedule_t schedule_)
         ? std::chrono::duration_cast<std::chrono::microseconds> (
             released - gate.entered_at).count ()
         : 0;
-    printf ("blocking receive %d: post-release=%lld ms hook=%lld us "
-            "epoch=%llu->%llu hint=%d->%d\n",
-            static_cast<int> (schedule_), elapsed, held_us,
-            static_cast<unsigned long long> (epoch_before),
-            static_cast<unsigned long long> (epoch_after_reply),
-            pending_after_request, pending_after_reply);
-    TEST_ASSERT_TRUE (reached);
-    TEST_ASSERT_TRUE (completed);
+    TEST_ASSERT_TRUE_MESSAGE (reached, "receiver did not reach its wait point");
+    TEST_ASSERT_TRUE_MESSAGE (completed, "blocking receive missed its wakeup");
     if (!redrive) {
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, b_submit);
         assert_part_consumed (&b_request);
@@ -1354,9 +1351,10 @@ void exercise_blocking_receive (blocking_receive_schedule_t schedule_)
     test_context_socket_close_zero_linger (dealer_b);
     test_context_socket_close_zero_linger (dealer_a);
     test_context_socket_close_zero_linger (router);
+    // A wake lost to the drain would run the receive to its full timeout.
     if (schedule_ == blocking_receive_schedule_t::after_drain)
-        TEST_ASSERT_LESS_THAN_INT64 (20000, held_us);
-    TEST_ASSERT_LESS_THAN_INT64 (100, elapsed);
+        TEST_ASSERT_LESS_THAN_INT64 (timeout * 1000LL / 2, held_us);
+    TEST_ASSERT_LESS_THAN_INT64 (timeout / 2, elapsed);
 }
 
 void test_blocking_receive_observes_progress_after_claim ()
@@ -1377,6 +1375,179 @@ void test_blocking_receive_wakes_registered_waiter ()
 void test_blocking_receive_wakes_after_reply_slot_redrive ()
 {
     exercise_blocking_receive (blocking_receive_schedule_t::reply_slot_redrive);
+}
+
+enum class simple_receive_kind_t
+{
+    pair_recv,
+    dealer_recv_common
+};
+
+struct blocking_receive_counter_t
+{
+    blocking_receive_counter_t () : waits (0) {}
+    std::atomic<int> waits;
+};
+
+void count_blocking_receive_waits (zlink::blocking_receive_test_phase_t phase_,
+                                   void *data_)
+{
+    if (phase_ == zlink::blocking_receive_test_phase_t::before_mailbox_wait)
+        static_cast<blocking_receive_counter_t *> (data_)->waits.fetch_add (1);
+}
+
+// Runs a blocking zlink_recv on a socket whose receive reaches the plain
+// recv() (PAIR) or recv_common() (DEALER) wait, parks it just before the
+// mailbox wait, applies the sender's activate_read from another thread so the
+// command hint is consumed, and expects the receive to still find the data.
+// Before the receive epoch reached the mailbox wait it slept to RCVTIMEO.
+void exercise_simple_blocking_receive (simple_receive_kind_t kind_,
+                                       bool publish_only_)
+{
+    using clock = std::chrono::steady_clock;
+    using milliseconds = std::chrono::milliseconds;
+    const bool pair = kind_ == simple_receive_kind_t::pair_recv;
+    const int timeout = kWaitMilliseconds;
+    void *receiver_socket =
+      test_context_socket (pair ? ZLINK_SOCKET_PAIR : ZLINK_SOCKET_DEALER);
+    void *sender_socket =
+      test_context_socket (pair ? ZLINK_SOCKET_PAIR : ZLINK_SOCKET_DEALER);
+    zlink::socket_base_t *const core = as_socket (receiver_socket);
+    std::unique_ptr<contract_socket_pair_t> fixture;
+    if (pair) {
+        TEST_ASSERT_SUCCESS_ERRNO (
+          zlink_bind (receiver_socket, "inproc://blocking-receive-simple"));
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONNECT_OK,
+          zlink_connect (sender_socket, "inproc://blocking-receive-simple"));
+    } else {
+        set_routing_id_text (receiver_socket, "simple-receiver");
+        set_routing_id_text (sender_socket, "simple-sender");
+        fixture.reset (
+          new contract_socket_pair_t (sender_socket, receiver_socket, 1));
+    }
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (receiver_socket, ZLINK_OPT_RCVTIMEO, &timeout,
+                        sizeof (timeout)));
+    // Attach and drain every setup command so only the data edge remains.
+    for (int i = 0; i < 4; ++i) {
+        contract_socket_pair_t::pump_owner (core);
+        contract_socket_pair_t::pump_owner (as_socket (sender_socket));
+    }
+    zlink::mailbox_t *const mailbox =
+      static_cast<zlink::mailbox_t *> (core->get_mailbox ());
+    (void) mailbox->wait_for_command_signal (0);
+
+    blocking_receive_barrier_t gate (blocking_receive_schedule_t::after_drain);
+    blocking_receive_counter_t counter;
+    zlink_msg_t sent;
+    init_part (&sent, "simple");
+    zlink_msg_t part;
+    size_t count = 0;
+    zlink_recv_result_t result = ZLINK_RECV_INTERNAL_ERROR;
+    clock::time_point finished;
+    std::mutex done_mutex;
+    std::condition_variable done_changed;
+    bool done = false;
+    std::thread receiver ([&] {
+        zlink::test_set_blocking_receive_hook (
+          publish_only_ ? count_blocking_receive_waits
+                        : blocking_receive_barrier_hook,
+          publish_only_ ? static_cast<void *> (&counter)
+                        : static_cast<void *> (&gate));
+        result = zlink_recv (receiver_socket, NULL, &part, 1, &count,
+                             ZLINK_RECV_FLAGS_NONE);
+        finished = clock::now ();
+        std::lock_guard<std::mutex> lock (done_mutex);
+        done = true;
+        done_changed.notify_one ();
+    });
+
+    bool reached = false;
+    bool woken = true;
+    uint64_t epoch_before = 0;
+    uint64_t epoch_after = 0;
+    clock::time_point released = clock::now ();
+    if (publish_only_) {
+        // Progress without any mailbox command must wake the sleeping
+        // receiver: its retry reaches the mailbox wait a second time.
+        reached = zlink_test_wait_until_step (kWaitMilliseconds, 1, [&] {
+            return core->test_command_waiter_count () != 0;
+        });
+        const int waits_before = counter.waits.load ();
+        epoch_before = receive_progress_epoch (core);
+        if (reached) {
+            released = clock::now ();
+            core->test_publish_receive_progress ();
+            woken = zlink_test_wait_until_step (timeout / 2, 1, [&] {
+                return counter.waits.load () > waits_before;
+            });
+        }
+        epoch_after = receive_progress_epoch (core);
+    } else {
+        reached = gate.barrier.wait_until_entered (kWaitMilliseconds);
+        epoch_before = receive_progress_epoch (core);
+    }
+    zlink_completion_id_t send_id = 0;
+    if (reached) {
+        // The data edge is applied to the receiver's socket from this thread
+        // while the receiver is parked; it consumes the mailbox hint.
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (sender_socket, &sent, 1, ZLINK_SEND_FLAGS_NONE, NULL,
+                      &send_id));
+        if (!publish_only_) {
+            contract_socket_pair_t::pump_owner (core);
+            epoch_after = receive_progress_epoch (core);
+            released = clock::now ();
+            gate.barrier.release ();
+        }
+    }
+    bool completed = false;
+    {
+        std::unique_lock<std::mutex> lock (done_mutex);
+        completed = done_changed.wait_for (lock, milliseconds (2 * timeout),
+                                           [&] { return done; });
+    }
+    if (!completed)
+        (void) zlink_ctx_shutdown (get_test_context ());
+    receiver.join ();
+
+    const long long elapsed = std::chrono::duration_cast<milliseconds> (
+                                finished - released).count ();
+    TEST_ASSERT_TRUE_MESSAGE (reached, "receiver did not reach its wait point");
+    TEST_ASSERT_TRUE_MESSAGE (completed, "blocking receive missed its wakeup");
+    TEST_ASSERT_TRUE_MESSAGE (woken,
+                              "receive progress did not wake the mailbox waiter");
+    if (!publish_only_)
+        TEST_ASSERT_EQUAL_INT (1, gate.barrier.calls.load ());
+    TEST_ASSERT_GREATER_THAN_UINT64 (epoch_before, epoch_after);
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, result);
+    TEST_ASSERT_EQUAL_UINT64 (1, count);
+    TEST_ASSERT_EQUAL_STRING ("simple", part_string (&part).c_str ());
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&part));
+    // A lost wake would run the receive to its full timeout.
+    TEST_ASSERT_LESS_THAN_INT64 (timeout / 2, elapsed);
+    test_context_socket_close_zero_linger (sender_socket);
+    test_context_socket_close_zero_linger (receiver_socket);
+}
+
+void test_blocking_pair_recv_observes_progress_after_drain ()
+{
+    exercise_simple_blocking_receive (simple_receive_kind_t::pair_recv, false);
+}
+
+void test_blocking_dealer_recv_common_observes_progress_after_drain ()
+{
+    exercise_simple_blocking_receive (
+      simple_receive_kind_t::dealer_recv_common, false);
+}
+
+void test_blocking_receive_progress_without_command_wakes_mailbox_waiter ()
+{
+    exercise_simple_blocking_receive (
+      simple_receive_kind_t::dealer_recv_common, true);
 }
 
 void test_blocking_completion_pull_overlaps_poller_and_keeps_entry_deadline ()
@@ -2654,6 +2825,12 @@ int main ()
         RUN_TEST (test_blocking_receive_wakes_registered_waiter);
     if (should_run_phase3_request_test ("test_blocking_receive_wakes_after_reply_slot_redrive"))
         RUN_TEST (test_blocking_receive_wakes_after_reply_slot_redrive);
+    if (should_run_phase3_request_test ("test_blocking_pair_recv_observes_progress_after_drain"))
+        RUN_TEST (test_blocking_pair_recv_observes_progress_after_drain);
+    if (should_run_phase3_request_test ("test_blocking_dealer_recv_common_observes_progress_after_drain"))
+        RUN_TEST (test_blocking_dealer_recv_common_observes_progress_after_drain);
+    if (should_run_phase3_request_test ("test_blocking_receive_progress_without_command_wakes_mailbox_waiter"))
+        RUN_TEST (test_blocking_receive_progress_without_command_wakes_mailbox_waiter);
     if (should_run_phase3_request_test ("test_blocking_completion_pull_overlaps_poller_and_keeps_entry_deadline"))
         RUN_TEST (test_blocking_completion_pull_overlaps_poller_and_keeps_entry_deadline);
     if (should_run_phase3_request_test ("test_blocking_request_send_drains_owned_completions_to_break_hwm_cycle"))

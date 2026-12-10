@@ -108,6 +108,19 @@ bool zlink::mailbox_t::take_command_pending_hint ()
     return _command_pending_hint.exchange (false, std::memory_order_acq_rel);
 }
 
+void zlink::mailbox_t::wake_command_waiters_for_receive_progress ()
+{
+    //  The publisher advanced the receive epoch (seq_cst) before this load;
+    //  a waiter registers under _sync (seq_cst) before re-reading the epoch,
+    //  so either this sees the waiter or the waiter sees the new epoch.
+    if (_command_waiters.load (std::memory_order_seq_cst) == 0)
+        return;
+    _sync.lock ();
+    if (_command_waiters != 0)
+        _command_wait_cv.broadcast ();
+    _sync.unlock ();
+}
+
 void zlink::mailbox_t::signal ()
 {
     _sync.lock ();
@@ -258,7 +271,7 @@ int zlink::mailbox_t::wait_for_command_signal (
                || _command_pending_hint.load (std::memory_order_acquire)
                || _command_wait_signal_pending
                || (receive_epoch_
-                   && receive_epoch_->load (std::memory_order_acquire)
+                   && receive_epoch_->load (std::memory_order_seq_cst)
                         != observed_receive_epoch_);
     };
     if (progress_observed ()) {

@@ -1826,6 +1826,12 @@ void zlink::socket_base_t::process_async_mailbox ()
 void zlink::socket_base_t::notify_receive_progress ()
 {
     receive_runtime ().publish_receive_progress ();
+    // A blocking receiver asleep on the mailbox is woken here for every
+    // progress that enqueues no command (e.g. reply-slot redrive, completion
+    // requeue); one place instead of per-caller signals.
+    if (_mailbox)
+        static_cast<mailbox_t *> (_mailbox)
+          ->wake_command_waiters_for_receive_progress ();
 }
 
 int zlink::socket_base_t::wait_blocking_receive (uint64_t observed_epoch_,
