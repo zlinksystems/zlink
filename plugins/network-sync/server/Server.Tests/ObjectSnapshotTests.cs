@@ -1,6 +1,7 @@
 using System.Diagnostics.Metrics;
 using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Systems.Zlink;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
@@ -21,6 +22,26 @@ public sealed class ObjectSnapshotTests
         Assert.Contains(game.Transport.Packets, packet =>
             packet.Channel is null && packet.Message is NetworkSyncObjectsV2 objects
                 && objects.Packet.Removed.SequenceEqual(new uint[] { 1 }));
+    }
+
+    [Fact]
+    public async Task OnlyReliableSnapshotPacketsCarryTheReliableFlag()
+    {
+        var game = await Game.Start();
+        game.Tick();
+        var initial = Assert.Single(game.Transport.Packets);
+        Assert.Null(initial.Channel);
+        Assert.True(Assert.IsType<NetworkSyncObjectsV2>(initial.Message).Packet.Reliable);
+
+        game.Transport.Packets.Clear();
+        game.Values.Remove(1);
+        game.Values[2] = "two";
+        game.Tick();
+
+        var periodic = Assert.Single(game.Transport.Packets, packet => packet.Channel.HasValue);
+        Assert.False(Assert.IsType<NetworkSyncObjectsV2>(periodic.Message).Packet.Reliable);
+        var removal = Assert.Single(game.Transport.Packets, packet => packet.Channel is null);
+        Assert.True(Assert.IsType<NetworkSyncObjectsV2>(removal.Message).Packet.Reliable);
     }
 
     [Theory]
@@ -80,17 +101,20 @@ public sealed class ObjectSnapshotTests
         }
     }
 
-    [Fact]
-    public async Task InitialGroupingUsesReliableLimitAndFirstPeriodicAttemptUsesNoLimit()
+    [Theory]
+    [InlineData(30_000, new int[] { 2, 1 })]
+    [InlineData(32_000, new int[] { 1, 1, 1 })]
+    [InlineData(60 * 1024 - 2, new int[] { 1, 1, 1 })]
+    public async Task InitialGroupingUsesReliableLimitAndFirstPeriodicAttemptUsesNoLimit(int valueLength, int[] reliableGroups)
     {
         var game = await Game.Start();
         game.Transport.UnreliableLimit = int.MaxValue;
         for (uint id = 1; id <= 3; id++)
-            game.Values[id] = new string('a', 32_000);
+            game.Values[id] = new string('a', valueLength);
 
         game.Tick();
         var full = game.Transport.Packets.Select(entry => Assert.IsType<NetworkSyncObjectsV2>(entry.Message));
-        Assert.Equal(new[] { 2, 1 }, full.Select(message => message.Packet.Records.Count));
+        Assert.Equal(reliableGroups, full.Select(message => message.Packet.Records.Count));
 
         game.Tick();
         Assert.Equal(3, Assert.Single(game.PeriodicPackets()).Records.Count);
@@ -163,7 +187,7 @@ public sealed class ObjectSnapshotTests
         game.Tick();
         Assert.Contains(game.Transport.Packets, packet =>
             packet.Channel is null && packet.Message is NetworkSyncObjectsV2 objects
-                && objects.Packet.Records.Any(record => record.Id == 2));
+                && objects.Packet.Reliable && objects.Packet.Records.Any(record => record.Id == 2));
         Assert.Equal(1, count);
     }
 
@@ -377,8 +401,8 @@ public sealed class ObjectSnapshotTests
         game.Transport.HoldPeriodic = rejection.Task;
         game.Tick();
         var completion = game.PendingSnapshot();
-        rejection.SetException(new IOException("The session send failed."));
-        await Record.ExceptionAsync(() => completion);
+        rejection.SetException(new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected));
+        await completion;
 
         game.Tick();
         Assert.DoesNotContain("CloseAsync", FakeProxy.CallsOf(game.Context));

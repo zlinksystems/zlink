@@ -343,8 +343,7 @@ namespace Zlink.NetworkSync
 
             var now = _now();
             var holdUs = 2 * SnapshotIntervalUs;
-            var delayUs = holdUs + _clock.DownlinkUs + _clock.JitterUs;
-            var tick = _clock.TickAt(now) - delayUs / _clock.TickUs;
+            var tick = _clock.TickAt(now) - InterpolationRetentionUs / _clock.TickUs;
             var newest = _snapshots[_snapshots.Count - 1];
             if (tick < _snapshots[0] && now - readyAt >= holdUs
                 || tick > newest && (tick - newest) * _clock.TickUs >= holdUs)
@@ -454,7 +453,6 @@ namespace Zlink.NetworkSync
             var computedBoundary = latestAnchorTick > retentionTicks ? latestAnchorTick - retentionTicks : 0;
             var retentionBoundary = Math.Max(_removalRetentionBoundary, computedBoundary);
             _removalRetentionBoundary = retentionBoundary;
-            Objects.PruneRemovalsBefore(retentionBoundary);
             foreach (var (id, value) in records)
                 if ((packet.Reliable || anchor.Tick >= retentionBoundary) && Objects.Apply(anchor.Tick, id, value, false))
                     ObservePredictionObject(anchor, id, value);

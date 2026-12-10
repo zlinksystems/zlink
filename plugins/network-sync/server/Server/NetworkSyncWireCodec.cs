@@ -37,9 +37,6 @@ internal sealed class MissingNetworkSyncWireCodec : JsonConverter<NetworkSyncObj
 {
     private const string MissingRegistration = "NetworkSyncWireCodec is not registered";
 
-    internal static bool IsRegistrationError(Exception error) =>
-        error is InvalidOperationException && error.Message == MissingRegistration;
-
     public override NetworkSyncObjectsV2 Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
         throw new InvalidOperationException(MissingRegistration);
 

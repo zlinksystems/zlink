@@ -127,7 +127,7 @@ public sealed class ObjectWireTests
         Assert.Equal(1000, client.Objects.RemovedCount);
 
         await transport.ReceiveObjects(Packet(10, 0, []));
-        Assert.True(client.Objects.RemovedCount <= 3);
+        Assert.Equal(0, client.Objects.RemovedCount);
     }
 
     [Fact]
