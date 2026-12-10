@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { RoutingId } from '../core/routing_id';
-import { Message } from './message';
+import { Message, closeMessageWrapper } from './message';
 import { MessagePartsEnvelope } from './message_parts_envelope';
 
 /**
@@ -28,11 +28,11 @@ export class TopicMessage extends MessagePartsEnvelope {
 
   override close(): void {
     const candidate = this._reusableSinglePart;
-    super.close();
     this._reusableSinglePart = null;
     this._reusableSinglePartSlots = [];
-    if (candidate && !this.parts.includes(candidate)) {
-      candidate.close();
+    super.close();
+    if (candidate !== null) {
+      closeMessageWrapper(candidate, this);
     }
   }
 }

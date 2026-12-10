@@ -7,7 +7,7 @@ const EMPTY_BUFFER = Buffer.alloc(0);
 const MESSAGE_WRAPPER_POOL_CAPACITY = 64;
 const messageWrapperPool: Message[] = [];
 
-type MessageLifecycle = 'open' | 'consumed' | 'released';
+type MessageLifecycle = 'open' | 'empty' | 'released';
 
 type MutableMessageState = {
   _buffer: Buffer | undefined;
@@ -17,6 +17,7 @@ type MutableMessageState = {
   _nativeReadOnly: boolean;
   _nativeReceiveSize: number | undefined;
   _lifecycle: MessageLifecycle;
+  _receiveOwner?: object;
 };
 
 /** @internal */
@@ -69,8 +70,8 @@ function normalizeBufferLike(value: BufferLike, label = 'value'): Buffer {
  * Buffer or native storage. A successful synchronous submit consumes the
  * message. Managed async SEND also consumes it after taking a back-pressure
  * snapshot, which can happen before the admission stage resolves. A consumed
- * message reads as empty and cannot be submitted again. `close` returns the
- * wrapper to the runtime, which may reuse its identity.
+ * message reads as empty and cannot be submitted again. The runtime may reuse
+ * the wrapper after its owner releases it.
  */
 export class Message {
   private _buffer!: Buffer | undefined;
@@ -81,6 +82,7 @@ export class Message {
   private _nativeReadOnly!: boolean;
   private _nativeReceiveSize!: number | undefined;
   private _lifecycle!: MessageLifecycle;
+  private _receiveOwner?: object;
 
   /**
    * Create a message holding an independent copy of `buffer` (a buffer-like
@@ -264,15 +266,9 @@ export class Message {
       : requireMessageNativeOperations().refCount(this._nativeMessage);
   }
 
-  /** Release native storage and return this wrapper; do not use it afterward. */
+  /** Release the payload. The receive envelope may still hold the wrapper. */
   close(): void {
-    if (this._lifecycle === 'released') {
-      return;
-    }
-    endMessageOwnership(this, 'released');
-    if (messageWrapperPool.length < MESSAGE_WRAPPER_POOL_CAPACITY) {
-      messageWrapperPool.push(this);
-    }
+    closeMessageWrapper(this);
   }
 
   /** Return the payload decoded as a UTF-8 string. */
@@ -336,6 +332,7 @@ export function acquireMessageWrapper(
   state._nativeReadOnly = nativeReadOnly;
   state._nativeReceiveSize = undefined;
   state._lifecycle = 'open';
+  state._receiveOwner = undefined;
   return message;
 }
 
@@ -359,7 +356,31 @@ export function refillMessageWrapper(
   return message;
 }
 
-function endMessageOwnership(message: Message, lifecycle: 'consumed' | 'released'): void {
+/** @internal Record the receive owner before exposing a borrowed part. */
+export function ownMessageWrapper(message: Message, owner: object): Message {
+  (message as unknown as MutableMessageState)._receiveOwner = owner;
+  return message;
+}
+
+/** @internal Close a payload, with pool return reserved for a detached wrapper. */
+export function closeMessageWrapper(message: Message, owner?: object): void {
+  const state = message as unknown as MutableMessageState;
+  const lifecycle = state._receiveOwner === undefined || state._receiveOwner === owner
+    ? 'released'
+    : 'empty';
+  if (state._lifecycle === 'released' || state._lifecycle === lifecycle) {
+    return;
+  }
+  endMessageOwnership(message, lifecycle);
+  if (lifecycle === 'released') {
+    state._receiveOwner = undefined;
+    if (messageWrapperPool.length < MESSAGE_WRAPPER_POOL_CAPACITY) {
+      messageWrapperPool.push(message);
+    }
+  }
+}
+
+function endMessageOwnership(message: Message, lifecycle: 'empty' | 'released'): void {
   const state = message as unknown as MutableMessageState;
   if (state._nativeMessage !== undefined) {
     requireMessageNativeOperations().close(state._nativeMessage);
@@ -405,7 +426,7 @@ export function hasReadReceivePart(message: Message): boolean {
 /** @internal Mark a message whose ownership transferred to an operation empty. */
 export function consumeSubmittedMessage(message: Message): void {
   if (isMessageOpen(message)) {
-    endMessageOwnership(message, 'consumed');
+    endMessageOwnership(message, 'empty');
   }
 }
 

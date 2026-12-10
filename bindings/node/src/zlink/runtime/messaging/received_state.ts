@@ -2,14 +2,11 @@
 
 import { Received } from '../../contracts/messaging/received';
 import { Message } from '../../contracts/messaging/message';
+import { replaceMessageParts } from '../../contracts/messaging/message_parts_envelope';
 import type { ReplyOperation, SendOperation } from '../../contracts/messaging/operations';
 import type { ReplyToken } from '../../contracts/messaging/received';
 import { RoutingId } from '../../contracts/core/routing_id';
-import {
-  closeMessageParts,
-  freezeMessageParts,
-  freezeOwnedMessageParts
-} from './message_parts_state';
+import { freezeMessageParts } from './message_parts_state';
 
 export interface ReplyContext {
   beginReply(): ReplyOperation;
@@ -20,7 +17,6 @@ export interface SendContext {
 }
 
 interface ReceivedState {
-  parts: Message[];
   routingId: RoutingId | null;
   replyToken: ReplyToken | null;
   routeGeneration: bigint;
@@ -57,15 +53,7 @@ export function replaceReceived(
   routeGeneration = 0n
 ): void {
   const state = target as unknown as ReceivedState;
-  // Caller-provided receive storage is reused in perf and long-running
-  // consumers. Release the previous payload before adopting the replacement
-  // so native-backed external Buffers do not wait for GC to drop RSS.
-  if (state.parts !== parts) {
-    try {
-      closeMessageParts(state.parts);
-    } finally {}
-  }
-  state.parts = Object.isFrozen(parts) ? parts : freezeOwnedMessageParts(parts);
+  replaceMessageParts(target, parts);
   state.routingId = routingId;
   state.replyToken = replyToken;
   state.routeGeneration = routeGeneration;

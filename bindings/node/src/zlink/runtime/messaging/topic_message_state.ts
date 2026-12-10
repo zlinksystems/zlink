@@ -4,11 +4,13 @@ import { TopicMessage } from '../../contracts/messaging/topic_message';
 import {
   Message,
   acquireMessageWrapper,
+  closeMessageWrapper,
+  ownMessageWrapper,
   refillMessageWrapper
 } from '../../contracts/messaging/message';
+import { replaceMessageParts } from '../../contracts/messaging/message_parts_envelope';
 import { RoutingId } from '../../contracts/core/routing_id';
 import {
-  closeMessageParts,
   freezeMessageParts,
   freezeOwnedMessageParts
 } from './message_parts_state';
@@ -38,22 +40,13 @@ export function replaceTopicMessage(
   routingId: RoutingId | null = null
 ): void {
   const state = target as unknown as TopicMessageState;
-  // Caller-provided receive storage is a hot path. Replacing the envelope
-  // must release the previously owned payload immediately; otherwise reused
-  // TopicMessage instances retain external Buffer storage until GC and PUBSUB
-  // subscriber benchmarks regress in both RSS and throughput.
-  if (state.parts !== parts) {
-    try {
-      closeMessageParts(state.parts);
-    } finally {}
-  }
   const candidate = state._reusableSinglePart;
-  if (candidate && !parts.includes(candidate)) {
-    candidate.close();
-  }
   state._reusableSinglePart = null;
   state._reusableSinglePartSlots = [];
-  state.parts = Object.isFrozen(parts) ? parts : freezeOwnedMessageParts(parts);
+  replaceMessageParts(target, parts);
+  if (candidate !== null) {
+    closeMessageWrapper(candidate, target);
+  }
   state.routingId = routingId;
   state.topic = topic;
 }
@@ -71,24 +64,23 @@ export function replaceTopicMessageOwnedSinglePart(
 ): void {
   const state = target as unknown as TopicMessageState;
   const candidate = state._reusableSinglePart;
-  const next = candidate === null
+  const next = ownMessageWrapper(candidate === null
     ? acquireMessageWrapper(data)
-    : refillMessageWrapper(candidate, data);
+    : refillMessageWrapper(candidate, data), target);
+  const previous = state.parts;
+  state.parts = frozenSinglePartSlot(state, next);
+  state._reusableSinglePart = previous.length === 1 ? previous[0] : null;
+
   if (candidate !== null && next !== candidate) {
     state._reusableSinglePartSlots =
       state._reusableSinglePartSlots.filter(slot => slot[0] !== candidate);
+    closeMessageWrapper(candidate, target);
   }
-
-  const previous = state.parts.length === 1 ? state.parts[0] : null;
-  if (state.parts !== undefined) {
-    for (const part of state.parts) {
-      if (part !== next && part !== previous) {
-        part.close();
-      }
+  if (previous.length !== 1) {
+    for (const part of previous) {
+      closeMessageWrapper(part, target);
     }
   }
-  state.parts = frozenSinglePartSlot(state, next);
-  state._reusableSinglePart = previous === next ? null : previous;
   state.routingId = routingId;
   state.topic = topic;
 }
