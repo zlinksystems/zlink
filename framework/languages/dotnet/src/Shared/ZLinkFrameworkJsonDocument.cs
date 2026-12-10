@@ -13,25 +13,69 @@ namespace Systems.Zlink.Stream.Connector.Internal;
 
 internal static class ZLinkFrameworkJsonDocument
 {
-    private static readonly ConditionalWeakTable<JsonTypeInfo, Property[]> PropertyNames = new();
+    private static readonly Contract EmptyContract = new([], null);
+    private static readonly ConditionalWeakTable<JsonTypeInfo, Contract> Contracts = new();
 
     private sealed record Property(byte[] Name, JsonPropertyInfo Metadata);
 
-    private static Property[] GetProperties(JsonTypeInfo? typeInfo) =>
-        typeInfo?.Kind == JsonTypeInfoKind.Object
-            ? PropertyNames.GetValue(
+    private sealed record Contract(Property[] Properties, JsonTypeInfo? Element);
+
+    private static Contract GetContract(JsonTypeInfo? typeInfo, JsonTypeInfoKind kind) =>
+        typeInfo?.Kind == kind
+            ? Contracts.GetValue(
                 typeInfo,
                 static type =>
-                    type.Properties.Count is > 0 and <= 64
-                        ? type
-                            .Properties.Select(static property => new Property(
-                                Encoding.UTF8.GetBytes(property.Name),
-                                property
-                            ))
-                            .ToArray()
-                        : []
+                    type.Kind switch
+                    {
+                        JsonTypeInfoKind.Object when type.Properties.Count is > 0 and <= 64 =>
+                            new Contract(
+                                type.Properties.Select(static property => new Property(
+                                        Encoding.UTF8.GetBytes(property.Name),
+                                        property
+                                    ))
+                                    .ToArray(),
+                                null
+                            ),
+                        JsonTypeInfoKind.Enumerable when GetElementType(type.Type) is { } element =>
+                            new Contract([], type.Options.GetTypeInfo(element)),
+                        _ => EmptyContract,
+                    }
             )
-            : [];
+            : EmptyContract;
+
+    // STJ 8 exposes the collection kind but not its element type. Infer it only
+    // from an unambiguous CLR collection shape after checking the STJ kind.
+    private static Type? GetElementType(Type collection)
+    {
+        if (collection.IsArray)
+            return collection.GetElementType();
+        if (collection.IsGenericType)
+        {
+            var definition = collection.GetGenericTypeDefinition();
+            if (
+                definition == typeof(IEnumerable<>)
+                || definition == typeof(IAsyncEnumerable<>)
+                || definition == typeof(Memory<>)
+                || definition == typeof(ReadOnlyMemory<>)
+            )
+                return collection.GetGenericArguments()[0];
+        }
+
+        Type? element = null;
+        foreach (var implemented in collection.GetInterfaces())
+        {
+            if (!implemented.IsGenericType)
+                continue;
+            var definition = implemented.GetGenericTypeDefinition();
+            if (definition != typeof(IEnumerable<>) && definition != typeof(IAsyncEnumerable<>))
+                continue;
+            var candidate = implemented.GetGenericArguments()[0];
+            if (element is not null && element != candidate)
+                return null;
+            element = candidate;
+        }
+        return element;
+    }
 
     internal static void ValidateDocument(ReadOnlySpan<byte> payload, JsonTypeInfo? typeInfo = null)
     {
@@ -62,7 +106,14 @@ internal static class ZLinkFrameworkJsonDocument
         bool documentRoot = false
     )
     {
-        var properties = documentRoot ? [] : GetProperties(typeInfo);
+        var properties =
+            reader.TokenType == JsonTokenType.StartObject
+                ? GetContract(typeInfo, JsonTypeInfoKind.Object).Properties
+                : [];
+        var element =
+            reader.TokenType == JsonTokenType.StartArray
+                ? GetContract(typeInfo, JsonTypeInfoKind.Enumerable).Element
+                : null;
         ulong seen = 0;
         var next = 0;
         JsonPropertyInfo? property = null;
@@ -72,8 +123,14 @@ internal static class ZLinkFrameworkJsonDocument
             switch (reader.TokenType)
             {
                 case JsonTokenType.StartObject:
-                    var child = documentRoot && reader.CurrentDepth == 0 ? typeInfo : null;
-                    if (property is { CustomConverter: null } && typeInfo is not null)
+                case JsonTokenType.StartArray:
+                    var child = documentRoot ? typeInfo : element;
+                    if (
+                        property is not null
+                        && typeInfo is not null
+                        && (property.Get is not null || property.Set is not null)
+                        && ZLinkJsonSerializerOptions.UsesTypeConverter(property)
+                    )
                         child = typeInfo.Options.GetTypeInfo(property.PropertyType);
                     ValidateTokens(ref reader, child);
                     property = null;
@@ -102,6 +159,7 @@ internal static class ZLinkFrameworkJsonDocument
                         throw new JsonException($"Duplicate JSON property '{name}'.");
                     break;
                 case JsonTokenType.EndObject:
+                case JsonTokenType.EndArray:
                     return;
                 case JsonTokenType.Number:
                     if (!reader.TryGetDouble(out var number) || double.IsInfinity(number))

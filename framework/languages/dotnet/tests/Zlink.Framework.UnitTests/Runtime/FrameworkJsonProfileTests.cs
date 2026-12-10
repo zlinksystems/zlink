@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.UnitTests;
@@ -493,5 +494,152 @@ public sealed class FrameworkJsonProfileTests
         public string? AccessToken { get; } = accessToken;
         public int AccountId { get; } = accountId;
         public int Attempts { get; } = attempts;
+    }
+}
+
+public sealed class JsonCollectionValidationTests
+{
+    [Theory]
+    [InlineData(16)]
+    [InlineData(1527)]
+    public void Known_names_in_readonly_list_elements_do_not_allocate(int count)
+    {
+        var items = string.Join(
+            ',',
+            Enumerable.Repeat("{\"count\":1,\"id\":\"item\",\"slot\":0}", count)
+        );
+        var payload = Encoding.UTF8.GetBytes("{\"items\":[" + items + "]}");
+        var type = ZLinkJsonSerializerOptions.FrameworkPayload.GetTypeInfo(typeof(ItemList));
+
+        Assert.Equal(
+            count,
+            ZLinkFrameworkJsonPayloadCodec.Deserialize<ItemList>(payload)!.Items.Count
+        );
+        Assert.Equal(0, MeasureValidation(payload, type));
+    }
+
+    [Theory]
+    [InlineData(typeof(Item[]), "[{\"id\":\"a\"},{\"id\":\"b\"}]")]
+    [InlineData(typeof(List<Item[]>), "[[{\"\\u0069d\":\"a\"}],[{\"id\":\"b\"}]]")]
+    [InlineData(typeof(ReadOnlyMemory<Item>), "[{\"id\":\"a\"}]")]
+    public void Known_names_in_root_and_nested_arrays_do_not_allocate(Type contract, string json)
+    {
+        var payload = Encoding.UTF8.GetBytes(json);
+        var type = ZLinkJsonSerializerOptions.FrameworkPayload.GetTypeInfo(contract);
+
+        Assert.Equal(0, MeasureValidation(payload, type));
+    }
+
+    [Theory]
+    [InlineData(
+        "\"extra\":1,\"\\u0065xtra\":2,\"count\":1e999",
+        "Duplicate JSON property 'extra'."
+    )]
+    [InlineData(
+        "\"count\":1e999,\"extra\":1,\"\\u0065xtra\":2",
+        "framework-json-v1 only accepts finite JSON numbers."
+    )]
+    [InlineData("\"id\":\"a\",\"\\u0069d\":\"b\"", "Duplicate JSON property 'id'.")]
+    public void Reports_the_first_violation_in_an_array_element(string fields, string message)
+    {
+        var payload = Encoding.UTF8.GetBytes("{\"items\":[{" + fields + "}]}");
+        var type = ZLinkJsonSerializerOptions.FrameworkPayload.GetTypeInfo(typeof(ItemList));
+
+        var error = Assert.Throws<JsonException>(() =>
+            ZLinkFrameworkJsonDocument.ValidateDocument(payload, type)
+        );
+
+        Assert.Equal("framework-json-v1 payload is malformed.", error.Message);
+        Assert.Equal(message, Assert.IsType<JsonException>(error.InnerException).Message);
+    }
+
+    [Theory]
+    [InlineData(64, "p63")]
+    [InlineData(65, "p64")]
+    public void Wide_element_contracts_preserve_duplicate_detection(int propertyCount, string last)
+    {
+        var resolver = new DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(type =>
+        {
+            if (type.Type != typeof(WideItem))
+                return;
+            for (var index = 0; index < propertyCount; index++)
+                type.Properties.Add(type.CreateJsonPropertyInfo(typeof(int), $"p{index:00}"));
+        });
+        var options = new JsonSerializerOptions { TypeInfoResolver = resolver };
+        options.MakeReadOnly();
+        var type = options.GetTypeInfo(typeof(WideItem[]));
+        var valid = Encoding.UTF8.GetBytes($$"""[{"p00":0,"{{last}}":1},{"{{last}}":2}]""");
+        var duplicate = Encoding.UTF8.GetBytes($$"""[{"p00":0,"{{last}}":1,"{{last}}":2}]""");
+
+        var allocated = MeasureValidation(valid, type);
+        if (propertyCount == 64)
+            Assert.Equal(0, allocated);
+        else
+            Assert.True(allocated > 0);
+        var error = Assert.Throws<JsonException>(() =>
+            ZLinkFrameworkJsonDocument.ValidateDocument(duplicate, type)
+        );
+        Assert.Equal(
+            $"Duplicate JSON property '{last}'.",
+            Assert.IsType<JsonException>(error.InnerException).Message
+        );
+    }
+
+    [Fact]
+    public void Nonnull_wrapper_keeps_a_user_collection_converter_opaque()
+    {
+        var type = ZLinkJsonSerializerOptions.FrameworkPayload.GetTypeInfo(
+            typeof(ConvertedItemList)
+        );
+        var valid = """{"items":[{"id":"a"}]}"""u8.ToArray();
+        var duplicate = """{"items":[{"id":"a","\u0069d":"b"}]}"""u8.ToArray();
+
+        Assert.Empty(ZLinkFrameworkJsonPayloadCodec.Deserialize<ConvertedItemList>(valid)!.Items);
+        Assert.True(MeasureValidation(valid, type) > 0);
+        var error = Assert.Throws<JsonException>(() =>
+            ZLinkFrameworkJsonDocument.ValidateDocument(duplicate, type)
+        );
+        Assert.Equal(
+            "Duplicate JSON property 'id'.",
+            Assert.IsType<JsonException>(error.InnerException).Message
+        );
+    }
+
+    private static long MeasureValidation(byte[] payload, JsonTypeInfo type)
+    {
+        ZLinkFrameworkJsonDocument.ValidateDocument(payload, type);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        ZLinkFrameworkJsonDocument.ValidateDocument(payload, type);
+        return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+
+    private sealed record Item(int Count = 0, string Id = "", int Slot = 0);
+
+    private sealed record ItemList(IReadOnlyList<Item> Items);
+
+    private sealed class WideItem { }
+
+    private sealed record ConvertedItemList(
+        [property: JsonConverter(typeof(ItemListConverter))] IReadOnlyList<Item> Items
+    );
+
+    private sealed class ItemListConverter : JsonConverter<IReadOnlyList<Item>>
+    {
+        public override IReadOnlyList<Item> Read(
+            ref Utf8JsonReader reader,
+            Type typeToConvert,
+            JsonSerializerOptions options
+        )
+        {
+            reader.Skip();
+            return [];
+        }
+
+        public override void Write(
+            Utf8JsonWriter writer,
+            IReadOnlyList<Item> value,
+            JsonSerializerOptions options
+        ) => throw new NotSupportedException();
     }
 }
