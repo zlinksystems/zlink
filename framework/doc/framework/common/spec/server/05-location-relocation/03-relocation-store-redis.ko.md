@@ -163,7 +163,7 @@ chunk는 어떤 Location Store record도 가리키지 않으므로 retention 만
 `Put(reference, payload, retention)`은 다음 결과 중 하나만 반환한다.
 
 - `Stored(expiresAt, storeNow)`: Reference가 없어서 payload를 새로 저장했다.
-- `AlreadyStored(expiresAt, storeNow)`: 같은 reference에 같은 bytes가 이미 저장되어 있다.
+- `AlreadyStored(expiresAt, storeNow)`: 같은 reference에 같은 bytes가 이미 저장되어 있다. 이 `Put`은 그 reference의 만료 시각을 이번 `retention`으로 바꾸고, `expiresAt`은 바뀐 만료 시각이다([PostgreSQL provider §8](08-location-store-postgresql.ko.md)의 `AlreadyStored`와 같다).
 - `Conflict(storeNow)`: 같은 reference에 다른 bytes가 저장되어 있다.
 
 Provider는 payload 전체를 byte 단위로 비교한다. 같은 content에 새 reference를 발급하거나

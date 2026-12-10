@@ -172,7 +172,7 @@ compute expiry using its own clock. The application host's wall clock isn't used
 `Put(reference, payload, retention)` returns only one of the following results.
 
 - `Stored(expiresAt, storeNow)`: the reference didn't exist, so the payload was newly stored.
-- `AlreadyStored(expiresAt, storeNow)`: the same bytes are already stored at the same reference.
+- `AlreadyStored(expiresAt, storeNow)`: the same bytes are already stored at the same reference. This `Put` changes the expiry of that reference to this `retention`, and `expiresAt` is the changed expiry (the same as `AlreadyStored` in [PostgreSQL provider §8](08-location-store-postgresql.en.md)).
 - `Conflict(storeNow)`: different bytes are stored at the same reference.
 
 The provider compares the whole payload byte-for-byte. It doesn't provide an API that issues a new
