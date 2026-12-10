@@ -194,6 +194,32 @@ DEALER와 ROUTER request/reply는 Core routing metadata와 `ReplyToken`을 보�
 `Received.routing_id`는 routing ID이며 다른 identity type으로 변환되지 않는다.
 현재 single-part accessor 이름은 구현·contract test와 같은 `single_part_or_throw()`를 사용한다.
 
+### 명시적 batch
+
+Python native binding은 PAIR, DEALER, ROUTER, STREAM에 다음 동기 메서드를
+제공한다. 두 메서드는 `DONT_WAIT`를 사용하고 record 순서를 유지한다.
+
+- `socket.recv_batch(max_records: int) -> RecvBatchResult`는 양수 한도를 받는다.
+  결과는 `records: list[Received]`, `result: RecvResult`, `internal_errno: int`를
+  포함한다. `OK`는 한도에 도달했다는 뜻이다. `NO_DATA`를 포함한 그 밖의 Core
+  수신 결과는 처음 성공하지 않은 호출의 결과다. 반환한 각 `Received`는 part와
+  metadata를 소유하며 일반 수신과 같이 닫는다. 수신 배열에는 record당 part
+  8개가 들어간다. Core가 `BUFFER_TOO_SMALL`을 반환한 record는 `recv_into`로
+  받을 수 있다. STREAM PACKET 모드의 record에는 header, body 순으로 두 part가 들어간다.
+- `socket.send_batch(records: Iterable) -> SendBatchResult`는 PAIR와 DEALER에서
+  part 시퀀스를, ROUTER와 STREAM에서 `(routing_id, parts)`를 record로 받는다.
+  `Received`를 넘기면 part와 routed send에 필요한 routing ID를 사용한다.
+  STREAM 송신 record에는 wire part 하나를 넘긴다. STREAM PACKET relay는 header와
+  body를 wire part 하나로 조립해 넘긴다. 결과는 `accepted_count: int`,
+  `result: SubmitResult`, `unsubmitted: list`, `internal_errno: int`를 포함한다.
+  `OK`는 모든 record가 수락됐다는 뜻이다. 그 밖의 결과에서 `unsubmitted`는
+  처음 성공하지 않은 호출부터 끝까지 원래 record를 담는다. 수락된 앞쪽 record의
+  `Message`만 consumed가 된다. 같은 `Message`는 한 batch에서 record 하나에만
+  속할 수 있다. 제출 전 validation 또는 staging 예외가 나면 caller part는 owned
+  상태를 유지한다. Send batch는 admission completion을 만들지 않고 일반 send를 수행한다.
+
+[공통 batch ownership 계약](../message-ownership.ko.md#submit-경계와-명시적-batch)
+
 ### Poller와 monitor
 
 `Poller`는 `add_socket`·`modify_socket`·`remove_socket`, `add_fd`·`modify_fd`·`remove_fd`,

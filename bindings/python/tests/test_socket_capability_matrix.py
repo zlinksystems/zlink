@@ -9,19 +9,19 @@ import zlink
 @pytest.mark.parametrize(
     "role,operations,role_options",
     [
-        ("pair", {"send", "recv_into"}, None),
-        ("dealer", {"send", "request", "recv_into"}, "dealer_options"),
-        ("router", {"send", "request", "reply", "recv_into"}, "router_options"),
+        ("pair", {"send", "recv_into", "send_batch", "recv_batch"}, None),
+        ("dealer", {"send", "request", "recv_into", "send_batch", "recv_batch"}, "dealer_options"),
+        ("router", {"send", "request", "reply", "recv_into", "send_batch", "recv_batch"}, "router_options"),
         ("pub", {"publish"}, "pub_options"),
         ("sub", {"subscribe_into", "set_subscription", "unset_subscription", "subscription_at"}, "sub_options"),
         ("xpub", {"publish", "receive_subscription_event_into"}, "pub_options"),
         ("xsub", {"subscribe_into", "set_subscription", "unset_subscription", "subscription_at"}, "sub_options"),
-        ("stream", {"send", "recv_into", "recv_packet_into"}, "stream_options"),
+        ("stream", {"send", "recv_into", "recv_packet_into", "send_batch", "recv_batch"}, "stream_options"),
     ],
 )
 def test_public_socket_roles_match_the_capability_matrix(role, operations, role_options):
     data_operations = {
-        "send", "request", "reply", "recv_into", "publish", "subscribe_into",
+        "send_batch", "recv_batch", "send", "request", "reply", "recv_into", "publish", "subscribe_into",
         "receive_subscription_event_into", "recv_packet_into",
         "set_subscription", "unset_subscription", "subscription_at",
     }

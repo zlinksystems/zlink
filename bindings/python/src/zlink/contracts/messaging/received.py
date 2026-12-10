@@ -150,6 +150,8 @@ class _BaseReceived(Protocol):
 class ReceivedMultipart(_BaseReceived, Protocol):
     """A received multipart message: iterate or index its parts."""
 
+    parts: tuple[ReceivedMessage, ...]
+
 
 @runtime_checkable
 class Received(ReceivedMultipart, Protocol):

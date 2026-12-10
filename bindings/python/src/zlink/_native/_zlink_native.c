@@ -1236,73 +1236,89 @@ static PyObject *py_publish_parts (PyObject *self, PyObject *args)
 }
 
 
-static int recv_owner (unsigned long long handle_value, int flags,
-                       int *result, int *internal_errno,
-                       PyObject **owner, PyObject **routing)
-{
-    int rc = ZLINK_RECV_OK;
-    int err = 0;
-    zlink_routing_id_t routing_copy;
-    int has_routing = 0;
-    received_parts_t received;
-    received.parts = received.inline_parts;
-    received.count = 0;
-    received.capacity = RECEIVED_INLINE_PARTS;
+typedef struct {
+    zlink_routing_id_t routing;
+    zlink_reply_token_t token;
+    uint64_t generation;
+} received_metadata_t;
 
-    void *handle = (void *) (uintptr_t) handle_value;
-    const int release_gil = (flags & ZLINK_DONTWAIT) == 0;
-    PyThreadState *_save = NULL;
-    if (release_gil)
-        _save = PyEval_SaveThread ();
-    while (1) {
-        const zlink_routing_id_t *source_rid = NULL;
-        size_t part_count = 0;
-        rc = zlink_recv (handle, &source_rid, received.parts,
-                         (size_t) received.capacity, &part_count,
-                         (zlink_recv_flags_t) flags);
-        if (rc == ZLINK_RECV_BUFFER_TOO_SMALL) {
-            if (grow_received_capacity_for_retry (&received, part_count) != 0) {
-                err = errno;
-                rc = ZLINK_RECV_INTERNAL_ERROR;
-                break;
-            }
-            continue;
+/* Read exactly one record. Copy Core's borrowed metadata before another receive. */
+static int receive_record (void *handle, int flags, int router,
+                           zlink_msg_t *parts, size_t capacity, size_t *count,
+                           received_metadata_t *metadata, int *err)
+{
+    const zlink_routing_id_t *source = NULL;
+    int rc = router
+      ? zlink_router_recv (handle, &source, &metadata->token, parts, capacity,
+                           count, (zlink_recv_flags_t) flags)
+      : zlink_recv (handle, &source, parts, capacity, count,
+                    (zlink_recv_flags_t) flags);
+    *err = rc == ZLINK_RECV_OK ? 0 : zlink_errno ();
+    if (rc == ZLINK_RECV_OK) {
+        if (*count == 0 || *count > capacity) {
+            *err = EPROTO;
+            return ZLINK_RECV_INTERNAL_ERROR;
         }
-        if (rc != ZLINK_RECV_OK) {
-            err = zlink_errno ();
+        if (source)
+            metadata->routing = *source;
+        if (router)
+            metadata->generation = zlink_router_recv_route_generation (handle);
+    }
+    return rc;
+}
+
+static PyObject *received_routing_bytes (const received_metadata_t *metadata)
+{
+    return metadata->routing.size
+      ? PyBytes_FromStringAndSize ((const char *) metadata->routing.data,
+                                   metadata->routing.size)
+      : Py_NewRef (Py_None);
+}
+
+static int receive_parts (void *handle, int flags, int router,
+                          received_parts_t *received, received_metadata_t *metadata,
+                          int *err)
+{
+    int rc;
+    const int release_gil = (flags & ZLINK_DONTWAIT) == 0;
+    PyThreadState *thread = release_gil ? PyEval_SaveThread () : NULL;
+    while (1) {
+        size_t count = 0;
+        rc = receive_record (handle, flags, router, received->parts,
+                             (size_t) received->capacity, &count, metadata, err);
+        if (rc != ZLINK_RECV_BUFFER_TOO_SMALL) {
+            if (rc == ZLINK_RECV_OK)
+                received->count = (Py_ssize_t) count;
             break;
         }
-        if (part_count == 0 || part_count > (size_t) received.capacity) {
-            err = EPROTO;
+        if (grow_received_capacity_for_retry (received, count) != 0) {
+            *err = errno;
             rc = ZLINK_RECV_INTERNAL_ERROR;
             break;
         }
-        received.count = (Py_ssize_t) part_count;
-        if (source_rid && source_rid->size > 0) {
-            routing_copy = *source_rid;
-            has_routing = 1;
-        }
-        break;
     }
     if (release_gil)
-        PyEval_RestoreThread (_save);
+        PyEval_RestoreThread (thread);
+    return rc;
+}
 
-    *result = rc;
-    *internal_errno = err;
-    if (rc != ZLINK_RECV_OK) {
-        close_received_parts (&received);
+static int recv_owner (unsigned long long handle, int flags,
+                       int *result, int *internal_errno,
+                       PyObject **owner, PyObject **routing)
+{
+    received_parts_t received = {0};
+    received_metadata_t metadata = {0};
+    ensure_received_capacity (&received, RECEIVED_INLINE_PARTS);
+    *result = receive_parts ((void *) (uintptr_t) handle, flags, 0, &received,
+                             &metadata, internal_errno);
+    if (*result == ZLINK_RECV_OK)
+        *owner = build_native_parts_owner (&received);
+    close_received_parts (&received);
+    if (*result != ZLINK_RECV_OK)
         return 0;
-    }
-
-    *owner = build_native_parts_owner (&received);
-    if (!*owner) {
-        close_received_parts (&received);
+    if (!*owner)
         return -1;
-    }
-    *routing = has_routing
-      ? PyBytes_FromStringAndSize ((const char *) routing_copy.data,
-                                   (Py_ssize_t) routing_copy.size)
-      : Py_NewRef (Py_None);
+    *routing = received_routing_bytes (&metadata);
     if (!*routing) {
         Py_CLEAR (*owner);
         return -1;
@@ -1326,105 +1342,33 @@ static PyObject *py_recv_owner (PyObject *self, PyObject *args)
     return Py_BuildValue ("iiNN", rc, err, routing, owner);
 }
 
-static PyObject *router_recv_owner (unsigned long long handle_value, int flags)
+static PyObject *router_recv_owner (unsigned long long handle, int flags)
 {
-    int rc = ZLINK_RECV_OK;
-    int err = 0;
-    zlink_routing_id_t routing_copy;
-    zlink_reply_token_t reply_token = 0;
-    int has_routing = 0;
     received_parts_t received = {0};
-
-    memset (&routing_copy, 0, sizeof (routing_copy));
-    if (ensure_received_capacity (&received, RECEIVED_INLINE_PARTS) != 0) {
-        PyErr_NoMemory ();
-        return NULL;
-    }
-
-    void *handle = (void *) (uintptr_t) handle_value;
-    const int release_gil = (flags & ZLINK_DONTWAIT) == 0;
-    PyThreadState *_save = NULL;
-    if (release_gil)
-        _save = PyEval_SaveThread ();
-    while (1) {
-        const zlink_routing_id_t *source_rid = NULL;
-        size_t part_count = 0;
-        rc = zlink_router_recv (handle, &source_rid, &reply_token,
-                                received.parts, (size_t) received.capacity,
-                                &part_count, (zlink_recv_flags_t) flags);
-        if (rc == ZLINK_RECV_BUFFER_TOO_SMALL) {
-            if (grow_received_capacity_for_retry (&received, part_count) != 0) {
-                err = errno;
-                rc = ZLINK_RECV_INTERNAL_ERROR;
-                break;
-            }
-            continue;
-        }
-        if (rc != ZLINK_RECV_OK) {
-            err = zlink_errno ();
-            break;
-        }
-        if (part_count == 0 || part_count > (size_t) received.capacity) {
-            err = EPROTO;
-            rc = ZLINK_RECV_INTERNAL_ERROR;
-            break;
-        }
-        received.count = (Py_ssize_t) part_count;
-        if (source_rid && source_rid->size > 0) {
-            routing_copy = *source_rid;
-            has_routing = 1;
-        }
-        break;
-    }
-    if (release_gil)
-        PyEval_RestoreThread (_save);
-
+    received_metadata_t metadata = {0};
+    ensure_received_capacity (&received, RECEIVED_INLINE_PARTS);
+    int err;
+    int rc = receive_parts ((void *) (uintptr_t) handle, flags, 1, &received,
+                            &metadata, &err);
     if (rc != ZLINK_RECV_OK) {
         close_received_parts (&received);
         if ((flags & ZLINK_DONTWAIT) && is_recv_no_data_result (rc))
             Py_RETURN_FALSE;
-        Py_INCREF (Py_None);
-        Py_INCREF (Py_None);
-        Py_INCREF (Py_None);
-        Py_INCREF (Py_None);
-        return Py_BuildValue ("iiNNNN", rc, err, Py_None, Py_None, Py_None, Py_None);
+        return Py_BuildValue ("iiOOOO", rc, err, Py_None, Py_None, Py_None, Py_None);
     }
 
-    /* Core reports the route generation of the record returned by the last
-     * successful zlink_router_recv; read it before any other data receive. */
-    const uint64_t route_generation = zlink_router_recv_route_generation (handle);
-
-    PyObject *owner_obj = build_native_parts_owner (&received);
-    if (!owner_obj) {
-        close_received_parts (&received);
+    PyObject *owner = build_native_parts_owner (&received);
+    close_received_parts (&received);
+    if (!owner)
+        return NULL;
+    PyObject *routing = received_routing_bytes (&metadata);
+    if (!routing) {
+        Py_DECREF (owner);
         return NULL;
     }
-    PyObject *routing_obj = Py_None;
-    if (has_routing) {
-        routing_obj = PyBytes_FromStringAndSize ((const char *) routing_copy.data,
-                                                 (Py_ssize_t) routing_copy.size);
-        if (!routing_obj) {
-            Py_DECREF (owner_obj);
-            return NULL;
-        }
-    } else {
-        Py_INCREF (Py_None);
-    }
-    PyObject *reply_token_obj = PyLong_FromUnsignedLongLong (reply_token);
-    if (!reply_token_obj) {
-        Py_DECREF (routing_obj);
-        Py_DECREF (owner_obj);
-        return NULL;
-    }
-    PyObject *generation_obj = PyLong_FromUnsignedLongLong (route_generation);
-    if (!generation_obj) {
-        Py_DECREF (reply_token_obj);
-        Py_DECREF (routing_obj);
-        Py_DECREF (owner_obj);
-        return NULL;
-    }
-    return Py_BuildValue ("iiNNNN", rc, err, routing_obj, reply_token_obj, owner_obj,
-                          generation_obj);
+    return Py_BuildValue ("iiNKNK", rc, err, routing,
+                          (unsigned long long) metadata.token, owner,
+                          (unsigned long long) metadata.generation);
 }
 
 static PyObject *py_router_recv_owner (PyObject *self, PyObject *args)
@@ -1699,6 +1643,8 @@ static PyMethodDef zlink_native_methods[] = {
    "Submit routed multipart payload parts through zlink_send_rid."},
   {"publish_parts", py_publish_parts, METH_VARARGS,
    "Submit topic multipart payload parts through zlink_publish."},
+  {"recv_batch", py_recv_batch, METH_VARARGS, "Receive a bounded batch of whole messages."},
+  {"send_batch", py_send_batch, METH_VARARGS, "Submit a batch of whole messages."},
   {"recv_owner", py_recv_owner, METH_VARARGS,
    "Receive multipart payload parts as a native owner."},
   {"router_recv_owner", py_router_recv_owner, METH_VARARGS,

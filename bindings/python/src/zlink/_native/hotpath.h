@@ -277,6 +277,11 @@ static int materialize_part (PyObject *part, PyObject *storage_type,
                              PyObject *as_view, zlink_msg_t *destination,
                              PyObject **result)
 {
+    if (destination) {
+        int cloned = clone_native_received_part (part, destination);
+        if (cloned <= 0)
+            return cloned;
+    }
     if (destination && (PyBytes_CheckExact (part) || PyByteArray_CheckExact (part))) {
         const int is_bytes = PyBytes_CheckExact (part);
         const char *data = is_bytes ? PyBytes_AS_STRING (part)
@@ -417,6 +422,14 @@ static int parse_submit_target (PyObject *target, zlink_routing_id_t *rid)
     return rc;
 }
 
+static int send_native_parts (void *handle, const zlink_routing_id_t *rid,
+                              zlink_msg_t *parts, size_t count, int flags,
+                              void *context, uint64_t *completion_out)
+{
+    return rid ? zlink_send_rid (handle, rid, parts, count, flags, context, completion_out)
+               : zlink_send (handle, parts, count, flags, context, completion_out);
+}
+
 static int submit_native_parts (void *handle, zlink_routing_id_t *rid,
                                 zlink_msg_t *parts, size_t count, int flags,
                                 void *context, uint64_t *completion_out,
@@ -433,10 +446,8 @@ static int submit_native_parts (void *handle, zlink_routing_id_t *rid,
     else if (is_request)
         rc = zlink_request (handle, rid, parts, count, flags, timeout_ms,
                             context, completion_out);
-    else if (rid)
-        rc = zlink_send_rid (handle, rid, parts, count, flags, context, completion_out);
     else
-        rc = zlink_send (handle, parts, count, flags, context, completion_out);
+        rc = send_native_parts (handle, rid, parts, count, flags, context, completion_out);
     *err = rc == ZLINK_SUBMIT_OK ? 0 : zlink_errno ();
     Py_END_ALLOW_THREADS
     return rc;
@@ -647,6 +658,21 @@ fail:;
     return NULL;
 }
 
+static int prepare_payload_parts (PyObject *payload, int sequence, Py_ssize_t count,
+                                  PyObject *message_type, PyObject *received_type,
+                                  PyObject *as_view, zlink_msg_t *parts,
+                                  Py_ssize_t *initialized)
+{
+    for (; *initialized < count; ++*initialized) {
+        PyObject *part = sequence
+          ? PySequence_Fast_GET_ITEM (payload, *initialized) : payload;
+        if (materialize_part (part, NULL, message_type, received_type, as_view,
+                              &parts[*initialized], NULL) != 0)
+            return -1;
+    }
+    return 0;
+}
+
 static int submit_payload_parts (unsigned long long handle, PyObject *target,
                                  PyObject *payload, int sequence, Py_ssize_t count,
                                  PyObject *message_type, PyObject *received_type,
@@ -662,21 +688,9 @@ static int submit_payload_parts (unsigned long long handle, PyObject *target,
     }
     int result = -1;
     Py_ssize_t initialized = 0;
-    for (; initialized < count; ++initialized) {
-        PyObject *part = sequence
-          ? PySequence_Fast_GET_ITEM (payload, initialized) : payload;
-        if (reply_token) {
-            /* A reply clones the received part and leaves it open. */
-            int cloned = clone_native_received_part (part, &parts[initialized]);
-            if (cloned < 0)
-                goto done;
-            if (cloned == 0)
-                continue;
-        }
-        if (materialize_part (part, NULL, message_type, received_type,
-                              as_view, &parts[initialized], NULL) != 0)
-            goto done;
-    }
+    if (prepare_payload_parts (payload, sequence, count, message_type, received_type,
+                               as_view, parts, &initialized) != 0)
+        goto done;
 
     zlink_routing_id_t rid;
     if (target != Py_None && parse_submit_target (target, &rid) != 0)
@@ -1976,6 +1990,86 @@ static PyObject *py_install_entry_methods (PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
+static PyObject *populate_received (PyObject *out, PyObject *owner, PyObject *rid,
+                                    PyObject *token_value, PyObject *generation,
+                                    PyTypeObject *message_type, PyTypeObject *native_message_type,
+                                    PyObject *routing_type, PyObject *socket,
+                                    PyObject *token_factory, int mode)
+{
+    PyObject *routing = rid == Py_None ? Py_NewRef (Py_None)
+      : PyObject_CallMethodOneArg (routing_type, hp__from_trusted_bytes, rid);
+    PyObject *parts = NULL, *token = Py_NewRef (Py_None);
+    if (routing) {
+        if (Py_TYPE (owner) == &native_parts_owner_type) {
+            parts = build_native_received_parts ((native_parts_owner_t *) owner,
+                                                 native_message_type);
+        } else {
+            parts = build_received_parts (owner, message_type);
+        }
+    }
+    if (!routing || !parts)
+        goto fail;
+    if (mode == 1 && token_value != Py_None) {
+        PyObject *token_owner = PyObject_GetAttr (socket, hp__reply_owner);
+        Py_CLEAR (token);
+        if (token_owner) {
+            token = PyObject_CallFunctionObjArgs (token_factory, token_owner,
+                                                  token_value, NULL);
+            Py_DECREF (token_owner);
+        }
+        if (!token)
+            goto fail;
+    }
+    PyObject *old_owner = PyObject_GetAttr (out, hp__owner);
+    if (!old_owner)
+        goto fail;
+    PyObject *closed;
+    if (Py_TYPE (old_owner) == &native_parts_owner_type) {
+        native_parts_owner_close_all ((native_parts_owner_t *) old_owner);
+        closed = Py_NewRef (Py_None);
+    } else {
+        closed = old_owner == Py_None ? Py_NewRef (Py_None)
+          : PyObject_CallMethodNoArgs (old_owner, hp_close);
+    }
+    Py_DECREF (old_owner);
+    if (!closed)
+        goto fail;
+    Py_DECREF (closed);
+    setattrofunc set_attr = interned_setter (out);
+    if (set_attr (out, hp__owner, owner) < 0
+        || set_attr (out, hp_parts, parts) < 0
+        || set_attr (out, hp_routing_id, routing) < 0)
+        goto fail;
+    /* Core reports the route generation only on a ROUTER receive (mode 1,
+     * tuple index 5); every other receive resets it to 0 so a reused
+     * Received never carries a stale generation across socket kinds. */
+    if (set_attr (out, hp_route_generation, generation) < 0)
+        goto fail;
+    if (mode == 2) {
+        PyObject *empty = PyUnicode_FromString ("");
+        int set = empty ? set_attr (out, hp__topic, empty) : -1;
+        Py_XDECREF (empty);
+        if (set < 0 || set_attr (out, hp__topic_raw, token_value) < 0)
+            goto fail;
+    } else if (set_attr (out, hp_reply_token, token) < 0
+               || set_attr (out, hp__router_socket, socket) < 0)
+        goto fail;
+    Py_DECREF (routing);
+    Py_DECREF (token);
+    Py_DECREF (parts);
+    Py_RETURN_TRUE;
+fail:;
+    PyObject *error_type, *value, *tb;
+    PyErr_Fetch (&error_type, &value, &tb);
+    PyObject *released = PyObject_CallMethodNoArgs (owner, hp_close);
+    Py_XDECREF (released);
+    Py_XDECREF (routing);
+    Py_XDECREF (token);
+    Py_XDECREF (parts);
+    PyErr_Restore (error_type, value, tb);
+    return NULL;
+}
+
 static PyObject *receive_into_impl (unsigned long long handle, int flags,
                                     PyObject *out, PyTypeObject *message_type,
                                     PyTypeObject *native_message_type,
@@ -2035,88 +2129,157 @@ static PyObject *receive_into_impl (unsigned long long handle, int flags,
         }
         return NULL;
     }
-    PyObject *routing = rid == Py_None ? Py_NewRef (Py_None)
-      : PyObject_CallMethodOneArg (routing_type, hp__from_trusted_bytes, rid);
+    PyObject *generation = mode == 1 ? Py_NewRef (PyTuple_GET_ITEM (received, 5))
+                                     : PyLong_FromLong (0);
+    PyObject *token = mode == 0 ? Py_None : PyTuple_GET_ITEM (received, 3);
+    if (mode == 1 && PyLong_AsUnsignedLongLong (token) == 0)
+        token = Py_None;
+    PyObject *result = generation
+      ? populate_received (out, owner, rid, token, generation, message_type,
+                           native_message_type, routing_type, socket, token_factory, mode)
+      : NULL;
+    Py_XDECREF (generation);
     Py_DECREF (rid);
-    PyObject *parts = NULL, *token = Py_NewRef (Py_None);
-    if (routing) {
-        if (Py_TYPE (owner) == &native_parts_owner_type) {
-            parts = build_native_received_parts ((native_parts_owner_t *) owner,
-                                                 native_message_type);
-        } else {
-            parts = build_received_parts (owner, message_type);
-        }
-    }
-    if (!routing || !parts)
-        goto fail;
-    if (mode == 1 && PyObject_IsTrue (PyTuple_GET_ITEM (received, 3))) {
-        PyObject *token_owner = PyObject_GetAttr (socket, hp__reply_owner);
-        Py_CLEAR (token);
-        if (token_owner) {
-            token = PyObject_CallFunctionObjArgs (token_factory, token_owner,
-                                                  PyTuple_GET_ITEM (received, 3), NULL);
-            Py_DECREF (token_owner);
-        }
-        if (!token)
-            goto fail;
-    }
-    PyObject *old_owner = PyObject_GetAttr (out, hp__owner);
-    if (!old_owner)
-        goto fail;
-    PyObject *closed;
-    if (Py_TYPE (old_owner) == &native_parts_owner_type) {
-        native_parts_owner_close_all ((native_parts_owner_t *) old_owner);
-        closed = Py_NewRef (Py_None);
-    } else {
-        closed = old_owner == Py_None ? Py_NewRef (Py_None)
-          : PyObject_CallMethodNoArgs (old_owner, hp_close);
-    }
-    Py_DECREF (old_owner);
-    if (!closed)
-        goto fail;
-    Py_DECREF (closed);
-    setattrofunc set_attr = interned_setter (out);
-    if (set_attr (out, hp__owner, owner) < 0
-        || set_attr (out, hp_parts, parts) < 0
-        || set_attr (out, hp_routing_id, routing) < 0)
-        goto fail;
-    /* Core reports the route generation only on a ROUTER receive (mode 1,
-     * tuple index 5); every other receive resets it to 0 so a reused
-     * Received never carries a stale generation across socket kinds. */
-    PyObject *generation =
-      mode == 1 ? Py_NewRef (PyTuple_GET_ITEM (received, 5)) : PyLong_FromLong (0);
-    if (!generation || set_attr (out, hp_route_generation, generation) < 0) {
-        Py_XDECREF (generation);
-        goto fail;
-    }
-    Py_DECREF (generation);
-    if (mode == 2) {
-        PyObject *empty = PyUnicode_FromString ("");
-        int set = empty ? set_attr (out, hp__topic, empty) : -1;
-        Py_XDECREF (empty);
-        if (set < 0 || set_attr (out, hp__topic_raw, PyTuple_GET_ITEM (received, 3)) < 0)
-            goto fail;
-    } else if (set_attr (out, hp_reply_token, token) < 0
-               || set_attr (out, hp__router_socket, socket) < 0)
-        goto fail;
-    Py_DECREF (routing);
-    Py_DECREF (token);
-    Py_DECREF (parts);
     Py_DECREF (owner);
     Py_XDECREF (received);
-    Py_RETURN_TRUE;
-fail:;
-    PyObject *error_type, *value, *tb;
-    PyErr_Fetch (&error_type, &value, &tb);
-    PyObject *released = PyObject_CallMethodNoArgs (owner, hp_close);
-    Py_XDECREF (released);
-    Py_XDECREF (routing);
-    Py_XDECREF (token);
-    Py_XDECREF (parts);
-    Py_DECREF (owner);
-    Py_XDECREF (received);
-    PyErr_Restore (error_type, value, tb);
-    return NULL;
+    return result;
+}
+
+#define RECV_BATCH_PART_CAPACITY 8
+/* Start small and double as records arrive. */
+#define RECV_BATCH_INITIAL_RECORDS 4
+
+typedef struct {
+    received_metadata_t metadata;
+    zlink_msg_t parts[RECV_BATCH_PART_CAPACITY];
+    size_t count;
+} recv_batch_record_t;
+
+static PyObject *recv_batch_owner (recv_batch_record_t *record)
+{
+    received_parts_t received = {0};
+    if (ensure_received_capacity (&received, record->count) != 0)
+        return PyErr_NoMemory ();
+    received.count = (Py_ssize_t) record->count;
+    memcpy (received.parts, record->parts, record->count * sizeof (zlink_msg_t));
+    record->count = 0;
+    PyObject *owner = build_native_parts_owner (&received);
+    close_received_parts (&received);
+    return owner;
+}
+
+static int receive_packet_record (void *handle, recv_batch_record_t *record, int *err)
+{
+    int rc = ZLINK_RECV_INTERNAL_ERROR;
+    size_t initialized = 0;
+    for (; initialized < 2; ++initialized) {
+        if (zlink_msg_init (&record->parts[initialized]) != ZLINK_CONFIG_OK)
+            goto fail;
+    }
+    const zlink_routing_id_t *source = NULL;
+    rc = zlink_stream_recv_packet (handle, &source, &record->parts[0],
+                                  &record->parts[1], ZLINK_DONTWAIT);
+    if (rc != ZLINK_RECV_OK)
+        goto fail;
+    if (source)
+        record->metadata.routing = *source;
+    record->count = 2;
+    *err = 0;
+    return rc;
+fail:
+    *err = zlink_errno ();
+    zlink_multipart_close (record->parts, initialized);
+    return rc;
+}
+
+static PyObject *py_recv_batch (PyObject *self, PyObject *args)
+{
+    unsigned long long handle;
+    Py_ssize_t limit;
+    int router, packet;
+    PyObject *out_type, *routing_type, *socket, *token_factory;
+    PyTypeObject *message_type, *native_message_type;
+    (void) self;
+    if (!PyArg_ParseTuple (args, "KnppOO!O!OOO", &handle, &limit, &router, &packet, &out_type,
+                          &PyType_Type, &message_type, &PyType_Type, &native_message_type,
+                          &routing_type, &socket, &token_factory))
+        return NULL;
+    if (limit < 1) {
+        PyErr_SetString (PyExc_ValueError, "max_records must be at least 1");
+        return NULL;
+    }
+    Py_ssize_t capacity = limit < RECV_BATCH_INITIAL_RECORDS
+      ? limit : RECV_BATCH_INITIAL_RECORDS;
+    /* malloc-family storage is safe to free after leaving the GIL-free region. */
+    recv_batch_record_t *records = calloc ((size_t) capacity, sizeof (*records));
+    if (!records)
+        return PyErr_NoMemory ();
+
+    Py_ssize_t count = 0;
+    int rc = ZLINK_RECV_OK, err = 0;
+    Py_BEGIN_ALLOW_THREADS
+    for (; count < limit; ++count) {
+        if (count == capacity) {
+            Py_ssize_t next = capacity > PY_SSIZE_T_MAX / 2 ? limit : capacity * 2;
+            if (next > limit)
+                next = limit;
+            recv_batch_record_t *grown = realloc (
+              records, (size_t) next * sizeof (*records));
+            if (!grown) {
+                rc = ZLINK_RECV_INTERNAL_ERROR;
+                err = ENOMEM;
+                break;
+            }
+            memset (grown + capacity, 0,
+                    (size_t) (next - capacity) * sizeof (*records));
+            records = grown;
+            capacity = next;
+        }
+        recv_batch_record_t *record = &records[count];
+        void *socket_handle = (void *) (uintptr_t) handle;
+        rc = packet ? receive_packet_record (socket_handle, record, &err)
+          : receive_record (socket_handle, ZLINK_DONTWAIT, router,
+                            record->parts, RECV_BATCH_PART_CAPACITY, &record->count,
+                            &record->metadata, &err);
+        if (rc != ZLINK_RECV_OK)
+            break;
+    }
+    Py_END_ALLOW_THREADS
+
+    PyObject *rows = PyList_New (count);
+    if (rows) {
+        for (Py_ssize_t i = 0; i < count; ++i) {
+            recv_batch_record_t *record = &records[i];
+            PyObject *owner = recv_batch_owner (record);
+            PyObject *rid = owner ? received_routing_bytes (&record->metadata) : NULL;
+            PyObject *token = rid ? (record->metadata.token
+                ? PyLong_FromUnsignedLongLong (record->metadata.token)
+                : Py_NewRef (Py_None)) : NULL;
+            PyObject *generation = token
+              ? PyLong_FromUnsignedLongLong (record->metadata.generation) : NULL;
+            PyObject *out = generation ? PyObject_CallNoArgs (out_type) : NULL;
+            PyObject *filled = out ? populate_received (
+                out, owner, rid, token, generation, message_type, native_message_type,
+                routing_type, socket, token_factory, router) : NULL;
+            Py_XDECREF (generation);
+            Py_XDECREF (token);
+            Py_XDECREF (rid);
+            Py_XDECREF (owner);
+            if (!filled) {
+                Py_XDECREF (out);
+                Py_CLEAR (rows);
+                break;
+            }
+            Py_DECREF (filled);
+            PyList_SET_ITEM (rows, i, out);
+        }
+    }
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        if (records[i].count)
+            zlink_multipart_close (records[i].parts, records[i].count);
+    }
+    free (records);
+    return rows ? Py_BuildValue ("Nii", rows, rc, err) : NULL;
 }
 
 static PyObject *py_router_recv_into (PyObject *self, PyObject *args)
@@ -3462,8 +3625,39 @@ static PyObject *py_timeout_to_ms (PyObject *self, PyObject *timeout)
     return PyLong_FromUnsignedLong (whole < 1 ? 1 : whole);
 }
 
-/* `_consume_submitted_messages`: once Core owns the parts, close the caller's
- * Message objects. Raw bytes parts need no close. */
+/* Close caller Messages after admission or managed retention. */
+static int consume_payload_messages (PyObject *payload)
+{
+    int sequence = PyList_Check (payload) || PyTuple_Check (payload);
+    if (payload_part_count (payload, sequence) < 0)
+        return -1;
+    PyObject *single = sequence ? NULL : PyTuple_Pack (1, payload);
+    PyObject *iter = sequence ? PyObject_GetIter (payload) : single ? PyObject_GetIter (single) : NULL;
+    Py_XDECREF (single);
+    if (!iter)
+        return -1;
+    PyObject *error_type = NULL, *error = NULL, *traceback = NULL;
+    PyObject *part;
+    while ((part = PyIter_Next (iter))) {
+        int is_message = PyBytes_CheckExact (part) ? 0 : PyObject_IsInstance (part, req_message_type);
+        if (is_message > 0) {
+            PyObject *closed = PyObject_CallMethodNoArgs (part, hp_close);
+            Py_XDECREF (closed);
+        }
+        Py_DECREF (part);
+        if (PyErr_Occurred ()) {
+            if (!error_type)
+                PyErr_Fetch (&error_type, &error, &traceback);
+            else
+                PyErr_Clear ();
+        }
+    }
+    Py_DECREF (iter);
+    if (error_type)
+        PyErr_Restore (error_type, error, traceback);
+    return PyErr_Occurred () ? -1 : 0;
+}
+
 static int consume_submitted_impl (PyObject *payload, PyObject *result, int retry_retained)
 {
     PyObject *ok = PyLong_FromLong (ZLINK_SUBMIT_OK);
@@ -3473,29 +3667,100 @@ static int consume_submitted_impl (PyObject *payload, PyObject *result, int retr
     Py_DECREF (ok);
     if (consume < 0)
         return -1;
-    if (!consume && !retry_retained)
-        return 0;
-    int sequence = PyList_Check (payload) || PyTuple_Check (payload);
-    if (payload_part_count (payload, sequence) < 0)
-        return -1;
-    PyObject *single = sequence ? NULL : PyTuple_Pack (1, payload);
-    PyObject *iter = sequence ? PyObject_GetIter (payload) : single ? PyObject_GetIter (single) : NULL;
-    Py_XDECREF (single);
-    if (!iter)
-        return -1;
-    PyObject *part;
-    while ((part = PyIter_Next (iter))) {
-        int is_message = PyBytes_CheckExact (part) ? 0 : PyObject_IsInstance (part, req_message_type);
-        if (is_message > 0) {
-            PyObject *closed = PyObject_CallMethodNoArgs (part, hp_close);
-            Py_XDECREF (closed);
+    return consume || retry_retained ? consume_payload_messages (payload) : 0;
+}
+
+typedef struct {
+    zlink_routing_id_t rid;
+    zlink_msg_t *parts;
+    zlink_msg_t inline_parts[2];
+    Py_ssize_t count;
+} send_batch_record_t;
+
+static PyObject *py_send_batch (PyObject *self, PyObject *args)
+{
+    unsigned long long handle;
+    PyObject *inputs, *received_type, *as_view;
+    (void) self;
+    if (!PyArg_ParseTuple (args, "KO!OO", &handle, &PyTuple_Type, &inputs,
+                          &received_type, &as_view))
+        return NULL;
+    if (request_types_ready () < 0)
+        return NULL;
+    Py_ssize_t length = PyTuple_GET_SIZE (inputs);
+    if (length == 0)
+        return Py_BuildValue ("nii", (Py_ssize_t) 0, ZLINK_SUBMIT_OK, 0);
+
+    send_batch_record_t *records = PyMem_Calloc ((size_t) length, sizeof (*records));
+    if (!records)
+        return PyErr_NoMemory ();
+    PyObject *result = NULL;
+    Py_ssize_t prepared = 0;
+    for (; prepared < length; ++prepared) {
+        send_batch_record_t *record = &records[prepared];
+        PyObject *input = PyTuple_GET_ITEM (inputs, prepared);
+        if (!PyTuple_CheckExact (input) || PyTuple_GET_SIZE (input) != 2
+            || !PyTuple_CheckExact (PyTuple_GET_ITEM (input, 1))) {
+            PyErr_SetString (PyExc_TypeError, "expected (target, parts) tuples");
+            goto done;
         }
-        Py_DECREF (part);
-        if (PyErr_Occurred ())
-            break;
+        PyObject *target = PyTuple_GET_ITEM (input, 0);
+        PyObject *payload = PyTuple_GET_ITEM (input, 1);
+        Py_ssize_t count = payload_part_count (payload, 1);
+        if (count < 0)
+            goto done;
+        if (target != Py_None && parse_submit_target (target, &record->rid) != 0)
+            goto done;
+        record->parts = count <= 2 ? record->inline_parts : PyMem_New (zlink_msg_t, count);
+        if (!record->parts) {
+            PyErr_NoMemory ();
+            goto done;
+        }
+        if (prepare_payload_parts (payload, 1, count, req_message_type, received_type,
+                                   as_view, record->parts, &record->count) != 0)
+            goto done;
     }
-    Py_DECREF (iter);
-    return PyErr_Occurred () ? -1 : 0;
+
+    Py_ssize_t accepted = 0;
+    int rc = ZLINK_SUBMIT_OK, err = 0;
+    Py_BEGIN_ALLOW_THREADS
+    for (; accepted < length; ++accepted) {
+        send_batch_record_t *record = &records[accepted];
+        const zlink_routing_id_t *target = record->rid.size ? &record->rid : NULL;
+        rc = send_native_parts ((void *) (uintptr_t) handle, target, record->parts,
+                                (size_t) record->count, ZLINK_DONTWAIT,
+                                NULL, NULL);
+        record->count = 0; /* Core consumed every slot regardless of result. */
+        if (rc != ZLINK_SUBMIT_OK) {
+            err = zlink_errno ();
+            break;
+        }
+    }
+    Py_END_ALLOW_THREADS
+
+    PyObject *error_type = NULL, *error = NULL, *traceback = NULL;
+    for (Py_ssize_t i = 0; i < accepted; ++i) {
+        PyObject *payload = PyTuple_GET_ITEM (PyTuple_GET_ITEM (inputs, i), 1);
+        if (consume_payload_messages (payload) < 0) {
+            if (!error_type)
+                PyErr_Fetch (&error_type, &error, &traceback);
+            else
+                PyErr_Clear ();
+        }
+    }
+    if (error_type)
+        PyErr_Restore (error_type, error, traceback);
+    else
+        result = Py_BuildValue ("nii", accepted, rc, err);
+done:
+    for (Py_ssize_t i = 0; i < length; ++i) {
+        if (records[i].count)
+            zlink_multipart_close (records[i].parts, (size_t) records[i].count);
+        if (records[i].parts != records[i].inline_parts)
+            PyMem_Free (records[i].parts);
+    }
+    PyMem_Free (records);
+    return result;
 }
 
 static PyObject *py_consume_submitted_messages (PyObject *self, PyObject *args, PyObject *kwargs)

@@ -398,7 +398,7 @@ Pool은 native slot, 내부 storage와 명시적으로 반환된 public `Message
 수 있다. Owned 또는 held 상태처럼 반환되지 않은 객체와 native frame은 재사용하면 안
 된다.
 
-### Submit 경계와 batch 금지
+### Submit 경계와 명시적 batch
 
 Binding은 public receive 한 번에 Application이 요청한 record 하나만 수신한다. 다음
 receive를 미리 실행해 binding 내부 queue에 보관하지 않는다. 숨겨진 prefetch는 Core receive
@@ -424,10 +424,53 @@ materialize하고 `FINAL` 한 번으로 제출한다. 이 과정에서도 실패
 호출 전에 끝내며, 앞의 [Multipart submit](#multipart-submit)에서 정한 ownership과 실패
 정리를 적용한다.
 
-나중에 독립 record batch를 제공하려면 각 record의 결과를 나중에 완료하는 async submit이나
-record별 결과를 반환하는 명시적 public batch API를 먼저 계약으로 승인해야 한다. 현재 public
-interface에는 두 방식이 없으므로 send batch와 receive prefetch를 사용하지 않는다. Core
-aggregate send symbol과 Perf runner만 호출하는 우회 API도 추가하지 않는다.
+여러 독립 record를 한 번의 public 호출로 주고받는 방법은 아래 명시적 batch API 하나뿐이다.
+Batch는 Application이 호출할 때만 동작하는 동기 호출이며 binding 내부 queue, receive
+prefetch, 지연 전송이 아니다. Binding은 batch를 선택적으로 제공하고, 제공하면 아래 계약을
+모두 지킨다. 언어별 이름과 signature는 각 언어 spec이 소유한다. Core aggregate send symbol과
+Perf runner만 호출하는 우회 API는 추가하지 않는다. 구현은 기존 Core whole-message receive와
+send를 record마다 한 번씩 호출하며, 이 반복을 binding 내부 호출 하나 안에서 수행하는 것은
+내부 구현이다.
+
+#### Receive batch
+
+Receive batch는 최대 record 수(1 이상)를 받는다. Core receive를 `DONTWAIT`로 record마다 한
+번씩 호출하고, 최대 수에 도달하거나 성공하지 않은 첫 호출(데이터 없음 포함)에서 멈춘다.
+대기하지 않으므로 기다림이 필요하면 기존 poller나 receive로 readiness를 확인한 뒤 호출한다.
+
+결과는 성공한 record 목록(Core 수신 순서)과 멈춘 이유(최대 수 도달, 데이터 없음 또는 오류
+분류)다. 반환한 각 record의 ownership, routing id와 reply token 같은 수신 메타데이터의
+수명은 아래 [수신과 전달](#수신과-전달)의 일반 receive 한 번과 같다. Batch는 Core receive를
+호출한 만큼만 반환하므로 binding이 보관하는 record는 없다. 반환하지 않은 record는 Core에
+남아 다음 receive가 받는다.
+
+#### Send batch
+
+Send batch는 record 목록을 받는다. Record 하나는 같은 socket의 일반 send 한 번이 받는 입력과
+같다(routing 대상이 있는 socket은 그 대상과 part 목록). Request와 같이 completion이 나중에
+오는 operation은 batch 대상이 아니다.
+
+첫 Core 호출 전에 모든 record의 validation과 native frame 준비를 끝낸다. 하나라도 실패하면
+Core를 호출하지 않으며, 입력의 상태는 record마다 [Builder validation과 submit 시작](#builder-validation과-submit-시작)
+규칙을 따른다.
+
+그 뒤 입력 순서대로 record마다 Core whole-message send를 `DONTWAIT`로 한 번씩 호출하고,
+성공하지 않은 첫 record(backpressure 포함)에서 멈춘다. 그 뒤 record는 Core에 제출하지 않는다.
+Batch는 pending admission이나 `WRITABLE` 대기를 만들지 않는다. 일반 send와 달리 STREAM에서도
+backpressure 뒤 binding이 staging record로 다시 제출하지 않는다. Admission을 기다려야 하는
+record는 Application이 일반 send(비동기 submit 포함)로 다시 제출한다.
+
+결과는 Core가 수락한 앞쪽 record 수, 멈춘 record의 결과(성공, backpressure 또는 오류 분류),
+그리고 멈춘 record부터 끝까지의 record를 `unsubmitted`로 돌려주는 목록이다. 수락된 record의
+`Message`는 consumed다. `unsubmitted`의 `Message`는 owned 상태로 Application에 명시적으로
+돌아오며 그대로 다시 제출할 수 있다. Core whole-message send는 성공과 실패에 관계없이 입력
+슬롯을 모두 소비하므로([Core whole-message send](../../../core/doc/spec/core/socket/README.ko.md#whole-message-send와-pending-admission)),
+binding은 각 record를 Core에 넘길 때 caller의 `Message`가 아니라 [Copy](#명시적-copy--move--clone)로
+만든 staging part를 넘긴다. Core가 수락한 record만 caller의 `Message`를 consumed로 바꾼다.
+
+같은 socket에서 record는 입력 순서대로 Core에 제출된다. Batch는 원자적이지 않으며, 뒤쪽
+record가 실패해도 이미 수락된 앞쪽 record를 되돌리지 않는다. Batch는 일반 호출과 같은 thread와
+socket 소유 규칙을 따른다.
 
 Wrapper pool은 batch와 무관한 내부 최적화다. Deterministic cleanup이 끝나고 내부 reference를
 제거한 wrapper만 pool에 반환한다.
@@ -474,6 +517,18 @@ body option은 native relay와 managed 처리의 서로 다른 사용 방식이 
     재사용/close가 안전하며(no-op), refcount는 증가하지 않는다. 대상의 이전 내용은 닫힌다.
 20. `Clone`(deep copy)으로 만든 사본은 원본과 storage를 공유하지 않는다 — 사본을 수정해도
     원본 payload가 바뀌지 않고, 한쪽 close가 다른 쪽에 영향을 주지 않는다.
+
+Batch를 제공하는 binding은 다음도 검증한다.
+
+21. Receive batch는 쌓인 record가 최대 수보다 적으면 쌓인 만큼 수신 순서대로 반환하고 데이터
+    없음으로 멈춘다. 더 많으면 최대 수만 반환하고, 나머지는 다음 receive가 그대로 받는다.
+22. Send batch의 모든 record가 수락되면 수락 수가 입력 수와 같고 받는 쪽 순서가 입력 순서와 같다.
+23. Send batch가 k번째 record에서 backpressure로 멈추면 수락 수는 k이고, k번째부터 끝까지의
+    `Message`가 `unsubmitted`로 owned 상태로 돌아와 그대로 다시 제출할 수 있다. 받는 쪽에는 앞쪽
+    k개만 도착하고, 수락된 record의 `Message`는 consumed다.
+24. Send batch의 validation이 실패하면 Core 호출이 0회이고 입력 상태가 일반 send 규칙과 같다.
+25. Receive batch로 받은 record를 그대로 send batch에 넘기는 relay가 일반 receive·send와 같은
+    bytes를 보낸다.
 
 Contract test는 public 동작과 ownership을 검증한다. 내부 최적화의 채택 여부는 별도
 microbenchmark가 아니라 위에서 정한 기존 perf 비교 결과로 판정한다. Native

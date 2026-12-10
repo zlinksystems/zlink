@@ -1,9 +1,27 @@
 # SPDX-License-Identifier: MPL-2.0
 
-from typing import Awaitable, Protocol, final, runtime_checkable
+from typing import Awaitable, NamedTuple, Protocol, final, runtime_checkable
 
 from ..messaging.message import Message
-from .codes import SubmitResult
+from ..messaging.received import Received
+from .codes import RecvResult, SubmitResult
+
+
+class RecvBatchResult(NamedTuple):
+    """Owned receive envelopes and the Core result at the stopping point."""
+
+    records: list[Received]
+    result: RecvResult
+    internal_errno: int
+
+
+class SendBatchResult(NamedTuple):
+    """Admission count, stop result, and the caller-owned unsent suffix."""
+
+    accepted_count: int
+    result: SubmitResult
+    unsubmitted: list
+    internal_errno: int
 
 
 @final
@@ -197,4 +215,6 @@ __all__ = [
     "RequestSubmission",
     "SendOp",
     "SendSubmission",
+    "RecvBatchResult",
+    "SendBatchResult",
 ]

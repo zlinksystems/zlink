@@ -2,7 +2,8 @@
 
 import ctypes
 import errno as _errno
-from typing import Optional
+from collections.abc import Sequence
+from typing import Iterable, Optional
 
 from ...contracts.errors.codes import (
     BindResult,
@@ -22,8 +23,11 @@ from ...contracts.sockets.codes import (
     ReceiveFlowState,
     RecvResult,
     SocketType,
+    StreamRecvMode,
     SubmitResult,
 )
+from ...contracts.sockets.operations import RecvBatchResult, SendBatchResult
+from ...contracts.messaging.received import _reply_token_from_native
 from ..._native.ffi import ZlinkConnectionAttempt, ZlinkMsg, ZlinkRoutingId, lib
 from ..buffers.payload_buffers import (
     _bool_bytes,
@@ -40,7 +44,7 @@ from ..options.option_mapping import (
     create_stream_socket_options,
     create_sub_socket_options,
 )
-from ...contracts.core.routing_id import RoutingId
+from ...contracts.core.routing_id import RoutingId, STREAM_ROUTING_ID_SIZE
 from ...contracts.errors.errors import (
     BindError,
     CloseError,
@@ -666,7 +670,70 @@ class _SubscriberOptionSocket(_Socket):
 
 
 class _PythonMessageSocket(_Socket):
-    """Fallback receive path, used only when the native extension is absent."""
+    """Common message operations and the extension-free single receive path."""
+
+    def recv_batch(self, max_records: int) -> RecvBatchResult:
+        """Receive up to max_records whole messages without waiting."""
+        if _native_extension is None:
+            raise RecvError(RecvResult.NOT_SUPPORTED, _errno.ENOTSUP)
+        router = self._socket_type_value == SocketType.ROUTER
+        handle = self._handle
+        packet = (
+            handle is not None
+            and self._socket_type_value == SocketType.STREAM
+            and self.stream_options.recv_mode is StreamRecvMode.PACKET
+        )
+        records, result, internal_errno = _native_extension.recv_batch(
+            handle or 0, max_records, router, packet, Received, _OwnedReceivedMessage,
+            _NativeReceivedMessage, RoutingId,
+            self if router else None, _reply_token_from_native,
+        )
+        return RecvBatchResult(records, RecvResult(result), internal_errno)
+
+    def send_batch(self, records: Iterable) -> SendBatchResult:
+        """Submit whole messages without waiting and return the unsent suffix."""
+        if _native_extension is None:
+            raise SubmitError(SubmitResult.NOT_SUPPORTED, _errno.ENOTSUP)
+        stream = self._socket_type_value == SocketType.STREAM
+        routed = stream or self._socket_type_value == SocketType.ROUTER
+        originals = list(records)
+        prepared = []
+        message_records = {}
+        for index, record in enumerate(originals):
+            target = None
+            if isinstance(record, Received):
+                target, parts = record.routing_id, record.parts
+            elif routed:
+                if not isinstance(record, Sequence):
+                    raise TypeError("a routed record must be a (routing_id, parts) sequence")
+                target, parts = record
+            else:
+                parts = record
+            target = _validated_routing_id_bytes(target) if routed else None
+            if not isinstance(parts, Sequence):
+                raise TypeError("record parts must be a sequence")
+            parts = tuple(parts)
+            if stream:
+                if not parts:
+                    raise SubmitError(SubmitResult.INVALID_ARGUMENT, _errno.EINVAL)
+                if len(parts) != 1:
+                    raise SubmitError(SubmitResult.NOT_SUPPORTED, _errno.ENOTSUP)
+                if len(target) != STREAM_ROUTING_ID_SIZE:
+                    raise SubmitError(SubmitResult.INVALID_ARGUMENT, _errno.EINVAL)
+            for part in parts:
+                if (
+                    isinstance(part, Message)
+                    and message_records.setdefault(id(part), index) != index
+                ):
+                    raise ValueError("a Message cannot belong to multiple batch records")
+            prepared.append((target, parts))
+
+        accepted, result, internal_errno = _native_extension.send_batch(
+            self._handle or 0, tuple(prepared), ReceivedMessage, _as_bytes_view,
+        )
+        return SendBatchResult(
+            accepted, SubmitResult(result), originals[accepted:], internal_errno,
+        )
 
     def recv_into(self, received, *, flags=0):
         """Receives into a caller-provided ``Received`` object.

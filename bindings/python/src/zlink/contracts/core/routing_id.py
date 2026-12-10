@@ -3,6 +3,10 @@
 import uuid
 
 
+# Core spec core/doc/spec/core/socket/08-stream.ko.md:113
+STREAM_ROUTING_ID_SIZE = 4
+
+
 class RoutingId:
     """An opaque identifier for a messaging peer or route, 1 to 255 bytes long."""
 
@@ -89,7 +93,7 @@ class RoutingId:
                 return text
         except UnicodeDecodeError:
             pass
-        if len(self._raw) == 4:
+        if len(self._raw) == STREAM_ROUTING_ID_SIZE:
             return str(int.from_bytes(self._raw, "big"))
         if len(self._raw) == 16:
             return str(uuid.UUID(bytes=self._raw))
