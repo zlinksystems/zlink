@@ -831,11 +831,20 @@ public sealed partial class StreamConnectorTests
             Assert.IsType<ZlinkUdpNativeClient.SubmitException>(oversized.InnerException).Result
         );
 
-        var payload = new byte[1200];
+        var payload = new byte[800];
+        var compressed = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
+            await connector
+                .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, payload))
+                .PacketName("udp-echo")
+                .Compress()
+                .Unreliable(255)
+                .Async()
+        );
+        Assert.Equal(ZlinkStreamErrorCode.ValidationFailed, compressed.Error.Code);
+
         await connector
             .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, payload))
             .PacketName("udp-echo")
-            .Compress()
             .Unreliable(255)
             .Async();
         Assert.Equal(payload, await received.WaitAsync(UdpTestTimeout));
