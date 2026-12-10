@@ -76,12 +76,12 @@ wire의 `used_fallback_input`은 바꾸지 않는다. `Held`와 `Missing`이면 
 
 스냅샷 기회(`SnapshotRate`)마다 서버는 `CaptureObjects`를 한 번 불러 그 시점에 존재하는 객체 전부의 (ID, 값)을 받는다. 값은 기회마다 한 번만 인코딩한다. 수신자마다 객체 선택기(§4.1)가 보낼 객체를 골라 조각(§4.2)으로 보낸다. 값은 객체별 절대값이고 델타는 없다([10 §5.1](10-techniques-and-coverage.ko.md#51-델타-스냅샷)).
 
-`CaptureObjects`는 그 시점에 존재하는 객체를 **모두** `Put`한다. 앞선 기회에 `Put`된 ID가 이번에 없으면 그 객체는 삭제된 것이다. 삭제를 알리는 API는 따로 없다. 같은 기회에 같은 ID를 두 번 `Put`하면 `ArgumentException`이다. 삭제를 실은 신뢰 패킷(§4.3)의 송신이 그 시점의 모든 수신자에게 끝나기 전에 같은 ID를 다시 `Put`하면 `ArgumentException`이다. 서버가 기억하는 것은 송신 중인 삭제뿐이며, 송신이 끝난 뒤의 재사용은 client의 객체별 tick 규칙(§4.4)이 새 객체로 적용한다.
+`CaptureObjects`는 그 시점에 존재하는 객체를 **모두** `Put`한다. 앞선 기회에 `Put`된 ID가 이번에 없으면 그 객체는 삭제된 것이다. 삭제를 알리는 API는 따로 없다. 같은 기회에 같은 ID를 두 번 `Put`하면 `ArgumentException`이다. 삭제를 실은 신뢰 패킷(§4.3)의 송신이 그 시점의 모든 수신자에게 끝나기 전에 같은 ID를 다시 `Put`하면 `ArgumentException`이다. 송신이 끝났다는 것은 수신자마다 그 패킷의 송신 호출이 결과와 상관없이 끝난 것이다. 바인딩이 없던 수신자는 다시 바인딩될 때 신뢰 전체 패킷으로 다시 시작하고, 퇴장한 수신자는 기다리지 않는다. 서버가 기억하는 것은 송신 중인 삭제뿐이며, 송신이 끝난 뒤의 재사용은 client의 객체별 tick 규칙(§4.4)이 새 객체로 적용한다.
 
 스냅샷 패킷(`NetworkSyncObjectsV2`)에는 아래가 들어 있다.
 
 - `anchor`: [타임라인 앵커](03-timeline-anchor.ko.md)가 정한 기준점이다. `tick`은 이 패킷이 담은 값의 틱이다.
-- `fragment`: 그 수신자에게 그 기회에 가는 조각 중 이 조각의 번호(`index`)와 조각 수(`count`)이다.
+- `fragment`: 그 수신자에게 그 기회에 가는 조각 중 이 조각의 번호(`index`)이다. 조각은 따로 적용되므로 조각 수는 싣지 않는다(Core는 크기가 맞는 조각을 바로 큐에 넣으므로 첫 조각을 보낼 때 전체 수를 알 수 없다).
 - `records`: (객체 ID, 값) 목록이다.
 - `removed`: 삭제된 객체 ID 목록이다. 신뢰 패킷(§4.3)에만 싣는다.
 - `last_action_id`: 스냅샷을 만든 시점에 서버가 이 수신자의 Actor에게서 받아들인 마지막 `action_id`이다. 적용한 번호가 아니라 받아들인 번호이다. 받아들인 행동이 없으면 없음이다.
@@ -111,7 +111,7 @@ s(r,o)는 o가 r에게 처음 보일 때 0으로 생기고, o의 삭제, r의 �
 
 객체 하나가 비신뢰 한도를 넘으면 그 객체는 다음 신뢰 패킷으로 보내고 `zlink.network_sync.objects.too_large`에 1을 더한다.
 
-객체 값 하나의 인코딩이 64 KiB를 넘으면 transport와 상관없이 `Put`이 `ArgumentException`을 던지고 틱 처리 오류 규칙(Spot 닫기)을 따른다. connector는 메시지 크기를 제한하지 않고 물리 한도는 UDP 신뢰 메시지 64 KiB 하나뿐이다([STREAM connector](../stream-connector/32-stream-connector.ko.md), TCP·TLS·WebSocket은 한도 없음, 서버 `MaxMessageSize`는 client→서버 방향만). 한 매치의 수신자가 서로 다른 transport를 쓰므로 플러그인은 가장 작은 물리 한도 64 KiB를 모든 수신자에게 같게 적용해, 같은 게임 상태가 transport에 따라 다르게 실패하지 않게 한다.
+객체 값 하나의 인코딩이 60 KiB(61,440바이트)를 넘으면 transport와 상관없이 `Put`이 `ArgumentException`을 던지고 틱 처리 오류 규칙(Spot 닫기)을 따른다. connector는 메시지 크기를 제한하지 않고 물리 한도는 UDP 신뢰 메시지 64 KiB 하나뿐이다([STREAM connector](../stream-connector/32-stream-connector.ko.md), TCP·TLS·WebSocket은 한도 없음, 서버 `MaxMessageSize`는 client→서버 방향만). 한 매치의 수신자가 서로 다른 transport를 쓰므로 플러그인은 가장 작은 물리 한도 64 KiB를 기준으로 모든 수신자에게 같은 값 한도를 적용해, 같은 게임 상태가 transport에 따라 다르게 실패하지 않게 한다. 64 KiB 가운데 4 KiB는 STREAM 헤더와 봉투(앵커·피드백·레코드 길이)의 몫이다.
 
 ### 4.3 신뢰 패킷
 
@@ -179,7 +179,7 @@ STREAM UDP 연결에서 패킷은 아래 경로로 간다(UDP 계약은 [STREAM 
 - 조각은 서로 기다리지 않고 따로 적용된다(한 조각을 잃어도 다른 조각의 객체는 갱신된다).
 - 삭제 뒤 늦게 도착한 비신뢰 값은 삭제된 객체를 되살리지 못한다.
 - 비신뢰 한도를 넘는 객체는 신뢰 패킷으로 가고 `zlink.network_sync.objects.too_large`가 1 늘어난다.
-- 값 인코딩이 64 KiB를 넘는 객체를 `Put`하면 `ArgumentException`이고 Spot이 닫힌다.
+- 값 인코딩이 60 KiB를 넘는 객체를 `Put`하면 `ArgumentException`이고 Spot이 닫힌다.
 - `last_action_id`·`last_applied_input_tick`·`used_fallback_input`·`input_feedback`은 첫 조각(`index` 0)에만 있다.
 - 받아들인 행동이 없는 Actor의 스냅샷은 `last_action_id`가 없음이다.
 - 스냅샷을 보내기 전에 입력이 둘 처리되면 나중에 처리한 입력의 결과만 `input_feedback`에 있다.
