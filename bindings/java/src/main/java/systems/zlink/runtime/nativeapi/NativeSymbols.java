@@ -18,7 +18,7 @@ import java.lang.invoke.VarHandle;
 final class NativeSymbols {
     private static final Linker LINKER = Linker.nativeLinker();
     private static final SymbolLookup LOOKUP = LibraryLoader.lookup();
-    // Every Core downcall captures errno as it returns (README §4): runtime
+    // Capture errno on calls whose callers inspect it (README §4): runtime
     // code that runs before the binding reads errno cannot change it.
     private static final Linker.Option CAPTURE_ERRNO =
         Linker.Option.captureCallState("errno");
@@ -62,6 +62,13 @@ final class NativeSymbols {
           .orElseGet(() -> missingDowncall(name, fd));
     }
 
+    static MethodHandle downcallWithoutErrno(String name, FunctionDescriptor fd,
+                                             Linker.Option... options) {
+        return LOOKUP.find(name)
+          .map(symbol -> LINKER.downcallHandle(symbol, fd, options))
+          .orElseGet(() -> missingDowncall(name, fd));
+    }
+
     static MethodHandle downcallOptional(String name, FunctionDescriptor fd) {
         return LOOKUP.find(name)
             .map(symbol -> capturing(LINKER.downcallHandle(symbol, fd, CAPTURE_ERRNO)))
@@ -78,7 +85,7 @@ final class NativeSymbols {
         return missingDowncall("one of: " + String.join(", ", names), fd);
     }
 
-    /** The errno that the most recent Core downcall on this thread returned with. */
+    /** The errno captured by the latest errno-capturing call on this thread. */
     static int capturedErrno() {
         return (int) CAPTURED_ERRNO.get(CAPTURE_STATE.get(), 0L);
     }
