@@ -2,53 +2,53 @@
 # of the published source archive before submitting this recipe.
 sources:
   "1.27.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.27.0/zlink-cpp-1.27.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.27.0/zlink-cpp-1.27.0.tar.gz"
     sha256: "b84deb29890e73b50b6922238c6c4d6f584b8035270bfea4d3c620f82b72a425"
   "1.26.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.26.0/zlink-cpp-1.26.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.26.0/zlink-cpp-1.26.0.tar.gz"
     sha256: "48b5c8a778cb1a3175573f884ff232b0453cdc38fbe57f444fc5848e13ac35cc"
   "1.25.1":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.25.1/zlink-cpp-1.25.1.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.25.1/zlink-cpp-1.25.1.tar.gz"
     sha256: "8dfd1c1bf40ee04d5799dfe1e1e137a04ed6eb4158329e13eea6909404f1567e"
   "1.25.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.25.0/zlink-cpp-1.25.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.25.0/zlink-cpp-1.25.0.tar.gz"
     sha256: "98c5c4bc9953fe098ae6ba6dd929467963a8682d513a253ab53b41f93ac538e8"
   "1.24.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.24.0/zlink-cpp-1.24.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.24.0/zlink-cpp-1.24.0.tar.gz"
     sha256: "e497e2d12a0a3eba1a0d753699505b4d0224f21d9df7c5ae7db999cefbd80e12"
   "1.23.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.23.0/zlink-cpp-1.23.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.23.0/zlink-cpp-1.23.0.tar.gz"
     sha256: "8d68d59c64a8e3bbf6c39962551f3d0156c1c07f148f5ff9bc49bca2515c3364"
   "1.22.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.22.0/zlink-cpp-1.22.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.22.0/zlink-cpp-1.22.0.tar.gz"
     sha256: "ff1ae72e26866245a3be61391475655be4099db6c19a9a1294df37a01027da57"
   "1.21.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.21.0/zlink-cpp-1.21.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.21.0/zlink-cpp-1.21.0.tar.gz"
     sha256: "feadd9fbb30d0c7bab254cb07aaa183ba6f656e0f27427ee699a4592ba237769"
   "1.20.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.20.0/zlink-cpp-1.20.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.20.0/zlink-cpp-1.20.0.tar.gz"
     sha256: "c244392c8d58524acb1b5a13e9bf86ba97d831194d33e993e2f25e3ef082361c"
   "1.19.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.19.0/zlink-cpp-1.19.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.19.0/zlink-cpp-1.19.0.tar.gz"
     sha256: "875091f9a30e6b1addf28e082adbc809e87661fe8d049b424f84f28b5df2d149"
   "1.18.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.18.0/zlink-cpp-1.18.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.18.0/zlink-cpp-1.18.0.tar.gz"
     sha256: "4c959f3a891e0d25f3ade7d788113feeedc12d6e39312ce1203595d41ced5222"
   "1.17.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.17.0/zlink-cpp-1.17.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.17.0/zlink-cpp-1.17.0.tar.gz"
     sha256: "684fda69125d3eacab70ed5b29b02dbe88c37cf18a7999a593912a5404ea9f1c"
   "1.16.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.16.0/zlink-cpp-1.16.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.16.0/zlink-cpp-1.16.0.tar.gz"
     sha256: "092fed02851783306f28dacb8b8743d78efe806b6c7407df983c5577b0c0fb33"
   "1.15.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.15.0/zlink-cpp-1.15.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.15.0/zlink-cpp-1.15.0.tar.gz"
     sha256: "14ba90d3a72aaba7b133be924e6008b37cbbabc6bd22a76358fe427c4e3845fa"
   "1.14.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.14.0/zlink-cpp-1.14.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.14.0/zlink-cpp-1.14.0.tar.gz"
     sha256: "20ed31e964df2a65afaafaf74cd7794cd2fc9b4fcbbd699d75866afee276612b"
   "1.13.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.13.0/zlink-cpp-1.13.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.13.0/zlink-cpp-1.13.0.tar.gz"
     sha256: "656aba7b95dc0fbc3310608aff9c4fa66f2c70a6c88d3ada55b054ac12063408"
   "1.12.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.12.0/zlink-cpp-1.12.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.12.0/zlink-cpp-1.12.0.tar.gz"
     sha256: "da06d2093288f16e1c9abb97246fc0136745dd4fd202cea852e4f73381d35462"

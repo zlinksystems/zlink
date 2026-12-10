@@ -4,7 +4,7 @@ vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
 # must publish the complete 1.10.0 source unit and update this hash before
 # this port can install from GitHub; do not skip checksum validation.
 vcpkg_download_distfile(ARCHIVE
-    URLS "https://github.com/zlink-systems/zlink/releases/download/cpp/v${VERSION}/zlink-cpp-${VERSION}.tar.gz"
+    URLS "https://github.com/zlinksystems/zlink/releases/download/cpp/v${VERSION}/zlink-cpp-${VERSION}.tar.gz"
     FILENAME "zlink-cpp-${VERSION}.tar.gz"
     SHA512 f020eb8273035fa16a9de5ffbe8cbb43139327d05f31c22cb8ca256a04569f6eddb6f745fb39946969a74eb1f26f41e0e50fbf0713b321a3a986d5cc679c9c46
 )
