@@ -289,10 +289,12 @@ public sealed class JoinCallbackSendTests
         int expectedLeaveCount
     )
     {
+        var restoreTimeout = TimeSpan.FromSeconds(2);
+        var clock = new ControllableTimeProvider();
         var actorId = $"join-missing-target-{Guid.NewGuid():N}";
         var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var storeKey = ZLinkProviderLocationRepository.AuthorityMetaKey(authorityKey);
-        var trace = new RelocationBehaviorTrace { ActorId = actorId };
+        var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = null };
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
@@ -303,6 +305,13 @@ public sealed class JoinCallbackSendTests
         var transport = new CanonicalRelocationTransportProbe(trace)
         {
             InterceptSourceLeave = command => commandSent.TrySetResult(command),
+            // The wire receiver uses UTC. Translate the remaining source budget to its clock.
+            Command40DeadlineOverride = () =>
+                checked(
+                    (ulong)(
+                        DateTimeOffset.UtcNow + (restoreTimeout - clock.GetElapsedTime(0))
+                    ).ToUnixTimeMilliseconds()
+                ),
         };
         transport.ReleasePrepareCall.SetResult();
         var readAllowed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -322,7 +331,9 @@ public sealed class JoinCallbackSendTests
             sourceStore,
             relocationStore,
             registerTargetSpot: false,
-            canonicalTransportProbe: transport
+            canonicalTransportProbe: transport,
+            timeProvider: clock,
+            locationTimeProvider: TimeProvider.System
         );
         var sourceRepository = Assert.IsType<ZLinkProviderLocationRepository>(
             source.Runtime.Registration.Locations.ResolveStore()
@@ -351,9 +362,11 @@ public sealed class JoinCallbackSendTests
             store,
             relocationStore,
             registerTargetSpot: true,
-            canonicalTransportProbe: transport
+            canonicalTransportProbe: transport,
+            timeProvider: clock,
+            locationTimeProvider: TimeProvider.System
         );
-        var spot = await source
+        var spot = await target
             .Services.GetRequiredService<IZLinkSpotManager>()
             .GetOrCreate($"join-missing-spot-{Guid.NewGuid():N}", RelocationBehaviorHost.SpotType)
             .InMesh(RelocationBehaviorHost.MeshName)
@@ -366,14 +379,31 @@ public sealed class JoinCallbackSendTests
 
         try
         {
+            var sourceNode = source.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName).Node;
+            using var routeDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var route = sourceNode.ObservePeerRoute(target.LocalNodeRid, targetGeneration);
+            while (route.ReadyGeneration == 0)
+            {
+                await route.Changed.WaitAsync(routeDeadline.Token);
+                route = sourceNode.ObservePeerRoute(target.LocalNodeRid, targetGeneration);
+            }
+
             _ = await source
                 .Services.GetRequiredService<IZLinkActorClient>()
                 .RequestToActor(
                     actorId,
-                    new BeginBehaviorJoin(spot.Spot.SpotId, TimeSpan.FromSeconds(2))
+                    new BeginBehaviorJoin(spot.Spot.SpotId, restoreTimeout)
                 )
                 .Async<BehaviorAck>();
-            await transport.CutoverSendStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var cutoverStarted = transport.CutoverSendStarted.Task;
+            var joinCompleted = trace.ObserveAsync("publicJoinCompleted");
+            var first = await Task
+                .WhenAny(cutoverStarted, joinCompleted)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(
+                first == cutoverStarted,
+                $"Join completed before cutover: {string.Join(", ", trace.JoinCompletions)}"
+            );
             var settled = sourceState.Handoff.WaitForSourceCompletionAsync(CancellationToken.None);
             if (notice == "uncommitted")
             {
@@ -404,10 +434,10 @@ public sealed class JoinCallbackSendTests
                         targetState.Handoff.TargetActivation
                     )
                     .WaitAsync(TimeSpan.FromSeconds(5));
-                _ = await target.Runtime.JoinActorEntrySpotAsync(
+                await target.Runtime.JoinActorEntrySpotAsync(
+                    target.LocalNodeRid,
                     Assert.IsType<BehaviorActor>(targetState.Actor),
                     ZLinkMessage.Empty,
-                    operationId: null,
                     CancellationToken.None
                 );
                 var manager = target.Services.GetRequiredService<IZLinkActorManager>();
@@ -421,8 +451,11 @@ public sealed class JoinCallbackSendTests
                 );
                 if (notice == "late")
                 {
+                    var waitingForEvidence = clock.WaitForNextTimerAsync(restoreTimeout);
                     readAllowed.SetResult();
                     await missingObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    await waitingForEvidence.WaitAsync(TimeSpan.FromSeconds(5));
+                    clock.AdvanceMonotonic(TimeSpan.FromTicks(1));
                 }
                 var sender = notice == "sender" ? RoutingId.From("unrelated-node") : target.LocalNodeRid;
                 var generation = notice == "lifecycle" ? targetGeneration + 1 : targetGeneration;
@@ -454,6 +487,7 @@ public sealed class JoinCallbackSendTests
                 await targetRepository.ReadAuthorityAsync(authorityKey)
             );
             readAllowed.TrySetResult();
+            clock.AdvanceMonotonic(restoreTimeout);
             await missingObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await settled.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(sourceState.Handoff.CapturesSourceIngress);
