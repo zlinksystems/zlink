@@ -1868,7 +1868,11 @@ var ZlinkStreamConnectorBundle = (() => {
       try {
         return encodeStreamWireFrame(header, payload);
       } catch (cause) {
-        throw connectorError("validationFailed" /* ValidationFailed */, "Frame cannot be encoded.", cause);
+        throw connectorError(
+          "validationFailed" /* ValidationFailed */,
+          "Frame cannot be encoded.",
+          cause
+        );
       }
     }
     static decode(frame) {
