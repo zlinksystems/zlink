@@ -429,9 +429,7 @@ public sealed class AuthorityStoreContracts
             ZLinkPlacementObjectKind.Actor,
             key,
             "player",
-            "relocation/creation-intent/player-8821",
-            SHA256.HashData(intent),
-            intent.Length,
+            intent,
             target,
             TargetNodeLifecycleGeneration: target == MatchNodeB ? 9UL : 4UL,
             owner,
@@ -451,9 +449,7 @@ public sealed class AuthorityStoreContracts
             ZLinkPlacementObjectKind.UserSpot,
             key,
             "battle-room",
-            "relocation/creation-intent/battle-1042",
-            SHA256.HashData(intent),
-            intent.Length,
+            intent,
             target,
             TargetNodeLifecycleGeneration: target == MatchNodeB ? 9UL : 4UL,
             owner,
@@ -658,12 +654,7 @@ public sealed class AuthorityStoreContracts
                     request.TargetNodeLifecycleGeneration,
                     request.Capacity
                 ),
-                new ZLinkReservedObjectCreation(
-                    reservationId,
-                    request.CreationIntentReference,
-                    request.CreationIntentHash,
-                    request.CreationIntentEncodedSize
-                )
+                request.DescribeCreation(reservationId)
             );
             _rows[request.Key.Value] = row;
 

@@ -638,9 +638,7 @@ public sealed partial class EntrySpotActorDispatchTests
                                 operation.Target.TargetSpotId
                             ),
                             operation.Target.StableType,
-                            stored.Reference,
-                            SHA256.HashData(root),
-                            root.Length,
+                            ReadOnlyMemory<byte>.Empty,
                             new ZLinkMeshNodeDescriptorKey("entry", node.RoutingId),
                             descriptor.LifecycleGeneration,
                             owner,
@@ -655,6 +653,13 @@ public sealed partial class EntrySpotActorDispatchTests
                                 )
                             )
                         )
+                        {
+                            ActivationRecovery = new(
+                                stored.Reference,
+                                SHA256.HashData(root),
+                                root.Length
+                            ),
+                        }
                     )
                 );
                 await target.RecoverAsync(CancellationToken.None);

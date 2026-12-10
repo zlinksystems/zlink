@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Zlink.Framework.Internal;
@@ -38,7 +39,10 @@ internal sealed record ZLinkReservedObjectCreation(
     [property: JsonConverter(typeof(ZLinkHexBytesJsonConverter))]
         ReadOnlyMemory<byte> RequestSha256,
     int RequestEncodedSize
-);
+)
+{
+    internal const string RecordReference = "record-v1";
+}
 
 internal sealed class ZLinkHexBytesJsonConverter : JsonConverter<ReadOnlyMemory<byte>>
 {
@@ -230,14 +234,59 @@ internal sealed record ZLinkObjectReservationRequest(
     ZLinkPlacementObjectKind ObjectKind,
     ZLinkAuthorityKey Key,
     string StableType,
-    string CreationIntentReference,
-    ReadOnlyMemory<byte> CreationIntentHash,
-    int CreationIntentEncodedSize,
+    ReadOnlyMemory<byte> CreationRequest,
     ZLinkMeshNodeDescriptorKey TargetDescriptor,
     ulong TargetNodeLifecycleGeneration,
     ZLinkLocationOwnerToken TargetOwner,
     ReadOnlyMemory<byte> CreatingPayload,
     ZLinkCapacityVector Capacity
+)
+{
+    internal ZLinkInstanceSpotReservationRecovery? ActivationRecovery { get; init; }
+
+    internal void ValidateCreationContent()
+    {
+        if (ObjectKind == ZLinkPlacementObjectKind.InstanceSpot)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(ActivationRecovery?.Reference);
+            if (
+                !CreationRequest.IsEmpty
+                || ActivationRecovery.Sha256.Length != 32
+                || ActivationRecovery.EncodedSize
+                    is < 0
+                        or > ZLinkLocationStoreLimits.MaximumValueBytes
+            )
+                throw new ArgumentOutOfRangeException(nameof(ActivationRecovery));
+        }
+        else if (
+            ActivationRecovery is not null
+            || CreationRequest.Length > ZLinkLocationStoreLimits.MaximumValueBytes
+        )
+        {
+            throw new ArgumentOutOfRangeException(nameof(CreationRequest));
+        }
+    }
+
+    internal ZLinkReservedObjectCreation DescribeCreation(string reservationId) =>
+        ActivationRecovery is { } recovery
+            ? new(
+                reservationId,
+                recovery.Reference,
+                recovery.Sha256.ToArray(),
+                recovery.EncodedSize
+            )
+            : new(
+                reservationId,
+                ZLinkReservedObjectCreation.RecordReference,
+                SHA256.HashData(CreationRequest.Span),
+                CreationRequest.Length
+            );
+}
+
+internal sealed record ZLinkInstanceSpotReservationRecovery(
+    string Reference,
+    ReadOnlyMemory<byte> Sha256,
+    int EncodedSize
 );
 
 internal readonly record struct ZLinkCreationAuthorityRecovery(
@@ -267,7 +316,10 @@ internal sealed record ZLinkCreationTerminalPublication(
     ZLinkCreationOperationId Operation,
     ReadOnlyMemory<byte> TerminalEnvelope,
     DateTimeOffset ExpiresAt
-);
+)
+{
+    internal static readonly TimeSpan Retention = TimeSpan.FromMinutes(5);
+}
 
 internal sealed record ZLinkCreationTerminalRecord(
     ZLinkCreationOperationId Operation,

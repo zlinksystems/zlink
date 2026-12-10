@@ -12,12 +12,40 @@ internal sealed class ZLinkUserSpotOperationTarget(
     ZLinkLocationLifecycle? locationLifecycle = null
 ) : IUserSpotOperationTarget
 {
+    private static readonly UserSpotOperationTerminal InvalidRequestTerminal = new(
+        RequestResult.InternalError,
+        ServiceWireConstants.FrameworkErrorCode.SpotCreateFailed
+    );
+    private static readonly byte[] InvalidRequestEnvelope =
+        ServiceWireCodec.EncodeCreationOperationTerminalV1(
+            new ServiceWireCodec.CreationOperationTerminalV1(
+                ServiceWireCodec.RequestTerminalResult.InternalError,
+                ServiceWireCodec.FrameworkErrorCode.SpotCreateFailed,
+                ServiceWireCodec.Bool8.False,
+                null,
+                ServiceWireCodec.Bool8.False,
+                null
+            ),
+            ServiceWireCodec.DecodeContext.Empty
+        );
+
     public async ValueTask<UserSpotOperationTerminal> CreateAsync(
         UserSpotCreateOperation operation,
         CancellationToken cancellationToken
     )
     {
         locationLifecycle?.EnsureOwnerAdmissionOpen();
+        var operationId = new ZLinkCreationOperationId(
+            operation.SourceNodeRid,
+            operation.SourceNodeGeneration,
+            operation.OperationId.High,
+            operation.OperationId.Low
+        );
+        var replay = await authorityStore
+            .ReadCreationTerminalAsync(operationId, cancellationToken)
+            .ConfigureAwait(false);
+        if (replay is ZLinkCreationTerminalReadResult.Found retained)
+            return ReadInvalidRequestTerminal(operation.SpotId, retained.Record);
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(operation.SpotId);
         var read = await authorityStore
             .ReadAuthorityAsync(key, cancellationToken)
@@ -60,19 +88,37 @@ internal sealed class ZLinkUserSpotOperationTarget(
         )
             throw Moving(operation.SpotId);
         if (
-            !ZLinkInlineCreationIntentCodec.TryDecode(
-                pending.RequestContentReference,
-                pending.RequestSha256.Span,
-                pending.RequestEncodedSize,
-                out var content
-            )
+            await ZLinkApplicationPayloadEnvelopeCodec
+                .ReadCreationRequestAsync(authorityStore, pending, cancellationToken)
+                .ConfigureAwait(false)
+            is not { } application
         )
-            throw Protocol(
-                operation.SpotId,
-                "The immutable creation content failed integrity validation."
+        {
+            var publication = new ZLinkCreationTerminalPublication(
+                operationId,
+                InvalidRequestEnvelope,
+                DateTimeOffset
+                    .FromUnixTimeMilliseconds(checked((long)operation.DeadlineUnixMs))
+                    .Add(ZLinkCreationTerminalPublication.Retention)
             );
-        if (!ZLinkApplicationPayloadEnvelopeCodec.TryDecode(content, out var application))
-            throw Protocol(operation.SpotId, "The immutable creation content envelope is invalid.");
+            var result = await authorityStore
+                .CompleteCreationAsync(
+                    Reservation(operation, key, snapshot),
+                    new ZLinkObjectCreationCompletion.Failed(publication),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            return result switch
+            {
+                ZLinkObjectCreationCompleteResult.Failed failed => ReadInvalidRequestTerminal(
+                    operation.SpotId,
+                    failed.Terminal
+                ),
+                ZLinkObjectCreationCompleteResult.AlreadyCompleted completed =>
+                    ReadInvalidRequestTerminal(operation.SpotId, completed.Terminal),
+                _ => throw Moving(operation.SpotId),
+            };
+        }
 
         if (!registration.SpotRelocations.TryGetValue(operation.StableType, out var factory))
             throw new ZLinkFrameworkException(
@@ -203,6 +249,14 @@ internal sealed class ZLinkUserSpotOperationTarget(
             new UserSpotCloseCompletion(closed)
         );
     }
+
+    private static UserSpotOperationTerminal ReadInvalidRequestTerminal(
+        string spotId,
+        ZLinkCreationTerminalRecord terminal
+    ) =>
+        terminal.TerminalEnvelope.Span.SequenceEqual(InvalidRequestEnvelope)
+            ? InvalidRequestTerminal
+            : throw Protocol(spotId, "The retained User Spot creation terminal is invalid.");
 
     private UserSpotOperationTerminal SuccessCreate(
         UserSpotCreateResult result,

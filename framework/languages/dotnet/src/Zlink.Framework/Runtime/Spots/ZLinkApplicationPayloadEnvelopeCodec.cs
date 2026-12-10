@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -575,85 +576,29 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         parts = new ZLinkMultipartPayloadView(frame, checked((int)count), first, second, ranges);
         return true;
     }
-}
 
-/// <summary>
-/// 21-location-runtime.md#2.4: <c>requestContentReference</c> is
-/// <c>inline-v1:{base64url}</c> over <c>A-Z a-z 0-9 - _</c> with no <c>=</c>
-/// padding, and no other form is recognized. The same atomic record's
-/// <c>requestEncodedSize</c> and <c>requestSha256</c> decide the content's
-/// integrity, so the reference carries no checksum segment of its own.
-/// </summary>
-internal static class ZLinkInlineCreationIntentCodec
-{
-    private const string Prefix = "inline-v1:";
-
-    internal static string Encode(ReadOnlySpan<byte> payload)
-    {
-        var encoded = Convert
-            .ToBase64String(payload)
-            .TrimEnd('=')
-            .Replace('+', '-')
-            .Replace('/', '_');
-        return string.Create(CultureInfo.InvariantCulture, $"{Prefix}{encoded}");
-    }
-
-    /// <summary>
-    /// Decodes the reference and verifies it against the same record's
-    /// <paramref name="expectedSha256"/> and
-    /// <paramref name="expectedEncodedSize"/>. A reference outside the
-    /// specified form, a length mismatch or a digest mismatch all return
-    /// <see langword="false"/>, and the caller must record the creation as
-    /// failed without running the factory.
-    /// </summary>
-    internal static bool TryDecode(
-        string reference,
-        ReadOnlySpan<byte> expectedSha256,
-        long expectedEncodedSize,
-        out byte[] payload
+    internal static async ValueTask<ZLinkApplicationPayloadEnvelope?> ReadCreationRequestAsync(
+        IZLinkLocationRepository authorityStore,
+        ZLinkReservedObjectCreation pending,
+        CancellationToken cancellationToken
     )
     {
-        payload = [];
-        if (!reference.StartsWith(Prefix, StringComparison.Ordinal))
-            return false;
-        var encoded = reference.AsSpan(Prefix.Length);
-        foreach (var value in encoded)
-            if (
-                !(
-                    value
-                    is >= 'A'
-                        and <= 'Z'
-                        or >= 'a'
-                        and <= 'z'
-                        or >= '0'
-                        and <= '9'
-                        or '-'
-                        or '_'
-                )
-            )
-                return false;
-        if (encoded.Length % 4 == 1)
-            return false;
-        var padded = encoded
-            .ToString()
-            .Replace('-', '+')
-            .Replace('_', '/')
-            .PadRight((encoded.Length + 3) / 4 * 4, '=');
-        byte[] decoded;
-        try
-        {
-            decoded = Convert.FromBase64String(padded);
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
+        if (pending.RequestContentReference != ZLinkReservedObjectCreation.RecordReference)
+            return null;
+
+        var content = await authorityStore
+            .ReadCreationRequestAsync(pending.ReservationId, cancellationToken)
+            .ConfigureAwait(false);
         if (
-            decoded.Length != expectedEncodedSize
-            || !CryptographicOperations.FixedTimeEquals(SHA256.HashData(decoded), expectedSha256)
+            content is not { } bytes
+            || bytes.Length != pending.RequestEncodedSize
+            || !CryptographicOperations.FixedTimeEquals(
+                SHA256.HashData(bytes.Span),
+                pending.RequestSha256.Span
+            )
+            || !TryDecode(bytes, out var application)
         )
-            return false;
-        payload = decoded;
-        return true;
+            return null;
+        return application;
     }
 }

@@ -12,8 +12,6 @@ internal sealed class ZLinkActorOperationTarget(
     ZLinkCodecRegistryBuilder codecs
 ) : IActorCreateOperationTarget, IActorDestroyOperationTarget
 {
-    private static readonly TimeSpan TerminalRetention = TimeSpan.FromMinutes(5);
-
     public async ValueTask<ActorCreateOperationTerminal> CreateAsync(
         ActorCreateOperation operation,
         CancellationToken cancellationToken
@@ -60,15 +58,21 @@ internal sealed class ZLinkActorOperationTarget(
                 operation.Reservation.ReservationId,
                 StringComparison.Ordinal
             )
-            || !ZLinkInlineCreationIntentCodec.TryDecode(
-                pending.RequestContentReference,
-                pending.RequestSha256.Span,
-                pending.RequestEncodedSize,
-                out var content
-            )
-            || !ZLinkApplicationPayloadEnvelopeCodec.TryDecode(content, out var application)
         )
             throw Protocol(operation.ActorId, "The immutable Actor creation content is invalid.");
+        if (
+            await ZLinkApplicationPayloadEnvelopeCodec
+                .ReadCreationRequestAsync(authorityStore, pending, cancellationToken)
+                .ConfigureAwait(false)
+            is not { } application
+        )
+            return await FailAsync(
+                    operation,
+                    operationId,
+                    Reservation(operation, key, snapshot),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
         if (!registration.EntryAcceptsActor(operation.StableType))
         {
             //  A Framework failure before the callback: cancel exactly this
@@ -372,7 +376,7 @@ internal sealed class ZLinkActorOperationTarget(
             envelope,
             DateTimeOffset
                 .FromUnixTimeMilliseconds(checked((long)operation.DeadlineUnixMs))
-                .Add(TerminalRetention)
+                .Add(ZLinkCreationTerminalPublication.Retention)
         );
         ZLinkObjectCreationCompletion completion =
             readyPayload is { } ready

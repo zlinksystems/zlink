@@ -12863,15 +12863,25 @@ public sealed partial class EntrySpotActorDispatchTests
                 objectKind,
                 key,
                 stableType,
-                $"inline:{key.Value}",
-                System.Security.Cryptography.SHA256.HashData(intent),
-                intent.Length,
+                objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                    ? ReadOnlyMemory<byte>.Empty
+                    : intent,
                 new ZLinkMeshNodeDescriptorKey("entry", nodeRid),
                 1,
                 owner,
                 payload,
                 capacity
             )
+            {
+                ActivationRecovery =
+                    objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                        ? new(
+                            $"inline:{key.Value}",
+                            System.Security.Cryptography.SHA256.HashData(intent),
+                            intent.Length
+                        )
+                        : null,
+            }
         );
         if (reserve is not ZLinkObjectReserveResult.Reserved reserved)
         {
@@ -14729,6 +14739,11 @@ public sealed partial class EntrySpotActorDispatchTests
             int limit,
             CancellationToken cancellationToken = default
         ) => inner.ListAuthoritiesAsync(prefix, cursor, limit, cancellationToken);
+
+        public override ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
+            string reservationId,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadCreationRequestAsync(reservationId, cancellationToken);
 
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,

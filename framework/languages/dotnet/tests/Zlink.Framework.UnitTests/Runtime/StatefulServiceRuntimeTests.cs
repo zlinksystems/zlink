@@ -119,42 +119,6 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal("create", decoded.PacketName);
         Assert.Equal("application/x-zlink-test", decoded.ContentType);
         Assert.Equal([1, 2, 3, 4], decoded.Payload.ToArray());
-
-        var reference = ZLinkInlineCreationIntentCodec.Encode(encoded);
-        var digest = System.Security.Cryptography.SHA256.HashData(encoded);
-        Assert.StartsWith("inline-v1:", reference, StringComparison.Ordinal);
-        Assert.DoesNotContain(":", reference["inline-v1:".Length..], StringComparison.Ordinal);
-        Assert.True(
-            ZLinkInlineCreationIntentCodec.TryDecode(
-                reference,
-                digest,
-                encoded.Length,
-                out var restored
-            )
-        );
-        Assert.Equal(encoded, restored);
-        // Flipping the first encoded character always changes the first
-        // decoded byte, so the record's SHA-256 is what refuses it -- no
-        // checksum segment is involved.
-        var body = reference["inline-v1:".Length..];
-        Assert.False(
-            ZLinkInlineCreationIntentCodec.TryDecode(
-                "inline-v1:" + (body[0] == 'A' ? 'B' : 'A') + body[1..],
-                digest,
-                encoded.Length,
-                out _
-            )
-        );
-        // 21-location-runtime.md#2.4: the checksum-bearing form is not
-        // recognized even when the record's own integrity values match.
-        Assert.False(
-            ZLinkInlineCreationIntentCodec.TryDecode(
-                "inline-v1:00000000:" + reference["inline-v1:".Length..],
-                digest,
-                encoded.Length,
-                out _
-            )
-        );
     }
 
     [Fact]
@@ -3064,16 +3028,13 @@ public sealed partial class StatefulServiceRuntimeTests
                 ZLinkEnvelopeCodec.DefaultContentType,
                 "{}"u8
             );
-            var creationReference = ZLinkInlineCreationIntentCodec.Encode(creationPayload);
             var reservation = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
                 await store.ReserveAsync(
                     new ZLinkObjectReservationRequest(
                         ZLinkPlacementObjectKind.UserSpot,
                         authorityKey,
                         stableType,
-                        creationReference,
-                        System.Security.Cryptography.SHA256.HashData(creationPayload),
-                        creationPayload.Length,
+                        creationPayload,
                         descriptorKey,
                         targetGeneration,
                         owner,
@@ -3204,9 +3165,7 @@ public sealed partial class StatefulServiceRuntimeTests
                         ZLinkPlacementObjectKind.UserSpot,
                         orphanKey,
                         stableType,
-                        creationReference,
-                        System.Security.Cryptography.SHA256.HashData(creationPayload),
-                        creationPayload.Length,
+                        creationPayload,
                         descriptorKey,
                         targetGeneration,
                         owner,
@@ -3331,7 +3290,18 @@ public sealed partial class StatefulServiceRuntimeTests
     }
 
     [Fact]
-    public async Task PublicSpotManagerUsesReserveAndRemoteUserSpotCommands()
+    public Task PublicSpotManagerUsesReserveAndRemoteUserSpotCommands() =>
+        RunPublicUserSpotCreationAsync();
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("size")]
+    [InlineData("sha256")]
+    [InlineData("reference")]
+    public Task InvalidUserSpotCreationRequestRecordsFailed(string damage) =>
+        RunPublicUserSpotCreationAsync(damage);
+
+    private static async Task RunPublicUserSpotCreationAsync(string? damage = null)
     {
         ProductionUserSpot.Reset();
         var suffix = Guid.NewGuid().ToString("N");
@@ -3422,6 +3392,19 @@ public sealed partial class StatefulServiceRuntimeTests
                     capability.ObjectKind == ZLinkPlacementObjectKind.UserSpot
                     && capability.StableType == "Tests.ProductionUserSpot"
             );
+            if (damage is not null)
+            {
+                await AssertInvalidUserSpotCreationAsync(
+                    damage,
+                    locationProvider,
+                    locationStore,
+                    target,
+                    descriptor,
+                    sourceRid
+                );
+                return;
+            }
+
             var spotId = $"public-spot-{suffix}";
             using var operationTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             using var customPayload = Message.From([9, 8, 7]);
@@ -3474,10 +3457,27 @@ public sealed partial class StatefulServiceRuntimeTests
                 ZLinkPlacementAllocationState.Reserved,
                 joiningPending.Snapshot.Allocation.State
             );
-            Assert.StartsWith(
-                "inline-v1:",
-                joiningPending.Snapshot.ReservedCreation!.RequestContentReference,
-                StringComparison.Ordinal
+            var pending = Assert.IsType<ZLinkReservedObjectCreation>(
+                joiningPending.Snapshot.ReservedCreation
+            );
+            Assert.Equal("record-v1", pending.RequestContentReference);
+            var requestRecord = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await locationProvider.ReadAsync(
+                    new ZLinkStoreKey($"creation-request:{pending.ReservationId}"),
+                    operationTimeout.Token
+                )
+            );
+            var expected = ZLinkApplicationPayloadEnvelopeCodec.Encode(
+                ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
+                ZLinkMessage.DefaultContentType,
+                []
+            );
+            Assert.Equal(expected, requestRecord.Value.Bytes.ToArray());
+            Assert.Equal(expected.Length, pending.RequestEncodedSize);
+            Assert.Equal(expected.Length, requestRecord.Value.Bytes.Length);
+            Assert.Equal(
+                System.Security.Cryptography.SHA256.HashData(expected),
+                pending.RequestSha256.ToArray()
             );
             var joinedCreate = source
                 .GetOrCreate(joiningRid, "Tests.ProductionUserSpot")
@@ -3507,6 +3507,147 @@ public sealed partial class StatefulServiceRuntimeTests
             );
             await targetLocations.StopAsync(CancellationToken.None);
         }
+    }
+
+    private static async Task AssertInvalidUserSpotCreationAsync(
+        string damage,
+        IZLinkLocationStore provider,
+        ZLinkProviderLocationRepository repository,
+        ZLinkFrameworkRuntime target,
+        ZLinkMeshNodeDescriptor descriptor,
+        RoutingId sourceRid
+    )
+    {
+        const string spotId = "invalid-request";
+        const string stableType = "Tests.ProductionUserSpot";
+        var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId);
+        var owner = new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration);
+        var capacity = new ZLinkCapacityVector(
+            0,
+            1,
+            new ZLinkSpotTypeCapacityDelta(ZLinkPlacementObjectKind.UserSpot, stableType, 1)
+        );
+        var original = ZLinkApplicationPayloadEnvelopeCodec.Encode(
+            ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
+            ZLinkMessage.DefaultContentType,
+            "{}"u8
+        );
+        var reserved = Assert
+            .IsType<ZLinkObjectReserveResult.Reserved>(
+                await repository.ReserveAsync(
+                    new ZLinkObjectReservationRequest(
+                        ZLinkPlacementObjectKind.UserSpot,
+                        key,
+                        stableType,
+                        original,
+                        new(descriptor.MeshName, descriptor.Rid),
+                        descriptor.LifecycleGeneration,
+                        owner,
+                        ZLinkUserSpotAuthorityPayloadCodec.Encode(
+                            new ZLinkUserSpotAuthorityPayload(
+                                ZLinkUserSpotAuthorityState.Creating,
+                                stableType,
+                                spotId,
+                                owner.OwnerId,
+                                checked((ulong)owner.LeaseGeneration),
+                                descriptor.MeshName,
+                                descriptor.Rid,
+                                descriptor.LifecycleGeneration
+                            )
+                        ),
+                        capacity
+                    )
+                )
+            )
+            .Reservation;
+        var requestKey = new ZLinkStoreKey($"creation-request:{reserved.ReservationVersion}");
+        Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(requestKey));
+        var storeVersion = reserved.StoreVersion;
+        if (damage == "reference")
+        {
+            var authorityKey = ZLinkProviderLocationRepository.AuthorityMetaKey(key);
+            var row = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await provider.ReadAsync(authorityKey)
+            );
+            var json = System.Text.Json.Nodes.JsonNode.Parse(row.Value.Bytes.Span)!;
+            json["pendingCreation"]!["requestContentReference"] = "unknown-reference";
+            var applied = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                await provider.WriteAsync(
+                    new(
+                        [],
+                        [
+                            new ZLinkStoreMutation.Put(
+                                authorityKey,
+                                System.Text.Encoding.UTF8.GetBytes(json.ToJsonString()),
+                                null
+                            ),
+                        ]
+                    )
+                )
+            );
+            storeVersion = applied.PutVersions[authorityKey].Value;
+        }
+        else
+        {
+            var changed = ZLinkApplicationPayloadEnvelopeCodec.Encode(
+                ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
+                ZLinkMessage.DefaultContentType,
+                damage == "size" ? "0"u8 : "[]"u8
+            );
+            ZLinkStoreMutation mutation =
+                damage == "missing"
+                    ? new ZLinkStoreMutation.Delete(requestKey)
+                    : new ZLinkStoreMutation.Put(requestKey, changed, null);
+            Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                await provider.WriteAsync(new([], [mutation]))
+            );
+        }
+
+        var node = target.GetSpotNodeRuntime(descriptor.MeshName);
+        var operationTarget = new ZLinkUserSpotOperationTarget(
+            repository,
+            node.Catalog,
+            node.Node,
+            node.Registration,
+            target.Registration.Codecs
+        );
+        var operation = new UserSpotCreateOperation(
+            1,
+            new MeshOperationId(0, 1),
+            sourceRid,
+            1,
+            spotId,
+            stableType,
+            new ObjectReservationFence(
+                reserved.ReservationVersion,
+                storeVersion,
+                reserved.ObjectGeneration,
+                reserved.AuthorityOwnerGeneration,
+                descriptor.Rid,
+                descriptor.LifecycleGeneration,
+                owner.OwnerId,
+                checked((ulong)owner.LeaseGeneration),
+                1
+            ),
+            checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds())
+        );
+        var failed = await operationTarget.CreateAsync(operation, CancellationToken.None);
+        Assert.Equal(RequestResult.InternalError, failed.Result);
+        Assert.Equal(ServiceWireConstants.FrameworkErrorCode.SpotCreateFailed, failed.FailureCode);
+        Assert.Null(failed.Completion);
+        Assert.Equal(0, ProductionUserSpot.CreateCount);
+        Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
+            await repository.ReadCreationTerminalAsync(new(sourceRid, 1, 0, 1))
+        );
+        Assert.Equal(failed, await operationTarget.CreateAsync(operation, CancellationToken.None));
+        Assert.IsType<ZLinkAuthorityReadResult.Missing>(await repository.ReadAuthorityAsync(key));
+        Assert.Empty(
+            Assert
+                .IsType<ZLinkStoreScanResult.Page>(
+                    await provider.ScanAsync(new("creation-request:", null, 10))
+                )
+                .Value.Items
+        );
     }
 
     [Fact]

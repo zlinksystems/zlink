@@ -1,6 +1,9 @@
+extern alias redisprovider;
+
 using System.Security.Cryptography;
 using System.Text;
 using Zlink.Framework.Runtime.Locations;
+using ZLinkLocationStoreLimits = redisprovider::Zlink.Framework.Internal.ZLinkLocationStoreLimits;
 
 namespace Zlink.Framework.Locations.Redis.Tests;
 
@@ -108,11 +111,9 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
         Assert.Equal(targetDescriptor.Rid, observed.Allocation.Descriptor.Rid);
     }
 
-    /// <summary>#19: a creation request of exactly 1 MiB, carried as
-    /// inline-v1:{base64url} in pendingCreation.requestContentReference, must
-    /// be storable as an authority record (reserve, read, commit).</summary>
+    /// <summary>Stores a creation request at the provider value limit.</summary>
     [SkippableFact]
-    public async Task ReserveStoresOneMiBCreationRequestInAuthorityRecord()
+    public async Task ReserveStoresOneMiBCreationRequest()
     {
         Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
         await using var store = fixture.CreateStore(out _);
@@ -121,21 +122,14 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
         var node = Descriptor("source", owner);
         Assert.Equal(
             ZLinkLocationWriteStatus.Stored,
-            (
-                await repository.UpdateMeshNodeAsync(node, ZLinkLocationWriteIntent.NewClaim)
-            ).Status
+            (await repository.UpdateMeshNodeAsync(node, ZLinkLocationWriteIntent.NewClaim)).Status
         );
 
-        var request = new byte[1024 * 1024];
+        var request = new byte[ZLinkLocationStoreLimits.MaximumValueBytes];
         new Random(19).NextBytes(request);
         var actorId = $"actor:redis:{Guid.NewGuid():N}";
-        var create = Reservation(actorId, node, owner) with
-        {
-            CreationIntentReference = Zlink.Framework.Runtime.Spots.ZLinkInlineCreationIntentCodec.Encode(request),
-            CreationIntentHash = SHA256.HashData(request),
-            CreationIntentEncodedSize = request.Length,
-        };
-        Assert.Equal(1048576, create.CreationIntentEncodedSize);
+        var create = Reservation(actorId, node, owner) with { CreationRequest = request };
+        Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, create.CreationRequest.Length);
 
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await repository.ReserveAsync(create)
@@ -143,14 +137,19 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
         var read = Assert.IsType<ZLinkAuthorityReadResult.Found>(
             await repository.ReadAuthorityAsync(create.Key)
         );
-        Assert.Equal(1048576, read.Snapshot.ReservedCreation!.RequestEncodedSize);
-        Assert.Equal(
-            create.CreationIntentReference,
-            read.Snapshot.ReservedCreation.RequestContentReference
-        );
+        var pending = Assert.IsType<ZLinkReservedObjectCreation>(read.Snapshot.ReservedCreation);
+        Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, pending.RequestEncodedSize);
+        Assert.Equal("record-v1", pending.RequestContentReference);
+        Assert.Equal(reserved.Reservation.ReservationVersion, pending.ReservationId);
+        var requestKey = new ZLinkStoreKey($"creation-request:{pending.ReservationId}");
+        var stored = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(requestKey));
+        Assert.Equal(request, stored.Value.Bytes.ToArray());
+        Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, stored.Value.Bytes.Length);
+        Assert.Equal(SHA256.HashData(request), pending.RequestSha256.ToArray());
         Assert.IsType<ZLinkObjectCommitResult.Committed>(
             await repository.CommitAsync(reserved.Reservation, new byte[] { 0x41 })
         );
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(requestKey));
     }
 
     [SkippableTheory]
@@ -403,9 +402,7 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
             ZLinkPlacementObjectKind.Actor,
             ZLinkAuthorityKeyCodec.EncodeActor(actorId),
             "player",
-            $"inline:{actorId}",
-            SHA256.HashData(intent),
-            intent.Length,
+            intent,
             new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, descriptor.Rid),
             descriptor.LifecycleGeneration,
             owner,

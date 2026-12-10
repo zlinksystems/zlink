@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text;
 using Systems.Zlink;
 using Xunit;
@@ -187,9 +186,7 @@ internal static class LocationCreationContentionContract
                 ZLinkPlacementObjectKind.Actor,
                 ZLinkAuthorityKeyCodec.EncodeActor(actorId),
                 actorType,
-                $"inline:{actorId}",
-                SHA256.HashData(intent),
-                intent.Length,
+                intent,
                 new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, rid),
                 descriptor.LifecycleGeneration,
                 owner,

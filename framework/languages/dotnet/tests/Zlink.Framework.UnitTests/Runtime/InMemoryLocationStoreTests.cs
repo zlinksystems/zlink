@@ -9,6 +9,28 @@ public sealed class InMemoryLocationStoreTests
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(15);
 
     [Fact]
+    public async Task EmptyCreationRequestExistsUntilAbort()
+    {
+        var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA);
+        var reservation = Assert
+            .IsType<ZLinkObjectReserveResult.Reserved>(
+                await ReserveAuthorityAsync(
+                    store,
+                    OwnerA,
+                    "empty-request",
+                    ReadOnlyMemory<byte>.Empty
+                )
+            )
+            .Reservation;
+        var empty = await store.ReadCreationRequestAsync(reservation.ReservationVersion);
+        Assert.True(empty.HasValue);
+        Assert.True(empty.Value.IsEmpty);
+
+        Assert.IsType<ZLinkObjectAbortResult.Aborted>(await store.AbortAsync(reservation));
+        Assert.Null(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
+    }
+
+    [Fact]
     public async Task Authority_Reserve_Issues_Monotonic_Generations_And_Rejects_Live_Key()
     {
         var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA, OwnerB);
@@ -321,7 +343,8 @@ public sealed class InMemoryLocationStoreTests
     private static async ValueTask<ZLinkObjectReserveResult> ReserveAuthorityAsync(
         IZLinkLocationRepository store,
         string ownerId,
-        string objectId
+        string objectId,
+        ReadOnlyMemory<byte>? creationRequest = null
     )
     {
         var owner = Assert
@@ -352,15 +375,13 @@ public sealed class InMemoryLocationStoreTests
             ],
         };
         _ = await store.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
-        var intent = System.Text.Encoding.UTF8.GetBytes($"create:{objectId}");
+        var intent = creationRequest ?? System.Text.Encoding.UTF8.GetBytes($"create:{objectId}");
         return await store.ReserveAsync(
             new ZLinkObjectReservationRequest(
                 ZLinkPlacementObjectKind.Actor,
                 AuthorityKey(objectId),
                 "player",
-                $"inline:{objectId}",
-                System.Security.Cryptography.SHA256.HashData(intent),
-                intent.Length,
+                intent,
                 new ZLinkMeshNodeDescriptorKey("play", nodeRid),
                 descriptor.LifecycleGeneration,
                 owner,
@@ -708,15 +729,25 @@ internal static class AuthorityLocationTestFixture
                     objectKind,
                     key,
                     stableType,
-                    $"inline:{key.Value}",
-                    System.Security.Cryptography.SHA256.HashData(intent),
-                    intent.Length,
+                    objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                        ? ReadOnlyMemory<byte>.Empty
+                        : intent,
                     descriptor,
                     nodeGeneration,
                     owner,
                     payload,
                     capacity
                 )
+                {
+                    ActivationRecovery =
+                        objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                            ? new(
+                                $"inline:{key.Value}",
+                                System.Security.Cryptography.SHA256.HashData(intent),
+                                intent.Length
+                            )
+                            : null,
+                }
             )
         );
         return Assert
