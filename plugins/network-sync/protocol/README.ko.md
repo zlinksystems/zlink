@@ -3,7 +3,7 @@
 
 **wire 2(0.37.0, #6862, 호환 없음)**: 스냅샷은 JSON `NetworkSyncSnapshotV1` 대신 이진 `NetworkSyncObjectsV2`로 보낸다. Input의 `last_snapshot_tick`은 없앤다. Input·Ping·Pong과 행동은 아래 JSON 정의 그대로이다. 서버와 client는 같은 버전으로 함께 배포한다.
 
-`NetworkSyncObjectsV2`가 담는 값과 규칙은 [입력과 스냅샷 §4](../../../framework/doc/framework/common/spec/network-sync/05-input-and-snapshot.ko.md#4-스냅샷)가 정한다: `anchor`(아래 `Anchor`와 같은 값), `fragment`(`index`, `count`), `records`(객체 ID `u32`, 값 길이, 값 바이트 — 값은 옵션 `Codec`의 바이트 그대로이며 base64를 쓰지 않음), `removed`(객체 ID 목록, 신뢰 패킷에만), 그리고 첫 조각에만 `last_action_id`·`last_applied_input_tick`·`used_fallback_input`·`input_feedback`, 값의 코덱. 바이트 배치(필드 순서, 정수 폭과 byte order, 길이 표현, 생략 표시)는 `wire-v2.json`이 단일 정의이며 구현 PR(#6862)에서 fixture·`validate.py`와 함께 더한다. 아래 JSON 정의 가운데 `Snapshot`과 `last_snapshot_tick`, 델타 문단은 wire 1(0.36.0) 기록이다.
+`NetworkSyncObjectsV2`가 담는 값과 규칙은 [입력과 스냅샷 §4](../../../framework/doc/framework/common/spec/network-sync/05-input-and-snapshot.ko.md#4-스냅샷)가 정한다: `anchor`(아래 `Anchor`와 같은 값), `fragment`(`index`), `records`(객체 ID `u32`, 값 길이, 값 바이트 — 값은 옵션 `Codec`의 바이트 그대로이며 base64를 쓰지 않음), `removed`(객체 ID 목록, 신뢰 패킷에만), 그리고 첫 조각에만 `last_action_id`·`last_applied_input_tick`·`used_fallback_input`·`input_feedback`, 값의 코덱. 바이트 배치(필드 순서, 정수 폭과 byte order, 길이 표현, 생략 표시)는 `wire-v2.json`이 단일 정의이며 구현 PR(#6862)에서 fixture·`validate.py`와 함께 더한다. 아래 JSON 정의 가운데 `Snapshot`과 `last_snapshot_tick`, 델타 문단은 wire 1(0.36.0) 기록이다.
 
 `wire-v1.json`은 packet 이름과 payload 필드의 단일 정의입니다. 기존 STREAM의 typed application one-way 메시지이며 기본 `framework-json-v1`을 사용합니다. fixture의 `packet`은 STREAM packet 이름이고 `payload`는 실제 JSON payload 텍스트입니다. fixture 바깥의 메타데이터는 wire에 포함되지 않습니다.
 

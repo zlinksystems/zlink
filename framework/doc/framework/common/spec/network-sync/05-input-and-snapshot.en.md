@@ -76,12 +76,12 @@ Game state is a set of objects. An object has an ID the game assigns (`NetworkSy
 
 At each snapshot opportunity (`SnapshotRate`), the server calls `CaptureObjects` once and receives the (ID, value) of every object that exists at that moment. Each value is encoded once per opportunity. For each receiver, the object selector (§4.1) chooses the objects to send and sends them as fragments (§4.2). Values are absolute per object; there are no deltas ([10 §5.1](10-techniques-and-coverage.en.md#51-delta-snapshot)).
 
-`CaptureObjects` `Put`s **every** object that exists at that moment. An ID that was `Put` at an earlier opportunity and is absent this time means the object was removed. There is no separate removal API. `Put`ting the same ID twice at one opportunity is an `ArgumentException`. `Put`ting an ID again before the reliable packet carrying its removal (§4.3) has finished sending to every receiver at that moment is an `ArgumentException`. The server remembers only removals still being sent; reuse after that is applied as a new object by the client's per-object tick rule (§4.4).
+`CaptureObjects` `Put`s **every** object that exists at that moment. An ID that was `Put` at an earlier opportunity and is absent this time means the object was removed. There is no separate removal API. `Put`ting the same ID twice at one opportunity is an `ArgumentException`. `Put`ting an ID again before the reliable packet carrying its removal (§4.3) has finished sending to every receiver at that moment is an `ArgumentException`. Finished sending means that, for each receiver, the send call for that packet has completed regardless of its result. A receiver without a binding restarts from a reliable full packet when it is bound again, and a receiver that left is not waited for. The server remembers only removals still being sent; reuse after that is applied as a new object by the client's per-object tick rule (§4.4).
 
 The snapshot packet (`NetworkSyncObjectsV2`) contains the following.
 
 - `anchor`: The reference point that [Timeline anchor](03-timeline-anchor.en.md) defines. `tick` is the tick of the values this packet carries.
-- `fragment`: The number (`index`) of this fragment and the fragment count (`count`) among the fragments sent to that receiver at that opportunity.
+- `fragment`: The number (`index`) of this fragment among the fragments sent to that receiver at that opportunity. Fragments are applied independently, so the fragment count is not carried (Core queues a fragment that fits right away, so the total is unknown when the first fragment is sent).
 - `records`: A list of (object ID, value).
 - `removed`: A list of removed object IDs. Carried only in reliable packets (§4.3).
 - `last_action_id`: The last `action_id` the server had accepted from this receiver's Actor when the snapshot was built. It is the accepted number, not the applied number. If no action was accepted, it is none.
@@ -111,7 +111,7 @@ The fragmenter cuts only at object boundaries and fits each fragment within the 
 
 If a single object exceeds the unreliable limit, that object is sent in the next reliable packet and `zlink.network_sync.objects.too_large` increases by 1.
 
-If the encoding of a single object value exceeds 64 KiB, `Put` throws `ArgumentException` regardless of transport and the tick processing error rule (closing the Spot) applies. The connector does not limit message size, and the only physical limit is the 64 KiB UDP reliable message ([STREAM connector](../stream-connector/32-stream-connector.en.md); TCP, TLS, and WebSocket have no limit, and the server `MaxMessageSize` applies only from client to server). Because receivers in one match use different transports, the plugin applies the smallest physical limit, 64 KiB, to every receiver alike so that the same game state does not fail differently by transport.
+If the encoding of a single object value exceeds 60 KiB (61,440 bytes), `Put` throws `ArgumentException` regardless of transport and the tick processing error rule (closing the Spot) applies. The connector does not limit message size, and the only physical limit is the 64 KiB UDP reliable message ([STREAM connector](../stream-connector/32-stream-connector.en.md); TCP, TLS, and WebSocket have no limit, and the server `MaxMessageSize` applies only from client to server). Because receivers in one match use different transports, the plugin applies one value limit based on the smallest physical limit, 64 KiB, to every receiver alike so that the same game state does not fail differently by transport. Of the 64 KiB, 4 KiB is reserved for the STREAM header and the envelope (anchor, feedback, record lengths).
 
 ### 4.3 Reliable packets
 
@@ -179,7 +179,7 @@ This section is verified with only wire packets and the public surface of the se
 - Fragments are applied independently (losing one fragment still updates the objects in the others).
 - A late unreliable value arriving after removal does not revive the removed object.
 - An object over the unreliable limit goes in a reliable packet and `zlink.network_sync.objects.too_large` increases by 1.
-- `Put`ting an object whose value encoding exceeds 64 KiB is an `ArgumentException` and closes the Spot.
+- `Put`ting an object whose value encoding exceeds 60 KiB is an `ArgumentException` and closes the Spot.
 - `last_action_id`, `last_applied_input_tick`, `used_fallback_input`, and `input_feedback` appear only on the first fragment (`index` 0).
 - The snapshot of an Actor with no accepted action has `last_action_id` none.
 - If two inputs are processed before a snapshot is sent, only the result of the later processed input is in `input_feedback`.
