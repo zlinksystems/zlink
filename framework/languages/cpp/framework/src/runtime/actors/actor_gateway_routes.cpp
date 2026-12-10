@@ -14,7 +14,7 @@
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/streams/stream_runtime.hpp"
-#include "runtime/streams/stream_header_encoder.hpp"
+#include "runtime/streams/stream_header_codec.hpp"
 
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
