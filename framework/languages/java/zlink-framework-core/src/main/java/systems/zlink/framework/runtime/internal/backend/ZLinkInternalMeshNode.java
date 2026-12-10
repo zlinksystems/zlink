@@ -958,7 +958,9 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     @FunctionalInterface
     interface ActorLeftHandler {
         CompletionStage<Void> handle(
-                RoutingId targetNodeRid, ZLinkServiceM6BWireCodec.ActorLeft left);
+                RoutingId senderRid,
+                long senderGeneration,
+                ZLinkServiceM6BWireCodec.ActorLeft left);
     }
 
     @FunctionalInterface

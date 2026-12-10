@@ -803,6 +803,23 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return inStateLane(this::admittedOwnerTokenCore);
     }
 
+    /**
+     * The owner admission deadline as wall time, matching the Instant deadlines of relocation
+     * settlement. It adds the remaining monotonic time to the current wall clock, so a wall-clock
+     * jump after this call moves the returned deadline by the same amount.
+     */
+    Optional<Instant> ownerAdmissionDeadline(ZLinkLocationOwnerToken owner) {
+        return inStateLane(
+                () ->
+                        !owner.equals(ownerToken) || ownerAdmissionDeadlineNanos == 0L
+                                ? Optional.empty()
+                                : Optional.of(
+                                        Instant.now()
+                                                .plusNanos(
+                                                        ownerAdmissionDeadlineNanos
+                                                                - monotonicNow.getAsLong())));
+    }
+
     public boolean acceptsSessionOwnerLease(
             String ownerId, long currentGeneration, long generation) {
         var current = ownerToken;

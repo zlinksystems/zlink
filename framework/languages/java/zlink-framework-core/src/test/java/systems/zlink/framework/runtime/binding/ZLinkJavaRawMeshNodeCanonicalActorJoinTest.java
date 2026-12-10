@@ -63,7 +63,7 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
             RoutingId node = RoutingId.from("r4-java-source-cleanup");
             source.setRoutingId(node);
             source.setActorLeftHandler(
-                    (rid, left) -> {
+                    (rid, senderGeneration, left) -> {
                         attempts.incrementAndGet();
                         return ZLinkHandlerStages.completeAll(
                                 List.of(

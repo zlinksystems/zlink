@@ -329,7 +329,12 @@ public final class ZLinkUserSpotRetireRuntime {
                                 new ZLinkStandaloneActorRelocationScheduler(),
                                 relocationClient,
                                 node));
-                actorJoin.register(node.status().routingId(), node, actorSource, relocationClient);
+                actorJoin.register(
+                        node.status().routingId(),
+                        node,
+                        actorSource,
+                        relocationClient,
+                        relocationClient.sourceClock());
             }
         }
         lanes = Map.copyOf(configured);

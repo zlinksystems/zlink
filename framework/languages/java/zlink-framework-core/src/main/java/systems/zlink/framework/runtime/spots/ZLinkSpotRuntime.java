@@ -2423,7 +2423,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         scheduleRelocationCleanup(deadline, Instant.now(), task);
     }
 
-    private void scheduleRelocationCleanup(Instant deadline, Instant now, Runnable task) {
+    void scheduleRelocationCleanup(Instant deadline, Instant now, Runnable task) {
         Objects.requireNonNull(deadline, "deadline");
         Objects.requireNonNull(task, "task");
         long delayNanos;
@@ -4285,6 +4285,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     boolean isOwnerLeaseValid(ZLinkLocationOwnerToken owner) {
         return spotLocations.isOwnerLeaseValid(owner);
+    }
+
+    Optional<Instant> ownerAdmissionDeadline(ZLinkLocationOwnerToken owner) {
+        return spotLocations.ownerAdmissionDeadline(owner);
     }
 
     public void setLocationLifecycle(ZLinkLocationLifecycle lifecycle) {

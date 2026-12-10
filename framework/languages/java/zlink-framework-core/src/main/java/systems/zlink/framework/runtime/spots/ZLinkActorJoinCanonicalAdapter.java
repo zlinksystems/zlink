@@ -21,6 +21,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEven
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
@@ -29,6 +30,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -39,7 +41,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -77,8 +79,9 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             RoutingId localNodeRid,
             ZLinkInternalMeshNode node,
             ZLinkStandaloneActorRelocationSourceBuilder source,
-            ZLinkRelocationTransitionClient client) {
-        Lane lane = new Lane(node, source, client);
+            ZLinkRelocationTransitionClient client,
+            InstantSource sourceClock) {
+        Lane lane = new Lane(node, source, client, sourceClock);
         if (lanes.putIfAbsent(localNodeRid, lane) != null) {
             throw new IllegalStateException(
                     "canonical Actor Join lane is already registered: " + localNodeRid);
@@ -186,7 +189,16 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             Duration timeout,
             Instant restoreDeadline,
             ZLinkStandaloneActorRelocationSourceBuilder.PreparedSource prepared) {
-        SourceAttempt attempt = new SourceAttempt(goal, prepared);
+        var request = prepared.stageRequest();
+        var owner =
+                new ZLinkLocationOwnerToken(
+                        request.sourceOwnerId(), request.sourceOwnerLeaseGeneration());
+        var receipt =
+                new SourceLeaveReceipt(
+                        preparationLane(),
+                        lane.sourceClock(),
+                        () -> spots.ownerAdmissionDeadline(owner));
+        SourceAttempt attempt = new SourceAttempt(goal, prepared, receipt);
         SourceAttempt claimed =
                 sources.compute(
                         goal.sourceActor().actorId(),
@@ -212,19 +224,29 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         timeout,
                         restoreDeadline,
                         prepared.metrics,
-                        failure -> reportStopDeadline(goal, prepared.stageRequest(), failure))
+                        failure -> reportStopDeadline(goal, request, failure),
+                        receipt)
                 .handle(
                         (settlement, failure) -> {
-                            if (failure != null) return abortSource(attempt, unwrap(failure), null);
+                            if (failure != null) {
+                                return this.<Submission>abortSource(attempt, unwrap(failure), null)
+                                        .exceptionallyCompose(
+                                                cause ->
+                                                        releaseFailedSettlement(
+                                                                attempt, unwrap(cause)));
+                            }
                             CompletionStage<Void> cleanup =
                                     settlement
-                                            .thenCompose(outcome -> settleSource(attempt, outcome))
-                                            .handle(
-                                                    (ignored, settleFailure) -> {
-                                                        if (settleFailure == null) return null;
-                                                        throw releaseFailedSettlement(
-                                                                attempt, unwrap(settleFailure));
-                                                    });
+                                            .thenCompose(
+                                                    outcome ->
+                                                            settleSource(
+                                                                    attempt,
+                                                                    outcome,
+                                                                    lane.sourceClock()))
+                                            .exceptionallyCompose(
+                                                    cause ->
+                                                            releaseFailedSettlement(
+                                                                    attempt, unwrap(cause)));
                             return CompletableFuture.completedFuture(
                                     new Submission(
                                             new ZLinkBackendActorRef(
@@ -271,25 +293,24 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     }
 
     /** Applies the settled authority of the Join unit (spec 28 §4.4). */
-    private CompletionStage<Submission> settleSource(
-            SourceAttempt attempt, ZLinkRelocationTransitionClient.Settlement settlement) {
-        Goal goal = attempt.goal();
-        ZLinkStandaloneActorRelocationSourceBuilder.PreparedSource prepared = attempt.prepared();
+    private CompletionStage<Void> settleSource(
+            SourceAttempt attempt,
+            ZLinkRelocationTransitionClient.Settlement settlement,
+            InstantSource sourceClock) {
+        var prepared = attempt.prepared();
         return switch (settlement) {
-            case TARGET_COMMITTED -> {
-                yield prepared.completeSourceQueueCommit()
-                        .thenCompose(ignored -> leaveSourceMembership(attempt))
-                        .thenApply(
-                                leave -> {
-                                    attempt.committed().complete(leave);
-                                    armAuthorityLossCleanup(attempt);
-                                    return new Submission(
-                                            new ZLinkBackendActorRef(
-                                                    goal.targetNodeRid(),
-                                                    goal.sourceActor().actorId(),
-                                                    goal.sourceActor().generation()));
-                                });
-            }
+            case TARGET_COMMITTED ->
+                    leaveSourceMembership(attempt)
+                            .thenCompose(
+                                    leave ->
+                                            attempt.receipt()
+                                                    .close()
+                                                    .thenRun(
+                                                            () -> {
+                                                                attempt.committed().complete(leave);
+                                                                armAuthorityLossCleanup(
+                                                                        attempt, sourceClock);
+                                                            }));
             //  The source Preserve fence won at the Join deadline: the Actor stays on
             //  the source and the location change missed its deadline (spec 15).
             case SOURCE_PRESERVED ->
@@ -301,12 +322,10 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                             + " deadline; the source Preserve fence won"),
                             settlement);
             case SOURCE_LEASE_EXPIRED -> {
-                sources.remove(goal.sourceActor().actorId(), attempt);
                 var expired =
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 "Actor Join source owner lease expired or authority is Missing");
-                attempt.committed().completeExceptionally(expired);
                 yield prepared.discardAfterSourceLeaseExpiry()
                         .handle(
                                 (ignored, discardFailure) -> {
@@ -332,7 +351,10 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                 new SourceLeave(actor, actor == null ? null : spots.localActorSpotSurface(actor));
         return ZLinkRelocationHandOff.completeSourceCleanup(
                         prepared.metrics.telemetryHost(),
-                        List.of(prepared::cleanupLocal, prepared::discardInitialAfterCommit))
+                        List.of(
+                                prepared::completeSourceQueueCommit,
+                                prepared::cleanupLocal,
+                                prepared::discardInitialAfterCommit))
                 .thenApply(ignored -> leave);
     }
 
@@ -341,19 +363,24 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
      * call the Store, which a unit past the host stop deadline must not do (host relocation flow
      * section 14).
      */
-    private CompletionException releaseFailedSettlement(SourceAttempt attempt, Throwable cause) {
-        sources.remove(attempt.goal().sourceActor().actorId(), attempt);
-        attempt.committed().completeExceptionally(cause);
-        return new CompletionException(cause);
+    private <T> CompletionStage<T> releaseFailedSettlement(SourceAttempt attempt, Throwable cause) {
+        return ZLinkHandlerStages.fromStageSupplier(attempt.receipt()::close)
+                .handle(
+                        (ignored, closeFailure) -> {
+                            if (closeFailure != null && unwrap(closeFailure) != cause) {
+                                cause.addSuppressed(unwrap(closeFailure));
+                            }
+                            sources.remove(attempt.goal().sourceActor().actorId(), attempt);
+                            attempt.committed().completeExceptionally(cause);
+                            throw new CompletionException(cause);
+                        });
     }
 
     /** Restores the source: a failure before relay readiness or a won Preserve fence. */
-    private CompletionStage<Submission> abortSource(
+    private <T> CompletionStage<T> abortSource(
             SourceAttempt attempt,
             Throwable cause,
             ZLinkRelocationTransitionClient.Settlement settlement) {
-        sources.remove(attempt.goal().sourceActor().actorId(), attempt);
-        attempt.committed().completeExceptionally(cause);
         return attempt.prepared()
                 .abort()
                 .handle(
@@ -369,9 +396,11 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         });
     }
 
-    private void armAuthorityLossCleanup(SourceAttempt attempt) {
+    private void armAuthorityLossCleanup(SourceAttempt attempt, InstantSource sourceClock) {
+        Instant now = sourceClock.instant();
         spots.scheduleRelocationCleanup(
-                Instant.now().plus(spots.relocationForwardRetention()),
+                now.plus(spots.relocationForwardRetention()),
+                now,
                 () -> {
                     sources.remove(attempt.goal().sourceActor().actorId(), attempt);
                     attempt.committed()
@@ -900,10 +929,12 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     }
 
     private CompletionStage<Void> handleActorLeft(
-            RoutingId transportSource, ZLinkServiceM6BWireCodec.ActorLeft left) {
+            RoutingId senderRid, long senderGeneration, ZLinkServiceM6BWireCodec.ActorLeft left) {
         SourceAttempt attempt = sources.get(left.actor().actorId());
-        if (attempt == null
-                || !transportSource.equals(attempt.goal().targetNodeRid())
+        if (attempt == null) return CompletableFuture.completedFuture(null);
+        var request = attempt.prepared().stageRequest();
+        if (!senderRid.equals(request.targetNodeRid())
+                || senderGeneration != request.targetNodeGeneration()
                 || left.actor().generation() != attempt.goal().sourceActor().generation()
                 || !left.previousSpotId().equals(attempt.prepared().sourceSpotId())
                 || left.previousSpotGeneration() != attempt.prepared().sourceSpotGeneration()
@@ -911,23 +942,32 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         <= attempt.prepared().sourceAuthorityOwnerGeneration()) {
             return CompletableFuture.completedFuture(null);
         }
-        return attempt.committed().thenCompose(leave -> notifySourceLeft(attempt, leave));
+        return attempt.receipt()
+                .receive()
+                .thenCompose(ignored -> attempt.committed())
+                .thenCompose(leave -> notifySourceLeft(attempt, leave));
     }
 
     /** Delivers the one-way source OnLeaveActor; membership already ended at the commit. */
     private CompletionStage<Void> notifySourceLeft(SourceAttempt attempt, SourceLeave leave) {
-        if (!attempt.leaveClaimed().compareAndSet(false, true)) {
-            return CompletableFuture.completedFuture(null);
-        }
-        return ZLinkHandlerStages.fromStageSupplier(
+        var inProgress = attempt.leaveCompletion().get();
+        if (inProgress != null) return inProgress.handle((ignored, failure) -> null);
+        var completion = new CompletableFuture<Void>();
+        inProgress = attempt.leaveCompletion().compareAndExchange(null, completion);
+        if (inProgress != null) return inProgress.handle((ignored, failure) -> null);
+        ZLinkHandlerStages.fromStageSupplier(
                         () ->
                                 leave.actor() == null
                                         ? CompletableFuture.completedFuture(null)
                                         : spots.notifySourceActorLeft(
                                                 leave.spotSurface(), leave.actor()))
                 .whenComplete(
-                        (ignored, failure) ->
-                                sources.remove(attempt.goal().sourceActor().actorId(), attempt));
+                        (ignored, failure) -> {
+                            sources.remove(attempt.goal().sourceActor().actorId(), attempt);
+                            if (failure == null) completion.complete(null);
+                            else completion.completeExceptionally(unwrap(failure));
+                        });
+        return completion;
     }
 
     private static ZLinkActorRuntime.PreparedTransferredActor prepared(
@@ -960,25 +1000,83 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     private record Lane(
             ZLinkInternalMeshNode node,
             ZLinkStandaloneActorRelocationSourceBuilder source,
-            ZLinkRelocationTransitionClient client) {
+            ZLinkRelocationTransitionClient client,
+            InstantSource sourceClock) {
         private Lane {
             Objects.requireNonNull(node, "node");
             Objects.requireNonNull(source, "source");
             Objects.requireNonNull(client, "client");
+            Objects.requireNonNull(sourceClock, "sourceClock");
         }
     }
 
     /** The source member that the committed Join left, kept for its one-way OnLeaveActor. */
     private record SourceLeave(ZLinkActor actor, Object spotSurface) {}
 
+    /** The membership ledger records arrival on its lane and wakes settlement outside that turn. */
+    static final class SourceLeaveReceipt {
+        record Observation(Instant arrivedAt, CompletableFuture<Void> wake) {}
+
+        private final ZLinkStateLane lane;
+        private final InstantSource clock;
+        private final Supplier<Optional<Instant>> ownerAdmissionDeadline;
+        private CompletableFuture<Void> wake = new CompletableFuture<>();
+        private Instant arrivedAt;
+
+        SourceLeaveReceipt(
+                ZLinkStateLane lane,
+                InstantSource clock,
+                Supplier<Optional<Instant>> ownerAdmissionDeadline) {
+            this.lane = lane;
+            this.clock = Objects.requireNonNull(clock, "clock");
+            this.ownerAdmissionDeadline = ownerAdmissionDeadline;
+        }
+
+        Optional<Instant> ownerAdmissionDeadline() {
+            return ownerAdmissionDeadline.get();
+        }
+
+        CompletionStage<Observation> observe() {
+            return lane.runNowOrQueue(() -> new Observation(arrivedAt, wake));
+        }
+
+        CompletionStage<Void> receive() {
+            return lane.runNowOrQueue(
+                            () -> {
+                                if (wake == null || arrivedAt != null) return null;
+                                arrivedAt = clock.instant();
+                                return wake;
+                            })
+                    .thenAccept(SourceLeaveReceipt::signal);
+        }
+
+        CompletionStage<Void> close() {
+            return lane.runNowOrQueue(
+                            () -> {
+                                var pending = wake;
+                                wake = null;
+                                arrivedAt = null;
+                                return pending;
+                            })
+                    .thenAccept(SourceLeaveReceipt::signal);
+        }
+
+        private static void signal(CompletableFuture<Void> pending) {
+            if (pending != null) pending.complete(null);
+        }
+    }
+
     private record SourceAttempt(
             Goal goal,
             ZLinkStandaloneActorRelocationSourceBuilder.PreparedSource prepared,
+            SourceLeaveReceipt receipt,
             CompletableFuture<SourceLeave> committed,
-            AtomicBoolean leaveClaimed) {
+            AtomicReference<CompletableFuture<Void>> leaveCompletion) {
         private SourceAttempt(
-                Goal goal, ZLinkStandaloneActorRelocationSourceBuilder.PreparedSource prepared) {
-            this(goal, prepared, new CompletableFuture<>(), new AtomicBoolean());
+                Goal goal,
+                ZLinkStandaloneActorRelocationSourceBuilder.PreparedSource prepared,
+                SourceLeaveReceipt receipt) {
+            this(goal, prepared, receipt, new CompletableFuture<>(), new AtomicReference<>());
         }
     }
 }

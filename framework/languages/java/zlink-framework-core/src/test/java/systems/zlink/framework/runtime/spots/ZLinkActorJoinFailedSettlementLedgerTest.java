@@ -1,8 +1,10 @@
 package systems.zlink.framework.runtime.spots;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -34,6 +36,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -52,6 +56,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A Join source whose settlement fails (for example {@code Unavailable} at the host stop deadline,
@@ -74,6 +79,16 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
 
     @Test
     void failedSettlementReleasesTheSourceLedgerWithoutFurtherStoreCalls() throws Exception {
+        assertFailedSettlementReleasesSourceLedger(false);
+    }
+
+    @Test
+    void failedSettlementReleasesWaitersAfterPreparationLaneCloses() throws Exception {
+        assertFailedSettlementReleasesSourceLedger(true);
+    }
+
+    private static void assertFailedSettlementReleasesSourceLedger(boolean closeLane)
+            throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
         var relocations = new InMemoryRelocationStore();
         var targetOptions = options(TARGET_RID, "inproc://ledger-target", locations, relocations);
@@ -118,7 +133,8 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                                     .read(ZLinkAuthorityKeyCodec.spot(TARGET_SPOT_ID), OPEN)
                                     .toCompletableFuture()
                                     .get());
-            var node = inertNode();
+            var actorLeftHandler = new AtomicReference<ZLinkInternalMeshNode.ActorLeftHandler>();
+            var node = inertNode(actorLeftHandler);
             var adapters =
                     new ZLinkRelocationAdapterRegistry(
                             sourceOptions.registration(), ZLinkHandlerActivator.reflection());
@@ -143,7 +159,12 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                             TIMEOUT);
             var settlement = new CompletableFuture<ZLinkRelocationTransitionClient.Settlement>();
             var join = new ZLinkActorJoinCanonicalAdapter(sourceActors, sourceSpots);
-            join.register(SOURCE_RID, node, builder, new HeldSettlement(settlement));
+            join.register(
+                    SOURCE_RID,
+                    node,
+                    builder,
+                    new HeldSettlement(settlement),
+                    java.time.InstantSource.system());
 
             ZLinkActor actor = sourceActors.localActor(ACTOR_ID).orElseThrow();
             var sourceRef = sourceActors.currentRef(actor);
@@ -174,19 +195,65 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
             assertFalse(cleanup.toCompletableFuture().isDone(), "settlement is still pending");
             assertEquals(1, join.sourceAttemptCountForTest());
 
+            CompletableFuture<Void> actorLeft = null;
+            if (closeLane) {
+                var sourceAuthority =
+                        assertInstanceOf(
+                                ZLinkAuthoritySnapshot.class,
+                                repository
+                                        .read(ZLinkAuthorityKeyCodec.actor(ACTOR_ID), OPEN)
+                                        .toCompletableFuture()
+                                        .get());
+                var membership =
+                        new ZLinkActorAuthorityPayloadCodec()
+                                .decode(sourceAuthority.payload())
+                                .orElseThrow();
+                var left =
+                        new ZLinkServiceM6BWireCodec.ActorLeft(
+                                new ZLinkServiceM6BWireCodec.ActorIdentity(
+                                        ACTOR_ID, sourceRef.generation()),
+                                membership.currentSpotId(),
+                                membership.currentSpotGeneration(),
+                                sourceAuthority.authorityOwnerGeneration() + 1);
+                actorLeft =
+                        actorLeftHandler
+                                .get()
+                                .handle(TARGET_RID, targetDescriptor.lifecycleGeneration(), left)
+                                .toCompletableFuture();
+                assertFalse(actorLeft.isDone(), "ActorLeft is waiting for settlement");
+                join.preparationLane()
+                        .closeAsync()
+                        .toCompletableFuture()
+                        .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            }
+
             int callsAtFailure = storeCalls.get();
-            settlement.completeExceptionally(
+            var settlementFailure =
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            "host stop deadline reached before the unit settled"));
-
-            //  The waiter ends exceptionally with the settlement failure: the unit did not
-            //  commit, so no source leave is owed. A hang here is the ledger leak.
-            var waiter = cleanup.toCompletableFuture().orTimeout(WAIT_SECONDS, TimeUnit.SECONDS);
-            var failure = assertThrows(ExecutionException.class, waiter::get);
-            assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+                            "host stop deadline reached before the unit settled");
+            settlement.completeExceptionally(settlementFailure);
+            // The waiters end exceptionally with the settlement failure. No source leave is owed.
+            var cleanupWaiter =
+                    cleanup.toCompletableFuture().orTimeout(WAIT_SECONDS, TimeUnit.SECONDS);
+            var leftWaiter =
+                    actorLeft == null ? null : actorLeft.orTimeout(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertAll(
+                    () ->
+                            assertSame(
+                                    settlementFailure,
+                                    assertThrows(ExecutionException.class, cleanupWaiter::get)
+                                            .getCause(),
+                                    "awaitSourceCleanup"),
+                    () -> {
+                        if (leftWaiter != null) {
+                            assertSame(
+                                    settlementFailure,
+                                    assertThrows(ExecutionException.class, leftWaiter::get)
+                                            .getCause(),
+                                    "ActorLeft");
+                        }
+                    });
             assertTrue(submission.sourceCleanup().toCompletableFuture().isCompletedExceptionally());
 
             assertEquals(0, join.sourceAttemptCountForTest(), "the ledger entry is removed");
@@ -239,14 +306,18 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
         }
     }
 
-    /** The adapter only installs its ActorLeft handler on this node; nothing else may call it. */
-    private static ZLinkInternalMeshNode inertNode() {
+    private static ZLinkInternalMeshNode inertNode(
+            AtomicReference<ZLinkInternalMeshNode.ActorLeftHandler> actorLeftHandler) {
         return (ZLinkInternalMeshNode)
                 Proxy.newProxyInstance(
                         ZLinkInternalMeshNode.class.getClassLoader(),
                         new Class<?>[] {ZLinkInternalMeshNode.class},
                         (proxy, method, arguments) -> {
-                            if (method.getName().equals("setActorLeftHandler")) return null;
+                            if (method.getName().equals("setActorLeftHandler")) {
+                                actorLeftHandler.set(
+                                        (ZLinkInternalMeshNode.ActorLeftHandler) arguments[0]);
+                                return null;
+                            }
                             if (method.getDeclaringClass() == Object.class)
                                 return method.invoke(proxy, arguments);
                             throw new UnsupportedOperationException(method.getName());
