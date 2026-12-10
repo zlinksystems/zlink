@@ -495,15 +495,15 @@ field는 다른 record의 generation field와 마찬가지로 JSON number가 아
 | `authorityOwnerGeneration` | Owner 변경을 구분하는 값이다(§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | 현재 owner의 `(OwnerId, LeaseGeneration)`이다(§3.1). |
 | `allocation` | 배치 정보(§3.3)다. dotnet `ZLinkPlacementAllocation`(내부 구현)에서 파생한다. `state`(`reserved \| active`), `objectKind`(`actor \| userSpot \| instanceSpot` — Entry Spot은 없다. Entry Spot의 Actor는 `actor`로 집계한다, §4), `stableType`, `descriptor`(`{meshName, routingIdHex}` — MeshNode descriptor key와 같은 모양), `descriptorLifecycleGeneration`(target MeshNode의 `lifecycleGeneration`과 CAS로 맞춰야 하는 값)과 `capacity`를 포함한다. `capacity`는 `{actors, spots, spotType}`이며 `actors`·`spots`는 이번 allocation이 확보한 정수 slot 수, `spotType`은 Spot이 아니면 `null`이고 Spot이면 `{objectKind, stableType, count}`다(§3.3의 "Spot slot 1과 해당 Spot 종류·stable type slot 1" — flat counter 하나로는 어떤 `(spotKind, stableType)` 조합을 확보했는지 표현할 수 없다). |
-| `pendingCreation` | 생성 진행 상태다(§7). 없으면 `null`이다. 있으면 `reservationId`, `requestContentReference`, `requestSha256`(hex, 64자)과 `requestEncodedSize`(정수)를 포함한다. `requestContentReference`의 형식은 `inline-v1:{base64url}`이며, `{base64url}`은 생성 요청 bytes를 `A-Z a-z 0-9 - _` 알파벳으로 인코딩한 값으로 padding `=`을 붙이지 않는다. 다른 형식은 인식하지 않는다. |
+| `pendingCreation` | 생성 진행 상태다(§7). 없으면 `null`이다. 있으면 `reservationId`, `requestContentReference`, `requestSha256`(hex, 64자)과 `requestEncodedSize`(정수)를 포함한다. `requestContentReference`의 값은 `record-v1` 하나이며, 생성 요청 bytes가 생성 요청 record(§7)에 있다는 뜻이다. 다른 값은 인식하지 않는다. |
 | `aggregate` | 이 record가 참여 중인 aggregate 변경의 진행 정보다(§8.1). 없으면 field를 쓰지 않는다. 있으면 `aggregateId`(lowercase canonical UUID), `aggregateGeneration`(문자열 정수), `index`(JSON number, 참여 목록 안의 위치), `expectedStoreVersion`, `ownerTransition`(`preserve \| newOwner`), `targetAuthorityOwnerGeneration`(문자열 정수), `authorityPayloadSha256`·`membershipMutationSha256`(hex 64자)를 포함한다. |
 | `visibleStoreVersion` | Aggregate 준비 전의 공개 `StoreVersion`이다. Aggregate marker를 materialize하는 변경이 쓰고, 준비가 이 record를 다시 써도 바꾸지 않는다. Framework가 공개 `StoreVersion`으로 내놓는 값은 marker가 가리키는 aggregate 기록([§8.3](#83-aggregate-기록과-이동-대상-목록의-저장-형식))의 `state`로 정한다. `preparing`·`prepared`이면 이 값을 내놓고, `committed`·`aborted`이면 이 record의 물리 `StoreVersion`을 내놓는다. `aborted`이면 marker를 무시하고 marker가 없는 authority로 읽는다. 이때 이 record의 relocation 단계를 어느 단계로 읽는지는 [§8.2](#82-단계마다-어느-node가-owner인지)가 정한다. `aggregate`가 없으면 field를 쓰지 않는다. |
 | `aggregate.relocation` | 이 authority record의 relocation 진행 정보다(§9.1). `relocationId`(lowercase canonical UUID), `phase`(`preparing \| captured \| prepared \| committed \| activating \| activated \| cleaning \| completed \| aborted`), `source`, `target`, `coordinator`, `sourceInventorySha256`(hex 64자), `applicationVersion`(문자열 정수)을 포함한다. `source`·`target`은 `nodeRid`, `nodeGeneration`, `ownerId`, `ownerLeaseGeneration`을 담고 `target`은 `attemptGeneration`도 담는다. `target`은 `preparing`·`captured`에서 `null`이고 `prepared`부터 전체 값을 갖는다. `aborted`는 abort 직전 phase의 `target`을 그대로 둔다. 그래서 `preparing`·`captured`에서 abort하면 `null`이고 `prepared` 이후에서 abort하면 전체 값이다. 64-bit 정수는 문자열로 쓴다. 이 목록이 field 전체이며, 목록에 없는 field(이전 형식의 `completion` 포함)가 있으면 읽지 않고 `DataLost`로 처리한다. |
 | `aggregate.relocation.coordinator.expectedStoreVersion` | 이동을 시작한 coordinator가 읽은 원래 authority StoreVersion이다. Opaque 문자열이며 같은 값인지만 비교한다. Phase CAS의 현재 expected StoreVersion과 구분한다. |
 
-생성을 실행하는 node는 `requestContentReference`를 decode한 뒤 그 bytes의 길이가
-`requestEncodedSize`와 같고 SHA-256이 `requestSha256`과 같은지 확인한다. 어느 하나라도
-다르면 factory를 실행하지 않고 그 생성을 실패로 기록한다. 이 두 값이 요청 내용의 무결성을
+생성을 실행하는 node는 생성 요청 record(§7)를 읽어 그 bytes의 길이가
+`requestEncodedSize`와 같고 SHA-256이 `requestSha256`과 같은지 확인한다. Record가 없거나 어느 하나라도
+다르면 factory를 실행하지 않고 그 생성을 실패로 기록한다. Record가 없는 것은 Store 불일치(Corrupt)가 아니라 그 생성의 실패다. 이 두 값이 요청 내용의 무결성을
 판정하므로 reference 문자열에는 별도의 checksum 구간을 두지 않는다.
 
 예약은 별도의 record가 아니라 이 record의 상태다. `allocation.state`가 `reserved`이고
@@ -1135,8 +1135,12 @@ Create call은 한 번만 제출할 수 있다. 제출할 때 위치 조회부�
 deadline을 사용한다. 같은 option을 중복 지정하거나 같은 call을 다시 제출하면
 `InvalidOperation`이다.
 
-생성 요청의 저장 크기는 최대 1 MiB다. Actor와 User Spot 요청은 Location Store의 생성 중인
-record에 저장한다. Relocation Store에는 저장하지 않는다.
+생성 요청의 저장 크기는 최대 1 MiB다. Actor와 User Spot 요청은 Location Store의 생성 요청
+record에 저장한다. Relocation Store에는 저장하지 않는다. 생성 요청 record는 JSON이 아니라 요청 bytes를
+그대로 저장하며(§8.3 participant 변경 bytes와 같은 방식), key는 `{prefix}creation-request:{reservationId}`다
+(`{prefix}`는 authority record와 같은 namespace prefix, `{reservationId}`는 `pendingCreation.reservationId` 문자열 그대로).
+예약 batch가 authority record의 `pendingCreation`과 함께 쓰고, `pendingCreation`을 지우는 batch(commit·reject·abort·
+stale reclaim·owner 제거)가 함께 지운다. 그래서 수명은 `pendingCreation`과 같고 따로 정한 보관 기간이 없다.
 
 ```mermaid
 sequenceDiagram
@@ -2134,9 +2138,9 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   반환과 실패 결과를 한 번에 기록한다.
 - 같은 요청은 최초 deadline에서 5분 동안 저장한 최종 결과를 다시 읽을 수 있다.
 - 한 언어가 확보한 예약을 다른 언어의 target이 완료하거나 취소할 수 있으며, 그 사이 Store에는
-  authority record와 최종 결과 record 외의 예약 record가 생기지 않는다.
-- `requestContentReference`가 정한 형식을 벗어나거나 decode한 bytes의 길이·SHA-256이 record의
-  값과 다르면 factory를 실행하지 않고 생성을 실패로 기록하며, 값이 모두 맞으면 실행한다.
+  authority record, 생성 요청 record와 최종 결과 record 외의 예약 record가 생기지 않는다.
+- `requestContentReference`가 `record-v1`이 아니거나, 생성 요청 record가 없거나, 그 bytes의 길이·SHA-256이
+  authority record의 값과 다르면 factory를 실행하지 않고 생성을 실패로 기록하며, 값이 모두 맞으면 실행한다.
 - Command 47·48은 source와 target 실행 세대, `OperationId`, 생성 record, `StoreVersion`과
   object generation을 확인하고, command 20 결과는 한 번만 반환된다.
 - `Creating` record와 공간 확보·사용·반환은 각각 하나의 Store 요청으로 처리되며, 같은 공간

@@ -541,15 +541,16 @@ number precision).
 | `authorityOwnerGeneration` | The value distinguishing owner changes (§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | The current owner's `(OwnerId, LeaseGeneration)` (§3.1). |
 | `allocation` | Placement information (§3.3), derived from dotnet's internal `ZLinkPlacementAllocation`. Includes `state` (`reserved \| active`), `objectKind` (`actor \| userSpot \| instanceSpot` — no Entry Spot; an Entry Spot's Actor is counted as `actor`, §4), `stableType`, `descriptor` (`{meshName, routingIdHex}`, the same shape as a MeshNode descriptor key), `descriptorLifecycleGeneration` (the target MeshNode's `lifecycleGeneration`, CAS-checked against it), and `capacity`. `capacity` is `{actors, spots, spotType}`: `actors`/`spots` are the integer slot counts this allocation secured, and `spotType` is `null` unless the object is a Spot, in which case it's `{objectKind, stableType, count}` (§3.3's "1 Spot slot plus 1 slot of that Spot kind/stable type" — a single flat counter can't express which `(spotKind, stableType)` pair was secured). |
-| `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, includes `reservationId`, `requestContentReference`, `requestSha256` (hex, 64 characters), and `requestEncodedSize` (integer). `requestContentReference` has the form `inline-v1:{base64url}`, where `{base64url}` encodes the creation request bytes over the alphabet `A-Z a-z 0-9 - _` with no `=` padding. No other form is recognized. |
+| `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, includes `reservationId`, `requestContentReference`, `requestSha256` (hex, 64 characters), and `requestEncodedSize` (integer). `requestContentReference` has the single value `record-v1`, meaning the creation request bytes are in the creation request record (§7). No other value is recognized. |
 | `aggregate` | Progress of the aggregate change this record takes part in (§8.1). The field is omitted when absent. When present, it includes `aggregateId` (lowercase canonical UUID), `aggregateGeneration` (integer as a string), `index` (JSON number, position in the participant list), `expectedStoreVersion`, `ownerTransition` (`preserve \| newOwner`), `targetAuthorityOwnerGeneration` (integer as a string), and `authorityPayloadSha256`·`membershipMutationSha256` (64 hex characters). |
 | `visibleStoreVersion` | The public `StoreVersion` from before aggregate preparation. The change that materializes the aggregate marker writes it, and preparation does not change it when it rewrites this record. The value the framework exposes as the public `StoreVersion` is decided by the `state` of the aggregate record the marker points to ([§8.3](#83-storage-format-of-aggregate-records-and-the-participant-inventory)). In `preparing` and `prepared` the framework exposes this value; in `committed` and `aborted` it exposes this record's physical `StoreVersion`. In `aborted` it ignores the marker and reads the record as an authority without a marker. Which stage this record's relocation is read as is decided by [§8.2](#82-which-node-is-owner-at-each-stage). The field is omitted when `aggregate` is absent. |
 | `aggregate.relocation` | Relocation progress of this authority record (§9.1). Includes `relocationId` (lowercase canonical UUID), `phase` (`preparing \| captured \| prepared \| committed \| activating \| activated \| cleaning \| completed \| aborted`), `source`, `target`, `coordinator`, `sourceInventorySha256` (64 hex characters), and `applicationVersion` (integer as a string). `source` and `target` hold `nodeRid`, `nodeGeneration`, `ownerId`, and `ownerLeaseGeneration`; `target` also holds `attemptGeneration`. `target` is `null` in `preparing` and `captured` and complete from `prepared` on. `aborted` keeps the `target` of the phase it aborted from, so it is `null` after an abort from `preparing` or `captured` and complete after an abort from `prepared` or later. 64-bit integers are strings. This list is the complete set of fields; a record with a field outside it (including the earlier `completion`) isn't read and is treated as `DataLost`. |
 | `aggregate.relocation.coordinator.expectedStoreVersion` | The original authority StoreVersion the coordinator that started the move read. An opaque string compared only for equality. Distinct from the current expected StoreVersion of a phase CAS. |
 
-The node that runs the creation decodes `requestContentReference` and verifies that the
-decoded bytes have the length `requestEncodedSize` and the SHA-256 `requestSha256`. If
-either differs, it doesn't run the factory and records the creation as failed. Those two
+The node that runs the creation reads the creation request record (§7) and verifies that its
+bytes have the length `requestEncodedSize` and the SHA-256 `requestSha256`. If the record is
+absent or either value differs, it doesn't run the factory and records the creation as failed.
+An absent record is a failure of that creation, not a Store inconsistency (Corrupt). Those two
 values decide the request content's integrity, so the reference string carries no separate
 checksum segment.
 
@@ -1296,8 +1297,14 @@ location lookup through `Ready` confirmation. Specifying the same option twice, 
 resubmitting the same call, is `InvalidOperation`.
 
 The creation request's stored size is at most 1 MiB. Actor and User Spot requests are
-stored in the Location Store's in-progress creation record. They aren't stored in the
-Relocation Store.
+stored in the Location Store's creation request record. They aren't stored in the
+Relocation Store. The creation request record stores the request bytes as they are, not JSON
+(the same way as the §8.3 participant mutation bytes), under the key
+`{prefix}creation-request:{reservationId}` (`{prefix}` is the authority record's namespace prefix,
+`{reservationId}` is the `pendingCreation.reservationId` string as is). The reservation batch writes
+it together with the authority record's `pendingCreation`, and the batch that removes
+`pendingCreation` (commit, reject, abort, stale reclaim, owner removal) deletes it together. Its
+lifetime is therefore that of `pendingCreation`, with no separate retention period.
 
 ```mermaid
 sequenceDiagram
@@ -2423,10 +2430,10 @@ store record golden fixture. Each item maps to one test.
 - The same request can re-read the stored final result for 5 minutes from the original
   deadline.
 - A target in one language can complete or abort a reservation secured in another, and no
-  reservation record other than the authority record and the final-result record appears in
-  the Store meanwhile.
-- A `requestContentReference` outside the specified form, or decoded bytes whose length or
-  SHA-256 differs from the record's values, doesn't run the factory and records the creation
+  reservation record other than the authority record, the creation request record and the
+  final-result record appears in the Store meanwhile.
+- A `requestContentReference` other than `record-v1`, an absent creation request record, or
+  record bytes whose length or SHA-256 differs from the authority record's values, doesn't run the factory and records the creation
   as failed; matching values run it.
 - Commands 47/48 verify source and target run generation, `OperationId`, the creation
   record, `StoreVersion`, and object generation, and command 20's result is returned
