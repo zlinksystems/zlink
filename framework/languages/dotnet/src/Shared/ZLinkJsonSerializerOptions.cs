@@ -153,8 +153,8 @@ internal static class ZLinkJsonSerializerOptions
             )
                 continue;
 #endif
-            var converter =
-                property.CustomConverter ?? typeInfo.Options.GetConverter(property.PropertyType);
+            var customConverter = property.CustomConverter;
+            var converter = customConverter ?? typeInfo.Options.GetConverter(property.PropertyType);
             if (converter is JsonConverterFactory factory)
                 converter = factory.CreateConverter(property.PropertyType, typeInfo.Options)!;
             // STJ also uses the matching property's converter for constructor arguments.
@@ -162,15 +162,29 @@ internal static class ZLinkJsonSerializerOptions
                 Activator.CreateInstance(
                     typeof(NonNullJsonConverter<>).MakeGenericType(property.PropertyType),
                     converter,
-                    property.Name
+                    property.Name,
+                    customConverter is null
                 )!;
         }
     }
 
-    private sealed class NonNullJsonConverter<T>(JsonConverter<T> converter, string propertyName)
-        : JsonConverter<T>
+    internal static bool UsesTypeConverter(JsonPropertyInfo property) =>
+        property.CustomConverter is null or INonNullJsonConverter { UsesTypeConverter: true };
+
+    private interface INonNullJsonConverter
+    {
+        bool UsesTypeConverter { get; }
+    }
+
+    private sealed class NonNullJsonConverter<T>(
+        JsonConverter<T> converter,
+        string propertyName,
+        bool usesTypeConverter
+    ) : JsonConverter<T>, INonNullJsonConverter
         where T : class
     {
+        bool INonNullJsonConverter.UsesTypeConverter => usesTypeConverter;
+
         public override bool HandleNull => true;
 
         public override T? Read(
