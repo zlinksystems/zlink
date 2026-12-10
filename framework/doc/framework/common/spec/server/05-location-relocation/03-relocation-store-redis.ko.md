@@ -308,6 +308,7 @@ golden fixture로 검증하는 key·저장 형식 — 만으로 다음을 확인
 - Published reference의 사용 종료를 Location Store에 commit하기 전에 payload를 삭제하지
   않는다.
 - Location Store 게시 전에 실패한 payload는 retention 만료 뒤 orphan cleanup 대상이 된다.
+- `Put`·`Renew`에서 provider 현재 시각에 retention을 더한 만료 시각이 9,223,372,036,854이면 성공하고, 1 ms 더 크면 argument validation error이며 payload와 만료 시각이 바뀌지 않는다.
 - Location Store와 Relocation Store를 같은 Redis와 서로 다른 Redis 구성에 각각 등록할 수
   있다.
 - SPI에 Actor·Spot 이동 이력을 조회하는 operation이 없다.
