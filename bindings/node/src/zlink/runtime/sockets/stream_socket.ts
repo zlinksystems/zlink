@@ -45,10 +45,7 @@ export class StreamSocket extends SocketBase {
 
   send(routingId: RoutingId): SendOperation {
     const target = Buffer.from(normalizeRoutingId(routingId));
-    return new RuntimeSendOperation(
-      (parts) => completionOwnerOf(this).submitSend(parts, target),
-      (parts) => completionOwnerOf(this).sendSync(parts, target)
-    );
+    return new RuntimeSendOperation(this, target);
   }
 
   recv(result: Received, flags: RecvFlags = RecvFlags.None): boolean {

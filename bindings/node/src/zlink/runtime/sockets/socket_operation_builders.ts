@@ -18,13 +18,8 @@ import {
   PartOperationBase,
   type OperationPayloadValue,
 } from '../messaging/send_operation_base';
+import { completionOwnerOf } from '../messaging/completion_owner';
 
-export type ManagedSendInvoker = (
-  parts: OperationPayloadValue<MessageLike>
-) => SendSubmission;
-export type SyncSendInvoker = (
-  parts: OperationPayloadValue<MessageLike>
-) => void;
 export type PublishInvoker = (
   topic: string,
   payload: OperationPayloadValue<MessageLike>
@@ -55,15 +50,18 @@ export class RuntimeSendOperation
   extends PartOperationBase<MessageLike, MessageLike>
   implements SendOperation, SendSubmitOperation {
   constructor(
-    private readonly _invoke: ManagedSendInvoker,
-    private readonly _invokeSync: SyncSendInvoker
+    private readonly _socket: object,
+    private readonly _routingId: Buffer | null
   ) { super(); }
 
-  submit(): SendSubmission { return this._invoke(this.consumePayload()); }
+  submit(): SendSubmission {
+    const payload = this.consumePayload();
+    return completionOwnerOf(this._socket).submitSend(payload, this._routingId);
+  }
+
   submit_sync(): void {
     const payload = this.consumePayload();
-    this._invokeSync(payload);
-    consumeSubmittedMessages(payload);
+    completionOwnerOf(this._socket).sendSync(payload, this._routingId);
   }
 }
 

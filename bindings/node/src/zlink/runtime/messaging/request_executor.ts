@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { Message } from '../../contracts';
-import { messageFromSnapshot } from './message_snapshot';
+import type { Message } from '../../contracts';
+import { messageFromNativeBuffer } from '../buffers/message_conversion';
 
 export function messagesFromNativeBuffers(
   buffers: readonly Buffer[] | null | undefined
 ): Message[] {
-  return (buffers ?? []).map((buffer) =>
-    messageFromSnapshot({ data: buffer ?? Buffer.alloc(0) })
-  );
+  return buffers?.map(messageFromNativeBuffer) ?? [];
 }
