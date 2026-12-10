@@ -53,6 +53,19 @@ test(
   }
 );
 
+// Core issuer accepts 1–60 seconds (core/udp/issuer/include/zlink_udp_issuer.h:30,45–48;
+// core/doc/spec/core/socket/08-stream.ko.md:142–145 identifies the owning UDP spec).
+test(
+  'issues a token at 60 seconds and rejects an issuance request at 61 seconds',
+  {
+    skip: nativeSkip
+  },
+  () => {
+    assert.equal(issue({ lifetime: 60 }).length, 2048);
+    assert.throws(() => issue({ lifetime: 61 }), { code: 'ERR_UDP_ISSUE_INVALID_ARGUMENT' });
+  }
+);
+
 for (const [name, options, inputId, result] of [
   ['wrong key', { key: Buffer.alloc(32, 100) }, clientId, 'invalid_or_expired'],
   ['wrong protocol', { protocol: 21n }, clientId, 'invalid_or_expired'],
