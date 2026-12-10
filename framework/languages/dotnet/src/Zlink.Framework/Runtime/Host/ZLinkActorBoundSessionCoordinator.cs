@@ -952,6 +952,10 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 $"Actor '{actorId}' no longer has the selected local session binding.",
                 ZLinkRetryAdvice.RetryAfterBackoff
             );
+        if (unreliableChannel is not null)
+            throw new InvalidOperationException(
+                "A native Actor bound-session send does not support unreliable delivery."
+            );
         var nativeActorRef =
             state.NativeActorRef
             ?? throw Error(
