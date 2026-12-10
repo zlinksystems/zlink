@@ -760,10 +760,7 @@ export class ZLinkManagedTimer implements ZLinkTimer {
     preparation: Promise<ZLinkTimerFinalizationStart>,
     finalization: ZLinkTimerFinalization
   ): Promise<void> {
-    const [prepared, unregistered] = await Promise.allSettled([
-      preparation,
-      this.unregister?.()
-    ]);
+    const [prepared, unregistered] = await Promise.allSettled([preparation, this.unregister?.()]);
     const failures: unknown[] = [];
     if (unregistered.status === 'rejected') failures.push(unregistered.reason);
     if (prepared.status === 'rejected') {
