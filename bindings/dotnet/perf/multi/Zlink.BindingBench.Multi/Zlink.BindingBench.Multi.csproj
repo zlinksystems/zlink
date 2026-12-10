@@ -13,6 +13,7 @@
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../stream_drain_timeout_ms.txt" LogicalName="stream_drain_timeout_ms.txt" />
     <InternalsVisibleTo Include="Zlink.BindingBench.PacedAdmission" />
     <ProjectReference Include="../../common/Zlink.BindingBench.Common/Zlink.BindingBench.Common.csproj"
       SkipGetTargetFrameworkProperties="true" />
