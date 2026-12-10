@@ -12,7 +12,7 @@ sources:
     sha256: "bfc4400dad7a203222cd88b25b6613ec60098052f0dfae483d06296fbc64bf8d"
   "1.27.0":
     url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.27.0/zlink-cpp-1.27.0.tar.gz"
-    sha256: "b84deb29890e73b50b6922238c6c4d6f584b8035270bfea4d3c620f82b72a425"
+    sha256: "b3142308af53c3222d64dccc483b8e1288424df8445b5423875a79cb16c21294"
   "1.26.0":
     url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.26.0/zlink-cpp-1.26.0.tar.gz"
     sha256: "48b5c8a778cb1a3175573f884ff232b0453cdc38fbe57f444fc5848e13ac35cc"
