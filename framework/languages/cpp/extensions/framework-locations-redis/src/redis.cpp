@@ -1061,7 +1061,8 @@ if not newExpiresAt then return {'invalid-retention'} end
 if expiresAt then
   local existing = redis.call('GET', KEYS[1])
   if existing == ARGV[1] then
-    return {'same', tostring(nowMs), tostring(expiresAt)}
+    redis.call('PEXPIREAT', KEYS[1], newExpiresAt)
+    return {'same', tostring(nowMs), tostring(newExpiresAt)}
   end
   return {'conflict', tostring(nowMs), tostring(expiresAt)}
 end

@@ -270,9 +270,10 @@ class in_memory_relocation_store_t final : public relocation_store_t
               const auto found = _values.find (reference.value);
               if (found != _values.end ()) {
                   if (std::equal (payload.begin (), payload.end (), found->second.bytes.begin (),
-                                  found->second.bytes.end ()))
-                      return completed<blob_put_result_t> (
-                        blob_already_stored_t{found->second.expires_at, now});
+                                  found->second.bytes.end ())) {
+                      found->second.expires_at = expires_at;
+                      return completed<blob_put_result_t> (blob_already_stored_t{expires_at, now});
+                  }
                   return completed<blob_put_result_t> (blob_conflict_t{now});
               }
               _values.emplace (std::move (reference.value),
