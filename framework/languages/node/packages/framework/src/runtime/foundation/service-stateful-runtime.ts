@@ -2943,88 +2943,43 @@ export class ServiceStatefulRuntime {
       case 'boundSessionSend':
         return await this.deliverBoundSession(ingress, record, payloadFrame);
       case 'instanceSpot': {
-        if (
-          record.activation === 'ready' &&
-          record.operationKind === 'send' &&
-          this.spotMessageFollow.size > 0
-        ) {
-          const route = this.findSpotMessageFollow(
-            instanceRouteAsDirectRoute(record.route),
-            'instanceSpot'
+        if (record.activation === 'ready' && record.operationKind === 'send') {
+          if (this.spotMessageFollow.size > 0) {
+            const route = this.findSpotMessageFollow(
+              instanceRouteAsDirectRoute(record.route),
+              'instanceSpot'
+            );
+            if (route === null) {
+              return this.reportInstanceSpotDrop(
+                record,
+                record.route.targetSpotId,
+                instanceSpotFollowUnavailable(record.route.targetSpotId)
+              );
+            }
+            if (route?.target !== undefined) {
+              this.validateInstanceIngress(ingress, record);
+              return await this.relayInstanceSpotOneWay(
+                record,
+                route.target,
+                0,
+                payloadFrame!,
+                metadataFrame
+              );
+            }
+          }
+          const local = this.enqueueReadyInstanceSend(
+            ingress,
+            record,
+            payloadFrame!,
+            metadataFrame
           );
-          if (route === null) {
-            return this.reportInstanceSpotDrop(
-              record,
-              record.route.targetSpotId,
-              instanceSpotFollowUnavailable(record.route.targetSpotId)
-            );
-          }
-          if (route?.target !== undefined) {
-            this.validateInstanceIngress(ingress, record);
-            return await this.relayInstanceSpotOneWay(
-              record,
-              route.target,
-              0,
-              payloadFrame!,
-              metadataFrame
-            );
-          }
+          if (local !== undefined) return local;
         }
         return this.enqueueInstanceSpot(ingress, record, payloadFrame!, metadataFrame);
       }
       case 'instanceSpotFollow': {
-        let route = this.readyInstanceFollowRoute(record.target);
-        const admission =
-          route === undefined
-            ? this.relocationRequestAdmission?.({ kind: 'instanceSpot', target: record.target })
-            : undefined;
-        route ??= this.readyInstanceFollowRoute(record.target);
-        const staged =
-          route === undefined && admission?.kind === 'instanceSpot' ? admission : undefined;
-        const localRoute = route ?? staged?.route;
-        if (localRoute !== undefined) {
-          const message: ServiceReadyInstanceRecord = {
-            kind: 'instanceSpot',
-            activation: 'ready',
-            instanceIntent: false,
-            operationKind: 'send',
-            operation: { high: 0n, low: 0n },
-            sourceNodeRid: record.sourceNodeRid,
-            sourceNodeGeneration: record.sourceNodeGeneration,
-            ...(record.sourceSpotId === undefined ? {} : { sourceSpotId: record.sourceSpotId }),
-            route: localRoute
-          };
-          if (staged === undefined) {
-            return this.enqueueInstanceSpot(ingress, message, payloadFrame!, metadataFrame);
-          }
-          // The confirmation callback runs in a microtask after synchronous enqueue assigns queued.
-          let queued: RawServicePumpResult | undefined;
-          const confirmed = Promise.resolve().then(async () => {
-            if (queued !== 'application' || !(await staged.confirm())) return false;
-            ingress.onAdmitted?.();
-            return true;
-          });
-          // The Spot gate reports a rejection, even if confirmation settles before dispatch.
-          void confirmed.catch(() => undefined);
-          queued = this.enqueueActivatedInstanceSpot(
-            ingress,
-            message,
-            payloadFrame!,
-            {
-              ref: {
-                spotId: staged.target.targetSpotId,
-                generation: staged.target.objectGeneration
-              }
-            },
-            undefined,
-            this.instanceApplicationTerminalCompletion(staged.target),
-            metadataFrame,
-            undefined,
-            staged.target,
-            { activation: staged.activation, confirmed }
-          );
-          return queued;
-        }
+        const local = this.enqueueReadyInstanceSend(ingress, record, payloadFrame!, metadataFrame);
+        if (local !== undefined) return local;
         const next = this.findSpotMessageFollow(record.target, 'instanceSpot')?.target;
         if (next === undefined) {
           throw instanceSpotFollowUnavailable(record.target.spot.spotId);
@@ -3044,14 +2999,91 @@ export class ServiceStatefulRuntime {
     }
   }
 
-  private readyInstanceFollowRoute(
-    fence: ServiceSpotRouteFence
+  private enqueueReadyInstanceSend(
+    ingress: RawServiceIngressRecord,
+    record:
+      | ServiceReadyInstanceRecord
+      | Extract<ServiceStatefulWireRecord, { kind: 'instanceSpotFollow' }>,
+    payloadFrame: Buffer,
+    metadataFrame?: Buffer
+  ): RawServicePumpResult | undefined {
+    const target = record.kind === 'instanceSpot' ? record.route : record.target;
+    let route = this.readyInstanceSendRoute(target);
+    const admission =
+      route === undefined
+        ? this.relocationRequestAdmission?.({
+            kind: 'instanceSpot',
+            target: 'targetSpotId' in target ? instanceRouteAsDirectRoute(target) : target
+          })
+        : undefined;
+    route ??= this.readyInstanceSendRoute(target);
+    const staged =
+      route === undefined &&
+      admission?.kind === 'instanceSpot' &&
+      (record.kind === 'instanceSpotFollow' || record.route.ownerId === admission.route.ownerId)
+        ? admission
+        : undefined;
+    const localRoute = route ?? staged?.route;
+    if (localRoute === undefined) return undefined;
+
+    const message: ServiceReadyInstanceRecord =
+      record.kind === 'instanceSpot'
+        ? record
+        : {
+            kind: 'instanceSpot',
+            activation: 'ready',
+            instanceIntent: false,
+            operationKind: 'send',
+            operation: { high: 0n, low: 0n },
+            sourceNodeRid: record.sourceNodeRid,
+            sourceNodeGeneration: record.sourceNodeGeneration,
+            ...(record.sourceSpotId === undefined ? {} : { sourceSpotId: record.sourceSpotId }),
+            route: localRoute
+          };
+    if (staged === undefined) {
+      return this.enqueueInstanceSpot(ingress, message, payloadFrame, metadataFrame);
+    }
+    this.validateInstanceIngress(ingress, message);
+    // The confirmation callback runs in a microtask after synchronous enqueue assigns queued.
+    let queued: RawServicePumpResult | undefined;
+    const confirmed = Promise.resolve().then(async () => {
+      if (queued !== 'application' || !(await staged.confirm())) return false;
+      ingress.onAdmitted?.();
+      return true;
+    });
+    // The Spot gate reports a rejection, even if confirmation settles before dispatch.
+    void confirmed.catch(() => undefined);
+    queued = this.enqueueActivatedInstanceSpot(
+      ingress,
+      message,
+      payloadFrame,
+      {
+        ref: {
+          spotId: staged.target.targetSpotId,
+          generation: staged.target.objectGeneration
+        }
+      },
+      undefined,
+      this.instanceApplicationTerminalCompletion(staged.target),
+      metadataFrame,
+      undefined,
+      staged.target,
+      { activation: staged.activation, confirmed }
+    );
+    return queued;
+  }
+
+  private readyInstanceSendRoute(
+    fence: ServiceInstanceRouteFence | ServiceSpotRouteFence
   ): ServiceInstanceRouteFence | undefined {
-    const route = this.instanceIntents.get(fence.spot.spotId)?.route;
-    return route !== undefined &&
-      sameDirectSpotRouteIdentity(instanceRouteAsDirectRoute(route), fence)
-      ? route
-      : undefined;
+    const direct = 'targetSpotId' in fence;
+    const spotId = direct ? fence.targetSpotId : fence.spot.spotId;
+    const route = this.instanceIntents.get(spotId)?.route;
+    if (route === undefined) return undefined;
+    const matches = direct
+      ? sameInstanceOwnerIdentity(route, fence)
+      : sameDirectSpotRouteIdentity(instanceRouteAsDirectRoute(route), fence);
+    return matches ? route : undefined;
   }
 
   private async relayInstanceSpotOneWay(
@@ -3334,7 +3366,7 @@ export class ServiceStatefulRuntime {
       if (this.closed) return;
       const followed = ingress.command === M6bServiceWireCommand.instanceSpotFollow;
       const latestRoute = followed
-        ? this.readyInstanceFollowRoute(instanceRouteAsDirectRoute(record.route))
+        ? this.readyInstanceSendRoute(instanceRouteAsDirectRoute(record.route))
         : this.instanceIntents.get(record.route.targetSpotId)?.route;
       if (followed && latestRoute === undefined) {
         throw instanceSpotFollowUnavailable(record.route.targetSpotId);
