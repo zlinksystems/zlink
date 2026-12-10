@@ -237,7 +237,12 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                             }
                             CompletionStage<Void> cleanup =
                                     settlement
-                                            .thenCompose(outcome -> settleSource(attempt, outcome))
+                                            .thenCompose(
+                                                    outcome ->
+                                                            settleSource(
+                                                                    attempt,
+                                                                    outcome,
+                                                                    lane.sourceClock()))
                                             .exceptionallyCompose(
                                                     cause ->
                                                             releaseFailedSettlement(
@@ -289,7 +294,9 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
 
     /** Applies the settled authority of the Join unit (spec 28 §4.4). */
     private CompletionStage<Void> settleSource(
-            SourceAttempt attempt, ZLinkRelocationTransitionClient.Settlement settlement) {
+            SourceAttempt attempt,
+            ZLinkRelocationTransitionClient.Settlement settlement,
+            InstantSource sourceClock) {
         var prepared = attempt.prepared();
         return switch (settlement) {
             case TARGET_COMMITTED ->
@@ -301,7 +308,8 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                                     .thenRun(
                                                             () -> {
                                                                 attempt.committed().complete(leave);
-                                                                armAuthorityLossCleanup(attempt);
+                                                                armAuthorityLossCleanup(
+                                                                        attempt, sourceClock);
                                                             }));
             //  The source Preserve fence won at the Join deadline: the Actor stays on
             //  the source and the location change missed its deadline (spec 15).
@@ -356,13 +364,15 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
      * section 14).
      */
     private <T> CompletionStage<T> releaseFailedSettlement(SourceAttempt attempt, Throwable cause) {
-        return attempt.receipt()
-                .close()
-                .thenCompose(
-                        ignored -> {
+        return ZLinkHandlerStages.fromStageSupplier(attempt.receipt()::close)
+                .handle(
+                        (ignored, closeFailure) -> {
+                            if (closeFailure != null && unwrap(closeFailure) != cause) {
+                                cause.addSuppressed(unwrap(closeFailure));
+                            }
                             sources.remove(attempt.goal().sourceActor().actorId(), attempt);
                             attempt.committed().completeExceptionally(cause);
-                            return CompletableFuture.failedFuture(cause);
+                            throw new CompletionException(cause);
                         });
     }
 
@@ -386,9 +396,11 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         });
     }
 
-    private void armAuthorityLossCleanup(SourceAttempt attempt) {
+    private void armAuthorityLossCleanup(SourceAttempt attempt, InstantSource sourceClock) {
+        Instant now = sourceClock.instant();
         spots.scheduleRelocationCleanup(
-                Instant.now().plus(spots.relocationForwardRetention()),
+                now.plus(spots.relocationForwardRetention()),
+                now,
                 () -> {
                     sources.remove(attempt.goal().sourceActor().actorId(), attempt);
                     attempt.committed()
