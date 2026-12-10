@@ -96,7 +96,7 @@ scripts/local-package/build-wsl.sh dotnet java node
 
 Use the commands below to query the cache key and tool versions, and to prune the cache. The
 sharing policy is owned by
-the internal document (`zlink/handbook/zlink-development-workflow.md` in the private repository zlink-systems/docs).
+the internal document (`zlink/handbook/zlink-development-workflow.md` in the private repository zlinksystems/docs).
 
 ```bash
 scripts/local-package/build-wsl.sh --cache-key
@@ -117,10 +117,10 @@ scripts/local-package/build-wsl.sh --verify-versions
 git tag core/v<VERSION> <release-commit> && git push origin core/v<VERSION>
 
 # (3) Dispatch the build workflow at the tag ref — build.yml does not run on a tag push
-GH_REPO=zlink-systems/zlink gh workflow run build.yml --ref core/v<VERSION> -f libzlink_version=<VERSION>
+GH_REPO=zlinksystems/zlink gh workflow run build.yml --ref core/v<VERSION> -f libzlink_version=<VERSION>
 
 # (4) Confirm the release assets were produced
-GH_REPO=zlink-systems/zlink gh release view core/v<VERSION>
+GH_REPO=zlinksystems/zlink gh release view core/v<VERSION>
 
 # (5) Build the local packages (release download + checksum and provenance verification)
 scripts/local-package/build-wsl.sh cpp dotnet java node

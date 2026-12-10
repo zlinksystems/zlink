@@ -3338,7 +3338,7 @@ payload byte와 multipart part 수가 유지된다.
   우회 방지는 Review Checklist에서 검증한다. 자동화 테스트 항목이 아니다.
 
 ## 샘플 정책
-- 샘플 제작 규칙은 [`doc/spec/sample/SAMPLE_POLICY.md`](https://zlink-systems.github.io/zlink/ko/spec/sample/SAMPLE_POLICY/)
+- 샘플 제작 규칙은 [`doc/spec/sample/SAMPLE_POLICY.md`](https://zlinksystems.github.io/zlink/ko/spec/sample/SAMPLE_POLICY/)
   를 단일 기준 문서로 사용한다.
 - 이 문서는 `core/samples/`와 `bindings/*/samples/`를 함께 포괄한다.
 - 바인딩 샘플을 추가, 수정, 리뷰할 때는 위 문서를 기준으로 판단한다.

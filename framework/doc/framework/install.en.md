@@ -60,7 +60,7 @@ need them.
     first two paths use the overlay port and the recipe this repository provides.
 
     ```bash
-    git clone https://github.com/zlink-systems/zlink.git
+    git clone https://github.com/zlinksystems/zlink.git
 
     # vcpkg
     vcpkg install zlink zlink-cpp zlink-framework \
@@ -211,7 +211,7 @@ sandbox.
     pinned tag the browser bundle drifts from the server version.
 
     ```
-    https://github.com/zlink-systems/zlink.git?path=framework/languages/unity/com.zlink.stream-connector.webgl#framework-node/v0.36.0
+    https://github.com/zlinksystems/zlink.git?path=framework/languages/unity/com.zlink.stream-connector.webgl#framework-node/v0.36.0
     ```
 
     The UPM adapter carries the npm package's browser bundle and provides only the jslib and C#

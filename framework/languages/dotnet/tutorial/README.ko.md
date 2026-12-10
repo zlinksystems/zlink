@@ -116,7 +116,7 @@ Write-Output 'tutorial-http=ok'
 ```
 
 "## 단계" 아래 각 기능의 curl 명령도 적힌 응답을 반환해야 한다. 전체를 자동으로 확인하려면
-[`.github/workflows/framework-tutorial.yml`](https://github.com/zlink-systems/zlink/blob/main/.github/workflows/framework-tutorial.yml)의
+[`.github/workflows/framework-tutorial.yml`](https://github.com/zlinksystems/zlink/blob/main/.github/workflows/framework-tutorial.yml)의
 순서를 그대로 따라간다 — 모든 단계를 통과하면 마지막 줄이 `all tutorial steps
 passed`다.
 
@@ -169,7 +169,7 @@ Rider 또는 Visual Studio 2022·2026에서 `Tutorial.sln`을 연다. `Server`�
   재시작할 때도 적용된다. 기본 fencing margin은 5초이므로 첫 관찰부터 세 배인 15초 뒤에
   게시한다. 이 동안 host는 `Preparing`에 머물며 owner lease renew interval마다 다시 claim한다.
   강제 종료에서는 이전 owner lease가 기본 TTL 30초 동안 유효할 수 있어
-  ([owner lease 기본값](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#L706-L714)),
+  ([owner lease 기본값](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#L706-L714)),
   기본 설정의 가장 이른 재생성 시점은 마지막 성공 갱신 요청 시작 후 약 45초다. 아래 명령으로
   이 tutorial의 `zlink-tutorial:*` 키만 삭제하면 만료 전 owner lease 대기는 피할 수 있지만,
   Missing descriptor의 첫 관찰부터 15초 대기는 적용된다. 같은 Redis의 다른 키는 지우지 않는다.

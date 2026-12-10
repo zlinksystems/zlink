@@ -235,7 +235,7 @@ subprojects {
                     pom {
                         name.set(project.name)
                         description.set(project.description ?: project.name)
-                        url.set("https://github.com/zlink-systems/zlink")
+                        url.set("https://github.com/zlinksystems/zlink")
                         licenses {
                             // Client-side packages ship under Apache-2.0.
                             if (project.name in setOf(
@@ -261,9 +261,9 @@ subprojects {
                             }
                         }
                         scm {
-                            connection.set("scm:git:https://github.com/zlink-systems/zlink.git")
-                            developerConnection.set("scm:git:git@github.com:zlink-systems/zlink.git")
-                            url.set("https://github.com/zlink-systems/zlink")
+                            connection.set("scm:git:https://github.com/zlinksystems/zlink.git")
+                            developerConnection.set("scm:git:git@github.com:zlinksystems/zlink.git")
+                            url.set("https://github.com/zlinksystems/zlink")
                         }
                     }
                 }

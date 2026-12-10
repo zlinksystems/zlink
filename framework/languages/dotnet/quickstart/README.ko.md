@@ -23,7 +23,7 @@ bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 
 
 ## 내려받기와 설치
 
-[`zlink-dotnet-examples`](https://github.com/zlink-systems/zlink-dotnet-examples) 저장소를
+[`zlink-dotnet-examples`](https://github.com/zlinksystems/zlink-dotnet-examples) 저장소를
 clone한다. 아래 명령은 저장소의 `quickstart/`에서 실행한다.
 
 `Directory.Packages.props`가 `Zlink.Framework`와 `Zlink.Framework.AspNetCore`의 버전을

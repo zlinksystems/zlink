@@ -104,7 +104,7 @@ language-specific rules.
 | [wire-module.md](building/wire-module.md) | Fetching the `zlink-wire` generated modules, pinning and updating the tag |
 | [versioning.md](building/versioning.md) | Versioning policy (Core, binding, framework numbers, compatibility, the 1.0 plan) |
 | [release-pipeline.md](building/release-pipeline.md) | Build script locations and the release pipeline (workflows, channels, auth) at a glance |
-| internal document (`zlink/ops/release-accounts.md` in the private repository zlink-systems/docs) | Official distribution accounts/secrets |
+| internal document (`zlink/ops/release-accounts.md` in the private repository zlinksystems/docs) | Official distribution accounts/secrets |
 | [../core/tests/README.md](../core/tests/README.md) | Test strategy, layout, and lane execution |
 | [platforms.md](building/platforms.md) | Supported platforms and compilers |
 

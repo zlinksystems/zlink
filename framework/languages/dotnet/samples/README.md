@@ -4,7 +4,7 @@
 version pinned in `Directory.Packages.props`, through separate server-role
 processes and executable client scenarios. Their domain flows and
 verification rules follow the
-[common sample scenarios](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md).
+[common sample scenarios](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md).
 
 This file runs from `samples/` in the `zlink-dotnet-examples` repository. The
 Korean canonical version is [README.ko.md](README.ko.md).
@@ -72,7 +72,7 @@ debugger is detached with the IDE's Stop button.
 
 Each sample root owns `run_sample.sh` and `run_sample.ps1`, and one invocation
 runs one sample. The
-[common sample document](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md)
+[common sample document](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md)
 owns this rule in its "The Sample Run Script And Redis Isolation Standard"
 section; what follows is only the command for this language, run from this
 `samples` directory (`framework/languages/dotnet/samples` in a repository

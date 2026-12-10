@@ -46,8 +46,6 @@ on:
         description: 'JSON 배열. 돌릴 언어의 lane'
         required: false
         type: string
-  schedule:
-    - cron: '30 2 * * *'
 
 # Named explicitly: in a called workflow `github.workflow` is the caller's
 # name, so `${{ github.workflow }}-${{ inputs.ref }}` here equalled

@@ -28,7 +28,7 @@ class ZlinkConan(ConanFile):
     name = "zlink"
     license = "MPL-2.0"
     url = "https://github.com/conan-io/conan-center-index"
-    homepage = "https://github.com/zlink-systems/zlink"
+    homepage = "https://github.com/zlinksystems/zlink"
     description = "High-performance asynchronous messaging library"
     topics = ("messaging", "networking", "ipc", "asynchronous")
 

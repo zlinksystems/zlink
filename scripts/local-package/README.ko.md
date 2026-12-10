@@ -97,7 +97,7 @@ scripts/local-package/build-wsl.sh dotnet java node
 ```
 
 Cache key·도구 버전 조회와 cache 정리는 다음 명령을 사용한다.
-공유 정책은 내부 문서(비공개 저장소 zlink-systems/docs의 `zlink/handbook/zlink-development-workflow.ko.md` §4.1)에서 정한다.
+공유 정책은 내부 문서(비공개 저장소 zlinksystems/docs의 `zlink/handbook/zlink-development-workflow.ko.md` §4.1)에서 정한다.
 
 ```bash
 scripts/local-package/build-wsl.sh --cache-key
@@ -118,10 +118,10 @@ scripts/local-package/build-wsl.sh --verify-versions
 git tag core/v<VERSION> <release-commit> && git push origin core/v<VERSION>
 
 # ③ 태그 ref로 빌드 워크플로를 dispatch한다 — build.yml은 태그 push로는 돌지 않는다
-GH_REPO=zlink-systems/zlink gh workflow run build.yml --ref core/v<VERSION> -f libzlink_version=<VERSION>
+GH_REPO=zlinksystems/zlink gh workflow run build.yml --ref core/v<VERSION> -f libzlink_version=<VERSION>
 
 # ④ release asset 생성을 확인한다
-GH_REPO=zlink-systems/zlink gh release view core/v<VERSION>
+GH_REPO=zlinksystems/zlink gh release view core/v<VERSION>
 
 # ⑤ local package를 생성한다 (release 다운로드 + checksum·provenance 검증)
 scripts/local-package/build-wsl.sh cpp dotnet java node

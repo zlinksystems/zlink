@@ -17,7 +17,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 set(ZLINK_FRAMEWORK_CPP_VERSION "0.35.0")
-set(ZLINK_RELEASES "https://github.com/zlink-systems/zlink/releases/download")
+set(ZLINK_RELEASES "https://github.com/zlinksystems/zlink/releases/download")
 set(ZLINK_ROOT "${CMAKE_CURRENT_LIST_DIR}/.zlink")
 
 function(zlink_fail)

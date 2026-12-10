@@ -4,7 +4,7 @@
   "license": "Elastic-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/zlink-systems/zlink.git",
+    "url": "https://github.com/zlinksystems/zlink.git",
     "directory": "framework/languages/node/packages/framework-codec-protobuf"
   },
   "homepage": "https://zlink.systems/",

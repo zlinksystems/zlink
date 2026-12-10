@@ -223,7 +223,7 @@ EXAMPLE_REPOSITORIES = {
 PLACEHOLDER_RE = re.compile(
     r"framework/languages/<(?:언어|language|lang)>/(tutorial|samples)(?:/([A-Za-z0-9_.-]+))?")
 EXAMPLE_REPOSITORY_RE = re.compile(
-    r"https://github\.com/zlink-systems/zlink-<(?:언어|language|lang)>-examples")
+    r"https://github\.com/zlinksystems/zlink-<(?:언어|language|lang)>-examples")
 
 
 def resolve_language_paths(text: str, lang_dir: str) -> str:
@@ -239,7 +239,7 @@ def resolve_language_paths(text: str, lang_dir: str) -> str:
 
     text = PLACEHOLDER_RE.sub(repl, text)
     return EXAMPLE_REPOSITORY_RE.sub(
-        f"https://github.com/zlink-systems/{EXAMPLE_REPOSITORIES[lang_dir]}", text)
+        f"https://github.com/zlinksystems/{EXAMPLE_REPOSITORIES[lang_dir]}", text)
 
 
 def link_chapter_refs(text: str, available: dict[str, str], suffix: str) -> str:

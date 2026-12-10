@@ -5,18 +5,6 @@ name: Actions cache prune
 # repository cache limit (#6699), so after each workflow that saves main caches
 # (through .github/actions/main-cache) this deletes the superseded ones.
 on:
-  workflow_run:
-    # workflow_run names are filter patterns; '+' must be escaped or GitHub rejects
-    # the trigger (scheduled-failure-guard.yml).
-    workflows:
-      - 'Framework C\+\+ Verify'
-      - 'Framework C\+\+ main verify'
-      - Framework cpp main dependency cache
-      - Framework Java
-      - Framework java main dependency cache
-      - Nightly stress
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
 
 permissions:

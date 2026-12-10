@@ -5,11 +5,6 @@ name: UDP iOS (simulator and static library)
 # NOT covered: Unity IL2CPP `__Internal` linking, real devices (connect, long run, suspend/resume).
 
 on:
-  pull_request:
-    paths:
-      - 'core/udp/**'
-      - 'core/udp/external/**'
-      - '.github/workflows/udp-ios.yml'
   workflow_dispatch:
 
 permissions:

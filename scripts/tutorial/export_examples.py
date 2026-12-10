@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """quickstart·tutorial·samples를 언어별 examples 저장소 tree로 내보낸다.
 
-독자는 `git clone https://github.com/zlink-systems/zlink-<lang>-examples`로 셋을 한 번에 받는다
+독자는 `git clone https://github.com/zlinksystems/zlink-<lang>-examples`로 셋을 한 번에 받는다
 (#831). 원본은 이 저장소의 `framework/languages/<lang>/{quickstart,tutorial,samples}` 하나이고,
 미러 저장소에는 `examples-mirror.yml`이 framework 릴리스 태그와 `main` push마다 이 script의 출력을
 커밋한다(릴리스된 버전만, 규칙은 그 workflow 머리말).
@@ -120,7 +120,7 @@ README_KO = """[English](./README.md) | **한국어**
 
 # ZLink {title} examples
 
-이 저장소는 [zlink-systems/zlink](https://github.com/zlink-systems/zlink)의
+이 저장소는 [zlinksystems/zlink](https://github.com/zlinksystems/zlink)의
 framework 예제 코드를 그대로 내보낸 읽기 전용 저장소다. 코드는
 원본 저장소에서만 고치고, 그 결과가 이곳에 자동으로 실린다. `main`에는 가장 최근 릴리스와
 그 뒤 원본에 합쳐진 수정이 들어 있고, 릴리스마다 framework 버전과 같은 이름의 태그
@@ -141,7 +141,7 @@ README_EN = """**English** | [한국어](./README.ko.md)
 
 # ZLink {title} examples
 
-A read-only mirror of framework examples in [zlink-systems/zlink](https://github.com/zlink-systems/zlink).
+A read-only mirror of framework examples in [zlinksystems/zlink](https://github.com/zlinksystems/zlink).
 `main` is the latest release
 plus the fixes merged since; each release is the tag `vA.B.C` (the framework version). Send
 issues and pull requests to the source repository — this one accepts no PRs.
@@ -262,7 +262,7 @@ def externalize_readme_links(data: bytes, source: str, section: str, name: str, 
         if not relative.startswith("../") and relative != ".." and language_entry(relative, lang):
             return match.group(0)
         monorepo_path = posixpath.normpath(posixpath.join(source, posixpath.dirname(name), raw_path))
-        url = "https://github.com/zlink-systems/zlink/blob/main/" + monorepo_path
+        url = "https://github.com/zlinksystems/zlink/blob/main/" + monorepo_path
         return match.group(0).replace(destination, url + (separator + anchor if separator else ""))
 
     return README_LINK_RE.sub(replace, text).encode()

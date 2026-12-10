@@ -10,7 +10,7 @@ procedures and locations. Korean version: [`CONTRIBUTING.ko.md`](CONTRIBUTING.ko
 ## 1. Five-minute start
 
 ```bash
-git clone git@github.com:zlink-systems/zlink.git && cd zlink
+git clone git@github.com:zlinksystems/zlink.git && cd zlink
 
 # Core (with tests, Release)
 cmake -S core -B core/build -DZLINK_BUILD_TESTS=ON -DBUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
@@ -219,10 +219,10 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
   binding (`<language>/vX.Y.N`) → framework (`framework-<language>/vA.B.C`). Workflows, triggers,
   channels and verification commands are owned by
   [`doc/building/release-pipeline.md`](doc/building/release-pipeline.md); accounts and secrets by
-  internal document (`zlink/ops/release-accounts.md` in the private repository zlink-systems/docs); ConanCenter and vcpkg go
+  internal document (`zlink/ops/release-accounts.md` in the private repository zlinksystems/docs); ConanCenter and vcpkg go
   through PRs ([`doc/building/pr-drafts/`](doc/building/pr-drafts/)).
 - Supported platforms are linux-x64, linux-arm64, macos-arm64 and windows-x64. Intel
   Mac is unsupported from Core up and never appears in CI matrices or prebuilds.
 - After a release, move the baseline worktree to the new tag.
 
-Internal operating procedures are owned by `zlink/AGENTS.md` in the private repository zlink-systems/docs (see the head of `AGENTS.md`).
+Internal operating procedures are owned by `zlink/AGENTS.md` in the private repository zlinksystems/docs (see the head of `AGENTS.md`).

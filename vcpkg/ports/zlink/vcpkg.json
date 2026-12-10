@@ -2,7 +2,7 @@
   "name": "zlink",
   "version": "1.30.0",
   "description": "High-performance asynchronous messaging library",
-  "homepage": "https://github.com/zlink-systems/zlink",
+  "homepage": "https://github.com/zlinksystems/zlink",
   "license": "MPL-2.0",
   "dependencies": [
     "boost-asio",

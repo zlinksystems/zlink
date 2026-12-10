@@ -6,7 +6,7 @@ Godot 4 C# scene이 공용 Engine Lobby server에 연결한다. `EngineLobbyNode
 connector callback을 Godot main thread에서 처리하고, `PingReq` → `JoinReq` → `ChatMsg` 흐름의
 `ChatNotify`를 화면에 표시한다.
 
-Packet 이름과 JSON field는 [Engine Lobby 공통 계약](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.ko.md)을 따른다.
+Packet 이름과 JSON field는 [Engine Lobby 공통 계약](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.ko.md)을 따른다.
 
 ## Version과 package
 
@@ -32,7 +32,7 @@ dotnet build Validation/EngineLobbyValidation.csproj -c Release
 
 ## Scene 실행과 검증
 
-1. 별도 [zlink-engine-server 저장소](https://github.com/zlink-systems/zlink-engine-server/blob/main/README.ko.md)의 README에 따라 server를 설치·빌드·실행하고 `.run/stream.port`를 읽는다.
+1. 별도 [zlink-engine-server 저장소](https://github.com/zlinksystems/zlink-engine-server/blob/main/README.ko.md)의 README에 따라 server를 설치·빌드·실행하고 `.run/stream.port`를 읽는다.
 2. `EngineLobby.tscn`의 root node `Endpoint`를 `ws://127.0.0.1:<stream.port>`로 설정한다. 기본값은 `ws://127.0.0.1:22700`이다.
 3. Godot 4.4.1 .NET editor에서 project를 빌드한 뒤 scene을 실행한다. 다음 Linux 명령은 같은 editor build와 scene 실행을 display 없이 수행한다. `GODOT`에는 Godot 4.4.1 .NET 실행 파일의 경로를 지정한다.
 

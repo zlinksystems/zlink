@@ -19,53 +19,53 @@ Clone the repository below and run the samples from `samples/`.
 
 === "C++"
 
-    [:material-github: **zlink-cpp-examples**](https://github.com/zlink-systems/zlink-cpp-examples){ .md-button .md-button--primary }
+    [:material-github: **zlink-cpp-examples**](https://github.com/zlinksystems/zlink-cpp-examples){ .md-button .md-button--primary }
 
     ```bash
-    git clone https://github.com/zlink-systems/zlink-cpp-examples.git
+    git clone https://github.com/zlinksystems/zlink-cpp-examples.git
     cd zlink-cpp-examples/samples
     ```
 
 === "C#/.NET"
 
-    [:material-github: **zlink-dotnet-examples**](https://github.com/zlink-systems/zlink-dotnet-examples){ .md-button .md-button--primary }
+    [:material-github: **zlink-dotnet-examples**](https://github.com/zlinksystems/zlink-dotnet-examples){ .md-button .md-button--primary }
 
     ```bash
-    git clone https://github.com/zlink-systems/zlink-dotnet-examples.git
+    git clone https://github.com/zlinksystems/zlink-dotnet-examples.git
     cd zlink-dotnet-examples/samples
     ```
 
 === "Java"
 
-    [:material-github: **zlink-java-examples**](https://github.com/zlink-systems/zlink-java-examples){ .md-button .md-button--primary }
+    [:material-github: **zlink-java-examples**](https://github.com/zlinksystems/zlink-java-examples){ .md-button .md-button--primary }
 
     ```bash
-    git clone https://github.com/zlink-systems/zlink-java-examples.git
+    git clone https://github.com/zlinksystems/zlink-java-examples.git
     cd zlink-java-examples/samples
     ```
 
 === "Kotlin"
 
-    [:material-github: **zlink-kotlin-examples**](https://github.com/zlink-systems/zlink-kotlin-examples){ .md-button .md-button--primary }
+    [:material-github: **zlink-kotlin-examples**](https://github.com/zlinksystems/zlink-kotlin-examples){ .md-button .md-button--primary }
 
     ```bash
-    git clone https://github.com/zlink-systems/zlink-kotlin-examples.git
+    git clone https://github.com/zlinksystems/zlink-kotlin-examples.git
     cd zlink-kotlin-examples/samples
     ```
 
 
 === "Node/TypeScript"
 
-    [:material-github: **zlink-node-examples**](https://github.com/zlink-systems/zlink-node-examples){ .md-button .md-button--primary }
+    [:material-github: **zlink-node-examples**](https://github.com/zlinksystems/zlink-node-examples){ .md-button .md-button--primary }
 
     ```bash
-    git clone https://github.com/zlink-systems/zlink-node-examples.git
+    git clone https://github.com/zlinksystems/zlink-node-examples.git
     cd zlink-node-examples/samples
     ```
 
 `main` is the latest release plus the fixes merged since, with package versions pinned to that
 release. An older release is the tag `vA.B.C` (`git checkout vA.B.C`). Send issues and PRs to
-`zlink-systems/zlink`.
+`zlinksystems/zlink`.
 
 ## 2. Choosing by What You're Building
 

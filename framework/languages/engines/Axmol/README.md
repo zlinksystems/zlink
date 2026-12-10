@@ -9,7 +9,7 @@ and in the log.
 Before connecting, it registers `on("ChatNotify", callback)` and keeps the returned subscription
 handle. Each `request_json` call supplies its own completion callback for the reply or failure.
 
-The [engine-lobby sample contract](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.md) owns packet names and JSON fields.
+The [engine-lobby sample contract](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.md) owns packet names and JSON fields.
 
 ## Prerequisites
 

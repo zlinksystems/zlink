@@ -431,7 +431,7 @@ naming the object kind — the same string Id is a different key for an actor th
 spot (e.g. `authority\0actor\0user:42` and `authority\0spot\0user:42` are different
 keys), and the Spot kinds (`Entry | User | Instance`) share this segment, so one Id has
 exactly one authority row (§3.3). The
-[store record golden fixture](https://github.com/zlink-systems/zlink-wire/blob/v0.1.0/golden/store-record-v1.json)
+[store record golden fixture](https://github.com/zlinksystems/zlink-wire/blob/v0.1.0/golden/store-record-v1.json)
 pins the key-derivation vectors for this preimage shape.
 
 The provider stores and compares each record's value only as bytes, without interpreting

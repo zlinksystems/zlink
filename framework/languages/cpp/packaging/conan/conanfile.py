@@ -62,7 +62,7 @@ class ZlinkFrameworkConan(ConanFile):
     version = "0.36.0"
     package_type = "static-library"
     license = "Elastic-2.0"
-    homepage = "https://github.com/zlink-systems/zlink"
+    homepage = "https://github.com/zlinksystems/zlink"
     description = "C++ framework, HTTP client and stream connector for zlink"
     settings = "os", "arch", "compiler", "build_type"
     options = {"fPIC": [True, False], "with_etcd": [True, False]}

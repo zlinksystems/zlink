@@ -35,16 +35,16 @@ typical online game server.
 
 Clone the repository below and run the samples from `samples/`.
 
-[:material-github: **zlink-node-examples**](https://github.com/zlink-systems/zlink-node-examples){ .md-button .md-button--primary }
+[:material-github: **zlink-node-examples**](https://github.com/zlinksystems/zlink-node-examples){ .md-button .md-button--primary }
 
 ```bash
-git clone https://github.com/zlink-systems/zlink-node-examples.git
+git clone https://github.com/zlinksystems/zlink-node-examples.git
 cd zlink-node-examples/samples
 ```
 
 `main` is the latest release plus the fixes merged since, with package versions pinned to that
 release. An older release is the tag `vA.B.C` (`git checkout vA.B.C`). Send issues and PRs to
-`zlink-systems/zlink`.
+`zlinksystems/zlink`.
 
 ## 2. Choosing by What You're Building
 

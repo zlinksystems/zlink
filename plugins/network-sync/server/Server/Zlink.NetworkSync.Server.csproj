@@ -7,7 +7,7 @@
     <PackageId>Zlink.NetworkSync.Server</PackageId>
     <Description>Authoritative network sync for ZLink Framework Spot servers.</Description>
     <Authors>zlink</Authors>
-    <RepositoryUrl>https://github.com/zlink-systems/zlink</RepositoryUrl>
+    <RepositoryUrl>https://github.com/zlinksystems/zlink</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>

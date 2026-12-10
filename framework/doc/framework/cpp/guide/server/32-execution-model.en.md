@@ -22,7 +22,7 @@ View in another language — **C++** · [C#/.NET](../../../dotnet/guide/server/3
 
     You can tell what runs together inside one Spot, what queues up behind it, and what decides
     that boundary.
-    The code comes from the [Bingo sample README in the examples repository](https://github.com/zlink-systems/zlink-cpp-examples/blob/main/samples/Bingo/README.md); follow its Download, Build, and Run sections to reproduce the execution-model example.
+    The code comes from the [Bingo sample README in the examples repository](https://github.com/zlinksystems/zlink-cpp-examples/blob/main/samples/Bingo/README.md); follow its Download, Build, and Run sections to reproduce the execution-model example.
 
 [Spot](21-spot.en.md) and [Actor](22-actor.en.md) summarized it as "work addressed to it is
 handled one at a time." This chapter covers how far that sentence holds — which work shares one
@@ -168,7 +168,7 @@ below before submission.
 | --- | --- | --- |
 | `template <typename TWork> auto run_io_worker(TWork work)` | `async()` / `yield()` | `framework_error_kind_t::invalid_operation` |
 
-[The C++ Player DB write](https://github.com/zlink-systems/zlink/blob/e8524f8832c53df32c60ea0c74ca4a652d731c3e/framework/languages/cpp/templates/mmo-world-channels/my-game/server/channel/player.hpp#L44-L48) uses `async()` to keep the turn while awaiting the write, so other requests in the same Spot do not read the gold balance before it is stored.
+[The C++ Player DB write](https://github.com/zlinksystems/zlink/blob/e8524f8832c53df32c60ea0c74ca4a652d731c3e/framework/languages/cpp/templates/mmo-world-channels/my-game/server/channel/player.hpp#L44-L48) uses `async()` to keep the turn while awaiting the write, so other requests in the same Spot do not read the gold balance before it is stored.
 
 ## 6. Related Documents
 

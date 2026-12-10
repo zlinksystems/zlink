@@ -5,7 +5,7 @@
 This Cocos Creator web client connects to the shared Engine Lobby server. `EngineLobbyClient`
 performs `PingReq` → `PingRes` → `JoinReq` → `JoinRes` → `ChatMsg` and receives `ChatNotify`.
 `EngineLobbyBehaviour` pumps connector callbacks from Cocos `update()` and displays status in a
-Label. Packet names and JSON fields follow the [shared engine-lobby contract](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.md).
+Label. Packet names and JSON fields follow the [shared engine-lobby contract](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.md).
 
 ## Target and transport
 

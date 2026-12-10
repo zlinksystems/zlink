@@ -468,11 +468,11 @@ Raw subscription과 XPUB의 `BUFFER_TOO_SMALL`에서는 필요한 topic 길이�
 
 코드는 세 파일을 중심으로 구성된다.
 
-- [core/include/zlink_errno.h](https://github.com/zlink-systems/zlink/blob/main/core/include/zlink_errno.h)는
+- [core/include/zlink_errno.h](https://github.com/zlinksystems/zlink/blob/main/core/include/zlink_errno.h)는
   공개 확장 errno 값과 함수 범주별 result enum 8개를 정의한다.
-- [core/include/zlink/socket/api.h](https://github.com/zlink-systems/zlink/blob/main/core/include/zlink/socket/api.h)는
+- [core/include/zlink/socket/api.h](https://github.com/zlinksystems/zlink/blob/main/core/include/zlink/socket/api.h)는
   completion record용 `zlink_send_complete_result_t`를 정의한다.
-- [core/src/runtime/core/internal_errno.hpp](https://github.com/zlink-systems/zlink/blob/main/core/src/runtime/core/internal_errno.hpp)는
+- [core/src/runtime/core/internal_errno.hpp](https://github.com/zlinksystems/zlink/blob/main/core/src/runtime/core/internal_errno.hpp)는
   정규화 helper가 사용하는 내부 errno catalog를 정의한다.
 
 ### 내부 `errno`를 유지하는 이유
@@ -503,7 +503,7 @@ INVALID_ARGUMENT, NOT_SUPPORTED, INVALID_STATE, THREAD_VIOLATION, OUT_OF_MEMORY,
 INTERNAL_ERROR)을 공유한다.
 
 정규화 helper는
-[core/src/api/message/submit_result_internal.hpp](https://github.com/zlink-systems/zlink/blob/main/core/src/api/message/submit_result_internal.hpp)에
+[core/src/api/message/submit_result_internal.hpp](https://github.com/zlinksystems/zlink/blob/main/core/src/api/message/submit_result_internal.hpp)에
 있다. 이 helper는 내부 submit errno catalog를 공개 submit result로 대응시킨다.
 
 ### Request completion 정규화
@@ -513,7 +513,7 @@ NOT_FOUND, TERMINATED, PROTOCOL_ERROR, INTERNAL_ERROR, REJECTED, CONFLICT, BUSY,
 INVALID_ARGUMENT, INVALID_STATE, NOT_SUPPORTED, BACKPRESSURED)을 사용한다.
 
 정규화 helper는
-[core/src/api/message/request_result_internal.hpp](https://github.com/zlink-systems/zlink/blob/main/core/src/api/message/request_result_internal.hpp)에
+[core/src/api/message/request_result_internal.hpp](https://github.com/zlinksystems/zlink/blob/main/core/src/api/message/request_result_internal.hpp)에
 있다. 이 helper는 completion errno 값을 공개 completion result 계약으로 대응시킨다.
 
 ### Binding 표면

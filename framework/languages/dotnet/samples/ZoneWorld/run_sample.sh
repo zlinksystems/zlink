@@ -423,7 +423,7 @@ run_browser_smoke() {
   if [[ ! -d "$browser_client" ]]; then
     echo "!! --browser-smoke needs shared_sample/zoneworld/client, which lives outside the" >&2
     echo "!! samples package and ships only in a full zlink repository checkout. Clone" >&2
-    echo "!! https://github.com/zlink-systems/zlink and run this sample from" >&2
+    echo "!! https://github.com/zlinksystems/zlink and run this sample from" >&2
     echo "!! framework/languages/dotnet/samples/ZoneWorld there, or omit --browser-smoke." >&2
     return 1
   fi

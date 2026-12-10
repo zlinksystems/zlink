@@ -6,7 +6,7 @@ This Godot 4 C# scene connects to the shared Engine Lobby server. `EngineLobbyNo
 connector callbacks on the Godot main thread each frame. The client sends `PingReq`, `JoinReq`,
 and `ChatMsg`, then displays `ChatNotify` in the scene.
 
-Packet names and JSON fields follow the [shared Engine Lobby contract](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.md).
+Packet names and JSON fields follow the [shared Engine Lobby contract](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.md).
 
 ## Versions and packages
 
@@ -32,7 +32,7 @@ dotnet build Validation/EngineLobbyValidation.csproj -c Release
 
 ## Run and verify the scene
 
-1. Install, build, and start the server using the README in the separate [zlink-engine-server repository](https://github.com/zlink-systems/zlink-engine-server/blob/main/README.md). Read `.run/stream.port` there.
+1. Install, build, and start the server using the README in the separate [zlink-engine-server repository](https://github.com/zlinksystems/zlink-engine-server/blob/main/README.md). Read `.run/stream.port` there.
 2. Set the root node's `Endpoint` in `EngineLobby.tscn` to `ws://127.0.0.1:<stream.port>`. The default is `ws://127.0.0.1:22700`.
 3. Build the project in the Godot 4.4.1 .NET editor, then run the scene. These Linux commands perform the same editor build and scene run without a display. Set `GODOT` to the Godot 4.4.1 .NET executable path.
 

@@ -3,8 +3,8 @@
         <Authors>zlink</Authors>
         <Company>zlink</Company>
         <PackageLicenseExpression Condition="'$(PackageLicenseExpression)' == ''">MPL-2.0</PackageLicenseExpression>
-        <PackageProjectUrl Condition="'$(PackageProjectUrl)' == ''">https://github.com/zlink-systems/zlink</PackageProjectUrl>
-        <RepositoryUrl Condition="'$(RepositoryUrl)' == ''">https://github.com/zlink-systems/zlink</RepositoryUrl>
+        <PackageProjectUrl Condition="'$(PackageProjectUrl)' == ''">https://github.com/zlinksystems/zlink</PackageProjectUrl>
+        <RepositoryUrl Condition="'$(RepositoryUrl)' == ''">https://github.com/zlinksystems/zlink</RepositoryUrl>
         <RepositoryType Condition="'$(RepositoryType)' == ''">git</RepositoryType>
         <PackageReadmeFile Condition="'$(PackageReadmeFile)' == ''">README.md</PackageReadmeFile>
         <PublishRepositoryUrl Condition="'$(PublishRepositoryUrl)' == ''">true</PublishRepositoryUrl>

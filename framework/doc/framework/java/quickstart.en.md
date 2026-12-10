@@ -16,13 +16,13 @@ This chapter's project is `quickstart/` in the `zlink-java-examples` repository;
 the program read by the feature guides, and `samples/` live beside it.
 
 ```bash
-git clone https://github.com/zlink-systems/zlink-java-examples.git
+git clone https://github.com/zlinksystems/zlink-java-examples.git
 cd zlink-java-examples/quickstart
 ```
 
 `main` is the latest release plus the fixes merged since, with package versions pinned to that
 release. An older release is the tag `vA.B.C` (`git checkout vA.B.C`). Send issues and PRs to
-`zlink-systems/zlink`.
+`zlinksystems/zlink`.
 
 ## 1. Installation
 

@@ -1,4 +1,4 @@
-Java·Kotlin 공통 sample 시나리오를 담은 디렉터리다([공통 sample 문서](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md)가
+Java·Kotlin 공통 sample 시나리오를 담은 디렉터리다([공통 sample 문서](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md)가
 정의한다).
 
 <!-- zlink-lang: java -->

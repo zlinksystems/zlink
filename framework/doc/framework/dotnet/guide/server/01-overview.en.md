@@ -21,7 +21,7 @@ View in another language — [C++](../../../cpp/guide/server/01-overview.en.md) 
 !!! info "What you get from this chapter"
 
     You can distinguish the problems ZLink Framework solves from its main messaging surfaces.
-    The code in this chapter comes from the [language-specific example repositories](https://github.com/zlink-systems/zlink-dotnet-examples).
+    The code in this chapter comes from the [language-specific example repositories](https://github.com/zlinksystems/zlink-dotnet-examples).
 
 > This document is the entry point of the `.NET` guide. The guide explains the concepts and usage of
 > ZLink Framework directly so an `ASP.NET Core` developer can **read it and start writing

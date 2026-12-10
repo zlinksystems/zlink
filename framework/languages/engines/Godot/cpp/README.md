@@ -5,7 +5,7 @@
 This Godot 4.4.1 GDExtension scene uses the public C++ Godot stream connector adapter.
 `EngineLobbyNode` calls `dispatch()` from `_process`, so callbacks run on the Godot main thread.
 Messages follow `PingReq` → `PingRes` → `JoinReq` → `JoinRes` → `ChatMsg` → `ChatNotify`.
-Packet and JSON fields follow the [shared Engine Lobby contract](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.md).
+Packet and JSON fields follow the [shared Engine Lobby contract](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.md).
 
 ## Dependencies and installation
 
@@ -14,7 +14,7 @@ Packet and JSON fields follow the [shared Engine Lobby contract](https://github.
 - Windows: Visual Studio 2022 C++ workload and PowerShell 7
 
 This repository contains the Godot project. The platform prebuilt from the C++ framework
-[v0.36.0 release](https://github.com/zlink-systems/zlink/releases/tag/framework-cpp%2Fv0.36.0)
+[v0.36.0 release](https://github.com/zlinksystems/zlink/releases/tag/framework-cpp%2Fv0.36.0)
 includes Core, the C++ binding, the stream connector, and their CMake packages. Build only
 the existing Godot adapter from that release's source archive against the prebuilt. A monorepo
 checkout and a separate package manager are unnecessary.
@@ -26,7 +26,7 @@ Run these commands from `cpp/` in this repository.
 ```bash
 mkdir -p .zlink
 touch .zlink/.gdignore
-base=https://github.com/zlink-systems/zlink/releases/download/framework-cpp/v0.36.0
+base=https://github.com/zlinksystems/zlink/releases/download/framework-cpp/v0.36.0
 for asset in zlink-framework-cpp-0.36.0-linux-x64.tar.gz zlink-framework-cpp-0.36.0.tar.gz; do
   curl -fL "$base/$asset" -o ".zlink/$asset"
   curl -fL "$base/$asset.sha256" -o ".zlink/$asset.sha256"
@@ -41,7 +41,7 @@ git clone --branch godot-4.4.1-stable --depth 1 https://github.com/godotengine/g
 ```powershell
 New-Item -ItemType Directory -Force .zlink | Out-Null
 New-Item -ItemType File -Force .zlink/.gdignore | Out-Null
-$base = 'https://github.com/zlink-systems/zlink/releases/download/framework-cpp/v0.36.0'
+$base = 'https://github.com/zlinksystems/zlink/releases/download/framework-cpp/v0.36.0'
 foreach ($asset in @('zlink-framework-cpp-0.36.0-windows-x64.tar.gz', 'zlink-framework-cpp-0.36.0.tar.gz')) {
   curl.exe -fL "$base/$asset" -o ".zlink/$asset"
   curl.exe -fL "$base/$asset.sha256" -o ".zlink/$asset.sha256"
@@ -79,8 +79,8 @@ The GDExtension library and Windows runtime DLLs are placed in `bin/`.
 
 ## Run and verify
 
-1. Clone the separate [`zlink-engine-server` repository](https://github.com/zlink-systems/zlink-engine-server)
-   and start the server using its [README](https://github.com/zlink-systems/zlink-engine-server/blob/main/README.md).
+1. Clone the separate [`zlink-engine-server` repository](https://github.com/zlinksystems/zlink-engine-server)
+   and start the server using its [README](https://github.com/zlinksystems/zlink-engine-server/blob/main/README.md).
    Read its `.run/stream.port`.
 2. If the port differs from 22700, set the `EngineLobbyNode` `endpoint` in `EngineLobby.tscn`
    to `ws://127.0.0.1:<stream.port>`.

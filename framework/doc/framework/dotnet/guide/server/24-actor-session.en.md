@@ -21,7 +21,7 @@ View in another language — [C++](../../../cpp/guide/server/24-actor-session.en
 !!! info "What you get from this chapter"
 
     You can bind one external client's connection to one Actor, and have that Actor push a
-    notification back over the same connection. The code comes from the [tutorial README in the examples repository](https://github.com/zlink-systems/zlink-dotnet-examples/blob/main/tutorial/README.md); follow its Download, Build, and Run sections to reproduce the results below.
+    notification back over the same connection. The code comes from the [tutorial README in the examples repository](https://github.com/zlinksystems/zlink-dotnet-examples/blob/main/tutorial/README.md); follow its Download, Build, and Run sections to reproduce the results below.
 
 A [STREAM](23-stream.en.md) session ends when its connection drops. A player's state has to
 outlive that, and what holds it is an [Actor](22-actor.en.md). **This chapter binds the two** —
@@ -150,7 +150,7 @@ connection, and what happens while the Actor moves to another node are covered b
 - Where the connection is accepted — [STREAM](23-stream.en.md)
 - The entity that gets bound — [Actor](22-actor.en.md)
 - Disconnect notices and relocation — [Session and Actor](24-actor-session.en.md)
-- A running version of this chapter's code — [the tutorial README in the examples repository](https://github.com/zlink-systems/zlink-dotnet-examples/blob/main/tutorial/README.md)
+- A running version of this chapter's code — [the tutorial README in the examples repository](https://github.com/zlinksystems/zlink-dotnet-examples/blob/main/tutorial/README.md)
 
 <script>
 (function(){function s(f){try{var d=f.contentDocument;var h=d.body?d.body.scrollHeight:0;if(h>40)f.style.height=h+"px";}catch(e){}}document.querySelectorAll("iframe.zlink-diagram").forEach(function(f){f.addEventListener("load",function(){setTimeout(function(){s(f);},250);});});[400,1000,2000].forEach(function(t){setTimeout(function(){document.querySelectorAll("iframe.zlink-diagram").forEach(s);},t);});window.addEventListener("resize",function(){setTimeout(function(){document.querySelectorAll("iframe.zlink-diagram").forEach(s);},150);});})();

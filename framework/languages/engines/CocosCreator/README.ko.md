@@ -5,7 +5,7 @@
 Cocos Creator web client가 공용 Engine Lobby server에 연결한다. `EngineLobbyClient`는
 `PingReq` → `PingRes` → `JoinReq` → `JoinRes` → `ChatMsg` 흐름을 실행하고 `ChatNotify`를 받는다.
 `EngineLobbyBehaviour`는 Cocos의 `update()`에서 connector callback을 pump하고 Label에 상태를 표시한다.
-Packet 이름과 JSON field는 [공통 engine-lobby 계약](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.ko.md)을 따른다.
+Packet 이름과 JSON field는 [공통 engine-lobby 계약](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.ko.md)을 따른다.
 
 ## 대상과 transport
 

@@ -393,7 +393,7 @@ bytes를 그대로 이어 붙이며 길이 접두사를 붙이지 않는다 — 
 그대로 적은 literal `actor` 또는 `spot`이다 — 같은 문자열 Id라도 actor와 spot은 다른 key이며
 (예: `authority\0actor\0user:42`와 `authority\0spot\0user:42`는 다른 key다), Spot 종류
 (`Entry | User | Instance`)는 이 segment를 공유해 한 Id당 하나의 authority row만
-존재한다(§3.3). [Store record golden fixture](https://github.com/zlink-systems/zlink-wire/blob/v0.1.0/golden/store-record-v1.json)가
+존재한다(§3.3). [Store record golden fixture](https://github.com/zlinksystems/zlink-wire/blob/v0.1.0/golden/store-record-v1.json)가
 이 preimage 구조의 key 파생 벡터를 고정한다.
 
 각 record의 value는 provider가 의미를 해석하지 않고 bytes로만 저장·비교한다. Creation

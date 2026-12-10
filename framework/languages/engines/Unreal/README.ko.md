@@ -10,7 +10,7 @@ Actor는 연결 전에 `On(ChatNotify, callback)`을 등록한다. 각 `RequestJ
 받을 자체 완료 callback을 전달한다.
 
 Packet 이름과 JSON field의 소유 문서는
-[`engine-lobby` sample contract](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.ko.md)다.
+[`engine-lobby` sample contract](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.ko.md)다.
 이 project는 엔진 전용 alias나 field를 추가하지 않는다.
 
 ## Unreal과 connector version

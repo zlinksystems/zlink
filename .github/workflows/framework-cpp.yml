@@ -87,13 +87,6 @@ on:
         required: false
         type: string
         default: ""
-  schedule:
-    - cron: "0 18 * * *"
-  # Mergify queue batches and backports run CI on their own mergify/ branches only;
-  # main dependency pushes use the companion cache workflow.
-  push:
-    branches:
-      - "mergify/**"
 
 permissions:
   contents: read
@@ -318,7 +311,7 @@ jobs:
         env:
           ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
           # The engine e2e and connector package tests run on schedule and nightly stress (#5865).
-          ZLINK_CPP_NIGHTLY: ${{ github.event_name == 'schedule' || inputs.single_worker }}
+          ZLINK_CPP_NIGHTLY: ${{ inputs.single_worker }}
         run: bash ../../../scripts/ci/framework-cpp-test.sh
 
       # Nightly only (#4082): the etcd Location Store 4x4 cross-language

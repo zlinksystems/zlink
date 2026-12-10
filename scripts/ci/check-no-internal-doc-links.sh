@@ -30,8 +30,10 @@ moved = {
 }
 self_path = "scripts/ci/check-no-internal-doc-links.sh"
 basenames = {posixpath.basename(name) for name in moved}
+github_owner = r"zlink-?systems"
+private_docs_path = re.compile(rf"^/{github_owner}/docs(?:/|$)")
 reference_hint = re.compile("|".join(re.escape(name) for name in basenames)
-                            + r"|github\.com/zlink-systems/docs")
+                            + rf"|github\.com/{github_owner}/docs")
 paths = subprocess.check_output(
     ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"]
 ).decode("utf-8").split("\0")
@@ -58,12 +60,11 @@ for name in sorted(set(paths)):
             url = urlsplit(token)
             if url.scheme and url.netloc:
                 if (url.netloc.lower() == "github.com"
-                        and (url.path.rstrip("/") == "/zlink-systems/docs"
-                             or url.path.startswith("/zlink-systems/docs/"))):
+                        and private_docs_path.match(url.path)):
                     failures.append((name, number, "private GitHub URL"))
                     break
                 # 공개 저장소의 옛 GitHub 링크도 더 이상 유효하지 않다.
-                candidate = re.sub(r"^/zlink-systems/zlink/(?:blob|raw)/[^/]+/", "", url.path)
+                candidate = re.sub(rf"^/{github_owner}/zlink/(?:blob|raw)/[^/]+/", "", url.path)
                 candidates = {posixpath.normpath(candidate)}
             else:
                 candidates = {

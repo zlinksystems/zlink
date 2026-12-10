@@ -5,7 +5,7 @@
 > 메시징 엔진, 7개 언어 bindings, 실시간 메시징 framework —
 > 연결·상태·라우팅을 함께 관리해야 하는 서비스를 위한 플랫폼입니다.
 
-[![Build](https://github.com/zlink-systems/zlink/actions/workflows/build.yml/badge.svg)](https://github.com/zlink-systems/zlink/actions/workflows/build.yml)
+[![Build](https://github.com/zlinksystems/zlink/actions/workflows/build.yml/badge.svg)](https://github.com/zlinksystems/zlink/actions/workflows/build.yml)
 [![License: MPL-2.0 / Elastic License 2.0 / Apache-2.0](https://img.shields.io/badge/License-multiple-blue.svg)](./doc/license/README.ko.md)
 
 | | |
@@ -175,7 +175,7 @@ Core 빌드 성공, 언어 패키지 빌드, clean consumer 검증, 실제 clien
 | [`scripts/`](./scripts/) | 로컬 패키징, gate, 성능 측정 도구 |
 
 canonical wire(service wire schema와 그 bytes를 고정하는 golden fixture)는 `framework/` 아래에 두지
-않는다. 별도 저장소 [`zlink-wire`](https://github.com/zlink-systems/zlink-wire)가 schema, golden fixture,
+않는다. 별도 저장소 [`zlink-wire`](https://github.com/zlinksystems/zlink-wire)가 schema, golden fixture,
 생성기 설정, 생성 결과 대조 검사를 소유한다. `framework/languages/` 아래 각 언어 Runtime은 그 저장소의
 생성 모듈을 버전 tag로 고정해 참조한다. 자세한 규칙은
 [저장소 경계와 버전 고정](./framework/doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.ko.md)에 있다.

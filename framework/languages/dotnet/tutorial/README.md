@@ -128,7 +128,7 @@ Write-Output 'tutorial-http=ok'
 Each feature's own `curl` command under the Korean canonical's chapter
 walkthrough must return the response written next to it for that feature to
 count as working. To check the whole tutorial the way CI does, follow
-[`.github/workflows/framework-tutorial.yml`](https://github.com/zlink-systems/zlink/blob/main/.github/workflows/framework-tutorial.yml)
+[`.github/workflows/framework-tutorial.yml`](https://github.com/zlinksystems/zlink/blob/main/.github/workflows/framework-tutorial.yml)
 in order -- its last line after every step passes is `all tutorial steps
 passed`.
 
@@ -185,7 +185,7 @@ order. Stop with the IDE's Stop button.
   host remains `Preparing` during this wait and retries at the owner lease
   renewal interval. After a forced stop, the previous owner lease can remain
   valid for up to 30 seconds (the default TTL)
-  ([default owner lease settings](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#L706-L714)),
+  ([default owner lease settings](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#L706-L714)),
   making the earliest recreation about 45 seconds after the last successful
   renewal started. Clearing only this tutorial's `zlink-tutorial:*` keys
   avoids waiting for that stale lease; a missing descriptor still waits 15

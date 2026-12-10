@@ -4,7 +4,7 @@
 
 This page summarizes **where** (GitHub Actions workflow), **how** (trigger and authentication), and
 **to where** (public channel) each zlink component is built and released. Procedures live in the
-[packaging guide](./packaging.md); accounts and secrets in internal document (`zlink/ops/release-accounts.md` in the private repository zlink-systems/docs).
+[packaging guide](./packaging.md); accounts and secrets in internal document (`zlink/ops/release-accounts.md` in the private repository zlinksystems/docs).
 Every release runs in GitHub Actions; nothing is published from a local machine.
 
 ## 1. Release path per component
@@ -23,7 +23,7 @@ Every release runs in GitHub Actions; nothing is published from a local machine.
 | Framework JVM | `systems.zlink:zlink-framework-*` artifacts (incl. Kotlin) | Maven Central | `framework-release.yml` | `framework-java/v*` tag or `target=java` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
 | Framework .NET | `Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector`, etc. | nuget.org | `release-dotnet.yml` (target `framework`) | `framework-dotnet/v*` tag or dispatch | nuget Trusted Publishing |
 | Documentation site | mkdocs static site | GitHub Pages | `docs.yml` | push to `main` (doc paths) | `GITHUB_TOKEN` |
-| Examples mirrors | the tree `scripts/tutorial/export_examples.py` exports from `framework/languages/<lang>/{quickstart,tutorial,samples}` | five read-only repositories `zlink-systems/zlink-<lang>-examples`; Java and Kotlin have separate exported trees but share the Java framework release; `main` = latest release plus later fixes, tags `vA.B.C` | `examples-mirror.yml` | called (`workflow_call`) by the release workflows (`framework-release.yml`, `release-dotnet.yml`) after that language's packages are published and its tutorial verified (tagged on the mirror too; a tag push itself does not run this workflow — the packages do not exist yet at that moment, #884), or a `ref` dispatch; a `main` push does not run it — between releases main's examples use unpublished APIs and the smoke fails (#997); `examples-smoke.yml` builds and runs the same tree's lane for that language without a checkout before the push | one write deploy key per mirror (`EXAMPLES_MIRROR_KEY_<LANG>`) |
+| Examples mirrors | the tree `scripts/tutorial/export_examples.py` exports from `framework/languages/<lang>/{quickstart,tutorial,samples}` | five read-only repositories `zlinksystems/zlink-<lang>-examples`; Java and Kotlin have separate exported trees but share the Java framework release; `main` = latest release plus later fixes, tags `vA.B.C` | `examples-mirror.yml` | called (`workflow_call`) by the release workflows (`framework-release.yml`, `release-dotnet.yml`) after that language's packages are published and its tutorial verified (tagged on the mirror too; a tag push itself does not run this workflow — the packages do not exist yet at that moment, #884), or a `ref` dispatch; a `main` push does not run it — between releases main's examples use unpublished APIs and the smoke fails (#997); `examples-smoke.yml` builds and runs the same tree's lane for that language without a checkout before the push | one write deploy key per mirror (`EXAMPLES_MIRROR_KEY_<LANG>`) |
 
 Python, Go, and Rust bindings have jobs in `bindings-release.yml` but are outside the public release
 scope. `core-conan-release.yml` is a legacy workflow for a private Conan remote and has no secrets.

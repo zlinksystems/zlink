@@ -48,7 +48,7 @@ later installs reuse it locally.
 
 ## Download and install
 
-Clone the [`zlink-cpp-examples`](https://github.com/zlink-systems/zlink-cpp-examples) repository.
+Clone the [`zlink-cpp-examples`](https://github.com/zlinksystems/zlink-cpp-examples) repository.
 Every command below runs inside its `samples/` directory.
 
 One script, `bootstrap.cmake`, does the install -- it is the first line of the [Build](#build)
