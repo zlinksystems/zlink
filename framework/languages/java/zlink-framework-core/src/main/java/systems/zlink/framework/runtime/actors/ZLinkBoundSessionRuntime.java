@@ -144,7 +144,6 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 encoded.payload().getFirst(),
                 options,
                 actorSlot,
-                spotNode != null,
                 metadataPolicy);
     }
 
@@ -165,7 +164,6 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             Message payload,
             ZLinkBoundSessionSendOptions options,
             ZLinkSessionActorsRuntime.ActorSlot actorSlot,
-            boolean nativeBinding,
             ZLinkRelayMetadataPolicy metadataPolicy,
             AtomicBoolean submitGate)
             implements ZLinkBoundSessionSendCall {
@@ -176,7 +174,6 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 Message payload,
                 ZLinkBoundSessionSendOptions options,
                 ZLinkSessionActorsRuntime.ActorSlot actorSlot,
-                boolean nativeBinding,
                 ZLinkRelayMetadataPolicy metadataPolicy) {
             this(
                     stream,
@@ -185,7 +182,6 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                     payload,
                     options,
                     actorSlot,
-                    nativeBinding,
                     metadataPolicy,
                     new AtomicBoolean());
         }
@@ -198,7 +194,6 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                     payload,
                     options.withPacketName(packetName),
                     actorSlot,
-                    nativeBinding,
                     metadataPolicy,
                     submitGate);
         }
@@ -212,7 +207,6 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                     payload,
                     options.withMetadata(key, value),
                     actorSlot,
-                    nativeBinding,
                     metadataPolicy,
                     submitGate);
         }
@@ -226,7 +220,6 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                     payload,
                     options.withUnreliableChannel(channel),
                     actorSlot,
-                    nativeBinding,
                     metadataPolicy,
                     submitGate);
         }
@@ -238,11 +231,6 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 return duplicate;
             }
             int channel = options.unreliableChannel();
-            if (channel >= 0 && !nativeBinding) {
-                payload.close();
-                return CompletableFuture.failedFuture(
-                        ZLinkOneWayCalls.noUnreliableBoundSessionRoute(null));
-            }
             try (ZLinkFlowContext.Scope flowScope =
                     actorRuntime != null ? actorRuntime.enterApplicationFlow() : null) {
                 ZLinkStreamHeader header = metadataPolicy.actorToSession(options).header();
