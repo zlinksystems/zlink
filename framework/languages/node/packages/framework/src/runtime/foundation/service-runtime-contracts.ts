@@ -225,6 +225,8 @@ export interface ZLinkMessageFollowOrigin {
 }
 
 export interface ReceiveRecord {
+  readonly commandId?: number;
+  readonly serviceIngress?: import('./raw-service-mesh-runtime').RawServiceIngressRecord;
   readonly receivedAt?: Date;
   /** Resolve record prerequisites in owner order, outside an application handler turn. */
   readonly prepareDispatch?: (

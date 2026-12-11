@@ -96,20 +96,26 @@ export type ZLinkRelocationChunkAcceptance = 'accepted' | 'duplicate' | 'complet
  * non-retryable explicit failure (spec 28 §4.3) and partial payloads are
  * never exposed.
  */
-export class ZLinkRelocationPayloadAssembly {
-  private readonly buffer: Buffer;
+export interface ZLinkRelocationChunkSink<T> {
+  push(data: Uint8Array): void;
+  finish(): T;
+}
+
+export class ZLinkRelocationPayloadAssembly<T = Buffer> {
+  private readonly sink: ZLinkRelocationChunkSink<T>;
   private nextOrdinal = 0;
   private receivedBytes = 0;
-  private outcome?: { readonly payload: Buffer } | { readonly error: Error };
+  private outcome?: { readonly payload: T } | { readonly error: Error };
   private readonly waiters: Array<{
-    resolve: (payload: Buffer) => void;
+    resolve: (payload: T) => void;
     reject: (error: Error) => void;
   }> = [];
 
   constructor(
     readonly totalLength: number,
     readonly chunkCount: number,
-    readonly checksumCrc32c: number
+    readonly checksumCrc32c: number,
+    sink?: ZLinkRelocationChunkSink<T>
   ) {
     if (!Number.isSafeInteger(totalLength) || totalLength < 0) {
       throw new RangeError('Relocation payload total length is invalid.');
@@ -122,7 +128,7 @@ export class ZLinkRelocationPayloadAssembly {
     ) {
       throw new RangeError('Relocation payload chunk count is invalid.');
     }
-    this.buffer = Buffer.alloc(totalLength);
+    this.sink = sink ?? this.bufferedSink() as ZLinkRelocationChunkSink<T>;
     if (chunkCount === 0) this.finish();
   }
 
@@ -153,7 +159,11 @@ export class ZLinkRelocationPayloadAssembly {
     ) {
       return this.conflict('Relocation chunks do not cover the declared payload length.');
     }
-    this.buffer.set(data, this.receivedBytes);
+    try {
+      this.sink.push(data);
+    } catch (error) {
+      throw this.fail(error instanceof Error ? error : new Error(String(error)));
+    }
     this.receivedBytes += data.byteLength;
     this.nextOrdinal += 1;
     if (this.nextOrdinal === this.chunkCount) {
@@ -164,7 +174,7 @@ export class ZLinkRelocationPayloadAssembly {
   }
 
   /** Resolves with the verified payload or rejects with the explicit failure. */
-  payload(): Promise<Buffer> {
+  payload(): Promise<T> {
     if (this.outcome !== undefined) {
       return 'payload' in this.outcome
         ? Promise.resolve(this.outcome.payload)
@@ -187,15 +197,27 @@ export class ZLinkRelocationPayloadAssembly {
   }
 
   private finish(): void {
-    if (crc32c(this.buffer) !== this.checksumCrc32c) {
-      // Spec 28 §9: an assembled-checksum mismatch on an ordered reliable
-      // connection signals an implementation defect or memory corruption.
-      // It is an explicit, non-retryable failure and the partial payload is
-      // never used for Restore.
-      throw this.fail('Relocation payload checksum mismatch after chunk assembly.');
+    let payload: T;
+    try {
+      payload = this.sink.finish();
+    } catch (error) {
+      throw this.fail(error instanceof Error ? error : new Error(String(error)));
     }
-    this.outcome = { payload: this.buffer };
-    for (const waiter of this.waiters.splice(0)) waiter.resolve(this.buffer);
+    this.outcome = { payload };
+    for (const waiter of this.waiters.splice(0)) waiter.resolve(payload);
+  }
+
+  private bufferedSink(): ZLinkRelocationChunkSink<Buffer> {
+    const buffer = Buffer.alloc(this.totalLength);
+    return {
+      push: (data) => buffer.set(data, this.receivedBytes),
+      finish: () => {
+        if (crc32c(buffer) !== this.checksumCrc32c) {
+          throw new Error('Relocation payload checksum mismatch after chunk assembly.');
+        }
+        return buffer;
+      }
+    };
   }
 
   private conflict(message: string): never {

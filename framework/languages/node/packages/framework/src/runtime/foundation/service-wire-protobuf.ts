@@ -1,3 +1,5 @@
+import type { ServiceWireCommand } from './service-wire-constants.generated';
+import type { ServiceApplicationPayload } from './service-wire-m6a-codec';
 import { Reader, type IConversionOptions, type Writer } from 'protobufjs/minimal';
 import { zlink } from '../protocol/generated/service-wire-v1';
 import {
@@ -110,4 +112,24 @@ export function decodeServiceWireRecord(
     value
   );
   return { value, payload };
+}
+
+export function encodeServiceRecord(
+  command: keyof typeof ServiceWireCommand,
+  body: ServiceWireValue
+): Buffer {
+  const bytes = encodeServiceWireMessage('ServiceRecord', { [command]: body });
+  return Buffer.isBuffer(bytes)
+    ? bytes
+    : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+export function serviceApplicationPayload(
+  body: ServiceWireValue,
+  payload: Uint8Array
+): ServiceApplicationPayload {
+  const { packetName, contentType } = body.payloadDescriptor as Pick<
+    ServiceApplicationPayload, 'packetName' | 'contentType'
+  >;
+  return { packetName, contentType, payload };
 }

@@ -151,7 +151,8 @@ export interface ZLinkBackendMeshNode {
     readonly placementWeight: number;
     readonly activeCapacityLimit: number;
     readonly pendingCapacityLimit: number;
-    readonly objectCapabilities: readonly string[];
+    readonly statefulCapabilities: readonly import('../../foundation/service-topology-registry').ServiceStatefulCapability[];
+    readonly spotTypes: readonly string[];
     readonly maintenanceWave?: string;
   }): void;
   selectObjectPlacement(stableType: string): ZLinkBackendObjectPlacement;

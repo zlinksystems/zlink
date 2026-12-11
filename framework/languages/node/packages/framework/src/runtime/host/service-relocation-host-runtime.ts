@@ -47,7 +47,6 @@ import {
 import {
   ZLinkDispatchErrorSurface,
   ZLinkDispatchMessageKind,
-  ZLinkRuntimeDispatchErrorAction as ZLinkDispatchErrorAction,
   ZLinkRuntimeMessageFlowOutcome as ZLinkMessageFlowOutcome
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 
@@ -88,7 +87,6 @@ import {
   type ZLinkMessageFlowTracer
 } from '../diagnostics/message-flow';
 import { currentFlowContext } from '../diagnostics/flow-context';
-import { dispatchErrorDetails } from '../diagnostics/dispatch-error-details';
 import { isStructuralGuardEnabled, trackDiagnosticCompletion } from '../execution/state-lane';
 import {
   RECREATE_RELOCATION_CONTENT_TYPE,
@@ -127,7 +125,7 @@ import {
 import {
   ServiceRelocationAuthorityPayloadCodec,
   computeBoundaryChecksum,
-  decodeServiceRelocationEnvelope,
+  createServiceRelocationStreamDecoder,
   encodeServiceRelocationEnvelope,
   serviceRelocationIdFromWire,
   serviceRelocationAuthoritySlotIdentity,
@@ -153,13 +151,15 @@ import {
   type ServiceStatefulMailboxData
 } from '../foundation/service-stateful-runtime';
 import {
-  M6bServiceWireCommand,
   decodeMaintenanceReplyRelay,
-  decodeMaintenanceReplyRelayAck,
   decodeServiceWireFrozenRecord,
-  decodeSessionRelocationRoute,
-  decodeSessionRelocationSeal,
-  decodeSessionRelocationSealed,
+  projectMaintenanceRelocationControl,
+  projectMaintenanceReplyRelay,
+  projectMaintenanceReplyRelayAck,
+  projectSessionRelocationRoute,
+  projectSessionRelocationSeal,
+  projectSessionRelocationSealed,
+  encodeMaintenanceRelocationFrames,
   encodeMaintenanceReplyRelay,
   encodeMaintenanceReplyRelayAck,
   encodeServiceWireFrozenActorApplicationRecord,
@@ -188,8 +188,10 @@ import {
 import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants.generated';
 import { ServiceWireProtocolError } from '../foundation/service-wire-m6a-codec';
 import {
-  decodeActorLeftCommand,
-  encodeActorLeftCommand,
+  encodeServiceRecord,
+  type ServiceWireValue
+} from '../foundation/service-wire-protobuf';
+import {
   enumWireRelocationPhase,
   type ActorLeftCommand
 } from '../protocol/service_wire_codec.generated';
@@ -251,8 +253,6 @@ import {
   type ZLinkRelocationStateAdapterLike
 } from './relocation-state-adapter';
 import {
-  decodeServiceRelocationControlRequest,
-  serviceRelocationControlCommand,
   decodeServiceRelocationControlResponse,
   encodeServiceRelocationControlRequest,
   encodeServiceRelocationControlResponse,
@@ -388,7 +388,7 @@ interface TargetPayloadAssembly {
   readonly prepare: ServiceMaintenanceRelocationPrepare;
   readonly fingerprint: string;
   readonly authenticatedSourceNodeRid: string;
-  readonly assembly: ZLinkRelocationPayloadAssembly;
+  readonly assembly: ZLinkRelocationPayloadAssembly<ServiceRelocationEnvelope>;
 }
 
 /** One authority read decides commit and the snapshots eligible for Follow. */
@@ -401,7 +401,7 @@ interface SourceCutoverWindow {
   readonly meshName: string;
   readonly targetNodeRid: RoutingId;
   /** Boundary batch frames plus the cutover frame, retained until authority settlement. */
-  frames?: readonly Buffer[];
+  frames?: readonly (Uint8Array | readonly Uint8Array[])[];
   /** The ready route used to submit the retained batch. */
   submittedRouteGeneration?: bigint;
   readonly cutoverSubmittedAtMs: number;
@@ -1098,72 +1098,72 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     record: ReceiveRecord,
     signal?: AbortSignal
   ): boolean | Promise<boolean> {
-    if (record.parts.length === 0) return false;
-    const payload = record.parts[0]!.data();
-    const command = serviceRelocationControlCommand(payload);
-    if (command === undefined) return false;
-    if (command === M6bServiceWireCommand.actorLeft) {
+    const ingress = record.serviceIngress;
+    if (ingress === undefined) return false;
+    const { wire } = ingress;
+    const command = wire.command;
+    if (command === 'actorLeft') {
       if (
         record.domain !== ReadyDomain.Infrastructure ||
         record.kind !== ReceiveKind.NodeSend ||
-        record.parts.length !== 1 ||
         record.sourceNodeRid === null ||
         record.sourceNodeGeneration === undefined ||
         record.sourceNodeGeneration === 0n
-      )
-        return false;
+      ) return false;
+      const value = wire.actorLeft as {
+        actorId: string;
+        actorObjectGeneration: bigint;
+        previousMembershipSpotId: string;
+        previousMembershipSpotObjectGeneration: bigint;
+        currentAuthorityOwnerGeneration: bigint;
+      };
       return this.acceptActorJoinSourceLeave(
         meshName,
         record.sourceNodeRid,
         record.sourceNodeGeneration,
-        decodeActorLeftCommand([payload], {})
+        {
+          command: 'actorLeft',
+          flags: 0,
+          actor: { actorId: value.actorId, objectGeneration: value.actorObjectGeneration },
+          previousMembership: {
+            spot: {
+              spotId: value.previousMembershipSpotId,
+              objectGeneration: value.previousMembershipSpotObjectGeneration
+            }
+          },
+          currentAuthorityOwnerGeneration: value.currentAuthorityOwnerGeneration
+        }
       );
     }
-    return this.handleControl(meshName, record, payload, command, signal);
+    return this.handleControl(meshName, record, wire, ingress.parts[1], signal);
   }
 
   private async handleControl(
     meshName: string,
     record: ReceiveRecord,
-    payload: Buffer,
-    command: number,
+    wire: ServiceWireValue,
+    payload: Uint8Array | undefined,
     signal?: AbortSignal
   ): Promise<boolean> {
-    if (command === M6bServiceWireCommand.replyRelay) {
+    const command = wire.command;
+    if (command === 'replyRelay') {
       await this.handleReplyRelay(
         meshName,
-        decodeMaintenanceReplyRelay(record.parts.map((part) => part.data())),
+        projectMaintenanceReplyRelay(wire, payload),
         record.sourceNodeRid,
         signal
       );
       return true;
     }
-    if (record.parts.length !== 1) return false;
-    if (command === M6bServiceWireCommand.sessionRelocationSealed) {
+    if (command === 'sessionRelocationSealed') {
       this.acceptSessionRelocationResponse(
-        decodeSessionRelocationSealed(payload),
+        projectSessionRelocationSealed(wire),
         record.sourceNodeRid
       );
       return true;
     }
-    if (command === M6bServiceWireCommand.sessionRelocationSeal) {
-      let request: ServiceSessionRelocationSeal;
-      try {
-        request = decodeSessionRelocationSeal(payload);
-      } catch (error) {
-        const outcome = ZLinkMessageFlowOutcome.Error;
-        flowIfEnabled(this.options.messageFlow?.(), outcome)?.trace({
-          outcome,
-          surface: ZLinkDispatchErrorSurface.StreamSession,
-          messageKind: ZLinkDispatchMessageKind.Control,
-          packetName: 'sessionRelocationSeal',
-          sourceRid: record.sourceNodeRid ?? undefined,
-          errorReason: 'invalid_frame',
-          errorAction: ZLinkDispatchErrorAction.Drop,
-          ...dispatchErrorDetails(error)
-        });
-        throw error;
-      }
+    if (command === 'sessionRelocationSeal') {
+      const request = projectSessionRelocationSeal(wire);
       let response: ServiceSessionRelocationSealed | undefined;
       try {
         response = await this.handleSessionRelocationSeal(
@@ -1195,16 +1195,16 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       }
       return true;
     }
-    if (command === M6bServiceWireCommand.sessionRelocationRoute) {
-      const request = decodeSessionRelocationRoute(payload);
+    if (command === 'sessionRelocationRoute') {
+      const request = projectSessionRelocationRoute(wire);
       await this.handleSessionRelocationRoute(meshName, request, record.sourceNodeRid, signal);
       return true;
     }
-    if (command === M6bServiceWireCommand.replyRelayAck) {
-      this.acceptReplyRelayAck(decodeMaintenanceReplyRelayAck(payload), record);
+    if (command === 'replyRelayAck') {
+      this.acceptReplyRelayAck(projectMaintenanceReplyRelayAck(wire), record);
       return true;
     }
-    let request = decodeServiceRelocationControlRequest(payload);
+    let request = projectMaintenanceRelocationControl(wire, payload);
     if (request === undefined) return false;
     // Ready(30) and Failed(53) are replies to Prepare(40), never independent
     // inbound controls. The source consumes them on Core's request reply leg.
@@ -1448,7 +1448,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       assembly: new ZLinkRelocationPayloadAssembly(
         Number(request.payloadTotalLength),
         request.payloadChunkCount,
-        request.payloadChecksumCrc32c
+        request.payloadChecksumCrc32c,
+        createServiceRelocationStreamDecoder(
+          Number(request.payloadTotalLength),
+          request.payloadChecksumCrc32c,
+          1n,
+          request.object.kind
+        )
       )
     };
     this.targetAssemblies.set(operationKey, pending);
@@ -3006,7 +3012,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         actorJoinProfile?.relayReady();
 
         const boundaryBatch: Array<{
-          readonly frame: Buffer;
+          readonly frame: readonly Uint8Array[];
           readonly frozenRecord: ServiceWireFrozenRecord;
         }> = [];
         const appendRelay = (
@@ -3023,7 +3029,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             frozenRecord
           } satisfies ServiceMaintenanceRelocationData;
           boundaryBatch.push({
-            frame: encodeServiceRelocationControlRequest(data),
+            frame: encodeMaintenanceRelocationFrames(data),
             frozenRecord
           });
         };
@@ -3350,7 +3356,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     meshName: string,
     targetNodeRid: RoutingId,
     relocationKey: string,
-    frames: readonly Buffer[],
+    frames: readonly (Uint8Array | readonly Uint8Array[])[],
     submittedRouteGeneration: bigint | undefined,
     limits: ReturnType<ZLinkHostServiceRelocationRuntime['relocationLimits']>
   ): SourceCutoverWindow {
@@ -3853,9 +3859,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         if (remainingMs <= 0) throw assemblyDeadline();
       }
 
-      let payload: Buffer;
+      let envelope: ServiceRelocationEnvelope;
       try {
-        payload = await raceAbort(pendingAssembly.assembly.payload(), signal);
+        envelope = await raceAbort(pendingAssembly.assembly.payload(), signal);
       } catch (error) {
         signal.throwIfAborted();
         if (this.disposed || error instanceof ZLinkFrameworkException) throw error;
@@ -3864,7 +3870,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         );
       }
       // Aggregate inventory generation and Restore attempt are independent (§8.3).
-      const envelope = decodeServiceRelocationEnvelope(payload, 1n, request.object.kind);
       const recovery = canonicalActorJoinRecovery(envelope.participants);
       if (
         recovery?.request.handoffId !==
@@ -4406,8 +4411,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   ): Promise<void> {
     const { actorId } = leave.actor;
     try {
-      const [frame] = encodeActorLeftCommand(leave, {});
-      const submitted = await this.sendInfrastructureControl(meshName, sourceNodeRid, frame!);
+      const frame = encodeServiceRecord('actorLeft', {
+        actorId: leave.actor.actorId,
+        actorObjectGeneration: leave.actor.objectGeneration,
+        previousMembershipSpotId: leave.previousMembership.spot.spotId,
+        previousMembershipSpotObjectGeneration: leave.previousMembership.spot.objectGeneration,
+        currentAuthorityOwnerGeneration: leave.currentAuthorityOwnerGeneration
+      });
+      const submitted = await this.sendInfrastructureControl(meshName, sourceNodeRid, frame);
       if (submitted !== SubmitResult.Ok) {
         this.diagnostic('warn', '[zlink.runtime.relocation.source_leave_submit_failed]', {
           detail: { actorId, submitted }
@@ -4488,7 +4499,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     await this.submitControlFrame(
       meshName,
       targetNodeRid,
-      encodeServiceRelocationControlRequest(request),
+      encodeMaintenanceRelocationFrames(request),
       request.kind
     );
   }
@@ -4496,7 +4507,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   async submitControlFrame(
     meshName: string,
     targetNodeRid: RoutingId,
-    frame: Buffer,
+    frame: Uint8Array | readonly Uint8Array[],
     kind: string
   ): Promise<void> {
     const submitted = await this.sendInfrastructureControl(meshName, targetNodeRid, frame);
@@ -4900,12 +4911,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       },
       (raw) => {
         const replyFrames = raw as readonly Uint8Array[];
-        if (replyFrames.length !== 1) {
-          throw new ServiceWireProtocolError(
-            `Relocation control '${key}' reply must contain exactly one frame.`
-          );
-        }
-        const response = decodeServiceRelocationControlResponse(Buffer.from(replyFrames[0]!));
+        const response = decodeServiceRelocationControlResponse(replyFrames);
         if (response.kind === 'failed') {
           validateControlFailureResponse(request, response);
         } else {

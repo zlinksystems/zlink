@@ -45,9 +45,13 @@ import {
   decodeInstanceActivationRecoveryEnvelope,
   type ServiceInstanceActivationRecoveryEnvelope
 } from '../foundation/service-instance-activation-recovery-codec';
+import { serviceMetadataToWire } from '../foundation/service-metadata-codec';
+import {
+  ServiceWireParseError,
+  ServiceWireValidationError
+} from '../foundation/service-wire-protobuf';
 
 const CREATION_REQUEST_RETENTION_MS = 24 * 60 * 60 * 1_000;
-const MAX_CREATION_REQUEST_BYTES = 1024 * 1024;
 
 interface PendingReservation {
   readonly reservationId: string;
@@ -113,7 +117,10 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
         try {
           stored = decodeInstanceActivationRecoveryEnvelope(root.bytes);
         } catch (error) {
-          if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
+          if (
+            !(error instanceof TypeError || error instanceof RangeError ||
+              error instanceof ServiceWireParseError || error instanceof ServiceWireValidationError)
+          ) throw error;
           throw new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.ProtocolError,
             'Stored Instance activation is invalid.'
@@ -126,10 +133,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
             stored.target.stableType !== target.stableType ||
             stored.target.descriptorVersion !== target.descriptorVersion ||
             stored.deadlineUnixMs !== activation.deadlineUnixMs ||
-            (stored.metadataFrame === undefined) !== (activation.metadataFrame === undefined) ||
-            (stored.metadataFrame !== undefined &&
-              activation.metadataFrame !== undefined &&
-              Buffer.compare(stored.metadataFrame, activation.metadataFrame) !== 0))
+            !sameActivationMetadata(stored.metadataFrame, activation.metadataFrame))
         ) {
           throw new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.ProtocolError,
@@ -186,9 +190,6 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       ...activation,
       targetMeshName: this.options.meshName
     });
-    if (requestBytes.byteLength > MAX_CREATION_REQUEST_BYTES) {
-      throw new RangeError('Encoded Instance activation request exceeds 1 MiB.');
-    }
     const relocationStore = this.options.relocationStore;
     if (relocationStore === undefined) {
       throw new Error('Instance activation requires a Relocation Store.');
@@ -647,4 +648,12 @@ function routeFromSnapshot(
 
 function authorityKey(spotId: string): ZLinkAuthorityKey {
   return encodeAuthorityKey('instance_spot', spotId);
+}
+
+function sameActivationMetadata(left: Uint8Array | undefined, right: Uint8Array | undefined): boolean {
+  const leftItems = serviceMetadataToWire(left)?.items ?? [];
+  const rightItems = serviceMetadataToWire(right)?.items ?? [];
+  const rightValues = new Map(rightItems.map(({ key, value }) => [key, value]));
+  return leftItems.length === rightItems.length &&
+    leftItems.every(({ key, value }) => rightValues.get(key) === value);
 }

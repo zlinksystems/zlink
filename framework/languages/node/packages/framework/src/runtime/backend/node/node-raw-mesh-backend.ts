@@ -120,9 +120,10 @@ import type {
 } from '../../foundation/service-stateful-wire-codec';
 import type {
   ServiceChannelDescriptor,
-  ServiceNodeDescriptor
+  ServiceNodeDescriptor,
+  ServiceStatefulCapability
 } from '../../foundation/service-topology-registry';
-import { SERVICE_WIRE_COMMAND_OFFSET } from '../../foundation/service-wire-binary-primitives';
+import { compareServiceWireText } from '../../foundation/service-wire-binary-primitives';
 import {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
@@ -131,12 +132,9 @@ import {
   ServiceWireFrameworkErrorCode
 } from '../../foundation/service-wire-constants.generated';
 import {
-  decodeApplicationPayloadView,
   decodeMultipartApplicationPayloadView,
-  decodeMultipartApplicationParts,
   decodeMultipartParts,
   borrowPackedMultipartApplicationFrame,
-  encodeMultipartApplicationPayload,
   encodeMultipartPayload,
   ServiceWireProtocolError,
   type ServiceApplicationPayload
@@ -237,7 +235,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   private placementWeight = ZLINK_DEFAULT_PUBLIC_WEIGHT;
   private activeCapacityLimit: number = DEFAULT_NATIVE_ACTIVE_CAPACITY;
   private pendingCapacityLimit: number = DEFAULT_ACTIVATION_CONCURRENCY_LIMIT;
-  private objectCapabilities: readonly string[] = [];
+  private statefulCapabilities: readonly ServiceStatefulCapability[] = [];
+  private spotTypes: readonly string[] = [];
   private maintenanceWave?: string;
   private mailboxRecordDropped?: (record: {
     readonly kind: 'spot_multicast' | 'actor_control' | 'actor_binding';
@@ -286,7 +285,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     readonly placementWeight: number;
     readonly activeCapacityLimit: number;
     readonly pendingCapacityLimit: number;
-    readonly objectCapabilities: readonly string[];
+    readonly statefulCapabilities: readonly ServiceStatefulCapability[];
+    readonly spotTypes: readonly string[];
     readonly maintenanceWave?: string;
   }): void {
     this.requireNotStarted();
@@ -300,7 +300,13 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       options.pendingCapacityLimit,
       'pendingCapacityLimit'
     );
-    this.objectCapabilities = [...new Set(options.objectCapabilities)].sort();
+    this.statefulCapabilities = options.statefulCapabilities
+      .map(({ objectKind, stableType, policy }) => ({ objectKind, stableType, policy }))
+      .sort((left, right) =>
+        statefulKindOrder(left.objectKind) - statefulKindOrder(right.objectKind) ||
+        compareServiceWireText(left.stableType, right.stableType)
+      );
+    this.spotTypes = [...new Set(options.spotTypes)].sort(compareServiceWireText);
     this.maintenanceWave = options.maintenanceWave;
   }
 
@@ -372,7 +378,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     sourceSpotId?: string,
     metadata?: ReadonlyMap<string, string>
   ): Promise<SubmitResult> {
-    const result = await this.requireStateful().sendToMissingInstanceSpotFrame(
+    const result = await this.requireStateful().sendToMissingInstanceSpot(
       target,
       encodeMultipartApplicationFrame(parts),
       deadlineUnixMs,
@@ -1927,7 +1933,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   createDescriptor(): ServiceNodeDescriptor {
     const channels: ServiceChannelDescriptor[] = [...this.channels]
       .map(([name, weight]) => ({ name, weight }))
-      .sort((left, right) => left.name.localeCompare(right.name));
+      .sort((left, right) => compareServiceWireText(left.name, right.name));
     return {
       meshName: this.meshName,
       nodeRoutingId: this.routingId,
@@ -1940,7 +1946,9 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       securityIdentity: 'default',
       applicationVersion: 0n,
       ...(this.maintenanceWave === undefined ? {} : { maintenanceWave: this.maintenanceWave }),
-      protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY, ...this.objectCapabilities].sort(),
+      protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
+      statefulCapabilities: this.statefulCapabilities,
+      spotTypes: this.spotTypes,
       objectRole: this.objectRole,
       placementWeight: this.placementWeight,
       activeCapacityLimit: this.activeCapacityLimit,
@@ -2586,13 +2594,13 @@ class RawStreamSessionService implements StreamSessionService {
   private async deliver(
     sessionRid: string,
     actorId: string,
-    payload: Uint8Array
+    payload: ServiceApplicationPayload
   ): Promise<boolean> {
     const target = this.sessionTargets.get(sessionRid);
     if (target === undefined) return false;
     const operation = this.stream.send(target as unknown as BindingRoutingId);
     const parts = decodeMultipartParts(
-      decodeApplicationPayloadView(payload).payload,
+      payload.payload,
       borrowMultipartPart
     );
     if (parts.length === 0) return false;
@@ -2824,19 +2832,7 @@ function decodeMultipartRecord(
   if (stateful !== undefined) {
     return decodeStatefulRecord(record, stateful);
   }
-  // RawServiceMeshRuntime admits the frozen relocation/session controls as
-  // bare service-wire frames on the infrastructure mailbox.  They are
-  // node-owned infrastructure work, not an M6A application envelope, so do
-  // not try to read `parts[1]` as an application payload frame here.  The
-  // host's relocation dispatcher decodes the canonical frame directly from
-  // `parts[0]` and any trailing frames (e.g. a Prepare's bound-session
-  // journal sideband, spec 28 §4.4) as its own node-internal ZLNI frames.
-  // Application dispatch (Channel*/NodeSend/NodeRequest 16-19 envelopes)
-  // always arrives on the application mailbox domain, so gating on
-  // `record.domain` here — rather than solely on part count — keeps a
-  // multi-frame infrastructure control (Prepare + sideband) from being
-  // misread as a 2-frame application envelope and dropped as invalid_frame.
-  if (record.parts.length === 1 || record.domain === 'infrastructure') {
+  if (record.domain === 'infrastructure') {
     const request = record.requestSequence !== undefined && record.sourceRoutingId !== undefined;
     return {
       kind: request ? ReceiveKind.NodeRequest : ReceiveKind.NodeSend,
@@ -2857,7 +2853,11 @@ function decodeMultipartRecord(
       terminalResult: 0,
       failureErrno: 0,
       ...receiveIngressLifecycle(record),
-      parts: record.parts.map((part) => Message.from(part)),
+      commandId: record.ingress?.command,
+      serviceIngress: record.ingress,
+      parts: record.parts.map((part) => ZLinkBufferMessage.fromOwned(
+        Buffer.isBuffer(part) ? part : Buffer.from(part.buffer, part.byteOffset, part.byteLength)
+      )),
       reply(parts) {
         if (!request) return SubmitResult.InvalidState;
         const values = Array.isArray(parts) ? parts : [parts];
@@ -2871,14 +2871,8 @@ function decodeMultipartRecord(
       replyActorJoin: replyActorJoinNotSupported
     };
   }
-  const header = record.parts[0]!;
-  const command = header[SERVICE_WIRE_COMMAND_OFFSET]!;
-  const payloadFrame = record.parts[1]!;
-  const parts = decodeMultipartApplicationParts(
-    payloadFrame,
-    ZLinkBufferMessage.fromOwned,
-    closeMultipartMessage
-  );
+  const command = record.command;
+  const parts = decodeMultipart(record.parts[1]!);
   const channelName = record.owner.startsWith('channel:')
     ? record.owner.slice('channel:'.length)
     : null;
@@ -2903,6 +2897,7 @@ function decodeMultipartRecord(
   const applicationJob = record.applicationJob;
   return {
     kind,
+    commandId: command,
     domain: readyDomain(record.domain),
     sourceNodeRid: (record.sourceRoutingId as RoutingId | undefined) ?? null,
     sourceSpotId: null,
@@ -3004,7 +2999,9 @@ function decodeStatefulRecord(
       ? stateful.canonicalApplicationPayload
       : payloadFrame === undefined
         ? undefined
-        : decodeMultipartApplicationPayloadView(payloadFrame));
+        : stateful.payloadDescriptor === undefined
+          ? decodeMultipartApplicationPayloadView(payloadFrame)
+          : { ...stateful.payloadDescriptor, payload: payloadFrame });
   const operationId =
     record.correlation === undefined
       ? { high: 0n, low: 0n }
@@ -3023,6 +3020,7 @@ function decodeStatefulRecord(
           spotTargetAdmission: stateful.spotTargetAdmission
         }),
     statefulMailboxRecord: record,
+    commandId: record.ingress?.command,
     domain: readyDomain(record.domain),
     sourceNodeRid: (record.sourceRoutingId as RoutingId | undefined) ?? null,
     sourceSpotId: (stateful.sourceSpotId as RoutingId | undefined) ?? null,
@@ -3235,17 +3233,20 @@ function encodeMultipart(parts: MessageLike | readonly MessageLike[]) {
   };
 }
 
-function encodeMultipartApplicationFrame(parts: MessageLike | readonly MessageLike[]): Buffer {
+function encodeMultipartApplicationFrame(parts: MessageLike | readonly MessageLike[]): ServiceApplicationPayload {
   const values = Array.isArray(parts) ? parts : [parts];
-  if (values.length === 0) throw new TypeError('Multipart payload must contain at least one part.');
-  return (
-    borrowPackedMultipartApplicationFrame(values) ??
-    encodeMultipartApplicationPayload(
-      values.map(messagePayloadView),
-      MULTIPART_PACKET_NAME,
-      MULTIPART_CONTENT_TYPE
-    )
-  );
+  const packed = borrowPackedMultipartApplicationFrame(values);
+  return packed === undefined
+    ? encodeMultipart(parts)
+    : { packetName: MULTIPART_PACKET_NAME, contentType: MULTIPART_CONTENT_TYPE, payload: packed };
+}
+
+function statefulKindOrder(kind: ServiceStatefulCapability['objectKind']): number {
+  switch (kind) {
+    case 'actor': return 0;
+    case 'user_spot': return 1;
+    case 'instance_spot': return 2;
+  }
 }
 
 function decodeMultipart(payload: Uint8Array): FrameworkMessage[] {

@@ -4,23 +4,18 @@ import type {
   ZLinkAuthorityKey,
   ZLinkPlacementObjectKind
 } from '../locations/internal-location-contracts';
+import { enumWireRelocationPhase, type TimerOverrunPolicyKind } from '../protocol/service_wire_codec.generated';
+import type { RelocationEnvelopeV1 as LegacyRelocationRecordProjection } from '../protocol/service_wire_pilot_codec.generated';
 import {
-  decodeRelocationEnvelopeV1LogicalStream as decodeInstanceRelocationEnvelope,
-  encodeRelocationEnvelopeV1LogicalStream as encodeInstanceRelocationEnvelope,
-  enumWireRelocationPhase,
-  type TimerOverrunPolicyKind
-} from '../protocol/service_wire_codec.generated';
-import {
-  canonicalFrozenRecordBytes,
-  readCanonicalFrozenRecord,
-  STATEFUL_MESSAGE_CONTEXT
+  decodeFrozenSavedWork, encodeFrozenSavedWork, encodeRelocationRecord, relocationObjectFromWire,
+  relocationObjectToWire, type ServiceWireRelocationObject
 } from './service-stateful-wire-codec';
 import {
-  decodeRelocationEnvelopeV1 as decodeGeneratedRelocationEnvelopeV1,
-  encodeRelocationEnvelopeV1 as encodeGeneratedRelocationEnvelopeV1,
-  type RelocationEnvelopeV1 as GeneratedRelocationEnvelopeV1,
-  type RelocationObjectIdentity as GeneratedRelocationObjectIdentity
-} from '../protocol/service_wire_pilot_codec.generated';
+  BOUNDS, createRelocationStreamValidator, validateRelocationRecordPayload
+} from '../protocol/generated/service_wire_validator.generated';
+import {
+  encodeServiceWireMessage, parseServiceWireMessage, serviceWireEncodedSize, ServiceWireValidationError, type ServiceWireValue
+} from './service-wire-protobuf';
 import { SHA256_DIGEST_BYTES } from './actor-join-recovery-codec';
 const MAX_RELOCATION_GENERATION = 0x7fff_ffff_ffff_ffffn;
 
@@ -30,7 +25,7 @@ const RELOCATION_LAST_PHASE = enumWireRelocationPhase('aborted');
 export interface ServiceRelocationParticipant {
   /** Wire-local participant ordinal; identity is projected from Location Store. */
   readonly participantId?: bigint;
-  /** Root projection carried by relocation-envelope-v1, never a participant identity vector. */
+  /** Root projection carried by relocation-envelope-v2, never a participant identity vector. */
   readonly rootSpotId?: string;
   readonly rootSpotGeneration?: bigint;
   readonly rootOwnerGeneration?: bigint;
@@ -41,11 +36,11 @@ export interface ServiceRelocationParticipant {
   readonly stableType: string;
   readonly objectGeneration: bigint;
   readonly authorityOwnerGeneration: bigint;
-  /** Preserves relocation-envelope-v1's absent-state projection on decode. */
+  /** Preserves relocation-envelope-v2's absent-state projection on decode. */
   readonly applicationStatePresent?: boolean;
   readonly applicationState: Uint8Array;
   readonly boundSessionState: Uint8Array;
-  readonly sessionBinding?: GeneratedRelocationEnvelopeV1['sessionBindings'][number];
+  readonly sessionBinding?: RelocationStreamRecords['sessionBindings'][number];
   readonly queuedMessages: readonly ServiceRelocationQueuedMessage[];
   readonly timers: readonly ServiceRelocationTimer[];
 }
@@ -88,7 +83,7 @@ export interface ServiceRelocationMembership {
 export interface ServiceRelocationEnvelope {
   readonly aggregateId: string;
   readonly aggregateGeneration: bigint;
-  /** Deployment ordinal carried by relocation-envelope-v1, distinct from staging identity. */
+  /** Deployment ordinal carried by relocation-envelope-v2, distinct from staging identity. */
   readonly applicationVersion?: bigint;
   readonly participants: readonly ServiceRelocationParticipant[];
   readonly memberships: readonly ServiceRelocationMembership[];
@@ -481,7 +476,7 @@ export function encodeServiceRelocationEnvelope(
       })
     )
     .sort(compareParticipantOrder);
-  const wire: GeneratedRelocationEnvelopeV1 = {
+  const wire: RelocationStreamRecords = {
     relocationHigh: aggregate.high,
     relocationLow: aggregate.low,
     object: toGeneratedRelocationObject(root, rootObjectKind),
@@ -527,34 +522,25 @@ export function encodeServiceRelocationEnvelope(
       skippedTicks: nonNegativeBigInt(value.tick.skippedTicks, 'pending timer skipped ticks')
     }))
   };
-  return Buffer.from(
-    wire.object.objectKind === 'instanceSpot'
-      ? encodeCanonicalInstanceEnvelope(wire, wire.object)
-      : encodeGeneratedRelocationEnvelopeV1(wire)
-  );
+  return encodeRelocationStream(wire);
 }
 
 export function decodeServiceRelocationEnvelope(
   payload: Uint8Array,
   aggregateGeneration: bigint,
-  objectKind?: GeneratedRelocationObjectIdentity['objectKind']
+  objectKind?: ServiceWireRelocationObject['kind']
 ): ServiceRelocationEnvelope {
-  let generated: GeneratedRelocationEnvelopeV1;
-  try {
-    generated =
-      objectKind === 'instanceSpot'
-        ? decodeCanonicalInstanceEnvelope(payload)
-        : decodeGeneratedRelocationEnvelopeV1([payload]);
-  } catch (cause) {
-    const message = cause instanceof Error ? cause.message : '';
-    if (message === 'object kind' || message === 'relocation-object-identity enum') {
-      throw new TypeError('relocation-envelope-v1 root object kind is invalid.', { cause });
-    }
-    if (message === 'relocation envelope trailing' || message.includes('trailing bytes')) {
-      throw new TypeError('Trailing relocation envelope bytes.', { cause });
-    }
-    throw new TypeError('Invalid relocation envelope.', { cause });
-  }
+  const decoder = createServiceRelocationStreamDecoder(
+    payload.byteLength, crc32c(payload), aggregateGeneration, objectKind
+  );
+  decoder.push(payload);
+  return decoder.finish();
+}
+
+function projectServiceRelocationEnvelope(
+  generated: RelocationStreamRecords,
+  aggregateGeneration: bigint
+): ServiceRelocationEnvelope {
   const aggregateId = serviceRelocationIdFromWire({
     high: generated.relocationHigh,
     low: generated.relocationLow
@@ -629,93 +615,141 @@ export function decodeServiceRelocationEnvelope(
   };
 }
 
-// Instance relocation has one participant. The aggregate codec used by the
-// other roots supports existing inventories above the generated vector bound.
-function encodeCanonicalInstanceEnvelope(
-  wire: GeneratedRelocationEnvelopeV1,
-  object: Extract<GeneratedRelocationObjectIdentity, { objectKind: 'instanceSpot' }>
-): Uint8Array {
-  if (wire.applicationStates.length !== 1) {
-    throw new TypeError('Instance Spot relocation requires one participant.');
+const attachmentParsers = {
+  JoinRelocationSavedWorkPayload(bytes: Uint8Array) {
+    const message = parseServiceWireMessage('JoinRelocationSavedWorkPayload', bytes);
+    return { message, metadataEncodedBytes: serviceWireEncodedSize(
+      'JoinRelocationSavedWorkMetadata', message.metadata as ServiceWireValue
+    ) };
   }
-  return encodeInstanceRelocationEnvelope(
-    {
-      relocation: { high: wire.relocationHigh, low: wire.relocationLow },
-      object,
-      applicationVersion: wire.applicationVersion,
-      applicationStates: wire.applicationStates.map(({ participantId, hasState, payload }) => ({
-        participantId,
-        applicationState: hasState ? { hasState: 'true', payload } : { hasState: 'false' }
-      })),
-      savedWork: wire.savedWork.map(({ participantId, order, frozenRecord }) => ({
-        participantId,
-        order,
-        record: readCanonicalFrozenRecord(frozenRecord)
-      })),
-      timerRegistrations: wire.timerRegistrations.map((timer) => ({
-        ...timer,
-        overrunPolicy: timerPolicyName(timer.overrunPolicy),
-        stopOnUnhandledException: timer.stopOnUnhandledException ? 'true' : 'false'
-      })),
-      pendingTimerTicks: wire.pendingTimerTicks,
-      sessionBindings: wire.sessionBindings
-    },
-    STATEFUL_MESSAGE_CONTEXT
-  );
+};
+
+type RelocationStreamRecords = Omit<LegacyRelocationRecordProjection, 'object'> & {
+  readonly object: ServiceWireRelocationObject;
+};
+
+function encodeRelocationStream(wire: RelocationStreamRecords): Buffer {
+  const records: Buffer[] = [];
+  let byteLength = 0;
+  const append = (header: ServiceWireValue, payload: Uint8Array = Buffer.alloc(0)) => {
+    const value = { ...header, payloadLength: payload.byteLength === 0 ? undefined : BigInt(payload.byteLength) };
+    const error = validateRelocationRecordPayload(value, payload, attachmentParsers);
+    if ('rule' in error) throw new ServiceWireValidationError(error);
+    if (byteLength + payload.byteLength > BOUNDS.relocationEnvelopeBytes) {
+      throw new RangeError('Relocation stream exceeds its encoded size bound.');
+    }
+    const bytes = encodeRelocationRecord(value, payload);
+    byteLength += bytes.byteLength;
+    records.push(bytes);
+  };
+  append({ root: {
+    relocation: { high: wire.relocationHigh, low: wire.relocationLow },
+    object: relocationObjectToWire(wire.object),
+    applicationVersion: wire.applicationVersion
+  } });
+  for (const state of wire.applicationStates) {
+    append({ applicationState: {
+      participantId: state.participantId,
+      applicationState: state.hasState ? {} : undefined
+    } }, state.payload);
+  }
+  for (const work of wire.savedWork) {
+    const { record, payload } = decodeFrozenSavedWork(work.frozenRecord);
+    append({ savedWork: { participantId: work.participantId, order: work.order, record } }, payload);
+  }
+  for (const timer of wire.timerRegistrations) {
+    append({ timerRegistration: { ...timer, overrunPolicy: timer.overrunPolicy + 1 } });
+  }
+  for (const tick of wire.pendingTimerTicks) append({ pendingTimerTick: tick });
+  for (const binding of wire.sessionBindings) append({ sessionBinding: binding });
+  if (byteLength > BOUNDS.relocationEnvelopeBytes) {
+    throw new RangeError('Relocation stream exceeds its encoded size bound.');
+  }
+  return Buffer.concat(records, byteLength);
 }
 
-function decodeCanonicalInstanceEnvelope(payload: Uint8Array): GeneratedRelocationEnvelopeV1 {
-  const wire = decodeInstanceRelocationEnvelope(payload, STATEFUL_MESSAGE_CONTEXT);
-  if (wire.object.objectKind !== 'instanceSpot') {
-    throw new TypeError('relocation-envelope-v1 root object kind is invalid.');
-  }
-  if (wire.applicationStates.length !== 1 || wire.applicationStates[0]?.participantId !== 1n) {
-    throw new TypeError('Instance Spot relocation requires one participant.');
-  }
-  if (
-    wire.savedWork.some(({ participantId }) => participantId !== 1n) ||
-    wire.timerRegistrations.some(({ participantId }) => participantId !== 1n) ||
-    wire.pendingTimerTicks.some(
-      ({ participantId, timerName }) =>
-        participantId !== 1n || !wire.timerRegistrations.some(({ name }) => name === timerName)
-    )
-  ) {
-    throw new TypeError('Instance Spot backlog names a missing participant or timer.');
-  }
+export function createServiceRelocationStreamDecoder(
+  declaredBytes: number,
+  expectedCrc32c: number,
+  aggregateGeneration: bigint,
+  objectKind?: ServiceWireRelocationObject['kind']
+): { push(chunk: Uint8Array): void; finish(): ServiceRelocationEnvelope } {
+  type Root = {
+    relocation: { high: bigint; low: bigint };
+    object: ServiceWireValue;
+    applicationVersion: bigint;
+  };
+  let root: Root | undefined;
+  const applicationStates: Array<RelocationStreamRecords['applicationStates'][number]> = [];
+  const savedWork: Array<RelocationStreamRecords['savedWork'][number]> = [];
+  const timerRegistrations: Array<RelocationStreamRecords['timerRegistrations'][number]> = [];
+  const pendingTimerTicks: Array<RelocationStreamRecords['pendingTimerTicks'][number]> = [];
+  const sessionBindings: Array<RelocationStreamRecords['sessionBindings'][number]> = [];
+  const validator = createRelocationStreamValidator({
+    declaredBytes,
+    expectedCrc32c,
+    parseHeader: (header) => parseServiceWireMessage('RelocationRecordHeader', header),
+    attachmentParsers,
+    onRecord(header: ServiceWireValue, payload) {
+      if (header.root !== undefined) root = header.root as Root;
+      if (header.applicationState !== undefined) {
+        const state = header.applicationState as { participantId: bigint; applicationState?: object };
+        applicationStates.push({
+          participantId: state.participantId, hasState: state.applicationState !== undefined, payload
+        });
+      }
+      if (header.savedWork !== undefined) {
+        const work = header.savedWork as { participantId: bigint; order: bigint; record: ServiceWireValue };
+        savedWork.push({
+          participantId: work.participantId,
+          order: work.order,
+          frozenRecord: encodeFrozenSavedWork(work.record, payload)
+        });
+      }
+      if (header.timerRegistration !== undefined) {
+        const timer = header.timerRegistration as RelocationStreamRecords['timerRegistrations'][number];
+        timerRegistrations.push({ ...timer, overrunPolicy: (timer.overrunPolicy - 1) as typeof timer.overrunPolicy });
+      }
+      if (header.pendingTimerTick !== undefined) {
+        pendingTimerTicks.push(header.pendingTimerTick as RelocationStreamRecords['pendingTimerTicks'][number]);
+      }
+      if (header.sessionBinding !== undefined) {
+        sessionBindings.push(header.sessionBinding as RelocationStreamRecords['sessionBindings'][number]);
+      }
+    }
+  });
   return {
-    relocationHigh: wire.relocation.high,
-    relocationLow: wire.relocation.low,
-    object: wire.object,
-    applicationVersion: wire.applicationVersion,
-    applicationStates: wire.applicationStates.map(({ participantId, applicationState }) => ({
-      participantId,
-      hasState: applicationState.hasState === 'true',
-      payload: applicationState.hasState === 'true' ? applicationState.payload : Buffer.alloc(0)
-    })),
-    savedWork: wire.savedWork.map(({ participantId, order, record }) => ({
-      participantId,
-      order,
-      frozenRecord: canonicalFrozenRecordBytes(record)
-    })),
-    timerRegistrations: wire.timerRegistrations.map((timer) => ({
-      ...timer,
-      overrunPolicy: timerPolicy(timer.overrunPolicy),
-      stopOnUnhandledException: timer.stopOnUnhandledException === 'true'
-    })),
-    pendingTimerTicks: wire.pendingTimerTicks,
-    sessionBindings: wire.sessionBindings
+    push(chunk) {
+      const error = validator.push(chunk);
+      if (error !== null) throw new ServiceWireValidationError(error);
+    },
+    finish() {
+      const error = validator.finish();
+      if (error !== null) throw new ServiceWireValidationError(error);
+      const object = relocationObjectFromWire(root!.object);
+      if (objectKind !== undefined && object.kind !== objectKind) {
+        throw new TypeError('Relocation stream root object kind is invalid.');
+      }
+      return projectServiceRelocationEnvelope({
+        relocationHigh: root!.relocation.high,
+        relocationLow: root!.relocation.low,
+        object,
+        applicationVersion: root!.applicationVersion,
+        applicationStates, savedWork, timerRegistrations, pendingTimerTicks, sessionBindings
+      }, aggregateGeneration);
+    }
   };
 }
 
 function toGeneratedRelocationObject(
   root: ServiceRelocationParticipant,
   objectKind: ZLinkPlacementObjectKind
-): GeneratedRelocationObjectIdentity {
+): ServiceWireRelocationObject {
   const objectId = root.rootSpotId ?? authorityGlobalId(root.key);
   const objectGeneration = root.rootSpotGeneration ?? root.objectGeneration;
   if (objectKind === 'actor') {
     return {
-      objectKind: 'actor',
+      kind: 'actor',
       actorId: objectId,
       objectGeneration,
       expectedAuthorityOwnerGeneration: root.rootOwnerGeneration ?? root.authorityOwnerGeneration
@@ -723,27 +757,27 @@ function toGeneratedRelocationObject(
   }
   if (objectKind === 'user_spot') {
     return {
-      objectKind: 'userSpot',
+      kind: 'userSpot',
       spotId: objectId,
       objectGeneration,
       expectedAuthorityOwnerGeneration: root.rootOwnerGeneration ?? root.authorityOwnerGeneration
     };
   }
   return {
-    objectKind: 'instanceSpot',
-    instanceType: root.rootStableType ?? root.stableType,
+    kind: 'instanceSpot',
+    stableType: root.rootStableType ?? root.stableType,
     spotId: objectId,
     objectGeneration
   };
 }
 
 function fromGeneratedRelocationObject(
-  object: GeneratedRelocationObjectIdentity
+  object: ServiceWireRelocationObject
 ): Pick<
   ServiceRelocationParticipant,
   'rootSpotId' | 'rootSpotGeneration' | 'rootOwnerGeneration' | 'rootObjectKind' | 'rootStableType'
 > {
-  if (object.objectKind === 'actor') {
+  if (object.kind === 'actor') {
     return {
       rootSpotId: object.actorId,
       rootSpotGeneration: object.objectGeneration,
@@ -751,7 +785,7 @@ function fromGeneratedRelocationObject(
       rootObjectKind: 'actor'
     };
   }
-  if (object.objectKind === 'userSpot') {
+  if (object.kind === 'userSpot') {
     return {
       rootSpotId: object.spotId,
       rootSpotGeneration: object.objectGeneration,
@@ -763,7 +797,7 @@ function fromGeneratedRelocationObject(
     rootSpotId: object.spotId,
     rootSpotGeneration: object.objectGeneration,
     rootObjectKind: 'instance_spot',
-    rootStableType: object.instanceType
+    rootStableType: object.stableType
   };
 }
 
@@ -926,12 +960,16 @@ export function crc32c(payload: Uint8Array): number {
 }
 
 export function computeBoundaryChecksum(
-  records: readonly { readonly frozenRecord: { readonly canonicalBytes: Uint8Array } }[],
+  records: readonly {
+    readonly frozenRecord: { readonly canonicalBytes: Uint8Array; readonly wire?: ServiceWireValue };
+  }[],
   from = 0
 ): number {
   let state = 0xffff_ffff;
   for (let index = from; index < records.length; index++) {
-    state = updateCrc32c(state, records[index]!.frozenRecord.canonicalBytes);
+    const record = records[index]!.frozenRecord;
+    const wire = record.wire ?? decodeFrozenSavedWork(record.canonicalBytes).record;
+    state = updateCrc32c(state, encodeServiceWireMessage('FrozenRecord', wire));
   }
   return (state ^ 0xffff_ffff) >>> 0;
 }
