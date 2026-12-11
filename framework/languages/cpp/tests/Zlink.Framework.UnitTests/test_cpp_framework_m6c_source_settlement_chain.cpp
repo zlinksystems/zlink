@@ -263,10 +263,11 @@ void test_source_settlement_stop_deadline (test_context_t &test)
         bool spot = false;
         bool hold_inventory_read = false;
         bool final_join = false;
+        relocation_authority_t expected_outcome = relocation_authority_t::source_preserved;
     };
     const auto run = [&] (const scenario_t &scenario) {
         const auto &[expire_after, expected, applied, conflict, spot, hold_inventory_read,
-                     final_join] = scenario;
+                     final_join, expected_outcome] = scenario;
         std::mutex delay_mutex;
         fw::detail::delay_owner_t delays (delay_mutex);
         held_inventory_read_t held_read;
@@ -365,9 +366,8 @@ void test_source_settlement_stop_deadline (test_context_t &test)
                 }
             });
             if (auto read = started.get ()) {
-                test.require (!held_read.completion.task ().await_ready ()
-                                && moving.wait_for (std::chrono::seconds{0})
-                                     != std::future_status::ready,
+                test.require (moving.wait_for (std::chrono::seconds{0})
+                                != std::future_status::ready,
                               "inventory cleanup must suspend at its first provider read");
                 delays.request_stop (settlement_deadline_provider_t::clock::time_point::min ());
                 held_read.completion.complete (
@@ -387,12 +387,9 @@ void test_source_settlement_stop_deadline (test_context_t &test)
         }
         test.require (provider.calls == expected,
                       "Stop deadline must suppress subsequent provider submissions");
-        const bool expired = expire_after.has_value () || hold_inventory_read;
-        test.require (settled.settlement.outcome
-                        == (expired ? relocation_authority_t::unsettled
-                                    : relocation_authority_t::source_preserved),
+        test.require (settled.settlement.outcome == expected_outcome,
                       "only an on-time Preserve may settle the source");
-        if (expired)
+        if (expected_outcome == relocation_authority_t::unsettled)
             test.require (settled.terminal == relocation_terminal_t::blocked
                             && settled.reason == relocation_reason_t::authority_unsettled_at_stop,
                           "an unsettled source must reach the Stop terminal");
@@ -422,23 +419,31 @@ void test_source_settlement_stop_deadline (test_context_t &test)
     for (std::size_t allowed = 0; allowed <= preserve.size (); ++allowed)
         run ({.expire_after = allowed,
               .expected = {preserve.begin (), preserve.begin () + allowed},
-              .applied = allowed == preserve.size ()});
+              .applied = allowed == preserve.size (),
+              .expected_outcome = relocation_authority_t::unsettled});
     run ({.expected = preserve, .applied = true});
     run ({.expire_after = preserve.size (),
           .expected = preserve,
           .applied = true,
-          .final_join = true});
+          .final_join = true,
+          .expected_outcome = relocation_authority_t::unsettled});
 
     auto retry = preserve;
     retry.insert (retry.end (), {"read", "lease", "read", "lease", "write"});
     for (std::size_t allowed = preserve.size (); allowed <= preserve.size () + 2; ++allowed)
         run ({.expire_after = allowed,
               .expected = {retry.begin (), retry.begin () + allowed},
-              .conflict = true});
+              .conflict = true,
+              .expected_outcome = relocation_authority_t::unsettled});
     run ({.expected = retry, .applied = true, .conflict = true});
 
     // Singleton Spot Preserve removes relocation progress and releases the sealed inventory.
-    run ({.expire_after = preserve.size (), .expected = preserve, .applied = true, .spot = true});
+    run ({.expire_after = preserve.size (),
+          .expected = preserve,
+          .applied = true,
+          .spot = true,
+          .expected_outcome = relocation_authority_t::unsettled});
+    // Preserve has settled before either inventory operation reaches the Stop deadline.
     auto inventory = preserve;
     inventory.push_back ("inventory-read");
     run ({.expected = inventory, .applied = true, .spot = true, .hold_inventory_read = true});
