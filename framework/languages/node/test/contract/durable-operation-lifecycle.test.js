@@ -1,3 +1,5 @@
+const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const { ServiceWireProtocolError: WireProtocolError } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -8,7 +10,7 @@ const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtim
 const { RequestResult, SubmitResult, ZLinkBackendResultError } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { ZLinkNodeRawBindingPort } = require('../../packages/framework/dist/runtime/backend/node/node-raw-binding-port');
 const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } = require('../../packages/framework/dist/runtime/host/application-job-queue');
-const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const meshWire = require('./helpers/route-mesh-wire');
 const { randomOperationId } = require('../../packages/framework/dist/runtime/locations/creation-operation-id');
@@ -84,7 +86,7 @@ function fixture(request, disconnectOnFailure = true) {
       routes.set(target.nodeRoutingId, routeGeneration);
       await raw.observeSelectedRoutes();
       incoming.push({ sourceRid: target.nodeRoutingId, routeGeneration,
-        parts: [meshWire.encodeRouteMeshAdmission(meshWire.M6aServiceWireCommand.admit, target)], close() {} });
+        parts: [meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, target)], close() {} });
       assert.equal(await raw.pumpOne(), 'infrastructure');
     },
     async disconnectTransport() {
@@ -204,7 +206,7 @@ for (const kind of operationKinds) {
         .map(result => new ZLinkBackendResultError('request', result))
     ];
     const terminal = [
-      new TypeError('encode failed'), new meshWire.ServiceWireProtocolError('invalid wire'),
+      new TypeError('encode failed'), new WireProtocolError('invalid wire'),
       new zlink.ConfigError(zlink.ConfigResult.InvalidArgument, 22),
       new ZLinkBackendResultError('request', RequestResult.ProtocolError),
       new ZLinkBackendResultError('submit', SubmitResult.InvalidArgument),

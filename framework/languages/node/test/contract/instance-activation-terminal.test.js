@@ -26,7 +26,7 @@ const {
 const {
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ZLinkRuntimeTaskRunner,
   ZLinkRuntimeTaskErrorSink

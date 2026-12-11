@@ -1,3 +1,5 @@
+const { encodeMultipartPayload: encodeServiceMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { rawMeshFixture } = require('./fixtures/raw-mesh-binding');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -5,7 +7,7 @@ const {
   ZLinkNodeRawMeshBackend
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
 const wire = require('./helpers/route-mesh-wire');
-const constants = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+const constants = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ReadyDomain
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
@@ -87,14 +89,17 @@ test('node-direct role and readiness read topology ownership without snapshots',
 });
 
 test('multipart ingress materializes one final part array and retains borrowed payload views', () => {
-  const frame = wire.encodeMultipartApplicationPayload(
-    [Buffer.from('header'), Buffer.from('payload')],
-    constants.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-    constants.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+  const frame = encodeServiceMultipartPayload(
+    [Buffer.from('header'), Buffer.from('payload')]
   );
   const record = {
     owner: 'target',
-    domain: 'application', command: wire.M6aServiceWireCommand.nodeSend,
+    domain: 'application',
+    command: generatedServiceCommand.nodeSend,
+    payloadDescriptor: {
+      packetName: constants.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+      contentType: constants.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+    },
     sourceRoutingId: 'source',
     parts: [wire.encodeNodeSendHeader(), frame]
   };

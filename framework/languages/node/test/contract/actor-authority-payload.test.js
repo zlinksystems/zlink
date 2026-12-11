@@ -2,6 +2,7 @@ const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const test = require('node:test');
+const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts');
 
 const {
   decodeCanonicalAuthorityPayload,
@@ -63,10 +64,10 @@ test('Actor authority identity uses direct canonical ZLAU and record generation'
     spotGeneration: 31n,
     spotKind: 'user'
   });
-  assert.equal(decodeActorAuthorityIdentity(
-    Buffer.from('{"version":1,"actorId":"actor-a"}'),
-    17n
-  ), undefined);
+  assert.throws(
+    () => decodeActorAuthorityIdentity(Buffer.from('{"version":1,"actorId":"actor-a"}'), 17n),
+    { kind: ZLinkFrameworkErrorKind.DataLost }
+  );
 });
 
 test('Actor authority payload matches the .NET byte layout and decodes byte-exact fields', () => {
@@ -89,6 +90,14 @@ test('Actor authority payload matches the .NET byte layout and decodes byte-exac
   const encoded = encodeActorAuthorityPayload(value);
   assert.equal(encoded.toString('hex'), expectedHex);
   assert.deepEqual(decodeActorAuthorityPayload(encoded), value);
+  assert.throws(() => decodeActorAuthorityIdentity(encoded, 0n), {
+    kind: ZLinkFrameworkErrorKind.DataLost
+  });
+  const corrupt = Buffer.from(expectedHex, 'hex');
+  corrupt[corrupt.length - 1] ^= 1;
+  assert.throws(() => decodeActorAuthorityIdentity(corrupt, 17n), {
+    kind: ZLinkFrameworkErrorKind.DataLost
+  });
 });
 
 test('retired ZLAP actor authority wrappers reject a valid nested ZLAU', () => {
@@ -96,7 +105,9 @@ test('retired ZLAP actor authority wrappers reject a valid nested ZLAU', () => {
   for (const { version, bound } of [{ version: 5, bound: false }, { version: 6, bound: true }]) {
     for (const phase of [1, 2, 3, 4]) {
       const legacy = encodeZlap({ version, phase, authority, bound });
-      assert.equal(decodeActorAuthorityIdentity(legacy, 17n), undefined);
+      assert.throws(() => decodeActorAuthorityIdentity(legacy, 17n), {
+        kind: ZLinkFrameworkErrorKind.DataLost
+      });
     }
   }
 });

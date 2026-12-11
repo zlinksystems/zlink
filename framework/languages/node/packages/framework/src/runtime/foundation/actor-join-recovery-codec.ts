@@ -2,11 +2,10 @@ import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { createHash } from 'node:crypto';
 import type { RoutingId, ZLinkActorJoinOperationId } from '../../contracts';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
-import { decodeFrozenSavedWork, encodeFrozenSavedWork } from './service-stateful-wire-codec';
+import { projectRelocationSavedWork, type ServiceWireFrozenRecord } from './service-stateful-wire-codec';
 import { CONSTANTS } from '../protocol/generated/service_wire_validator.generated';
-import {
-  encodeServiceWireMessage, parseServiceWireMessage, validateServiceWireMessage, type ServiceWireValue
-} from './service-wire-protobuf';
+import { encodeServiceWireMessage, type ServiceWireValue } from './service-wire-protobuf';
+import { ServiceWireProtocolError } from './service-wire-m6a-codec';
 const ACTOR_ID_DIGEST_MAX_BYTES = 0xffff;
 
 export const SHA256_DIGEST_BYTES = 32;
@@ -118,9 +117,9 @@ export function canonicalActorJoinHandoffId(input: {
   ]).toString('hex');
 }
 
-export function encodeCanonicalActorJoinRecoverySavedWork(
+export function captureCanonicalActorJoinRecoverySavedWork(
   input: CanonicalActorJoinRecoveryRequest
-): Buffer {
+): ServiceWireFrozenRecord {
   const source = { case_1: {
     sourceNodeRid: routingIdBytes(input.sourceNodeRid),
     sourceNodeGeneration: input.actorNodeGeneration,
@@ -171,10 +170,12 @@ export function encodeCanonicalActorJoinRecoverySavedWork(
     replyContentType: input.replyContentType,
     reply: input.reply
   };
-  validateServiceWireMessage('JoinRelocationSavedWorkPayload', attachment, {});
-  const record = { source, body };
-  validateServiceWireMessage('FrozenRecord', record, {});
-  return encodeFrozenSavedWork(record, encodeServiceWireMessage('JoinRelocationSavedWorkPayload', attachment));
+  return projectRelocationSavedWork(
+    { source, body },
+    encodeServiceWireMessage('JoinRelocationSavedWorkPayload', attachment),
+    undefined,
+    attachment
+  );
 }
 
 function recoveryId(value: string): { readonly high: bigint; readonly low: bigint } {
@@ -186,10 +187,10 @@ function recoveryIdHex(value: { readonly high: bigint; readonly low: bigint }): 
   return value.high.toString(16).padStart(16, '0') + value.low.toString(16).padStart(16, '0');
 }
 
-export function decodeCanonicalActorJoinRecoverySavedWork(
-  encoded: Uint8Array
+export function projectCanonicalActorJoinRecovery(
+  frozen: ServiceWireFrozenRecord
 ): CanonicalActorJoinRecovery | undefined {
-  const { record, payload } = decodeFrozenSavedWork(encoded);
+  const { wire: record, attachment } = frozen;
   const body = record.body as ServiceWireValue;
   const header = body.joinRelocationSavedWork as {
     relocation: { high: bigint; low: bigint };
@@ -202,15 +203,15 @@ export function decodeCanonicalActorJoinRecoverySavedWork(
     sourceNodeRid: Uint8Array; sourceNodeGeneration: bigint;
     sourceOwnerId: string; sourceOwnerLeaseGeneration: bigint;
   };
-  const bytes = Buffer.from(source.sourceNodeRid.buffer, source.sourceNodeRid.byteOffset, source.sourceNodeRid.byteLength);
-  validateServiceWireMessage('FrozenRecord', record, {});
-  const attachment = parseServiceWireMessage('JoinRelocationSavedWorkPayload', payload);
-  validateServiceWireMessage('JoinRelocationSavedWorkPayload', attachment, {});
+  const bytes = bufferView(source.sourceNodeRid);
+  if (attachment === undefined) {
+    throw new ServiceWireProtocolError('Canonical Actor Join recovery attachment is missing.');
+  }
   const metadata = attachment.metadata as ServiceWireValue;
   const handoffId = recoveryIdHex(header.handoffId);
   const relocationAggregateId = canonicalUuid(recoveryIdHex(header.relocation));
   if (canonicalUuid(handoffId) !== relocationAggregateId || metadata.reservationToken !== handoffId) {
-    throw new TypeError('Canonical Actor Join recovery reservation identity changed.');
+    throw new ServiceWireProtocolError('Canonical Actor Join recovery reservation identity changed.');
   }
   return {
     source: {
@@ -229,20 +230,24 @@ export function decodeCanonicalActorJoinRecoverySavedWork(
       actorAuthorityOwnerGeneration: metadata.actorAuthorityOwnerGeneration as bigint,
       relocationAggregateId,
       requestContentType: metadata.requestContentType as string,
-      request: Buffer.from(attachment.request as Uint8Array),
+      request: bufferView(attachment.request as Uint8Array),
       reservationToken: metadata.reservationToken,
       reservedPayloadBytes: metadata.reservedPayloadBytes as bigint
     },
     targetSpotId: metadata.targetSpotId as string,
-    targetNodeRid: Buffer.from(metadata.targetNodeRid as Uint8Array),
+    targetNodeRid: bufferView(metadata.targetNodeRid as Uint8Array),
     targetNodeGeneration: metadata.targetNodeGeneration as bigint,
     targetSpotGeneration: metadata.targetSpotGeneration as bigint,
     targetAuthorityOwnerGeneration: metadata.targetAuthorityOwnerGeneration as bigint,
     operationId: header.operation,
     completionRequested: header.completion !== undefined,
     ...(attachment.replyContentType === undefined ? {} : { replyContentType: attachment.replyContentType as string }),
-    reply: Buffer.from((attachment.reply as Uint8Array | undefined) ?? [])
+    reply: attachment.reply === undefined ? Buffer.alloc(0) : bufferView(attachment.reply as Uint8Array)
   };
+}
+
+function bufferView(bytes: Uint8Array): Buffer {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 export function routingIdBytes(value: RoutingId): Buffer {

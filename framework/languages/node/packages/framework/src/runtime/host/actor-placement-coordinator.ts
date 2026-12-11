@@ -44,7 +44,7 @@ import {
   decodeCreationOperationTerminal,
   encodeCreationOperationTerminal
 } from '../foundation/creation-operation-terminal-codec';
-import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants.generated';
+import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
 
 export interface ZLinkActorPlacementTarget {
   readonly meshName: string;

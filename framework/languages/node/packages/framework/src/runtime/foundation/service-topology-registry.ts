@@ -12,9 +12,8 @@ import { SmoothWeightedSelection } from './service-weighted-selection';
 import {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} from './service-wire-constants.generated';
+} from './service-wire-constants';
 import { compareServiceWireText } from './service-wire-binary-primitives';
-import { RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
 
 export type ServiceNodeState =
   'preparing' | 'serving' | 'retiring' | 'draining' | 'stopped' | 'error';
@@ -84,7 +83,6 @@ export type PeerAdmissionResult =
 
 export type ServiceObjectPlacementStatus = 'available' | 'unsupported' | 'capacity' | 'unavailable';
 
-const [descriptorUpdateCommand] = RUNTIME_RULES['service-admission-update-integrity'];
 
 interface ServiceSelectionCacheEntry {
   readonly selection: SmoothWeightedSelection<unknown>;
@@ -169,7 +167,7 @@ export class ServiceTopologyRegistry {
         (descriptor.descriptorRevision === existing.descriptorRevision &&
           !sameServiceNodeDescriptor(existing, descriptor)) ||
         (descriptor.descriptorRevision > existing.descriptorRevision &&
-          command !== descriptorUpdateCommand)
+          command !== ServiceWireCommand.update)
       )
         return 'staleDescriptor';
       if (
@@ -177,7 +175,7 @@ export class ServiceTopologyRegistry {
         !sameImmutableDescriptor(existing, descriptor)
       )
         return 'invalidDescriptor';
-    } else if (command === descriptorUpdateCommand) {
+    } else if (command === ServiceWireCommand.update) {
       return 'staleDescriptor';
     }
     const admission: ServiceRouteAdmission = {

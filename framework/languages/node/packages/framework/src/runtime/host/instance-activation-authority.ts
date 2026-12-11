@@ -45,11 +45,7 @@ import {
   decodeInstanceActivationRecoveryEnvelope,
   type ServiceInstanceActivationRecoveryEnvelope
 } from '../foundation/service-instance-activation-recovery-codec';
-import { serviceMetadataToWire } from '../foundation/service-metadata-codec';
-import {
-  ServiceWireParseError,
-  ServiceWireValidationError
-} from '../foundation/service-wire-protobuf';
+import type { ServiceMetadataWire } from '../foundation/service-metadata-codec';
 
 const CREATION_REQUEST_RETENTION_MS = 24 * 60 * 60 * 1_000;
 
@@ -88,7 +84,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     const key = authorityKey(target.targetSpotId);
     const current = await this.options.store.readAuthority(key);
     if (current.kind !== 'snapshot') return { kind: 'missing' };
-    const ready = decodeServiceInstanceAuthorityPayload(current.payload);
+    const ready = readInstanceAuthorityPayload(current);
     const resolved = readyRead(current, target, ready);
     if (
       ready?.state === 'ready' &&
@@ -113,19 +109,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
             'Stored Instance activation is missing.'
           );
         }
-        let stored: ServiceInstanceActivationRecoveryEnvelope;
-        try {
-          stored = decodeInstanceActivationRecoveryEnvelope(root.bytes);
-        } catch (error) {
-          if (
-            !(error instanceof TypeError || error instanceof RangeError ||
-              error instanceof ServiceWireParseError || error instanceof ServiceWireValidationError)
-          ) throw error;
-          throw new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.ProtocolError,
-            'Stored Instance activation is invalid.'
-          );
-        }
+        const stored = decodeInstanceActivationRecoveryEnvelope(root.bytes);
         if (
           stored.operation.high === activation.operation.high &&
           stored.operation.low === activation.operation.low &&
@@ -174,7 +158,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       if (released === true) return { kind: 'missing' };
       const refreshed = await this.options.store.readAuthority(key);
       return refreshed.kind === 'snapshot'
-        ? readyRead(refreshed, target, decodeServiceInstanceAuthorityPayload(refreshed.payload))
+        ? readyRead(refreshed, target, readInstanceAuthorityPayload(refreshed))
         : { kind: 'missing' };
     }
     return resolved;
@@ -412,7 +396,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       const ready = readyRead(
         current,
         target,
-        decodeServiceInstanceAuthorityPayload(current.payload)
+        readInstanceAuthorityPayload(current)
       );
       if (ready.kind === 'ready') {
         this.pending.delete(reservation.token);
@@ -560,6 +544,20 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
   }
 }
 
+function readInstanceAuthorityPayload(
+  snapshot: ZLinkAuthoritySnapshot
+): ReturnType<typeof decodeServiceInstanceAuthorityPayload> {
+  if (snapshot.allocation.objectKind !== 'instance_spot') return undefined;
+  const decoded = decodeServiceInstanceAuthorityPayload(snapshot.payload);
+  if (decoded === undefined) {
+    throw new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.DataLost,
+      'Stored Instance Spot authority payload is invalid.'
+    );
+  }
+  return decoded;
+}
+
 function readyRead(
   snapshot: ZLinkAuthoritySnapshot,
   target: ServiceInstanceActivationTarget,
@@ -650,10 +648,10 @@ function authorityKey(spotId: string): ZLinkAuthorityKey {
   return encodeAuthorityKey('instance_spot', spotId);
 }
 
-function sameActivationMetadata(left: Uint8Array | undefined, right: Uint8Array | undefined): boolean {
-  const leftItems = serviceMetadataToWire(left)?.items ?? [];
-  const rightItems = serviceMetadataToWire(right)?.items ?? [];
-  const rightValues = new Map(rightItems.map(({ key, value }) => [key, value]));
+function sameActivationMetadata(left: ServiceMetadataWire | undefined, right: ServiceMetadataWire | undefined): boolean {
+  const leftItems = left?.items ?? [];
+  const rightItems = right?.items ?? [];
+  const rightValues = new Map(rightItems.map(({ key, value }) => [key, value ?? '']));
   return leftItems.length === rightItems.length &&
-    leftItems.every(({ key, value }) => rightValues.get(key) === value);
+    leftItems.every(({ key, value }) => rightValues.get(key) === (value ?? ''));
 }

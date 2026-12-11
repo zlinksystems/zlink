@@ -5,7 +5,7 @@ async function channelSendFixture(dist, backend = false) {
   const { SubmitResult } = load('runtime/backend/runtime-values');
   const { encodeRouteMeshAdmission } = load('runtime/foundation/route-mesh-service-wire');
   const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = load(
-    'runtime/foundation/service-wire-constants.generated'
+    'runtime/foundation/service-wire-constants'
   );
   const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } = load(
     'runtime/host/application-job-queue'

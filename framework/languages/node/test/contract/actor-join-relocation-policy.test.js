@@ -12,7 +12,7 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const {
   ServiceWireCommand
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');

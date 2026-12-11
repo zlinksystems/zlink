@@ -2,16 +2,13 @@
 
 const foundation = '../../../packages/framework/dist/runtime/foundation/';
 const {
-  ServiceWireCommand: M6aServiceWireCommand,
-  SERVICE_WIRE_REQUIRED_CAPABILITY: M6A_SERVICE_WIRE_REQUIRED_CAPABILITY,
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME: packetName,
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE: contentType
-} = require(foundation + 'service-wire-constants.generated');
+} = require(foundation + 'service-wire-constants');
 const { decodeRouteMeshIngress, encodeRouteMeshAdmission, routeMeshDescriptor, serviceRecordCommand } =
   require(foundation + 'route-mesh-service-wire');
 const { encodeServiceRecord, parseServiceWireMessage } = require(foundation + 'service-wire-protobuf');
 const { encodeStatefulReply } = require(foundation + 'service-stateful-wire-codec');
-const { encodeMultipartPayload, ServiceWireProtocolError } = require(foundation + 'service-wire-m6a-codec');
 
 const multipartDescriptor = { packetName, contentType };
 
@@ -42,9 +39,6 @@ function encodeReplyHeader(correlation, terminalResult = 0, failureCode = 0, des
 }
 
 module.exports = {
-  M6aServiceWireCommand,
-  M6A_SERVICE_WIRE_REQUIRED_CAPABILITY,
-  ServiceWireProtocolError,
   decodeRouteMeshIngress,
   encodeRouteMeshAdmission,
   decodeRouteMeshAdmission(head, _command, rid) { return routeMeshDescriptor(parse(head), rid); },
@@ -55,6 +49,5 @@ module.exports = {
   encodeChannelRequestHeader: channelRequest,
   decodeNodeRequestHeader(head) { return parse(head).nodeRequest.correlation; },
   decodeChannelRequestHeader(head) { return parse(head).channelRequest; },
-  encodeReplyHeader,
-  encodeMultipartApplicationPayload: encodeMultipartPayload
+  encodeReplyHeader
 };

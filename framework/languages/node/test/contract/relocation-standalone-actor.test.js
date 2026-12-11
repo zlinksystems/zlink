@@ -1,3 +1,4 @@
+const { readRelocationStream } = require('./helpers/relocation-stream');
 const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
 const { RequestResult } = require('@zlink-systems/zlink');
@@ -17,7 +18,6 @@ const {
   ZLinkHostServiceRelocationRuntime
 } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
 const {
-  decodeServiceRelocationEnvelope,
   encodeServiceRelocationEnvelope
 } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
 
@@ -41,7 +41,7 @@ const {
   readyUserSpotPayload
 } = require('./helpers/location-aggregate-actor-fixture');
 const {
-  encodeCanonicalActorJoinRecoverySavedWork,
+  captureCanonicalActorJoinRecoverySavedWork,
   SHA256_DIGEST_BYTES
 } = require('../../packages/framework/dist/runtime/foundation/actor-join-recovery-codec');
 const {
@@ -384,7 +384,7 @@ async function standaloneActorFixture({
   let envelope;
   sender.waitForRelocationBudgetHeadroom = async () => {};
   sender.runCoordinator = async (_mesh, _target, _authority, captured) => {
-    envelope = decodeServiceRelocationEnvelope(
+    envelope = readRelocationStream(
       encodeServiceRelocationEnvelope(captured.envelope, target.applicationVersion),
       inventoryFence.aggregateGeneration,
       'actor'
@@ -465,7 +465,7 @@ async function standaloneActorFixture({
   };
   const admissions = new Map();
   if (spot !== undefined) {
-    const recovery = encodeCanonicalActorJoinRecoverySavedWork({
+    const recovery = captureCanonicalActorJoinRecoverySavedWork({
       actorId,
       actorType: input.stableType,
       handoffId,

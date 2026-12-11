@@ -11,7 +11,7 @@ import {
 import {
   ServiceWireExactTerminalByFailureCode,
   ServiceWireFrameworkErrorCode
-} from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
+} from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { DefaultZLinkSpotManager } from '../../packages/framework/src/internal';
 import {
   internalFrameworkWireReply,

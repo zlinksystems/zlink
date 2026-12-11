@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
+} from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { zlink } from '../../packages/framework/src/runtime/protocol/generated/service-wire-v1';
 import { meshRequestFailure } from '../../packages/framework/src/runtime/channels/channel-transports';
 import { ZLinkFrameworkErrorKind } from '../../packages/framework/src/contracts/Errors/ZLinkFrameworkException';
@@ -59,7 +59,7 @@ import {
   encodeStatefulReply
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 
-const { RuntimeState, RejectReason } = zlink.framework.service.v1;
+const { RejectReason } = zlink.framework.service.v1;
 
 function descriptor(
   nodeRoutingId: string,
@@ -168,11 +168,11 @@ test('RouteMesh admission requires the generated capability but accepts sorted u
 
 test('RouteMesh runtime state uses the shared service wire values', () => {
   const expected = [
-    ['preparing', RuntimeState.RUNTIME_STATE_PREPARING],
-    ['serving', RuntimeState.RUNTIME_STATE_SERVING],
-    ['draining', RuntimeState.RUNTIME_STATE_DRAINING],
-    ['stopped', RuntimeState.RUNTIME_STATE_STOPPED],
-    ['error', RuntimeState.RUNTIME_STATE_ERROR]
+    ['preparing', 1],
+    ['serving', 2],
+    ['draining', 3],
+    ['stopped', 4],
+    ['error', 5]
   ] as const;
 
   for (const [state, wireValue] of expected) {
@@ -191,7 +191,7 @@ test('RouteMesh runtime state uses the shared service wire values', () => {
     ...descriptor('state-retiring'),
     state: 'retiring'
   });
-  assert.equal(runtimeStateWireValue(retiring), RuntimeState.RUNTIME_STATE_DRAINING);
+  assert.equal(runtimeStateWireValue(retiring), 3);
   assert.equal(
     decodeRouteMeshAdmission(retiring, ServiceWireCommand.update, 'state-retiring').state,
     'draining'
@@ -333,7 +333,8 @@ test('RouteMesh admission rejects malformed UTF-8 instead of replacing bytes', (
   frame[meshOffset] = 0xff;
   assert.throws(
     () => decodeRouteMeshAdmission(frame, ServiceWireCommand.update, 'utf8-peer'),
-    ServiceWireParseError
+    (error: Error) => error instanceof ServiceWireParseError &&
+      (error.cause as NodeJS.ErrnoException).code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
   );
 });
 
@@ -1219,6 +1220,15 @@ test('raw protocol errors reply when correlation is recoverable and always repor
     onProtocolError: (record) => observed.push(record)
   });
   runtime.start();
+  for (const peer of ['peer-request', 'peer-send']) {
+    assert.equal(runtime.topology.admit(
+      descriptor(peer),
+      1n,
+      undefined,
+      () => runtime.liveness.admit(peer, 1n, 0),
+      ServiceWireCommand.admit
+    ), 'admitted');
+  }
   const owner = await runtime.reserveLocalIngress();
   try {
     let reply: readonly Uint8Array[] | undefined;
@@ -1244,7 +1254,7 @@ test('raw protocol errors reply when correlation is recoverable and always repor
       routeGeneration: 1n,
       parts: [Buffer.from([0xff])],
       close() {}
-    }, 0, owner), 'dropped');
+    }, 0, owner), 'protocolError');
     assert.deepEqual(observed, [
       {
         sourceRoutingId: 'peer-request',
@@ -1267,6 +1277,13 @@ test('#2512 malformed requests recover only schema correlations and original rep
     onProtocolError: (event) => observed.push(event)
   });
   runtime.start();
+  assert.equal(runtime.topology.admit(
+    descriptor('decode-source'),
+    1n,
+    undefined,
+    () => runtime.liveness.admit('decode-source', 1n, 0),
+    ServiceWireCommand.admit
+  ), 'admitted');
   const owner = await runtime.reserveLocalIngress();
   try {
     const correlation = 0x7fffffffffffffffn;
@@ -1285,18 +1302,22 @@ test('#2512 malformed requests recover only schema correlations and original rep
       ['boundSessionClose', 'boundSessionClose']
     ] as const;
     for (const [command, operation] of commands) {
-      for (const mode of ['request', 'truncated', 'zero', 'above-bound', 'one-way', 'no-token'] as const) {
+      for (const mode of ['request', 'truncated', 'admitted-truncated', 'unadmitted', 'zero', 'above-bound', 'one-way', 'no-token'] as const) {
         let replies = 0;
+        const diagnosticsBefore = observed.length;
         // The incomplete body parses as protobuf but fails generated field or frame validation.
         const suppliedCorrelation = mode === 'zero' ? 0n
           : mode === 'above-bound' ? correlation + 1n
           : correlation;
         const head = encodeServiceRecord(command, { correlation: suppliedCorrelation });
-        const bytes = mode === 'truncated' ? head.subarray(0, -1) : head;
+        const bytes = mode === 'truncated' || mode === 'admitted-truncated'
+          ? head.subarray(0, -1)
+          : head;
+        const outsideAdmission = mode === 'truncated' || mode === 'unadmitted';
         const result = await runtime.processReceived({
           sourceRid: 'decode-source',
           sourceRoute: Buffer.from('decode-source'),
-          routeGeneration: 1n,
+          routeGeneration: outsideAdmission ? 2n : 1n,
           ...(mode === 'one-way' ? {} : { requestSeq: 1n }),
           parts: [bytes],
           ...(mode === 'no-token'
@@ -1312,9 +1333,14 @@ test('#2512 malformed requests recover only schema correlations and original rep
               }),
           close() {}
         }, 0, owner);
-        assert.equal(result, mode === 'truncated' ? 'dropped' : 'protocolError');
+        assert.equal(result, outsideAdmission ? 'dropped' : 'protocolError', `${command}/${mode}`);
         assert.equal(replies, mode === 'request' ? 1 : 0, `${command}/${mode}`);
-        assert.equal(observed.at(-1)!.replied, replies === 1);
+        if (outsideAdmission) {
+          assert.equal(observed.length, diagnosticsBefore, `${command}/${mode}`);
+        } else {
+          assert.equal(observed.length, diagnosticsBefore + 1, `${command}/${mode}`);
+          assert.equal(observed.at(-1)!.replied, replies === 1, `${command}/${mode}`);
+        }
       }
     }
   } finally {

@@ -1,3 +1,4 @@
+const { readRelocationStream, readSavedWork, encodeSavedWork } = require('./helpers/relocation-stream');
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -31,7 +32,7 @@ const {
 const {
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   encodeMultipartPayload,
   decodeMultipartParts
@@ -46,7 +47,6 @@ const {
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
 const {
   encodeServiceRelocationEnvelope,
-  decodeServiceRelocationEnvelope,
   computeBoundaryChecksum
 } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
 
@@ -74,7 +74,11 @@ const payload = {
   contentType: 'application/octet-stream',
   payload: Buffer.from([3, 5, 8])
 };
-const metadata = Buffer.from([1, 1, 1, 107, 0, 1, 118]);
+const metadata = { items: [{ key: 'k', value: 'v' }] };
+const instanceGolden = require('../fixtures/frozen-record-protoc-v2.json').instanceSpot
+  .map((hex) => Buffer.from(hex, 'hex'));
+
+const readMaintenanceAck = (bytes) => wire.projectMaintenanceReplyRelayAck(decodeServiceWireRecord([bytes]).value);
 
 function frozenRecord(
   request,
@@ -91,11 +95,10 @@ function frozenRecord(
     operationKind: request ? 'request' : 'send',
     operation: request ? operation : sendOperation,
     replyRouteId: request ? replyRouteId : undefined
-  }, application, metadata).canonicalBytes;
+  }, application, metadata);
 }
 
-function assertFrozen(bytes, request) {
-  const record = wire.decodeServiceWireFrozenRecord(bytes);
+function assertFrozen(record, request) {
   assert.equal(record.recordKind, 14);
   assert.equal(record.operationKind, request ? 12 : 0);
   assert.deepEqual(record.operationId, request ? requestOperation : sendOperation);
@@ -105,15 +108,15 @@ function assertFrozen(bytes, request) {
 
 test('reads v2 Instance Spot frozen send and request records', () => {
   for (const request of [false, true]) {
-    const bytes = frozenRecord(request);
-    assertFrozen(bytes, request);
-    const decoded = wire.decodeServiceWireFrozenRecord(bytes);
+    const bytes = instanceGolden[Number(request)];
+    const decoded = readSavedWork(bytes);
+    assertFrozen(decoded, request);
     assert.equal(decoded.sourceSpotId, 'source-room');
     assert.equal(decoded.source.nodeGeneration, 7n);
     assert.equal(decoded.instanceSpot?.route.targetSpotId, 'room');
     assert.equal(decoded.instanceSpot?.route.objectGeneration, 17n);
     assert.equal(decoded.instanceSpot?.instanceIntent, true);
-    assert.throws(() => wire.decodeServiceWireFrozenRecord(bytes.subarray(0, -1)));
+    assert.throws(() => readSavedWork(bytes.subarray(0, -1)), { name: 'ServiceWireValidationError' });
   }
 });
 
@@ -368,7 +371,7 @@ for (const relay of [false, true]) {
           acceptRelocatedActorTerminal: requester.acceptRelocatedActorTerminal.bind(requester),
           async sendToNode(rid, frame) {
             assert.equal(rid, target.nodeRid);
-            const ack = wire.decodeMaintenanceReplyRelayAck(frame);
+            const ack = readMaintenanceAck(frame);
             assert.deepEqual(ack.requestSource, source);
             assert.deepEqual(ack.operation, originalRequest.operation);
             assert.equal(ack.replyRouteId, originalRequest.replyRouteId);
@@ -389,8 +392,13 @@ for (const relay of [false, true]) {
       stage.runtime.targetStages.set(stagingId, stage);
       try {
         const encoded = encodeServiceRelocationEnvelope(stage.staging.envelope, 0n);
-        const decoded = decodeServiceRelocationEnvelope(encoded, 1n, 'instanceSpot');
-        assert.deepEqual(decoded.participants[0].queuedMessages, saved);
+        const decoded = readRelocationStream(encoded, 1n, 'instanceSpot');
+        assert.deepEqual(
+          decoded.participants[0].queuedMessages.map(({ sequence, payload }) => [
+            sequence, encodeSavedWork(payload.wire, payload.rawPayload)
+          ]),
+          saved.map(({ sequence, payload }) => [sequence, encodeSavedWork(payload.wire, payload.rawPayload)])
+        );
         await stage.owner.restoreSavedWork(stage.staging);
         assert.deepEqual(seen, []);
 
@@ -404,19 +412,17 @@ for (const relay of [false, true]) {
         const records = relay
           ? [frozenRecord(false, { application: application('relay-send', false) }), request]
           : [];
-        for (const bytes of records) {
-          const command = wire.encodeMaintenanceRelocationFrames({
-            ...control,
-            kind: 'data',
-            frozenRecord: wire.decodeServiceWireFrozenRecord(bytes)
-          });
+        const recordBytes = [];
+        for (const frozenRecord of records) {
+          const command = wire.encodeMaintenanceRelocationFrames({ ...control, kind: 'data', frozenRecord });
+          recordBytes.push(wire.relocationDataRecordBytes(command[0]));
           assert.equal(await receiveControl(stage.runtime, coordinator, command), true);
         }
         const cutover = {
           ...control,
           kind: 'cutover',
           boundaryRecordCount: BigInt(records.length),
-          boundaryChecksumCrc32c: computeBoundaryChecksum(records.map((bytes) => ({ frozenRecord: wire.decodeServiceWireFrozenRecord(bytes) })))
+          boundaryChecksumCrc32c: computeBoundaryChecksum(recordBytes)
         };
         if (relay) {
           assert.throws(
@@ -553,8 +559,8 @@ test('source holds Ready Instance Spot ingress and freezes the original send and
       [source.nodeRid, source.nodeGeneration]
     ]);
     records.forEach((record, index) => {
-      assertFrozen(record.canonicalBytes, index === 1);
-      assert.deepEqual(record.canonicalBytes, frozenRecord(index === 1));
+      assertFrozen(record, index === 1);
+      assert.deepEqual(encodeSavedWork(record.wire, record.rawPayload), instanceGolden[index]);
     });
     assert.equal(runtime.abortSpotMessageFollowIngress(seal), true);
     assert.deepEqual(

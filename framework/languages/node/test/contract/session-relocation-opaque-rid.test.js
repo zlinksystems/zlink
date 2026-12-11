@@ -34,6 +34,9 @@ const {
   OperationKind
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 
+const readSessionSeal = (bytes) => wire.projectSessionRelocationSeal(decodeServiceWireRecord([bytes]).value);
+const readSessionSealed = (bytes) => wire.projectSessionRelocationSealed(decodeServiceWireRecord([bytes]).value);
+
 async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
   const { host, relay: hostRelay } = createRelayHost({
     registration: framework.createFrameworkRegistration()
@@ -172,7 +175,7 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
     if (command === wire.M6bServiceWireCommand.sessionRelocationSeal && hooks.dropSeal?.())
       return SubmitResult.Ok;
     if (command === wire.M6bServiceWireCommand.sessionRelocationSealed)
-      responses.push(wire.decodeSessionRelocationSealed(bytes));
+      responses.push(readSessionSealed(bytes));
     const task = Promise.resolve(dispatch(runtime, sourceNodeRid, bytes));
     tasks.push(task);
     task.catch((error) => {
@@ -450,7 +453,7 @@ test('native Session bind preserves RID 00000001 through command 38 and relocati
   const h = await relocationHarness(ids, true);
   try {
     const [outcome] = await Promise.allSettled([h.seal()]);
-    const decoded = wire.decodeSessionRelocationSeal(wire.encodeSessionRelocationSeal(h.sent[0]));
+    const decoded = readSessionSeal(wire.encodeSessionRelocationSeal(h.sent[0]));
     assert.equal(encodeRoutingIdStorageHex(decoded.session.sessionRid), '00000001');
     assert.equal(encodeRoutingIdStorageHex(h.bindWireSession), '00000001');
     assert.equal(outcome.status, 'fulfilled', outcome.reason?.stack);

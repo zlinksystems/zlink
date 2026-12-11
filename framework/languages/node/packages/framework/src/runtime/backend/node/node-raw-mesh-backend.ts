@@ -1,3 +1,4 @@
+import { statefulKindToWire } from '../../foundation/route-mesh-service-wire';
 import { NODE_MAX_TIMER_DELAY_MS } from '../../execution/deadline-timer';
 import type { ServiceActorRouteFence } from '../../foundation/service-stateful-wire-codec';
 import type { MeshOperationSubmission } from '../mesh-completion-table';
@@ -65,7 +66,7 @@ import type {
   ServiceMailboxDomain,
   ServiceMailboxRecord
 } from '../../foundation/service-mailbox';
-import { encodeServiceMetadataFrame } from '../../foundation/service-metadata-codec';
+import { createServiceMetadata } from '../../foundation/service-metadata-codec';
 import {
   type MeshOperationId,
   type MeshPeerEntry,
@@ -130,9 +131,8 @@ import {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand,
   ServiceWireFrameworkErrorCode
-} from '../../foundation/service-wire-constants.generated';
+} from '../../foundation/service-wire-constants';
 import {
-  decodeMultipartApplicationPayloadView,
   decodeMultipartParts,
   borrowPackedMultipartApplicationFrame,
   encodeMultipartPayload,
@@ -300,14 +300,15 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       options.pendingCapacityLimit,
       'pendingCapacityLimit'
     );
-    this.statefulCapabilities = options.statefulCapabilities
-      .map(({ objectKind, stableType, policy }) => ({ objectKind, stableType, policy }))
-      .sort((left, right) => {
-        const kindOrder = statefulKindOrder(left.objectKind) - statefulKindOrder(right.objectKind);
-        return kindOrder === 0
-          ? compareServiceWireText(left.stableType, right.stableType)
-          : kindOrder;
-      });
+    const capabilities = new Map<string, ServiceStatefulCapability>();
+    for (const { objectKind, stableType, policy } of options.statefulCapabilities) {
+      const key = `${objectKind}:${stableType}:${policy}`;
+      capabilities.set(key, { objectKind, stableType, policy });
+    }
+    this.statefulCapabilities = [...capabilities.values()].sort((left, right) => {
+      const kindOrder = statefulKindToWire[left.objectKind] - statefulKindToWire[right.objectKind];
+      return kindOrder || compareServiceWireText(left.stableType, right.stableType);
+    });
     this.spotTypes = [...new Set(options.spotTypes)].sort(compareServiceWireText);
     this.maintenanceWave = options.maintenanceWave;
   }
@@ -385,7 +386,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       encodeMultipartApplicationFrame(parts),
       deadlineUnixMs,
       sourceSpotId,
-      metadata === undefined ? undefined : encodeServiceMetadataFrame(metadata)
+      metadata === undefined ? undefined : createServiceMetadata(metadata)
     );
     return result as SubmitResult;
   }
@@ -405,7 +406,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
         encodeMultipartApplicationFrame(parts),
         deadlineUnixMs,
         sourceSpotId,
-        metadata === undefined ? undefined : encodeServiceMetadataFrame(metadata),
+        metadata === undefined ? undefined : createServiceMetadata(metadata),
         onAdmitted,
         requestOperation
       )
@@ -1546,7 +1547,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       route,
       encodeMultipart(parts),
       sourceSpotId,
-      metadata === undefined ? undefined : encodeServiceMetadataFrame(metadata),
+      metadata === undefined ? undefined : createServiceMetadata(metadata),
       instanceIntent
     );
     return result as SubmitResult;
@@ -1572,7 +1573,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           encodeMultipart(parts),
           timeoutMs,
           sourceSpotId,
-          metadata === undefined ? undefined : encodeServiceMetadataFrame(metadata),
+          metadata === undefined ? undefined : createServiceMetadata(metadata),
           instanceIntent,
           onAdmitted,
           requestOperation,
@@ -2863,7 +2864,12 @@ function decodeMultipartRecord(
     };
   }
   const command = record.command;
-  const parts = decodeMultipart(record.parts[1]!);
+  const descriptor = record.payloadDescriptor;
+  const payload = record.parts[1];
+  if (descriptor === undefined || payload === undefined) {
+    throw new ServiceWireProtocolError('Application payload requires a descriptor and a frame.');
+  }
+  const parts = decodeApplicationParts(descriptor, payload);
   const channelName = record.owner.startsWith('channel:')
     ? record.owner.slice('channel:'.length)
     : null;
@@ -2900,8 +2906,8 @@ function decodeMultipartRecord(
     topic: null,
     applicationMetadata: null,
     receivedAt: record.receivedAt,
-    packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-    contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
+    packetName: descriptor.packetName,
+    contentType: descriptor.contentType,
     kindData: null,
     terminalResult: 0,
     failureErrno: 0,
@@ -2988,11 +2994,9 @@ function decodeStatefulRecord(
     relocatedApplication ??
     (canonicalActorJoinPayload
       ? stateful.canonicalApplicationPayload
-      : payloadFrame === undefined
+      : payloadFrame === undefined || stateful.payloadDescriptor === undefined
         ? undefined
-        : stateful.payloadDescriptor === undefined
-          ? decodeMultipartApplicationPayloadView(payloadFrame)
-          : { ...stateful.payloadDescriptor, payload: payloadFrame });
+        : { ...stateful.payloadDescriptor, payload: payloadFrame });
   const operationId =
     record.correlation === undefined
       ? { high: 0n, low: 0n }
@@ -3037,7 +3041,7 @@ function decodeStatefulRecord(
         ? []
         : canonicalActorJoinPayload
           ? [Message.from(application.payload)]
-          : decodeMultipart(application.payload),
+          : decodeApplicationParts(application, application.payload),
     ...(stateful.isPending === undefined ? {} : { isPending: stateful.isPending }),
     ...(stateful.deadlineUnixMs === undefined ? {} : { deadlineUnixMs: stateful.deadlineUnixMs }),
     ...(stateful.activationRecord === undefined
@@ -3232,12 +3236,15 @@ function encodeMultipartApplicationFrame(parts: MessageLike | readonly MessageLi
     : { packetName: MULTIPART_PACKET_NAME, contentType: MULTIPART_CONTENT_TYPE, payload: packed };
 }
 
-function statefulKindOrder(kind: ServiceStatefulCapability['objectKind']): number {
-  switch (kind) {
-    case 'actor': return 0;
-    case 'user_spot': return 1;
-    case 'instance_spot': return 2;
-  }
+function decodeApplicationParts(
+  descriptor: Omit<ServiceApplicationPayload, 'payload'>,
+  payload: Uint8Array
+): FrameworkMessage[] {
+  return descriptor.packetName === MULTIPART_PACKET_NAME && descriptor.contentType === MULTIPART_CONTENT_TYPE
+    ? decodeMultipart(payload)
+    : [ZLinkBufferMessage.fromOwned(Buffer.isBuffer(payload)
+        ? payload
+        : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength))];
 }
 
 function decodeMultipart(payload: Uint8Array): FrameworkMessage[] {

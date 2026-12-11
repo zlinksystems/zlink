@@ -1,3 +1,9 @@
+import {
+  fromWireFailureCode,
+  fromWireTerminalResult,
+  toWireFailureCode,
+  toWireTerminalResult
+} from './service-wire-constants';
 import type { ServiceApplicationPayload } from './service-wire-m6a-codec';
 import {
   encodeServiceWireMessage,
@@ -33,8 +39,8 @@ export function encodeCreationOperationTerminal(value: CreationOperationTerminal
     }
   }
   const wireValue = {
-    terminalResult: value.terminalResult + 1,
-    failureCode: value.failureCode === 0 ? undefined : value.failureCode + 1,
+    terminalResult: toWireTerminalResult(value.terminalResult),
+    failureCode: toWireFailureCode(value.failureCode),
     creation: wireCreation,
     payloadDescriptor:
       applicationPayload === undefined
@@ -59,8 +65,8 @@ export function decodeCreationOperationTerminal(bytes: Uint8Array): CreationOper
   const descriptor = value.payloadDescriptor as
     Omit<ServiceApplicationPayload, 'payload'> | undefined;
   return {
-    terminalResult: (value.terminalResult as number) - 1,
-    failureCode: value.failureCode === undefined ? 0 : (value.failureCode as number) - 1,
+    terminalResult: fromWireTerminalResult(value.terminalResult as number),
+    failureCode: fromWireFailureCode(value.failureCode as number | undefined),
     ...(wireCreation === undefined
       ? {}
       : {

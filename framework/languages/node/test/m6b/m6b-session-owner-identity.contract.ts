@@ -80,18 +80,23 @@ test('Session owner identity contract: commands 51 and 54 carry the descriptor i
     ownerLeaseGeneration: BigInt(fixture.actor.ownerLeaseGeneration)
   };
 
-  const fences = (session: typeof retiredSession) => {
-    const replaced = decodeStatefulHeader(decodeRouteMeshIngress(
-      [encodeBoundSessionReplacedHeader(actorAuthority, session)], false
-    ).wire);
-    const closed = decodeStatefulHeader(decodeRouteMeshIngress(
-      [encodeBoundSessionCloseHeader(BigInt(fixture.correlation), actorAuthority.actor, session)], true
-    ).wire);
+  const golden = JSON.parse(readFileSync('test/fixtures/service-record-v2-protoc.json', 'utf8'))
+    .sessionOwnerIdentity as Record<string, { command51Hex: string; command54Hex: string }>;
+  const fences = (expected: NonNullable<(typeof golden)[string]>, session: typeof retiredSession) => {
+    const replacement = Buffer.from(expected.command51Hex, 'hex');
+    const close = Buffer.from(expected.command54Hex, 'hex');
+    assert.deepEqual(encodeBoundSessionReplacedHeader(actorAuthority, session), replacement);
+    assert.deepEqual(
+      encodeBoundSessionCloseHeader(BigInt(fixture.correlation), actorAuthority.actor, session),
+      close
+    );
+    const replaced = decodeStatefulHeader(decodeRouteMeshIngress([replacement], false).wire);
+    const closed = decodeStatefulHeader(decodeRouteMeshIngress([close], true).wire);
     assert.equal(replaced.kind, 'boundSessionReplaced');
     assert.equal(closed.kind, 'boundSessionClose');
     return [replaced.retiredSession, closed.session];
   };
-  for (const fence of fences(retiredSession)) {
+  for (const fence of fences(golden.accepted!, retiredSession)) {
     assert.deepEqual(fence, retiredSession);
     assert.equal(sessionOwnerFenceMatches(local, fence), true);
   }
@@ -99,10 +104,12 @@ test('Session owner identity contract: commands 51 and 54 carry the descriptor i
     { ...retiredSession, sessionOwnerId: 'session-host-other' },
     { ...retiredSession, sessionOwnerLeaseGeneration: retiredSession.sessionOwnerNodeGeneration }
   ];
-  for (const session of rejectedSessions) {
-    for (const fence of fences(session)) {
+  assert.equal(fixture.rejected.length, rejectedSessions.length);
+  for (const [index, session] of rejectedSessions.entries()) {
+    const { name } = fixture.rejected[index]!;
+    for (const fence of fences(golden[name]!, session)) {
       assert.deepEqual(fence, session);
-      assert.equal(sessionOwnerFenceMatches(local, fence), false);
+      assert.equal(sessionOwnerFenceMatches(local, fence), false, name);
     }
   }
 });

@@ -8,7 +8,7 @@ import {
   ServiceWireBoundaryTerminalResults,
   ServiceWireExactTerminalByFailureCode,
   ServiceWireFrameworkErrorCode
-} from './foundation/service-wire-constants.generated';
+} from './foundation/service-wire-constants';
 
 /** Detailed failure reasons owned by Framework runtime bounded contexts. */
 export enum ZLinkFrameworkInternalErrorKind {

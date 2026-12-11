@@ -174,6 +174,7 @@ test('v2 reply completion rejects non-canonical terminal/failure pairs', () => {
   const legal = encodeReplyHeader(1n, 107, 33);
   assert.equal(decodeStatefulReply([legal], 1n, 'nodeRequest').failureCode, 33);
   for (const [terminal, failure] of [[104, 3], [107, 18]]) {
+    assert.equal(framework.isCanonicalWireReplyTerminal(terminal, failure), false);
     const invalid = encodeReplyHeader(1n, terminal, failure);
     assert.throws(
       () => decodeStatefulReply([invalid], 1n, 'nodeRequest'),

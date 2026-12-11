@@ -1,8 +1,8 @@
 import { UINT64_BYTES, UINT64_MAX } from '@zlink-systems/stream-wire';
 import { randomBytes } from 'node:crypto';
-import { RUNTIME_RULES, validators, type ValidationError } from '../protocol/generated/service_wire_validator.generated';
+import { validators, type ValidationError } from '../protocol/generated/service_wire_validator.generated';
 
-const [operationIdMessage] = RUNTIME_RULES['durable-operation-identity-integrity'];
+const operationIdMessage = 'OperationId';
 const validateWireOperationId: (operation: ZLinkOperationIdentity128) => ValidationError | null =
   validators[operationIdMessage];
 

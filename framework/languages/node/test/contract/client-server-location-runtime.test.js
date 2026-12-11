@@ -41,6 +41,20 @@ function decodeClientServerFrame(frame) {
   return clientServerWire.decodeClientServerControl([frame]);
 }
 
+function truncatedClientServerProbe() {
+  const probe = clientServerWire.encodeClientServerLivenessProbe(1n);
+  // Preserve both message lengths and leave the probeId varint unterminated.
+  probe[probe.length - 1] |= 0x80;
+  return probe;
+}
+
+function assertTruncatedProbeError(error) {
+  assert.ok(error instanceof protobufServiceWire.ServiceWireParseError);
+  assert.equal(error.message, 'Could not parse service wire ServiceRecord.');
+  assert.ok(error.cause instanceof RangeError);
+  assert.match(error.cause.message, /^index out of range: \d+ \+ 1 > \d+$/);
+}
+
 const submissionResult = require('../../packages/framework/dist/runtime/messaging/submission-result');
 const routingIds = require('../../packages/framework/dist/runtime/routing-id');
 const {
@@ -98,29 +112,27 @@ test('ClientServer service wire preserves opaque server RID bytes and rejects ma
   malformed[channelOffset] = 0xff;
   assert.throws(
     () => decodeClientServerFrame(malformed),
-    (error) => error.name === 'ServiceWireParseError' && /utf.8/i.test(error.cause.message)
+    (error) =>
+      error instanceof protobufServiceWire.ServiceWireParseError &&
+      error.cause instanceof TypeError &&
+      error.cause.code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
   );
 
-  assert.throws(
-    () =>
-      clientServerWire.encodeClientServerHello({
-        channelName: 'nul\0channel',
+  const invalidChannelName = {
+    name: 'ServiceWireValidationError',
+    field: 'hello.admission.case_2.clientServer.case_1.channelName',
+    rule: 'text8'
+  };
+  for (const invalid of ['', 'nul\0channel', '\ud800']) {
+    assert.throws(
+      () => clientServerWire.encodeClientServerHello({
+        channelName: invalid,
         securityIdentity: 'cluster-a',
         normalizedEffectiveMaxMessageBytes: 4096
       }),
-    (error) =>
-      error.name === 'ServiceWireValidationError' && /channelName/.test(error.field)
-  );
-  assert.throws(
-    () =>
-      clientServerWire.encodeClientServerHello({
-        channelName: '\ud800',
-        securityIdentity: 'cluster-a',
-        normalizedEffectiveMaxMessageBytes: 4096
-      }),
-    (error) =>
-      error.name === 'ServiceWireValidationError' && /channelName/.test(error.field)
-  );
+      invalidChannelName
+    );
+  }
 
   const nulText = Buffer.from(
     clientServerWire.encodeClientServerHello({
@@ -132,11 +144,7 @@ test('ClientServer service wire preserves opaque server RID bytes and rejects ma
   const nulOffset = nulText.indexOf(Buffer.from('nul-channel', 'utf8'));
   assert.ok(nulOffset > 0);
   nulText[nulOffset] = 0;
-  assert.throws(
-    () => decodeClientServerFrame(nulText),
-    (error) =>
-      error.name === 'ServiceWireValidationError' && /channelName/.test(error.field)
-  );
+  assert.throws(() => decodeClientServerFrame(nulText), invalidChannelName);
 
   assert.throws(
     () =>
@@ -144,7 +152,11 @@ test('ClientServer service wire preserves opaque server RID bytes and rejects ma
         descriptor(owner, { serverRid: { toHex: () => 'aa'.repeat(256) } }),
         4096
       ),
-    (error) => error.name === 'ServiceWireValidationError' && /serverRid/.test(error.field)
+    {
+      name: 'ServiceWireValidationError',
+      field: 'admit.admission.case_2.clientServer.case_2.serverRid',
+      rule: 'rid'
+    }
   );
 });
 
@@ -1255,10 +1267,19 @@ for (const cause of ['malformed control', 'invalid pushed control', 'liveness de
       await admit(0);
       assert.equal(sockets.clientDealerForOutbound('orders'), dealer);
       if (cause !== 'liveness deadline') {
+        if (cause === 'malformed control') {
+          assert.throws(
+            () => decodeClientServerFrame(clientServerWire.encodeClientServerLivenessProbe(1n).subarray(0, -1)),
+            (error) =>
+              error instanceof protobufServiceWire.ServiceWireParseError &&
+              error.cause instanceof RangeError &&
+              error.cause.message === 'index out of range'
+          );
+        }
         inbound.push(
           receivedControl(
             cause === 'malformed control'
-              ? clientServerWire.encodeClientServerLivenessProbe(1n).subarray(0, -1)
+              ? truncatedClientServerProbe()
               : clientServerWire.encodeClientServerReject(
                   clientServerWire.ClientServerRejectReason.ProtocolVersionUnsupported
                 )
@@ -1266,7 +1287,12 @@ for (const cause of ['malformed control', 'invalid pushed control', 'liveness de
         );
         sockets.tickClientServerLiveness();
         assert.equal(diagnostics.length, 1);
-        assert.match(diagnostics[0].message, /Could not parse service wire ServiceRecord|invalid pushed control record/);
+        if (cause === 'malformed control') {
+          assertTruncatedProbeError(diagnostics[0]);
+        } else {
+          assert.equal(diagnostics[0].name, 'ZLinkConfigurationException');
+          assert.match(diagnostics[0].message, /invalid pushed control record/);
+        }
       } else {
         sockets.tickClientServerLiveness(performance.now() + 15_001);
       }
@@ -1404,9 +1430,7 @@ for (const transport of ['inproc', 'tcp']) {
     try {
       sockets.startManualClientServerConnections();
       await readmit(1);
-      const malformed = zlink.Message.from(
-        clientServerWire.encodeClientServerLivenessProbe(1n).subarray(0, -1)
-      );
+      const malformed = zlink.Message.from(truncatedClientServerProbe());
       try {
         await router.send(clientRid, malformed);
       } finally {
@@ -1416,8 +1440,7 @@ for (const transport of ['inproc', 'tcp']) {
       assert.equal(dealerCount, 1);
       assert.equal(helloCount, 2);
       assert.equal(diagnostics.length, 1);
-      assert.equal(diagnostics[0].name, 'ServiceWireParseError');
-      assert.match(diagnostics[0].message, /Could not parse service wire ServiceRecord/);
+      assertTruncatedProbeError(diagnostics[0]);
       // Core owns the endpoint reconnect (transport liveness §6): the
       // Framework re-admitted on the same connect intent without a
       // disconnect/connect of its own.

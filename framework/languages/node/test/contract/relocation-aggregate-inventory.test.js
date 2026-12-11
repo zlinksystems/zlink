@@ -1,3 +1,4 @@
+const { readRelocationStream } = require('./helpers/relocation-stream');
 const { goldenPath, schemaPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
@@ -28,7 +29,6 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 const { ZLinkSpotKind } = require('../../packages/framework/dist');
 const {
-  decodeServiceRelocationEnvelope,
   encodeServiceRelocationEnvelope
 } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
 
@@ -264,7 +264,7 @@ for (const damaged of [false, true]) {
       })
     });
     receiver.targetAssemblies.set('attempt', {
-      assembly: { payload: async () => decodeServiceRelocationEnvelope(encodeServiceRelocationEnvelope(captured.envelope, 1n), 1n, 'userSpot') }
+      assembly: { payload: async () => readRelocationStream(encodeServiceRelocationEnvelope(captured.envelope, 1n), 1n, 'userSpot') }
     });
     const prepare = {
       kind: 'prepare',

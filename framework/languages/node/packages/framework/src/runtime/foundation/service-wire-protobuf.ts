@@ -1,6 +1,7 @@
-import type { ServiceWireCommand } from './service-wire-constants.generated';
+import type { ServiceWireCommand } from './service-wire-constants';
 import { ServiceWireProtocolError, type ServiceApplicationPayload } from './service-wire-m6a-codec';
 import { Reader, type IConversionOptions, type Writer } from 'protobufjs/minimal';
+import type Long from 'long';
 import { zlink } from '../protocol/generated/service-wire-v1';
 import {
   validators,
@@ -11,6 +12,16 @@ import {
 const schema = zlink.framework.service.v1;
 export type ServiceWireMessage = keyof typeof validators;
 export type ServiceWireValue = Record<string, unknown>;
+
+/** Required fields of a validated protobuf projection with longs converted to bigint. */
+export type RequiredServiceWireFields<T> = {
+  [Field in Exclude<keyof T, '$unknowns'>]-?:
+    NonNullable<T[Field]> extends number | Long
+      ? Long extends NonNullable<T[Field]> ? bigint : NonNullable<T[Field]>
+      : NonNullable<T[Field]> extends Uint8Array ? Uint8Array
+        : NonNullable<T[Field]> extends object ? RequiredServiceWireFields<NonNullable<T[Field]>>
+          : NonNullable<T[Field]>;
+};
 
 interface MessageCodec {
   decode(reader: Reader): unknown;
@@ -65,6 +76,31 @@ export function parseServiceWireMessage(
   return codec.toObject(message, { longs: BigInt, oneofs: true });
 }
 
+/** Returns the last length-delimited field body as a view of the protobuf input. */
+export function serviceWireFieldBytes(
+  name: ServiceWireMessage,
+  bytes: Uint8Array,
+  ...fieldNumbers: number[]
+): Uint8Array {
+  try {
+    let body = bytes;
+    for (const fieldNumber of fieldNumbers) {
+      const reader = Reader.create(body);
+      let field: Uint8Array | undefined;
+      while (reader.pos < reader.len) {
+        const tag = reader.uint32();
+        if (tag === (fieldNumber << 3 | 2)) field = reader.bytes();
+        else reader.skipType(tag & 7);
+      }
+      if (field === undefined) throw new Error(`Missing protobuf field ${fieldNumber}.`);
+      body = field;
+    }
+    return body;
+  } catch (cause) {
+    throw new ServiceWireParseError(name, cause);
+  }
+}
+
 function serviceWireWriter(name: string, value: ServiceWireValue): Writer {
   const codec = messageCodec(name);
   return codec.encode(codec.fromObject(value));
@@ -75,6 +111,13 @@ export function encodeServiceWireMessage(
   value: ServiceWireValue
 ): Uint8Array {
   return serviceWireWriter(name, value).finish();
+}
+
+export function encodeDelimitedServiceWireMessage(
+  name: ServiceWireMessage,
+  value: ServiceWireValue
+): Uint8Array {
+  return serviceWireWriter(name, value).ldelim().finish();
 }
 
 export function serviceWireEncodedSize(name: string, value: ServiceWireValue): number {

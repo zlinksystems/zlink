@@ -1,3 +1,4 @@
+const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -32,7 +33,7 @@ const { createHook } = require('node:async_hooks');
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
@@ -300,7 +301,7 @@ test('ordinary ingress transfers its existing permit and payload without operati
       sourceRid: 'peer',
       routeGeneration: 1n,
       parts: [
-        wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.admit, {
+        wire.encodeRouteMeshAdmission(generatedServiceCommand.admit, {
           ...descriptor,
           nodeRoutingId: 'peer'
         })

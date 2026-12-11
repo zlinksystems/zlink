@@ -30,6 +30,11 @@ let authority;
 
 void start().catch(fatal);
 
+const { decodeServiceWireRecord } = require('../../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const readSessionSeal = (bytes) => serviceWire.projectSessionRelocationSeal(decodeServiceWireRecord([bytes]).value);
+const readSessionSealed = (bytes) => serviceWire.projectSessionRelocationSealed(decodeServiceWireRecord([bytes]).value);
+const readSessionRoute = (bytes) => serviceWire.projectSessionRelocationRoute(decodeServiceWireRecord([bytes]).value);
+
 async function start() {
   if (role === 'session') await startSessionOwner();
   else if (role === 'target') await startTarget();
@@ -132,7 +137,7 @@ async function startTarget() {
         payload: serviceWire.encodeSessionRelocationSeal(request).toString('base64')
       });
       if (response.ok !== true) throw new Error(response.message ?? 'command 42 failed');
-      return serviceWire.decodeSessionRelocationSealed(Buffer.from(response.payload, 'base64'));
+      return readSessionSealed(Buffer.from(response.payload, 'base64'));
     },
     async sendSessionRelocationRoute(_meshName, _targetNodeRid, request) {
       const response = await requestTcp(port, {
@@ -213,7 +218,7 @@ async function receiveRemote(socket, body) {
       command42++;
       const sealed = await host.boundSessionRelay.boundSessions
         .receiveServiceWireSessionRelocationSeal(
-          serviceWire.decodeSessionRelocationSeal(Buffer.from(request.payload, 'base64'))
+          readSessionSeal(Buffer.from(request.payload, 'base64'))
         );
       socket.end(JSON.stringify({
         ok: true,
@@ -224,7 +229,7 @@ async function receiveRemote(socket, body) {
     if (request.kind === 'command44') {
       command44++;
       await host.boundSessionRelay.boundSessions.receiveServiceWireSessionRelocationRoute(
-        serviceWire.decodeSessionRelocationRoute(Buffer.from(request.payload, 'base64'))
+        readSessionRoute(Buffer.from(request.payload, 'base64'))
       );
       socket.end(JSON.stringify({ ok: true }));
       return;

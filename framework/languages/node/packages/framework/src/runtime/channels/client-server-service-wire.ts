@@ -1,3 +1,4 @@
+import { serviceWireCase } from '../foundation/service-wire-constants';
 import { normalizeEndpoint } from '../../contracts/Configuration/EndpointNotation';
 import type { Message } from '../../contracts/Common/Message';
 import {
@@ -14,14 +15,14 @@ import {
   type ServiceWireValue
 } from '../foundation/service-wire-protobuf';
 import { zlink } from '../protocol/generated/service-wire-v1';
-import { CONSTANTS, RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
+import { COMMANDS, CONSTANTS, RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 import { closeMessages } from './channel-envelope';
 
 const { ClientServerDirection, RejectReason, RuntimeState } = zlink.framework.service.v1;
 const [, completeMessageMinimum, completeMessageMaximum] =
   RUNTIME_RULES['complete-message-bound-integrity'];
-const [, descriptorUpdateCommand] = RUNTIME_RULES['service-admission-update-integrity'];
+const descriptorUpdateCommand = serviceWireCase(COMMANDS.update);
 
 export const DEFAULT_CLIENT_SERVER_MESSAGE_LIMIT = 0x7fff_ffff;
 

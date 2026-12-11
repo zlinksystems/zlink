@@ -19,7 +19,6 @@ const {
   storeKey
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const {
-  decodeAuthorityKey,
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
@@ -101,6 +100,41 @@ test('repository reports DataLost for an authority with a legacy relocation comp
     name: ZLinkFrameworkException.name,
     kind: ZLinkFrameworkErrorKind.DataLost
   });
+});
+
+test('a corrupt ZLAU stays in the Store while authority scans return other IDs', async () => {
+  const corruptPayload = Buffer.from(sourcePayload);
+  corruptPayload[corruptPayload.length - 1] ^= 1;
+  const { store, provider, key, authorityKey, envelope } = await fixture(undefined, corruptPayload);
+  const healthyId = 'surviving-record';
+  const healthyKey = storeKey(opaqueRecordPreimage('authority', 'actor', healthyId));
+  const healthyPayload = actorAuthorityPayload(healthyId, {
+    owner: { ownerId: source.ownerId, leaseGeneration: BigInt(source.ownerLeaseGeneration) },
+    meshName: 'mesh',
+    nodeRid: decodeRoutingId('', source.nodeRid),
+    nodeLifecycleGeneration: BigInt(source.nodeGeneration)
+  }, 'ready');
+  const seeded = await provider.write({
+    conditions: [{ kind: 'missing', key: healthyKey }],
+    mutations: [{
+      kind: 'put',
+      key: healthyKey,
+      bytes: Buffer.from(JSON.stringify({ ...envelope, payload: healthyPayload.toString('base64') }))
+    }]
+  });
+  assert.equal(seeded.kind, 'applied');
+  const before = await provider.read(key);
+  await assert.rejects(() => store.readAuthority(authorityKey), {
+    kind: ZLinkFrameworkErrorKind.DataLost,
+    message: /relocation-record.*unreadable/
+  });
+  const page = await store.listAuthorities('zla1:a:', undefined, 10);
+  assert.equal(page.kind, 'page');
+  assert.deepEqual(page.items.map((item) => item.key), [encodeAuthorityKey('actor', healthyId)]);
+  const after = await provider.read(key);
+  assert.equal(after.kind, 'found');
+  assert.deepEqual(after.value.version, before.value.version);
+  assert.deepEqual(after.value.bytes, before.value.bytes);
 });
 
 test('phase CAS uses aggregate.relocation once, preserves opaque payload and removes the empty aggregate', async () => {
@@ -265,14 +299,8 @@ for (const vector of storageGolden.authorityReadCases) {
     const payloadKey = storeKey(vector.participantPayloadRow.key);
     const { record } = vector.participantRow;
     assert.equal(Buffer.from(record.payload, 'base64').toString('hex'), 'deadbeefcafef00d');
-    const { globalId } = decodeAuthorityKey({ value: vector.authorityKey });
-    const sourcePayload = actorAuthorityPayload(globalId, {
-      owner: { ownerId: record.ownerId, leaseGeneration: BigInt(record.ownerLeaseGeneration) },
-      meshName: record.allocation.descriptor.meshName,
-      nodeRid: decodeRoutingId('', record.allocation.descriptor.routingIdHex),
-      nodeLifecycleGeneration: BigInt(record.allocation.descriptorLifecycleGeneration)
-    }, 'ready', record.allocation.stableType);
-    const participant = { ...record, payload: sourcePayload.toString('base64') };
+    const { preparedSourceReadyHex } = require('../fixtures/actor-authority-storage-java.json');
+    const participant = { ...record, payload: Buffer.from(preparedSourceReadyHex, 'hex').toString('base64') };
     await provider.write({
       conditions: [key, aggregateKey, payloadKey].map((item) => ({
         kind: 'missing',
@@ -301,5 +329,19 @@ for (const vector of storageGolden.authorityReadCases) {
     );
     assert.equal(result.objectGeneration, BigInt(expected.objectGeneration));
     assert.equal(Buffer.from(result.payload).toString('hex'), expected.payload);
+    const trustedRow = await provider.read(key);
+    assert.equal(trustedRow.kind, 'found');
+    const corrupt = await provider.write({
+      conditions: [{ kind: 'version', key, expected: trustedRow.value.version }],
+      mutations: [{ kind: 'put', key, bytes: Buffer.from(JSON.stringify(record)) }]
+    });
+    assert.equal(corrupt.kind, 'applied');
+    await assert.rejects(
+      () => store.readAuthority({ value: vector.authorityKey }),
+      { kind: ZLinkFrameworkErrorKind.DataLost }
+    );
+    const corruptRow = await provider.read(key);
+    assert.equal(corruptRow.kind, 'found');
+    assert.deepEqual(JSON.parse(Buffer.from(corruptRow.value.bytes)), record);
   });
 }

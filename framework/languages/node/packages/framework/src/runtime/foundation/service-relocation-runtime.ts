@@ -1,31 +1,39 @@
 import { AUTHORITY_ENVELOPE_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
+import { ZLinkFrameworkErrorKind, ZLinkFrameworkException, ZLinkTimerOverrunPolicy } from '../../contracts';
 import { decodeAuthorityKey } from '../locations/authority-key-codec';
 import type {
   ZLinkAuthorityKey,
   ZLinkPlacementObjectKind
 } from '../locations/internal-location-contracts';
+import { zlink } from '../protocol/generated/service-wire-v1';
 import {
-  enumWireRelocationPhase,
-  type RelocationPendingTimerTick,
-  type RelocationSessionBinding,
-  type RelocationTimerRegistration,
-  type TimerOverrunPolicyKind
-} from '../protocol/service_wire_codec.generated';
-import {
-  decodeFrozenSavedWork, encodeFrozenSavedWork, encodeRelocationRecord, relocationObjectFromWire,
-  relocationObjectToWire, type ServiceWireRelocationObject
+  projectRelocationSavedWork, relocationObjectFromWire, relocationObjectToWire,
+  type ServiceWireFrozenRecord, type ServiceWireRelocationObject
 } from './service-stateful-wire-codec';
 import {
-  BOUNDS, RUNTIME_RULES, createRelocationStreamValidator, validateRelocationRecordPayload
+  BOUNDS, createRelocationStreamValidator, validateRelocationRecordPayload
 } from '../protocol/generated/service_wire_validator.generated';
 import {
-  encodeServiceWireMessage, parseServiceWireMessage, serviceWireEncodedSize, ServiceWireValidationError, type ServiceWireValue
+  encodeDelimitedServiceWireMessage, parseServiceWireMessage, serviceWireFieldBytes,
+  ServiceWireValidationError, type RequiredServiceWireFields, type ServiceWireValue
 } from './service-wire-protobuf';
 const MAX_RELOCATION_GENERATION = BOUNDS.signed64Max;
-const [frozenRecordMessage] = RUNTIME_RULES['frozen-record-integrity'];
 
-const RELOCATION_PREPARING_PHASE = enumWireRelocationPhase('preparing');
-const RELOCATION_LAST_PHASE = enumWireRelocationPhase('aborted');
+const { RelocationPhase, TimerOverrunPolicyKind } = zlink.framework.service.v1;
+// ZLAU's durable phase ordinals precede the protobuf enum numbering.
+const RELOCATION_PREPARING_PHASE = RelocationPhase.RELOCATION_PHASE_PREPARING - 1;
+export const RELOCATION_CAPTURED_PHASE = RelocationPhase.RELOCATION_PHASE_CAPTURED - 1;
+const RELOCATION_LAST_PHASE = RelocationPhase.RELOCATION_PHASE_ABORTED - 1;
+
+type RelocationTimerRegistration = RequiredServiceWireFields<
+  zlink.framework.service.v1.RelocationTimerRegistration.$Properties
+>;
+type RelocationPendingTimerTick = RequiredServiceWireFields<
+  zlink.framework.service.v1.RelocationPendingTimerTick.$Properties
+>;
+type RelocationSessionBinding = RequiredServiceWireFields<
+  zlink.framework.service.v1.RelocationSessionBinding.$Properties
+>;
 
 export interface ServiceRelocationParticipant {
   /** Wire-local participant ordinal; identity is projected from Location Store. */
@@ -52,7 +60,8 @@ export interface ServiceRelocationParticipant {
 
 export interface ServiceRelocationQueuedMessage {
   readonly sequence: bigint;
-  readonly payload: Uint8Array;
+  /** Raw local Actor capture, or a typed saved-work record at the wire boundary. */
+  readonly payload: Uint8Array | ServiceWireFrozenRecord;
 }
 
 export interface ServiceRelocationTimer {
@@ -126,19 +135,22 @@ export interface CanonicalRelocationSlot {
   readonly sourceCleanupState: number;
 }
 
+const AUTHORITY_MAGIC = Buffer.from('ZLAU');
+
 /** Deterministic Location authority wrapper for one immutable relocation root. */
 export class ServiceRelocationAuthorityPayloadCodec {
   read(payload: Uint8Array): CanonicalRelocationSlot | undefined {
-    const layout = decodeCanonicalAuthorityLayout(payload);
+    const layout = readCanonicalAuthorityLayout(payload);
     return layout === undefined || layout.slot.byteLength === 0
       ? undefined
-      : decodeCanonicalRelocationSlot(layout.slot);
+      : readCanonicalRelocationSlot(layout.slot);
   }
 
   clear(currentPayload: Uint8Array, expectedReference: string): Uint8Array {
-    const canonical = decodeCanonicalAuthorityLayout(currentPayload);
-    const publication =
-      canonical === undefined ? undefined : decodeCanonicalRelocationSlot(canonical.slot);
+    const canonical = readCanonicalAuthorityLayout(currentPayload);
+    const publication = canonical === undefined || canonical.slot.byteLength === 0
+      ? undefined
+      : readCanonicalRelocationSlot(canonical.slot);
     if (
       canonical === undefined ||
       publication === undefined ||
@@ -152,25 +164,46 @@ export class ServiceRelocationAuthorityPayloadCodec {
 
 /** Returns the application authority payload hidden by relocation metadata. */
 export function serviceRelocationAuthorityApplicationPayload(payload: Uint8Array): Buffer {
-  const canonical = decodeCanonicalAuthorityLayout(payload);
-  if (canonical !== undefined) {
-    if (canonical.slot.byteLength === 0) return Buffer.from(payload);
-    if (decodeCanonicalRelocationSlot(canonical.slot) === undefined) {
-      throw new TypeError('Canonical authority relocation slot is invalid.');
-    }
-    return clearCanonicalRelocationSlot(canonical);
+  const canonical = readCanonicalAuthorityLayout(payload);
+  if (canonical === undefined || canonical.slot.byteLength === 0) {
+    return Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
   }
-  return Buffer.from(payload);
+  readCanonicalRelocationSlot(canonical.slot);
+  return clearCanonicalRelocationSlot(canonical);
 }
 
-function decodeCanonicalAuthorityLayout(payload: Uint8Array): CanonicalAuthorityLayout | undefined {
+function readCanonicalAuthorityLayout(payload: Uint8Array): CanonicalAuthorityLayout | undefined {
+  const bytes = Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+  if (!bytes.subarray(0, AUTHORITY_MAGIC.length).equals(AUTHORITY_MAGIC)) return undefined;
+  const layout = decodeCanonicalAuthorityLayout(bytes);
+  if (layout === undefined) {
+    throw new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.DataLost,
+      'Stored ZLAU authority envelope is invalid.'
+    );
+  }
+  return layout;
+}
+
+function readCanonicalRelocationSlot(bytes: Buffer): CanonicalRelocationSlot {
+  const slot = decodeCanonicalRelocationSlot(bytes);
+  if (slot === undefined) {
+    throw new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.DataLost,
+      'Stored ZLAU authority relocation slot is invalid.'
+    );
+  }
+  return slot;
+}
+
+function decodeCanonicalAuthorityLayout(bytes: Buffer): CanonicalAuthorityLayout | undefined {
   try {
-    const bytes = Buffer.from(payload);
     if (bytes.byteLength < 20 || bytes.byteLength > AUTHORITY_ENVELOPE_MAX_BYTES) return undefined;
     const reader = new CanonicalReader(bytes);
-    reader.expect(Buffer.from('ZLAU'));
+    reader.take(AUTHORITY_MAGIC.length);
     if (reader.u8() !== 1) return undefined;
     const flags = reader.u16();
+    if (flags !== 0) return undefined;
     const body = reader.take(reader.u32());
     const checksumOffset = reader.offset;
     if (reader.u32() !== crc32c(bytes.subarray(0, checksumOffset)) || !reader.done) {
@@ -193,10 +226,10 @@ function decodeCanonicalAuthorityLayout(payload: Uint8Array): CanonicalAuthority
     if ((presence === 0) !== (slot.byteLength === 0)) return undefined;
     return {
       flags,
-      body: Buffer.from(body),
+      body,
       slotStart,
       slotEnd,
-      slot: Buffer.from(slot)
+      slot
     };
   } catch {
     return undefined;
@@ -284,7 +317,7 @@ function clearCanonicalRelocationSlot(layout: CanonicalAuthorityLayout): Buffer 
     layout.body.subarray(layout.slotEnd)
   ]);
   const envelope = Buffer.concat([
-    Buffer.from('ZLAU'),
+    AUTHORITY_MAGIC,
     Buffer.of(1),
     canonicalU16(layout.flags),
     canonicalU32(body.byteLength),
@@ -322,16 +355,21 @@ export function encodeServiceRelocationEnvelope(
     return {
       participantId: BigInt(index + 1),
       hasState,
-      payload: Buffer.from(participant.applicationState)
+      payload: participant.applicationState
     };
   });
   const saved = participants
     .flatMap((participant, index) =>
-      participant.queuedMessages.map((message) => ({
-        participantId: BigInt(index + 1),
-        order: positiveBigInt(message.sequence, 'queue sequence'),
-        frozenRecord: Buffer.from(message.payload)
-      }))
+      participant.queuedMessages.map((message) => {
+        if (message.payload instanceof Uint8Array) {
+          throw new TypeError('Relocation stream requires frozen saved work.');
+        }
+        return {
+          participantId: BigInt(index + 1),
+          order: positiveBigInt(message.sequence, 'queue sequence'),
+          frozenRecord: message.payload
+        };
+      })
     )
     .sort(compareParticipantOrder);
   if (
@@ -432,18 +470,6 @@ export function encodeServiceRelocationEnvelope(
   return encodeRelocationStream(wire);
 }
 
-export function decodeServiceRelocationEnvelope(
-  payload: Uint8Array,
-  aggregateGeneration: bigint,
-  objectKind?: ServiceWireRelocationObject['kind']
-): ServiceRelocationEnvelope {
-  const decoder = createServiceRelocationStreamDecoder(
-    payload.byteLength, crc32c(payload), aggregateGeneration, objectKind
-  );
-  decoder.push(payload);
-  return decoder.finish();
-}
-
 function projectServiceRelocationEnvelope(
   generated: RelocationStreamRecords,
   aggregateGeneration: bigint
@@ -500,7 +526,7 @@ function projectServiceRelocationEnvelope(
       startedAtUnixMs: dueAtUnixMs - Number(timer.lastCompletedScheduledIndex + 1n) * intervalMs,
       dueAtUnixMs,
       intervalMs,
-      overrunPolicy: timerPolicyName(timer.overrunPolicy),
+      overrunPolicy: timerPolicies.get(timer.overrunPolicy)!,
       maxCatchUpTicks: unixMilliseconds(timer.maxCatchUpTicks),
       stopOnUnhandledException: timer.stopOnUnhandledException,
       deliveryIndex: timer.lastCompletedDeliveryIndex,
@@ -535,12 +561,18 @@ function projectServiceRelocationEnvelope(
   };
 }
 
+function joinRelocationAttachment(bytes: Uint8Array, message: ServiceWireValue) {
+  return {
+    message,
+    metadataEncodedBytes: message.metadata === undefined
+      ? 0
+      : serviceWireFieldBytes('JoinRelocationSavedWorkPayload', bytes, 1).byteLength
+  };
+}
+
 const attachmentParsers = {
   JoinRelocationSavedWorkPayload(bytes: Uint8Array) {
-    const message = parseServiceWireMessage('JoinRelocationSavedWorkPayload', bytes);
-    return { message, metadataEncodedBytes: serviceWireEncodedSize(
-      'JoinRelocationSavedWorkMetadata', message.metadata as ServiceWireValue
-    ) };
+    return joinRelocationAttachment(bytes, parseServiceWireMessage('JoinRelocationSavedWorkPayload', bytes));
   }
 };
 
@@ -557,32 +589,32 @@ interface RelocationStreamRecords {
   readonly savedWork: readonly {
     readonly participantId: bigint;
     readonly order: bigint;
-    readonly frozenRecord: Uint8Array;
+    readonly frozenRecord: ServiceWireFrozenRecord;
   }[];
-  readonly timerRegistrations: readonly (Omit<
-    RelocationTimerRegistration,
-    'overrunPolicy' | 'stopOnUnhandledException'
-  > & {
-    readonly overrunPolicy: 1 | 2 | 3;
-    readonly stopOnUnhandledException: boolean;
-  })[];
+  readonly timerRegistrations: readonly RelocationTimerRegistration[];
   readonly pendingTimerTicks: readonly RelocationPendingTimerTick[];
   readonly sessionBindings: readonly RelocationSessionBinding[];
 }
 
 function encodeRelocationStream(wire: RelocationStreamRecords): Buffer {
-  const records: Buffer[] = [];
+  const records: Uint8Array[] = [];
   let byteLength = 0;
-  const append = (header: ServiceWireValue, payload: Uint8Array = Buffer.alloc(0)) => {
+  const append = (
+    header: ServiceWireValue,
+    payload: Uint8Array = Buffer.alloc(0),
+    attachment?: ServiceWireValue
+  ) => {
     const value = { ...header, payloadLength: payload.byteLength === 0 ? undefined : BigInt(payload.byteLength) };
-    const error = validateRelocationRecordPayload(value, payload, attachmentParsers);
+    const error = validateRelocationRecordPayload(value, payload, attachment === undefined ? attachmentParsers : {
+      JoinRelocationSavedWorkPayload: (bytes) => joinRelocationAttachment(bytes, attachment)
+    });
     if ('rule' in error) throw new ServiceWireValidationError(error);
     if (byteLength + payload.byteLength > BOUNDS.relocationEnvelopeBytes) {
       throw new RangeError('Relocation stream exceeds its encoded size bound.');
     }
-    const bytes = encodeRelocationRecord(value, payload);
-    byteLength += bytes.byteLength;
-    records.push(bytes);
+    const bytes = encodeDelimitedServiceWireMessage('RelocationRecordHeader', value);
+    byteLength += bytes.byteLength + payload.byteLength;
+    records.push(bytes, payload);
   };
   append({ root: {
     relocation: { high: wire.relocationHigh, low: wire.relocationLow },
@@ -596,11 +628,11 @@ function encodeRelocationStream(wire: RelocationStreamRecords): Buffer {
     } }, state.payload);
   }
   for (const work of wire.savedWork) {
-    const { record, payload } = decodeFrozenSavedWork(work.frozenRecord);
-    append({ savedWork: { participantId: work.participantId, order: work.order, record } }, payload);
+    const { wire: record, rawPayload, attachment } = work.frozenRecord;
+    append({ savedWork: { participantId: work.participantId, order: work.order, record } }, rawPayload, attachment);
   }
   for (const timer of wire.timerRegistrations) {
-    append({ timerRegistration: { ...timer, overrunPolicy: timer.overrunPolicy + 1 } });
+    append({ timerRegistration: timer });
   }
   for (const tick of wire.pendingTimerTicks) append({ pendingTimerTick: tick });
   for (const binding of wire.sessionBindings) append({ sessionBinding: binding });
@@ -627,12 +659,16 @@ export function createServiceRelocationStreamDecoder(
   const timerRegistrations: Array<RelocationStreamRecords['timerRegistrations'][number]> = [];
   const pendingTimerTicks: Array<RelocationStreamRecords['pendingTimerTicks'][number]> = [];
   const sessionBindings: Array<RelocationStreamRecords['sessionBindings'][number]> = [];
+  let recordBytes: Uint8Array | undefined;
   const validator = createRelocationStreamValidator({
     declaredBytes,
     expectedCrc32c,
-    parseHeader: (header) => parseServiceWireMessage('RelocationRecordHeader', header),
+    parseHeader(header) {
+      recordBytes = Buffer.from(header.buffer, header.byteOffset, header.byteLength);
+      return parseServiceWireMessage('RelocationRecordHeader', recordBytes);
+    },
     attachmentParsers,
-    onRecord(header: ServiceWireValue, payload) {
+    onRecord(header: ServiceWireValue, payload, attachment) {
       if (header.root !== undefined) root = header.root as Root;
       if (header.applicationState !== undefined) {
         const state = header.applicationState as { participantId: bigint; applicationState?: object };
@@ -642,15 +678,16 @@ export function createServiceRelocationStreamDecoder(
       }
       if (header.savedWork !== undefined) {
         const work = header.savedWork as { participantId: bigint; order: bigint; record: ServiceWireValue };
+        // RelocationRecordHeader.saved_work (4) contains SavedWorkEntry.record (3).
+        const frozenBytes = serviceWireFieldBytes('RelocationRecordHeader', recordBytes!, 4, 3);
         savedWork.push({
           participantId: work.participantId,
           order: work.order,
-          frozenRecord: encodeFrozenSavedWork(work.record, payload)
+          frozenRecord: projectRelocationSavedWork(work.record, payload, frozenBytes, attachment)
         });
       }
       if (header.timerRegistration !== undefined) {
-        const timer = header.timerRegistration as RelocationStreamRecords['timerRegistrations'][number];
-        timerRegistrations.push({ ...timer, overrunPolicy: (timer.overrunPolicy - 1) as typeof timer.overrunPolicy });
+        timerRegistrations.push(header.timerRegistration as RelocationTimerRegistration);
       }
       if (header.pendingTimerTick !== undefined) {
         pendingTimerTicks.push(header.pendingTimerTick as RelocationStreamRecords['pendingTimerTicks'][number]);
@@ -796,19 +833,18 @@ function compareParticipantOrder<
       : 1;
 }
 
-function timerPolicy(value: string): 1 | 2 | 3 {
-  if (value === 'skipLateTicks') return 1;
-  if (value === 'catchUpBounded') return 2;
-  if (value === 'delayNextTick') return 3;
+function timerPolicy(value: string): zlink.framework.service.v1.TimerOverrunPolicyKind {
+  for (const [wire, policy] of timerPolicies) {
+    if (value === policy) return wire;
+  }
   throw new TypeError('Timer overrun policy is invalid.');
 }
 
-function timerPolicyName(value: number): TimerOverrunPolicyKind {
-  if (value === 1) return 'skipLateTicks';
-  if (value === 2) return 'catchUpBounded';
-  if (value === 3) return 'delayNextTick';
-  throw new TypeError('Timer overrun policy is invalid.');
-}
+const timerPolicies = new Map([
+  [TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS, ZLinkTimerOverrunPolicy.SkipLateTicks],
+  [TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED, ZLinkTimerOverrunPolicy.CatchUpBounded],
+  [TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_DELAY_NEXT_TICK, ZLinkTimerOverrunPolicy.DelayNextTick]
+]);
 
 function nonNegativeUnixMilliseconds(value: number, label: string): bigint {
   const parsed = safeInteger(value, label);
@@ -857,18 +893,9 @@ export function crc32c(payload: Uint8Array): number {
   return (updateCrc32c(0xffff_ffff, payload) ^ 0xffff_ffff) >>> 0;
 }
 
-export function computeBoundaryChecksum(
-  records: readonly {
-    readonly frozenRecord: { readonly canonicalBytes: Uint8Array; readonly wire?: ServiceWireValue };
-  }[],
-  from = 0
-): number {
+export function computeBoundaryChecksum(records: Iterable<Uint8Array>): number {
   let state = 0xffff_ffff;
-  for (let index = from; index < records.length; index++) {
-    const record = records[index]!.frozenRecord;
-    const wire = record.wire ?? decodeFrozenSavedWork(record.canonicalBytes).record;
-    state = updateCrc32c(state, encodeServiceWireMessage(frozenRecordMessage, wire));
-  }
+  for (const record of records) state = updateCrc32c(state, record);
   return (state ^ 0xffff_ffff) >>> 0;
 }
 
@@ -902,17 +929,11 @@ class CanonicalReader {
   offset = 0;
 
   constructor(payload: Uint8Array) {
-    this.bytes = Buffer.from(payload);
+    this.bytes = Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
   }
 
   get done(): boolean {
     return this.offset === this.bytes.byteLength;
-  }
-
-  expect(expected: Uint8Array): void {
-    if (!this.take(expected.byteLength).equals(Buffer.from(expected))) {
-      throw new TypeError('Canonical authority magic is invalid.');
-    }
   }
 
   u8(): number {

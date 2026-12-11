@@ -179,7 +179,9 @@ export class ServiceRelocationObjectCaptureOwner {
             ...(work.sessionBinding === undefined ? {} : { sessionBinding: work.sessionBinding }),
             queuedMessages: work.queuedMessages.map((message) => ({
               sequence: message.sequence,
-              payload: Buffer.from(message.payload)
+              payload: message.payload instanceof Uint8Array
+                ? Buffer.from(message.payload)
+                : message.payload
             })),
             timers: work.timers.map((timer) => ({ ...timer }))
           };

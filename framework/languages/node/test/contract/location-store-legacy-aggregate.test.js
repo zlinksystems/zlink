@@ -358,7 +358,7 @@ test('startup rolls back a partially published C++ aggregate before deleting its
   for (const key of [cppRoot, page, lock]) assert.equal(rows[key], undefined, key);
 });
 
-test('startup publishes a previously committed .NET participant before deleting its payload', async (t) => {
+test('startup publishes a .NET committed participant with the common authority marker', async (t) => {
   const store = new framework.ZLinkInMemoryProviderLocationStore();
   const uuid = '11020304-0506-0708-090a-0b0c0d0e0f10';
   const aggregateGeneration = '9007199254740993';
@@ -402,8 +402,17 @@ test('startup publishes a previously committed .NET participant before deleting 
       authority,
       {
         ...actorAuthority('dotnet'),
-        aggregateFence: { aggregateId: uuid, aggregateGeneration },
-        aggregateParticipantIndex: 0
+        visibleStoreVersion: 'source-version',
+        aggregate: {
+          aggregateId: uuid,
+          aggregateGeneration,
+          index: 0,
+          expectedStoreVersion: 'source-version',
+          ownerTransition: 'newOwner',
+          targetAuthorityOwnerGeneration: '9007199254740995',
+          authorityPayloadSha256: createHash('sha256').update(committed).digest('hex'),
+          membershipMutationSha256: createHash('sha256').update('[]').digest('hex')
+        }
       }
     ]
   ]);
@@ -416,7 +425,25 @@ test('startup publishes a previously committed .NET participant before deleting 
   assert.equal(stored.authorityOwnerGeneration, '9007199254740995');
   assert.equal(stored.allocation.descriptor.routingIdHex, '746172676574');
   assert.equal(stored.aggregateFence, undefined);
+  assert.equal(stored.aggregate, undefined);
   for (const key of [dotnetRoot, meta, payload]) assert.equal(rows[key], undefined, key);
+});
+
+test('an obsolete .NET authority marker reports DataLost and retains the row', async () => {
+  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const repository = new framework.ZLinkLocationStoreRepository(store);
+  const authority = 'authority\0actor\0dotnet';
+  await seed(store, [[authority, {
+    ...actorAuthority('dotnet'),
+    aggregateFence: { aggregateId: '11020304-0506-0708-090a-0b0c0d0e0f10', aggregateGeneration: '1' },
+    aggregateParticipantIndex: 0
+  }]]);
+  const before = await snapshot(store);
+  await assert.rejects(repository.readAuthority(encodeAuthorityKey('actor', 'dotnet')), {
+    kind: framework.ZLinkFrameworkErrorKind.DataLost,
+    message: /dotnet.*unreadable/
+  });
+  assert.deepEqual(await snapshot(store), before);
 });
 
 for (const layout of ['legacy Node', 'common']) {

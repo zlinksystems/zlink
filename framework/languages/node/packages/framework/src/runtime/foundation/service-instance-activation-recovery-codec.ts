@@ -1,14 +1,11 @@
+import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
+import { zlink } from '../protocol/generated/service-wire-v1';
 import {
   openDurable,
-  RUNTIME_RULES,
   sealDurable
 } from '../protocol/generated/service_wire_validator.generated';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
-import {
-  serviceMetadataFromWire,
-  serviceMetadataToWire,
-  type ServiceMetadataWire
-} from './service-metadata-codec';
+import type { ServiceMetadataWire } from './service-metadata-codec';
 import type { ServiceInstanceActivationTarget } from './service-stateful-wire-codec';
 import {
   decodeApplicationPayloadView,
@@ -18,12 +15,15 @@ import {
 import {
   encodeServiceWireMessage,
   parseServiceWireMessage,
+  ServiceWireParseError,
+  ServiceWireValidationError,
   validateServiceWireMessage
 } from './service-wire-protobuf';
 
-const [message] = RUNTIME_RULES['authority-operation-state-integrity'];
-const sendKind = 2;
-const requestKind = 3;
+const message = 'InstanceActivationRecoveryV2';
+const { InstanceOperationKind } = zlink.framework.service.v1;
+const sendKind = InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND;
+const requestKind = InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST;
 
 export interface ServiceInstanceActivationRecoveryEnvelope {
   readonly target: ServiceInstanceActivationTarget;
@@ -35,7 +35,7 @@ export interface ServiceInstanceActivationRecoveryEnvelope {
   readonly operation: { readonly high: bigint; readonly low: bigint };
   readonly replyRouteId?: bigint;
   readonly deadlineUnixMs: bigint;
-  readonly metadataFrame?: Uint8Array;
+  readonly metadataFrame?: ServiceMetadataWire;
   readonly applicationPayloadFrame: Uint8Array;
 }
 
@@ -60,7 +60,7 @@ export function encodeInstanceActivationRecoveryEnvelope(
     operation: value.operation,
     replyRoute: value.replyRouteId === undefined ? undefined : { replyRouteId: value.replyRouteId },
     deadlineUnixMs: value.deadlineUnixMs,
-    metadata: serviceMetadataToWire(value.metadataFrame),
+    metadata: value.metadataFrame,
     payloadDescriptor: { packetName, contentType },
     payload
   };
@@ -70,6 +70,28 @@ export function encodeInstanceActivationRecoveryEnvelope(
 }
 
 export function decodeInstanceActivationRecoveryEnvelope(
+  encoded: Uint8Array
+): ServiceInstanceActivationRecoveryEnvelope {
+  try {
+    return decodeStoredInstanceActivation(encoded);
+  } catch (error) {
+    if (
+      !(error instanceof TypeError ||
+        error instanceof RangeError ||
+        error instanceof ServiceWireParseError ||
+        error instanceof ServiceWireValidationError)
+    ) {
+      throw error;
+    }
+    throw new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.DataLost,
+      `Stored Instance activation is invalid. ${error.message}`,
+      error
+    );
+  }
+}
+
+function decodeStoredInstanceActivation(
   encoded: Uint8Array
 ): ServiceInstanceActivationRecoveryEnvelope {
   const envelope = openDurable(message, encoded);
@@ -85,7 +107,7 @@ export function decodeInstanceActivationRecoveryEnvelope(
   const payload = value.payload as Uint8Array;
   const operation = value.operation as ServiceInstanceActivationRecoveryEnvelope['operation'];
   const replyRoute = value.replyRoute as { replyRouteId: bigint } | undefined;
-  const metadataFrame = serviceMetadataFromWire(value.metadata as ServiceMetadataWire | undefined);
+  const metadataFrame = value.metadata as ServiceMetadataWire | undefined;
   return {
     target: {
       targetSpotId: value.targetSpotId as string,

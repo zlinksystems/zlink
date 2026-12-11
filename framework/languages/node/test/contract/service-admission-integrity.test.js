@@ -3,7 +3,7 @@ const test = require('node:test');
 const {
   ServiceTopologyRegistry
 } = require('../../packages/framework/dist/runtime/foundation/service-topology-registry');
-const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 function descriptor(nodeRoutingId, notRequired) {
   return {

@@ -1,4 +1,4 @@
-import { metadataExceedsLimit } from '../foundation/service-metadata-codec';
+import { applicationMetadataInvalid } from '../foundation/service-metadata-codec';
 import type { Message } from '../../contracts/Common/Message';
 import type { ZLinkBackendMessageLike as MessageLike } from '../backend/runtime-values';
 import { randomBytes } from 'node:crypto';
@@ -30,7 +30,7 @@ import { isCanonicalCodecContentType } from '../../contracts/Configuration/Codec
 import { parseFrameworkJsonV1, stringifyFrameworkJsonV1 } from '../messaging/framework-json-v1';
 import { currentOrCreateFlow } from '../diagnostics/flow-context';
 import { encodeChannelMultipartApplicationPayload } from '../foundation/service-wire-m6a-codec';
-import { SERVICE_WIRE_METADATA_BYTES } from '../foundation/service-wire-constants.generated';
+import { BOUNDS } from '../protocol/generated/service_wire_validator.generated';
 import { zlink as ChannelHeaderProto } from './generated/channel-header-v1';
 import { formatDeadlineText } from './channel-deadline-text';
 import { ChannelHeaderPrefixes } from './channel-header-prefix';
@@ -666,9 +666,9 @@ function writeChannelParts(
   header.topic = topic;
   header.metadata = sortedMetadata;
   if (sortedMetadata.length !== 0) {
-    if (metadataExceedsLimit(sortedMetadata)) {
+    if (applicationMetadataInvalid(sortedMetadata)) {
       throw new ZLinkConfigurationException(
-        `Channel application metadata exceeds the ${SERVICE_WIRE_METADATA_BYTES}-byte limit.`
+        `Channel application metadata exceeds the ${BOUNDS.metadataBytes}-byte limit.`
       );
     }
   }
@@ -872,9 +872,9 @@ function validateChannelHeader(value: unknown, flowEnabled = true): ZLinkChannel
       metadata[key] = entryValue;
     }
     checkedMetadata = Object.freeze(metadata as Record<string, string>);
-    if (metadataExceedsLimit(metadataEntries as { key: string; value: string }[])) {
+    if (applicationMetadataInvalid(metadataEntries as { key: string; value: string }[])) {
       throw new ZLinkConfigurationException(
-        `Channel application metadata exceeds the ${SERVICE_WIRE_METADATA_BYTES}-byte limit.`
+        `Channel application metadata exceeds the ${BOUNDS.metadataBytes}-byte limit.`
       );
     }
   }

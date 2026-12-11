@@ -28,22 +28,11 @@ export interface LegacyAggregate {
   readonly canonicalInventory?: boolean;
 }
 
-export function legacyDotnetFenceMatches(
-  fence: Record<string, unknown>,
-  aggregate: LegacyAggregate
-): boolean {
-  return (
-    String(fence.aggregateId).replaceAll('-', '').toLowerCase() === aggregate.id &&
-    generation(String(fence.aggregateGeneration)) === aggregate.generation
-  );
-}
-
 export function legacyDotnetParticipantKey(
   root: ZLinkStoreKey,
-  index: number,
-  kind: 'meta' | 'payload'
+  index: number
 ): ZLinkStoreKey {
-  return storeKey(`${root.value}:participant:${index}:${kind}`);
+  return storeKey(`${root.value}:participant:${index}:payload`);
 }
 
 export function legacyJavaParticipantPayloadKey(
@@ -53,12 +42,6 @@ export function legacyJavaParticipantPayloadKey(
   return storeKey(
     `${PROVIDER_STORAGE_NAMESPACE_PREFIX}aggregate-inventory:${aggregate.id}:${aggregate.generation}:participant:${index}:payload`
   );
-}
-
-export function legacyDotnetOwnerTransition(value: unknown): 'newOwner' | 'preserve' {
-  if (value !== '1' && value !== '2')
-    throw new TypeError('Invalid .NET participant owner transition.');
-  return value === '2' ? 'newOwner' : 'preserve';
 }
 
 // Match strings separately so a decimal inside a string is never rewritten.

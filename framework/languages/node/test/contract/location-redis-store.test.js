@@ -1282,7 +1282,10 @@ test('redis-backed repository writes the golden canonical authority allocation e
     assert.equal(seededCounters.kind, 'applied');
     const actorId = 'user:42';
     const stableType = vector.decoded.allocation.stableType;
-    const readyPayload = actorAuthorityPayload(actorId, target, 'ready', stableType);
+    const { freshLeaseReadyHex } = require('../fixtures/actor-authority-storage-java.json');
+    const readyPayload = Buffer.from(freshLeaseReadyHex, 'hex');
+    assert.equal(owner.token.leaseGeneration, 1n);
+    assert.deepEqual(actorAuthorityPayload(actorId, target, 'ready', stableType), readyPayload);
     const authorityKey = encodeAuthorityKey('actor', actorId);
     const reserved = await repository.reserve({
       key: { kind: 'actor', globalId: 'user:42' },

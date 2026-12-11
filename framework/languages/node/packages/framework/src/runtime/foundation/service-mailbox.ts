@@ -1,5 +1,6 @@
 import type { ApplicationJobRecordLease } from '../application-jobs/application-ingress-record-owner';
 import type { ReceiveRecord } from './service-runtime-contracts';
+import type { ServiceApplicationPayload } from './service-wire-m6a-codec';
 import type { RawServiceIngressRecord } from './raw-service-mesh-runtime';
 
 export type ServiceMailboxDomain = 'application' | 'infrastructure';
@@ -13,6 +14,7 @@ export interface ServiceMailboxRecord {
   readonly sourcePreparationOwner?: ServiceMailboxDispatchOwner;
   readonly ingress?: RawServiceIngressRecord;
   readonly command?: number;
+  readonly payloadDescriptor?: Omit<ServiceApplicationPayload, 'payload'>;
   readonly owner: string;
   readonly domain: ServiceMailboxDomain;
   parts: readonly Uint8Array[];

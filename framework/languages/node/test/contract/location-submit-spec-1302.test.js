@@ -190,7 +190,7 @@ test('operation deadline cancellation completes with DeadlineExceeded instead of
   const { encodeUserSpotCreateHeader, decodeStatefulReply } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
   const { ApplicationIngressRecordOwner } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
   const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-  const { ServiceWireFrameworkErrorCode } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+  const { ServiceWireFrameworkErrorCode } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
   context.mock.timers.enable({ apis: ['setTimeout'] });
   let ingress;
   let handlerStarted;

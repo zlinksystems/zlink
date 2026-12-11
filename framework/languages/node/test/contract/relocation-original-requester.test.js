@@ -24,6 +24,8 @@ const {
   SubmitResult
 } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 
+const readMaintenanceAck = (bytes) => wire.projectMaintenanceReplyRelayAck(decodeServiceWireRecord([bytes]).value);
+
 function deliver(runtime, sourceNodeRid, frames, sourceNodeGeneration) {
   return runtime.tryHandleControl('mesh', relocationControlIngress({
     sourceNodeRid,
@@ -175,7 +177,7 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
   };
   const sendAck = async (rid, bytes) => {
     assert.equal(rid, targetRid);
-    const ack = wire.decodeMaintenanceReplyRelayAck(bytes);
+    const ack = readMaintenanceAck(bytes);
     acks.push(ack);
     await deliver(target, sourceRid, bytes, source.nodeGeneration);
     return SubmitResult.Ok;

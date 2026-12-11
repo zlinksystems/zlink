@@ -1,4 +1,4 @@
-import { RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
+import { COMMANDS } from '../protocol/generated/service_wire_validator.generated';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { ZLinkStateLane, startOutsideStateLane } from '../execution/state-lane';
 import { requestTerminalError } from '../messaging/request-deadline';
@@ -56,7 +56,6 @@ import { decodeRouteMeshIngress } from './route-mesh-service-wire';
 import type { ServiceInstanceActivationRecoveryEnvelope } from './service-instance-activation-recovery-codec';
 import type { ServiceMailboxRecord } from './service-mailbox';
 import {
-  serviceMetadataFromWire,
   type ServiceMetadataWire
 } from './service-metadata-codec';
 import {
@@ -130,8 +129,9 @@ import {
 } from './service-stateful-wire-codec';
 import {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
-  SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME
-} from './service-wire-constants.generated';
+  SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+  serviceWireCase
+} from './service-wire-constants';
 import { copyPayloadBytes } from '../../contracts/Common/payload-slab';
 import {
   ServiceWireProtocolError,
@@ -185,7 +185,7 @@ export interface ServiceStatefulResult {
   readonly failureMessage?: string;
   readonly payload?: ServiceApplicationPayload;
   readonly kindData?: ReceiveKindData;
-  readonly applicationMetadata?: Buffer;
+  readonly applicationMetadata?: ServiceMetadataWire;
   readonly payloadDescriptor?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>;
   /** Carries the authority-owned generation returned by a remote stream bind. */
   readonly streamBinding?: {
@@ -211,7 +211,7 @@ export interface ServiceStatefulMailboxData {
   readonly targetSpot?: ServiceSpotRef;
   readonly targetActor?: ServiceActorRef;
   readonly kindData?: ReceiveKindData;
-  readonly applicationMetadata?: Buffer;
+  readonly applicationMetadata?: ServiceMetadataWire;
   readonly payloadDescriptor?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>;
   readonly messageFollowOrigin?: import('./service-runtime-contracts').ZLinkMessageFollowOrigin;
   readonly spotTargetAdmission?: ServiceSpotTargetAdmission;
@@ -513,10 +513,10 @@ export interface ServiceUserSpotOperationHandler {
   ): Promise<ServiceUserSpotOperationResult>;
 }
 
-const [, instancePlacementCommand] = RUNTIME_RULES['instance-placement-authority-fence'];
-const [, userSpotCreateCommand] = RUNTIME_RULES['user-spot-terminal-operation-integrity'];
-const [, replacementAuthorityCommand] = RUNTIME_RULES['transport-source-matches-actor-authority-target'];
-type ExactRetiredBindingCommand = (typeof RUNTIME_RULES)['receiver-applies-only-to-exact-retired-binding'][1];
+const instancePlacementCommand = serviceWireCase(COMMANDS.instance_spot);
+const userSpotCreateCommand = serviceWireCase(COMMANDS.user_spot_create);
+const replacementAuthorityCommand = serviceWireCase(COMMANDS.bound_session_replaced);
+type ExactRetiredBindingCommand = typeof replacementAuthorityCommand;
 
 /**
  * Owns M6B routing, identity fences and terminal operations. Application turns
@@ -1831,7 +1831,7 @@ export class ServiceStatefulRuntime {
     route: ServiceInstanceRouteFence,
     payload: ServiceApplicationPayload,
     sourceSpotId?: string,
-    metadataFrame?: Uint8Array,
+    metadataFrame?: ServiceMetadataWire,
     instanceIntent = false
   ): Promise<number> {
     return this.submitOneWay(route.targetNodeRid, [
@@ -1848,7 +1848,7 @@ export class ServiceStatefulRuntime {
     payload: ServiceApplicationPayload,
     deadlineUnixMs: bigint,
     sourceSpotId?: string,
-    metadataFrame?: Uint8Array
+    metadataFrame?: ServiceMetadataWire
   ): Promise<number> {
     const operation = { high: this.nodeGeneration, low: this.nextInstanceOperation++ };
     return await this.submitOneWay(target.targetNodeRid, [
@@ -1865,7 +1865,7 @@ export class ServiceStatefulRuntime {
     payload: ServiceApplicationPayload,
     timeoutMs: number,
     sourceSpotId?: string,
-    metadataFrame?: Uint8Array,
+    metadataFrame?: ServiceMetadataWire,
     instanceIntent = false,
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
@@ -1901,7 +1901,7 @@ export class ServiceStatefulRuntime {
     payload: ServiceApplicationPayload,
     timeoutMs: number,
     sourceSpotId?: string,
-    metadataFrame?: Uint8Array,
+    metadataFrame?: ServiceMetadataWire,
     requestOperation?: PendingOperation<unknown>
   ): ServiceStatefulPendingOperation {
     const deadlineUnixMs = BigInt(Date.now() + timeoutMs);
@@ -1921,7 +1921,7 @@ export class ServiceStatefulRuntime {
     payload: ServiceApplicationPayload,
     deadlineUnixMs: bigint,
     sourceSpotId?: string,
-    metadataFrame?: Uint8Array,
+    metadataFrame?: ServiceMetadataWire,
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>
   ): ServiceStatefulPendingOperation {
@@ -2586,7 +2586,7 @@ export class ServiceStatefulRuntime {
     ingress: RawServiceIngressRecord,
     record: ServiceStatefulWireRecord,
     payloadFrame: Buffer | undefined,
-    metadataFrame?: Buffer
+    metadataFrame?: ServiceMetadataWire
   ): Promise<RawServicePumpResult> {
     switch (record.kind) {
       case 'messageFollow': {
@@ -2844,7 +2844,7 @@ export class ServiceStatefulRuntime {
       | ServiceReadyInstanceRecord
       | Extract<ServiceStatefulWireRecord, { kind: 'instanceSpotFollow' }>,
     payloadFrame: Buffer,
-    metadataFrame?: Buffer
+    metadataFrame?: ServiceMetadataWire
   ): RawServicePumpResult | undefined {
     const target = record.kind === 'instanceSpot' ? record.route : record.target;
     let route = this.readyInstanceSendRoute(target);
@@ -2930,7 +2930,7 @@ export class ServiceStatefulRuntime {
     target: ServiceSpotRouteFence,
     previousHop: number,
     payload: ServiceApplicationPayload,
-    metadataFrame?: Buffer
+    metadataFrame?: ServiceMetadataWire
   ): Promise<RawServicePumpResult> {
     const hop = nextSpotMessageFollowHop(previousHop);
     if (hop === undefined) {
@@ -2978,7 +2978,7 @@ export class ServiceStatefulRuntime {
     ingress: RawServiceIngressRecord,
     record: Extract<ServiceStatefulWireRecord, { readonly kind: 'instanceSpot' }>,
     payloadFrame: Buffer,
-    metadataFrame?: Buffer,
+    metadataFrame?: ServiceMetadataWire,
     localReply?: NonNullable<ServiceStatefulMailboxData['reply']>
   ): RawServicePumpResult {
     if (record.activation === 'ready') {
@@ -3066,7 +3066,7 @@ export class ServiceStatefulRuntime {
     spot: Pick<ServiceSpotState, 'ref'>,
     localReply?: NonNullable<ServiceStatefulMailboxData['reply']>,
     onTerminalCompletion?: NonNullable<ServiceStatefulMailboxData['onTerminalCompletion']>,
-    metadataFrame?: Buffer,
+    metadataFrame?: ServiceMetadataWire,
     onHandlerTurnStarted?: () => void,
     applicationTargetOverride?: ServiceInstanceApplicationTarget,
     spotTargetAdmission?: ServiceSpotTargetAdmission
@@ -3150,7 +3150,7 @@ export class ServiceStatefulRuntime {
     >,
     payloadFrame: Buffer,
     localReply?: NonNullable<ServiceStatefulMailboxData['reply']>,
-    metadataFrame?: Buffer
+    metadataFrame?: ServiceMetadataWire
   ): Promise<void> {
     try {
       this.validateInstanceIngress(ingress, record);
@@ -3187,7 +3187,7 @@ export class ServiceStatefulRuntime {
       { readonly kind: 'instanceSpot'; readonly activation: 'ready' }
     >,
     payloadFrame: Buffer,
-    metadataFrame?: Buffer
+    metadataFrame?: ServiceMetadataWire
   ): Promise<void> {
     try {
       if (!this.acceptsLocalMissingInstancePlacement()) {
@@ -3651,7 +3651,7 @@ export class ServiceStatefulRuntime {
       { readonly kind: 'instanceSpot'; readonly activation: 'missing' }
     >,
     payloadFrame: Buffer,
-    metadataFrame: Buffer | undefined,
+    metadataFrame: ServiceMetadataWire | undefined,
     admit: (activation: {
       readonly spot: Pick<ServiceSpotState, 'ref'>;
       readonly route: ServiceInstanceRouteFence;
@@ -3722,7 +3722,7 @@ export class ServiceStatefulRuntime {
       { readonly kind: 'instanceSpot'; readonly activation: 'missing' }
     >,
     payloadFrame: Buffer,
-    metadataFrame?: Buffer
+    metadataFrame?: ServiceMetadataWire
   ): Promise<{
     readonly spot: Pick<ServiceSpotState, 'ref'>;
     readonly route: ServiceInstanceRouteFence;
@@ -3748,7 +3748,7 @@ export class ServiceStatefulRuntime {
       { readonly kind: 'instanceSpot'; readonly activation: 'missing' }
     >,
     payloadFrame: Buffer,
-    metadataFrame: Buffer | undefined,
+    metadataFrame: ServiceMetadataWire | undefined,
     signal: AbortSignal
   ): Promise<{
     readonly spot: Pick<ServiceSpotState, 'ref'>;
@@ -4684,7 +4684,7 @@ export class ServiceStatefulRuntime {
     payload: ServiceApplicationPayload,
     sourceNodeRid: string,
     applicationJobOwner: NonNullable<RawServiceIngressRecord['applicationJobOwner']>,
-    metadataFrame?: Buffer
+    metadataFrame?: ServiceMetadataWire
   ): Promise<void> {
     const targets = [...this.subscriptions.entries()]
       .filter(([, values]) =>
@@ -7137,8 +7137,8 @@ function statefulIngressBody(ingress: Pick<RawServiceIngressRecord, 'wire'>): Se
   return (ingress.wire[ingress.wire.command as string] ?? {}) as ServiceWireValue;
 }
 
-function statefulIngressMetadata(ingress: Pick<RawServiceIngressRecord, 'wire'>): Buffer | undefined {
-  return serviceMetadataFromWire(statefulIngressBody(ingress).metadata as ServiceMetadataWire | undefined);
+function statefulIngressMetadata(ingress: Pick<RawServiceIngressRecord, 'wire'>): ServiceMetadataWire | undefined {
+  return statefulIngressBody(ingress).metadata as ServiceMetadataWire | undefined;
 }
 
 export function statefulMailboxData(

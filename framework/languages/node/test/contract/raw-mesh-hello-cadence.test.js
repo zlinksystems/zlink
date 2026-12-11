@@ -10,7 +10,7 @@ const {
   serviceRecordCommand
 } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
-const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 const {
   ApplicationJobQueue,

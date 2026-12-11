@@ -43,7 +43,7 @@ import {
   type ServiceNodeDescriptor,
   type ServicePeerAdmissionExpectation
 } from './service-topology-registry';
-import { ServiceWireCommand, ServiceWireFrameworkErrorCode } from './service-wire-constants.generated';
+import { ServiceWireCommand, ServiceWireFrameworkErrorCode } from './service-wire-constants';
 import { ServiceWireProtocolError, type ServiceApplicationPayload } from './service-wire-m6a-codec';
 import { decodeStatefulReply, encodeStatefulReply } from './service-stateful-wire-codec';
 import {
@@ -62,10 +62,8 @@ import {
   type RouteMeshIngressRecord
 } from './route-mesh-service-wire';
 import { zlink } from '../protocol/generated/service-wire-v1';
-import { RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
 
 const { RejectReason } = zlink.framework.service.v1;
-const [descriptorUpdateCommand] = RUNTIME_RULES['service-admission-update-integrity'];
 
 type RawServiceMeshRouterPort = ZLinkRawRouterPort & {
   disconnectRid(routingId: string): void;
@@ -657,7 +655,7 @@ export class RawServiceMeshRuntime {
 
   private async publishLocalDescriptor(targets: readonly string[]): Promise<void> {
     const update = encodeRouteMeshAdmission(
-      descriptorUpdateCommand,
+      ServiceWireCommand.update,
       this.topology.localDescriptor()
     );
     for (const target of targets) {
@@ -1281,15 +1279,11 @@ export class RawServiceMeshRuntime {
         error instanceof ServiceWireValidationError ||
         error instanceof RouteMeshCategoryError
       ) {
-        const wire = error instanceof ServiceWireParseError ? undefined : error.record;
-        const result = this.reportProtocolError(received, wire);
-        if (
-          (wire === undefined || serviceRecordCommand(wire) === undefined) &&
-          this.topology.claimIngress(received.sourceRid, received.routeGeneration, false) === undefined
-        ) {
+        if (this.topology.claimIngress(received.sourceRid, received.routeGeneration, false) === undefined) {
           return 'dropped';
         }
-        return result;
+        const wire = error instanceof ServiceWireParseError ? undefined : error.record;
+        return this.reportProtocolError(received, wire);
       }
       throw error;
     }
@@ -1542,12 +1536,18 @@ export class RawServiceMeshRuntime {
     }
     if (!isApplicationEnvelopeCommand(command)) return 'protocolError';
     const name = wire.command as 'nodeSend' | 'nodeRequest' | 'channelSend' | 'channelRequest';
-    const body = wire[name] as { channelName?: string; correlation?: bigint };
-    const owner = body.channelName === undefined ? this.nodeMailboxOwner : `channel:${body.channelName}`;
+    const { channelName, correlation, payloadDescriptor } = wire[name] as {
+      channelName?: string;
+      correlation?: bigint;
+      payloadDescriptor: Omit<ServiceApplicationPayload, 'payload'>;
+    };
+    const owner = channelName === undefined ? this.nodeMailboxOwner : `channel:${channelName}`;
     const job = applicationJobOwner.acquire('application');
     return job instanceof Promise
-      ? this.enqueuePendingOrdinaryRecord(job, received, owner, body.correlation, command)
-      : this.enqueueOrdinaryRecord(received, owner, body.correlation, command, job);
+      ? job.then((permit) =>
+          this.enqueueOrdinaryRecord(received, owner, correlation, command, payloadDescriptor, permit)
+        )
+      : this.enqueueOrdinaryRecord(received, owner, correlation, command, payloadDescriptor, job);
   }
 
   receiveLocalInfrastructureControl(parts: readonly Buffer[]): boolean {
@@ -1572,31 +1572,19 @@ export class RawServiceMeshRuntime {
     });
   }
 
-  private enqueuePendingOrdinaryRecord(
-    pending: Promise<
-      import('../application-jobs/application-ingress-record-owner').ApplicationJobRecordLease
-    >,
-    received: ZLinkRawReceivedRecord,
-    owner: string,
-    correlation: bigint | undefined,
-    command: number
-  ): Promise<RawServicePumpResult> {
-    return pending.then((permit) =>
-      this.enqueueOrdinaryRecord(received, owner, correlation, command, permit)
-    );
-  }
-
   private enqueueOrdinaryRecord(
     received: ZLinkRawReceivedRecord,
     owner: string,
     correlation: bigint | undefined,
     command: number,
+    payloadDescriptor: Omit<ServiceApplicationPayload, 'payload'>,
     applicationJob: import('../application-jobs/application-ingress-record-owner').ApplicationJobRecordLease
   ): RawServicePumpResult {
     const accepted = this.mailbox.tryEnqueue({
       owner,
       domain: 'application',
       command,
+      payloadDescriptor,
       parts: received.parts,
       sourceRoutingId: received.sourceRid,
       sourceRoute: received.sourceRoute,
@@ -1857,6 +1845,7 @@ export class RawServiceMeshRuntime {
             owner: `node:${this.descriptor.nodeRoutingId}`,
             domain: 'application',
             command: ServiceWireCommand[command],
+            payloadDescriptor: payload,
             parts,
             sourceRoutingId: this.descriptor.nodeRoutingId,
             correlation,

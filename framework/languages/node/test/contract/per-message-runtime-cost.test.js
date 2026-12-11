@@ -250,7 +250,9 @@ test('canonical Actor authority unwraps once on route miss and creates no legacy
   const codec = new CanonicalRelocationAuthorityFixture();
   assert.equal(codec.read(snapshot.payload), undefined);
   assert.equal(exceptions, 0);
-  assert.equal(publication.decodeActorAuthorityIdentity(Buffer.from('invalid'), 17n), undefined);
+  assert.throws(() => publication.decodeActorAuthorityIdentity(Buffer.from('invalid'), 17n), {
+    kind: framework.ZLinkFrameworkErrorKind.DataLost
+  });
 });
 
 test('canonical relocation authority slot validates checksum and matching reference', () => {
@@ -268,7 +270,9 @@ test('canonical relocation authority slot validates checksum and matching refere
   assert.equal(codec.read(wrapped).reference, value.reference);
   assert.deepEqual(relocation.serviceRelocationAuthorityApplicationPayload(wrapped), application);
   assert.deepEqual(codec.clear(wrapped, value.reference), application);
-  assert.equal(codec.read(wrapped.subarray(0, wrapped.length - 1)), undefined);
+  assert.throws(() => codec.read(wrapped.subarray(0, wrapped.length - 1)), {
+    kind: framework.ZLinkFrameworkErrorKind.DataLost
+  });
   assert.throws(() => codec.clear(wrapped, 'other-root'), /reference changed/);
 });
 

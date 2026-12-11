@@ -10,6 +10,10 @@ const {
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
 
+const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const readSessionSeal = (bytes) => wire.projectSessionRelocationSeal(decodeServiceWireRecord([bytes]).value);
+const readSessionRoute = (bytes) => wire.projectSessionRelocationRoute(decodeServiceWireRecord([bytes]).value);
+
 test('command 44 cross-node route preserves the binding for the next Actor Join command 42', async (t) => {
   const actorId = 'actor-consecutive-join';
   let nativeBinds = 0;
@@ -128,7 +132,7 @@ test('command 44 cross-node route preserves the binding for the next Actor Join 
   // bind and its returned generation above run through ServiceStatefulRuntime.
   const seal = async (value) =>
     relay.receiveServiceWireSessionRelocationSeal(
-      wire.decodeSessionRelocationSeal(wire.encodeSessionRelocationSeal(value))
+      readSessionSeal(wire.encodeSessionRelocationSeal(value))
     );
   const route = {
     relocation: initial.relocation,
@@ -147,7 +151,7 @@ test('command 44 cross-node route preserves the binding for the next Actor Join 
   };
   assert.equal((await seal(initial)).sealResult, 'sealed');
   await relay.receiveServiceWireSessionRelocationRoute(
-    wire.decodeSessionRelocationRoute(wire.encodeSessionRelocationRoute(route))
+    readSessionRoute(wire.encodeSessionRelocationRoute(route))
   );
   const nextJoin = {
     ...initial,

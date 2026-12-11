@@ -23,7 +23,7 @@ const {
   decodeServiceWireRecord,
   encodeServiceRecord
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
-const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 const zlink = require('@zlink-systems/zlink');
 const {
@@ -579,9 +579,10 @@ for (const admittedGeneration of [undefined, 11n]) {
         { parts: [], requestSeq: 1n, expected: 'dropped' },
         { parts: [Buffer.alloc(0)], requestSeq: 1n, expected: 'dropped' },
         { parts: [Buffer.from([0])], requestSeq: 1n, expected: 'dropped' },
-        { parts: update, requestSeq: 1n, expected: 'protocolError' },
+        { parts: update, requestSeq: 1n, expected: 'dropped' },
         { parts: update, expected: 'dropped' },
-        { parts: request, requestSeq: 1n, expected: 'dropped' }
+        { parts: request, requestSeq: 1n, expected: 'dropped' },
+        { parts: [request[0]], requestSeq: 1n, expected: 'dropped' }
       ]) {
         const result = await h.processReceived({
           sourceRid: 'peer',
