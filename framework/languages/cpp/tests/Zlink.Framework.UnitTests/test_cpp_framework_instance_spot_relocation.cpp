@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/spot_authority_fixture.hpp"
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/actor_authority_fixture.hpp"
 #include "../support/m6c_task.hpp"
 #include "../support/manual_internal_scheduler.hpp"
@@ -60,38 +61,51 @@ struct test_context_t
     }
 };
 
-// The Ready route, metadata and application bytes in ZLinkInstanceSpotFrozenRecordTest.
-std::vector<std::uint8_t> java_record (bool request, std::string_view source_rid = "source")
+// The Ready route, metadata and application bytes from ZLinkInstanceSpotFrozenRecordTest.
+std::vector<std::uint8_t> instance_saved_turn (bool request,
+                                               std::string_view source_rid = "source",
+                                               std::uint64_t generation = 17)
 {
-    const std::string source =
-      "0e02003006736f7572636500000000000000070c736f757263652d6f776e6572000000000000000b"
-      "0b736f757263652d726f6f6d010101016b000176";
-    const std::string route =
-      "01004906746172676574000000000000000d04726f6f6d00000000000000110c7461726765742d"
-      "6f776e657200000000000000130000000000000017000d73746f72652d76657273696f6e01"
-      "0000000000000007";
-    const std::string application =
-      "010000002c0b726f6f6d2d7061636b6574186170706c69636174696f6e2f6f637465742d73747265616d"
-      "00000003030508";
-    const auto bytes = fw::tests::from_hex (
-      source
-      + (request ? "800000000000000000000000000000250000000c00080000000000000029"
-                 : "00000000000000000000000000000000000000000000")
-      + route + (request ? "02" : "01") + application);
-    std::vector<std::uint8_t> result;
-    for (auto byte : bytes)
-        result.push_back (std::to_integer<std::uint8_t> (byte));
-    if (source_rid != "source") {
-        if (source_rid.size () != 6)
-            throw std::invalid_argument ("fixture source must have six bytes");
-        std::copy (source_rid.begin (), source_rid.end (), result.begin () + 5);
+    namespace pb = fw::tests::frozen_pb;
+    pb::FrozenRecord record;
+    auto &source = *record.mutable_source ()->mutable_case_2 ();
+    source.set_source_node_rid (source_rid.data (), source_rid.size ());
+    source.set_source_node_generation (7);
+    source.set_source_owner_id ("source-owner");
+    source.set_source_owner_lease_generation (11);
+    source.set_source_spot_id ("source-room");
+    auto &metadata = *record.mutable_metadata ()->add_items ();
+    metadata.set_key ("k");
+    metadata.set_value ("v");
+    if (request) {
+        record.mutable_operation_id ()->set_high (0x8000000000000000ULL);
+        record.mutable_operation_id ()->set_low (37);
+        record.set_operation_kind (pb::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST);
+        record.mutable_reply_route ()->mutable_case_5 ()->set_reply_route_id (41);
     }
-    return result;
+    auto &body = *record.mutable_body ()->mutable_case_14 ();
+    auto &ready = *body.mutable_route ()->mutable_case_1 ();
+    ready.set_target_node_rid ("target");
+    ready.set_target_node_generation (13);
+    ready.set_target_spot_id ("room");
+    ready.set_instance_intent (true);
+    auto &authority = *ready.mutable_authority ();
+    authority.set_object_generation (generation);
+    authority.set_owner_id ("target-owner");
+    authority.set_authority_owner_generation (19);
+    authority.set_lease_generation (23);
+    authority.set_store_version ("store-version");
+    body.set_source_node_generation (7);
+    body.set_operation_kind (request ? pb::INSTANCE_OPERATION_KIND_REQUEST
+                                     : pb::INSTANCE_OPERATION_KIND_SEND);
+    body.mutable_payload_descriptor ()->set_packet_name ("room-packet");
+    body.mutable_payload_descriptor ()->set_content_type ("application/octet-stream");
+    return fw::tests::frame_saved_turn (record, std::array<std::uint8_t, 3>{3, 5, 8});
 }
 
 void check_codec (test_context_t &test, bool request)
 {
-    const auto bytes = java_record (request);
+    const auto bytes = instance_saved_turn (request);
     const auto decoded = wire::decode_frozen_record (bytes);
     const wire::wire_operation_id_t operation =
       request ? wire::wire_operation_id_t{0x8000000000000000ULL, 37} : wire::wire_operation_id_t{};
@@ -110,7 +124,7 @@ void check_codec (test_context_t &test, bool request)
                     && decoded.application->payload_bytes () == std::vector<std::uint8_t>{3, 5, 8},
                   "kind 14 codec must project the Java application envelope");
     test.require (wire::encode_frozen_record (decoded) == bytes,
-                  "kind 14 canonical encode must preserve the Java bytes");
+                  "kind 14 canonical encode must preserve the protobuf fixture bytes");
     test.require (decoded.instance_route && decoded.instance_route->source_node_generation == 7
                     && decoded.instance_route->target.target_node_routing_id
                          == std::vector<std::uint8_t>{'t', 'a', 'r', 'g', 'e', 't'}
@@ -133,7 +147,7 @@ void check_codec (test_context_t &test, bool request)
         typed.body = wire::frozen_instance_spot_application_body_t{*decoded.instance_route, request,
                                                                    *decoded.application};
         test.require (wire::encode_frozen_application_record (typed) == decoded,
-                      "typed kind 14 writer must reproduce the Java bytes");
+                      "typed kind 14 writer must reproduce the protobuf fixture bytes");
 
         const auto require_writer_rejected = [&] (auto invalid, const char *description) {
             try {
@@ -173,41 +187,43 @@ void check_codec (test_context_t &test, bool request)
         catch (const wire::service_wire_error_t &) {
         }
     };
-    auto invalid = bytes;
-    constexpr std::size_t operation_offset = 60;
-    std::fill_n (invalid.begin () + operation_offset, 16, std::uint8_t{0});
-    if (!request)
-        invalid[operation_offset + 15] = 1;
-    require_rejected (invalid, "kind 14 codec must reject the reversed operation ID");
-
+    const auto header = fw::tests::saved_turn_header (bytes);
+    constexpr std::array<std::uint8_t, 3> payload{3, 5, 8};
+    auto invalid = header;
+    if (request)
+        invalid.clear_operation_id ();
+    else
+        invalid.mutable_operation_id ()->set_low (1);
+    require_rejected (fw::tests::frame_saved_turn (invalid, payload),
+                      "kind 14 codec must reject the reversed operation ID");
     if (request) {
-        constexpr auto operation_kind_offset = operation_offset + 16;
-        constexpr auto reply_length_offset = operation_kind_offset + 4;
-        auto no_operation = bytes;
-        no_operation[operation_kind_offset + 3] = 0;
-        require_rejected (no_operation,
+        invalid = header;
+        invalid.clear_operation_kind ();
+        require_rejected (fw::tests::frame_saved_turn (invalid, payload),
                           "kind 14 request must reject none operation with nonzero ID");
-        auto no_route = bytes;
-        no_route[reply_length_offset + 1] = 0;
-        const auto reply_start = no_route.begin () + reply_length_offset + 2;
-        no_route.erase (reply_start, reply_start + 8);
-        require_rejected (no_route, "kind 14 request must reject missing reply route");
+        invalid = header;
+        invalid.clear_reply_route ();
+        require_rejected (fw::tests::frame_saved_turn (invalid, payload),
+                          "kind 14 request must reject missing reply route");
     }
-
     constexpr std::string_view store_version{"store-version"};
-    auto empty_store_version = bytes;
-    const auto field = std::search (empty_store_version.begin (), empty_store_version.end (),
-                                    store_version.begin (), store_version.end ());
-    test.require (field != empty_store_version.end (),
+    test.require (header.body ().case_14 ().route ().case_1 ().authority ().store_version ()
+                    == store_version,
                   "encoded kind 14 record must contain the StoreVersion field");
-    if (field != empty_store_version.end ()) {
-        const auto length = static_cast<std::size_t> (field - empty_store_version.begin ());
-        empty_store_version[length - 2] = 0;
-        empty_store_version[length - 1] = 0;
-        empty_store_version.erase (field, field + store_version.size ());
-        require_rejected (empty_store_version,
-                          "kind 14 decoder must reject empty authority StoreVersion");
-    }
+    invalid = header;
+    invalid.mutable_body ()->mutable_case_14 ()->mutable_route ()->mutable_case_1 ()
+      ->mutable_authority ()->clear_store_version ();
+    require_rejected (fw::tests::frame_saved_turn (invalid, payload),
+                      "kind 14 decoder must reject empty authority StoreVersion");
+    invalid = header;
+    invalid.mutable_body ()->clear_selected_case ();
+    invalid.mutable_body ()->GetReflection ()->MutableUnknownFields (invalid.mutable_body ())
+      ->AddLengthDelimited (16, "");
+    require_rejected (fw::tests::frame_saved_turn (invalid, payload),
+                      "kind 14 decoder must reject an unknown tag in place of the body");
+    auto truncated = bytes;
+    truncated.pop_back ();
+    require_rejected (truncated, "kind 14 decoder must reject a truncated saved payload");
     const auto envelope = wire::encode_relocation_envelope (
       {{1, 2},
        {wire::relocation_object_kind_t::instance_spot, "Room", "room", 17, 0},
@@ -241,7 +257,7 @@ void check_codec (test_context_t &test, bool request)
 void check_boundary_values (test_context_t &test)
 {
     wire::relocation_data_t boundary_record;
-    boundary_record.record = wire::decode_frozen_record (java_record (false));
+    boundary_record.record = wire::decode_frozen_record (instance_saved_turn (false));
     stateful::relocation_boundary_checksum_t boundary_checksum;
     boundary_checksum.add (boundary_record);
     test.require (boundary_checksum.value () == 0xf90bea10,
@@ -319,8 +335,8 @@ void test_instance_spot_relocation (test_context_t &test)
           std::make_unique<const wire::relocation_control_t> (std::move (control));
         return await_task (coordinator.process (mailbox));
     };
-    const auto send = wire::decode_frozen_record (java_record (false));
-    const auto request = wire::decode_frozen_record (java_record (true));
+    const auto send = wire::decode_frozen_record (instance_saved_turn (false));
+    const auto request = wire::decode_frozen_record (instance_saved_turn (true));
     auto data =
       wire::relocation_data_t{relocation, 1, fence, wire::relocation_role_t::source, object, send};
     const auto send_frames = wire::encode_relocation_service_frames (data);
@@ -350,8 +366,7 @@ void test_instance_spot_relocation (test_context_t &test)
     test.require (receive (data) == replay_result::not_registered,
                   "Command 31 must reject a different target attempt");
     --data.target_attempt_generation;
-    auto other_generation = java_record (true);
-    other_generation[120] = 18;
+    const auto other_generation = instance_saved_turn (true, "source", 18);
     data.record = wire::decode_frozen_record (other_generation);
     test.require (data.record.target && data.record.target->object_generation == 18,
                   "the mismatched record must target a different Spot generation");
@@ -368,7 +383,7 @@ void test_instance_spot_relocation (test_context_t &test)
     const wire::application_payload_t reply{"room-reply", "application/octet-stream", {9}};
     for (const auto &record : {send, request}) {
         test.require (await_task (dispatch.stage_relocated (
-                        target, {0, record.canonical_bytes},
+                        target, {0, wire::encode_frozen_record (record)},
                         [&] (const auto &response) {
                             if (response) {
                                 ++replies;
@@ -403,7 +418,7 @@ void test_instance_spot_relocation (test_context_t &test)
 
 void test_handoff_native_reply (test_context_t &test)
 {
-    const auto canonical = java_record (true, "client");
+    const auto canonical = instance_saved_turn (true, "client");
     stateful::turn_record_t turn;
     turn.frozen_record = wire::decode_frozen_record (canonical);
     auto record = std::make_shared<fw::runtime::serial_application_record_t> ();
@@ -731,7 +746,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
                                                    coordinator.lease_generation,
                                                    from.node_routing_id, from.lifecycle_generation};
     const auto frozen_record = [&] (bool is_request, const wire::request_source_fence_t &sender) {
-        const auto golden = wire::decode_frozen_record (java_record (is_request));
+        const auto golden = wire::decode_frozen_record (instance_saved_turn (is_request));
         auto route = golden.instance_route.value ();
         route.target.object_generation = source_spot.object_generation;
         route.target.authority_owner_generation = source_spot.authority_owner_generation;
