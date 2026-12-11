@@ -9,11 +9,19 @@
 #include "../support/runtime_metric_contract.hpp"
 #include "metric_test_reader.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/timers/async_delay.hpp"
 
+#include <zlink/framework/contracts/configuration/logging.hpp>
+
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -21,6 +29,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -80,6 +89,364 @@ void test_source_settlement_preserve_and_members (test_context_t &test)
                     && aggregate.follow_generations.at ({spot.kind, spot.key}) == 31,
                   "whole-unit primary confirms commit while each member retains only its own "
                   "current first-target Follow");
+}
+
+namespace
+{
+namespace fw = zlink::framework;
+namespace rt = fw::runtime;
+
+struct held_inventory_read_t
+{
+    fw::task_completion_source_t<fw::store_read_result_t> completion;
+    std::promise<std::optional<fw::store_read_result_t>> started;
+    bool issued = false;
+};
+
+class settlement_deadline_provider_t final : public fw::location_store_t
+{
+  public:
+    using clock = std::chrono::steady_clock;
+
+    explicit settlement_deadline_provider_t (fw::detail::delay_owner_t &delays) : delays (delays) {}
+
+    fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+    {
+        const bool inventory = key.value.starts_with ("zlink:v11:aggregate:");
+        const bool lease =
+          key.value.starts_with (std::string_view{"owner-lease\0", sizeof ("owner-lease")});
+        record (inventory ? "inventory-read" : lease ? "lease" : "read");
+        auto result = co_await store.read (std::move (key));
+        if (observing && inventory && held_read) {
+            auto pending = held_read->completion.task ();
+            held_read->issued = true;
+            held_read->started.set_value (std::move (result));
+            co_return co_await pending;
+        }
+        co_return result;
+    }
+
+    fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
+    {
+        record ("write");
+        if (conflict_next_write) {
+            conflict_next_write = false;
+            co_return fw::store_write_conflict_t{};
+        }
+        co_return co_await store.write (std::move (request));
+    }
+
+    fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
+    {
+        record ("scan");
+        co_return co_await store.scan (std::move (request));
+    }
+
+    void record (std::string_view call)
+    {
+        if (!observing)
+            return;
+        calls.push_back (call);
+        if (expire_after && calls.size () == *expire_after) {
+            if (final_join)
+                delays.stop_and_join ();
+            else
+                delays.request_stop (clock::time_point::min ());
+        }
+    }
+
+    void observe (std::optional<std::size_t> expire, bool conflict, bool join)
+    {
+        observing = true;
+        conflict_next_write = conflict;
+        expire_after = expire;
+        final_join = join;
+        if (final_join)
+            delays.request_stop (clock::time_point::max ());
+        if (expire_after == 0)
+            delays.request_stop (clock::time_point::min ());
+    }
+
+    fw::detail::delay_owner_t &delays;
+    rt::in_memory_location_store_t store;
+    held_inventory_read_t *held_read = nullptr;
+    std::vector<std::string_view> calls;
+    std::optional<std::size_t> expire_after;
+    bool observing = false;
+    bool conflict_next_write = false;
+    bool final_join = false;
+};
+
+fw::authority_snapshot_t seed_settlement_source (test_context_t &test,
+                                                 rt::provider_location_repository_t &repository,
+                                                 fw::placement_object_kind_t kind,
+                                                 const std::string &key)
+{
+    using namespace std::chrono_literals;
+    const auto owner = std::get<fw::owner_lease_claimed_t> (
+                         await_task (repository.claim_owner_lease ("source-owner", 1h)))
+                         .token;
+    const bool actor = kind == fw::placement_object_kind_t::actor;
+    const std::string stable_type = actor ? "player" : "room";
+    fw::mesh_node_descriptor_t descriptor;
+    descriptor.mesh_name = "deadline-mesh";
+    descriptor.rid = zlink::routing_id_t::from (std::string ("source"));
+    descriptor.lifecycle_generation = 1;
+    descriptor.descriptor_revision = 1;
+    descriptor.endpoint = "tcp://127.0.0.1:7001";
+    descriptor.owner_id = owner.owner_id;
+    descriptor.lease_generation = owner.lease_generation;
+    descriptor.object_role = fw::object_role_t::server;
+    descriptor.state = fw::framework_runtime_state_t::serving;
+    descriptor.object_capabilities = {
+      {kind, stable_type, fw::maintenance_policy_kind_t::recreate, false, 0}};
+    descriptor.capacity.actors.limit = 8;
+    descriptor.capacity.spots.limit = 8;
+    if (!actor)
+        descriptor.capacity.spot_types.push_back ({kind, stable_type, {0, 0, 8}});
+    descriptor.application_version = 1;
+    descriptor.security_identity = "source";
+    descriptor.activation_concurrency.limit = 8;
+    test.require (
+      await_task (repository.update_mesh_node (descriptor, fw::location_write_intent_t::new_claim))
+          .status
+        == fw::location_write_status_t::stored,
+      "deadline fixture must publish the source descriptor");
+
+    fw::object_reserve_request_t request;
+    request.key = {kind, key};
+    request.creating_payload = {std::byte{1}};
+    request.intent.stable_type = stable_type;
+    request.target = {descriptor.mesh_name, fw::node_rid_t::from_string ("source"), 1, owner};
+    if (actor)
+        request.capacity_bundle.actor_slots = 1;
+    else
+        request.capacity_bundle = {0, 1, fw::spot_type_capacity_delta_t{kind, stable_type, 1}};
+    const auto reserved =
+      std::get<fw::object_reserved_t> (await_task (repository.reserve (request)));
+    const auto lease = static_cast<std::uint64_t> (owner.lease_generation);
+    const auto payload =
+      actor ? rt::encode_actor_authority_payload (
+                {.stable_type = stable_type,
+                 .actor_id = key,
+                 .current_spot_id = "entry",
+                 .current_spot_generation = 101,
+                 .current_spot_kind = rt::actor_authority_spot_kind_t::entry,
+                 .owner_id = owner.owner_id,
+                 .owner_lease_generation = lease,
+                 .mesh_name = descriptor.mesh_name,
+                 .node_rid = request.target.node_rid,
+                 .node_generation = 1})
+            : rt::encode_instance_spot_authority_payload ({.stable_type = stable_type,
+                                                           .spot_id = key,
+                                                           .owner_id = owner.owner_id,
+                                                           .owner_lease_generation = lease,
+                                                           .mesh_name = descriptor.mesh_name,
+                                                           .node_rid = request.target.node_rid,
+                                                           .node_generation = 1});
+    return std::get<fw::object_committed_t> (
+             await_task (repository.commit ({request.key, reserved.fence, payload})))
+      .ready;
+}
+} // namespace
+
+void test_source_settlement_stop_deadline (test_context_t &test)
+{
+    namespace protocol = rt::protocol;
+    using calls_t = std::vector<std::string_view>;
+    struct scenario_t
+    {
+        std::optional<std::size_t> expire_after;
+        calls_t expected;
+        bool applied = false;
+        bool conflict = false;
+        bool spot = false;
+        bool hold_inventory_read = false;
+        bool final_join = false;
+    };
+    const auto run = [&] (const scenario_t &scenario) {
+        const auto &[expire_after, expected, applied, conflict, spot, hold_inventory_read,
+                     final_join] = scenario;
+        std::mutex delay_mutex;
+        fw::detail::delay_owner_t delays (delay_mutex);
+        held_inventory_read_t held_read;
+        settlement_deadline_provider_t provider (delays);
+        if (hold_inventory_read)
+            provider.held_read = &held_read;
+        rt::provider_location_repository_t repository (provider);
+        const std::string key = spot ? "deadline-room" : "deadline-actor";
+        const auto kind =
+          spot ? fw::placement_object_kind_t::instance_spot : fw::placement_object_kind_t::actor;
+        const auto snapshot = seed_settlement_source (test, repository, kind, key);
+        const auto authority_key =
+          spot ? rt::spot_authority_key (key) : rt::actor_authority_key (key);
+        const object_ref_t source{spot ? object_kind_t::instance_spot : object_kind_t::actor,
+                                  key,
+                                  snapshot.object_generation,
+                                  snapshot.authority_owner_generation,
+                                  "deadline-mesh",
+                                  "source"};
+        stateful_object_runtime_t objects;
+        objects.configure_relocation_state (
+          [] (const object_ref_t &, const std::string &,
+              std::stop_token) -> fw::task_t<frozen_object_state_t> {
+              frozen_object_state_t captured;
+              captured.application_state = std::vector<std::uint8_t>{0x41};
+              co_return captured;
+          },
+          [] (const frozen_object_state_t &, const object_ref_t &,
+              std::stop_token) -> fw::task_t<bool> { co_return true; });
+        const auto created =
+          await_task (objects.begin_reserved_object_async (source, spot ? "room" : "player", {}));
+        test.require (created.status == create_status_t::reserved
+                        && objects.commit_create (created.attempt) == stateful_error_t::none,
+                      "deadline fixture must register the committed source locally");
+
+        fw::logging_builder_t logging;
+        auto adapter = std::make_shared<public_authority_store_adapter_t> (
+          repository, logging.create_logger ("source-settlement-deadline"));
+        maintenance_runtime_t relocation (objects, adapter,
+                                          std::make_shared<memory_relocation_repository_t> ());
+        relocation.bind_delay_owner (delays);
+        const fw::location_owner_token_t target{"target-owner", 2};
+        std::optional<std::string> captured_version;
+        eligible_relocation_unit_t::canonical_wire_context_t wire{
+          .relocation = {0x1878, 4},
+          .target_attempt_generation = 1,
+          .coordinator = {snapshot.owner.owner_id,
+                          static_cast<std::uint64_t> (snapshot.owner.lease_generation),
+                          {'s', 'o', 'u', 'r', 'c', 'e'},
+                          1,
+                          snapshot.store_version},
+          .target_node_routing_id = {'t'},
+          .target_node_generation = 1,
+          .application_version = 1,
+          .prepare_target = [] (const std::vector<frozen_object_state_t> &,
+                                const relocation_payload_manifest_t &)
+            -> fw::task_t<relocation_prepare_result_t> { co_return relocation_reason_t::none; },
+          .send_state_chunk = [] (const protocol::relocation_state_t &) -> fw::task_t<bool> {
+              co_return true;
+          },
+          .send_relocation_data = [] (const std::vector<protocol::relocation_data_t> &,
+                                      const relocation_ingress_batch_t &) -> fw::task_t<bool> {
+              co_return true;
+          },
+          .send_cutover = [&] (const protocol::relocation_cutover_t &) -> fw::task_t<bool> {
+              const auto current = co_await repository.read_authority (authority_key);
+              captured_version = std::get<fw::authority_snapshot_t> (current).store_version;
+              provider.observe (expire_after, conflict, final_join);
+              co_return true;
+          },
+          // Preserve is eligible as soon as Cutover completes.
+          .restore_deadline = settlement_deadline_provider_t::clock::time_point::min ()};
+        wire.monitoring = fw::test::runtime_failure_monitoring ();
+        wire.mesh_name = source.mesh_name;
+        wire.policy = fw::detail::factory_relocation_kind_t::recreate;
+        const auto move_source = [&] {
+            return await_task (relocation.relocate (source, "target", target, 1024 * 1024,
+                                                    digest_with (0x41), wire));
+        };
+        const auto settled = [&] {
+            if (!hold_inventory_read)
+                return move_source ();
+            auto started = held_read.started.get_future ();
+            auto moving = std::async (std::launch::async, [&] {
+                // A fixture failure before inventory read must also release the observer.
+                try {
+                    auto result = move_source ();
+                    if (!held_read.issued)
+                        held_read.started.set_value (std::nullopt);
+                    return result;
+                }
+                catch (...) {
+                    if (!held_read.issued)
+                        held_read.started.set_value (std::nullopt);
+                    throw;
+                }
+            });
+            if (auto read = started.get ()) {
+                test.require (!held_read.completion.task ().await_ready ()
+                                && moving.wait_for (std::chrono::seconds{0})
+                                     != std::future_status::ready,
+                              "inventory cleanup must suspend at its first provider read");
+                delays.request_stop (settlement_deadline_provider_t::clock::time_point::min ());
+                held_read.completion.complete (
+                  fw::result_t<fw::store_read_result_t>::success (std::move (*read)));
+            } else
+                test.require (false, "inventory cleanup must submit its first provider read");
+            return moving.get ();
+        }();
+
+        test.require (captured_version.has_value (), "deadline fixture must reach Cutover");
+        if (provider.calls != expected) {
+            std::cerr << "source settlement after " << expected.size () << " allowed calls"
+                      << " (conflict=" << conflict << ", spot=" << spot << "):";
+            for (const auto call : provider.calls)
+                std::cerr << ' ' << call;
+            std::cerr << '\n';
+        }
+        test.require (provider.calls == expected,
+                      "Stop deadline must suppress subsequent provider submissions");
+        const bool expired = expire_after.has_value () || hold_inventory_read;
+        test.require (settled.settlement.outcome
+                        == (expired ? relocation_authority_t::unsettled
+                                    : relocation_authority_t::source_preserved),
+                      "only an on-time Preserve may settle the source");
+        if (expired)
+            test.require (settled.terminal == relocation_terminal_t::blocked
+                            && settled.reason == relocation_reason_t::authority_unsettled_at_stop,
+                          "an unsettled source must reach the Stop terminal");
+
+        provider.observing = false;
+        const auto after = std::get<fw::authority_snapshot_t> (
+          await_task (repository.read_authority (authority_key)));
+        test.require (captured_version && (after.store_version != *captured_version) == applied,
+                      "an already submitted Preserve write must retain its Store completion");
+        if (hold_inventory_read)
+            test.require (std::ranges::any_of (
+                            logging.captured_records (),
+                            [] (const auto &log) {
+                                return log.message == "relocation_inventory_delete_failed"
+                                       && std::ranges::any_of (log.fields, [] (const auto &field) {
+                                              return field.key == "error"
+                                                     && field.value.find (
+                                                          "location store operation was cancelled")
+                                                          != std::string::npos;
+                                          });
+                            }),
+                          "inventory cleanup must report cancellation");
+        delays.stop_and_join ();
+    };
+
+    const calls_t preserve{"read", "lease", "read", "lease", "write"};
+    for (std::size_t allowed = 0; allowed <= preserve.size (); ++allowed)
+        run ({.expire_after = allowed,
+              .expected = {preserve.begin (), preserve.begin () + allowed},
+              .applied = allowed == preserve.size ()});
+    run ({.expected = preserve, .applied = true});
+    run ({.expire_after = preserve.size (),
+          .expected = preserve,
+          .applied = true,
+          .final_join = true});
+
+    auto retry = preserve;
+    retry.insert (retry.end (), {"read", "lease", "read", "lease", "write"});
+    for (std::size_t allowed = preserve.size (); allowed <= preserve.size () + 2; ++allowed)
+        run ({.expire_after = allowed,
+              .expected = {retry.begin (), retry.begin () + allowed},
+              .conflict = true});
+    run ({.expected = retry, .applied = true, .conflict = true});
+
+    // Singleton Spot Preserve removes relocation progress and releases the sealed inventory.
+    run ({.expire_after = preserve.size (), .expected = preserve, .applied = true, .spot = true});
+    auto inventory = preserve;
+    inventory.push_back ("inventory-read");
+    run ({.expected = inventory, .applied = true, .spot = true, .hold_inventory_read = true});
+    inventory.push_back ("scan");
+    run ({.expire_after = inventory.size (), .expected = inventory, .applied = true, .spot = true});
+    // A singleton inventory has payload, membership, page and root records.
+    inventory.insert (inventory.end (), 4, "write");
+    run ({.expected = inventory, .applied = true, .spot = true});
 }
 
 void test_source_settlement_after_subsequent_moves (test_context_t &test)

@@ -1889,6 +1889,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIMEOUT 30)
 
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_m6c_source_settlement_stop_deadline
+    COMMAND test_cpp_framework_m6c_runtime --source-settlement-stop-deadline
+    LABELS "framework-unit;framework-m6-runtime;relocation;maintenance"
+    TIMEOUT 15)
+
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_m6c_session_relocation_lost_seal
     COMMAND test_cpp_framework_m6c_runtime --aggregate-lost-session-seal
     LABELS "framework-unit;framework-m6-runtime;relocation;stream-session"
