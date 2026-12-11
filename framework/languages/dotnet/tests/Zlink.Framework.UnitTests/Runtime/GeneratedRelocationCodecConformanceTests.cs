@@ -1,6 +1,5 @@
 using Google.Protobuf;
 using System.Text.Json;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
@@ -13,37 +12,74 @@ public sealed class GeneratedRelocationCodecConformanceTests
     [Fact]
     public void RelocationEnvelope_RuntimeAndGeneratedCodecsMatchGoldenBytes()
     {
-        var golden = ReadGolden("relocation-envelope-v1", "logicalHex");
-        Assert.Equal(golden, ReadProjection("relocation-envelope-v1", "hex"));
+        var golden = ReadLogicalGolden();
+        using var validator = new ServiceWireValidator.RelocationStreamValidator(
+            (ulong)golden.Length, ZLinkCrc32C.Compute(golden)
+        );
+        Assert.Null(validator.Push(golden));
+        Assert.Null(validator.Finish());
 
         var runtime = ZLinkRelocationEnvelopeCodec.Decode(golden);
-        var generated = ServiceWirePilotCodec.DecodeRelocationEnvelopeV1(golden);
-
         Assert.Equal(golden, ZLinkRelocationEnvelopeCodec.Encode(runtime));
-        Assert.Equal(golden, ServiceWirePilotCodec.EncodeRelocationEnvelopeV1(generated));
     }
 
     [Fact]
-    public void RelocationEnvelope_BothCodecsRejectAdjudicatedCrossSectionMutations()
+    public void RelocationEnvelope_RejectsAdjudicatedCrossSectionMutations()
     {
-        var membershipMutation = ReadGolden("relocation-envelope-v1", "logicalHex");
-        membershipMutation[132] = 4;
-        AssertRejectedByBoth(membershipMutation);
+        var membershipMutation = RewriteLogicalGolden((header, payload) =>
+        {
+            if (header.SavedWork is { } work)
+                work.ParticipantId = 4;
+            return payload;
+        });
+        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.Decode(membershipMutation));
 
-        var timerReferenceMutation = ReadGolden("relocation-envelope-v1", "logicalHex");
-        timerReferenceMutation[402] = (byte)'x';
-        AssertRejectedByBoth(timerReferenceMutation);
+        var timerReferenceMutation = RewriteLogicalGolden((header, payload) =>
+        {
+            if (header.PendingTimerTick is { } tick)
+                tick.TimerName = "xeartbeat";
+            return payload;
+        });
+        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.Decode(timerReferenceMutation));
 
-        var golden = ReadGolden("relocation-envelope-v1", "logicalHex");
-        var emptyApplicationStates = new byte[64];
-        golden.AsSpan(0, 48).CopyTo(emptyApplicationStates);
-        AssertRejectedByBoth(emptyApplicationStates);
+        var emptyApplicationStates = RewriteLogicalGolden((header, payload) =>
+            header.ApplicationState is null ? payload : null);
+        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.Decode(emptyApplicationStates));
+    }
+
+    [Fact]
+    public async Task DirectTree_PublishesOnlyAfterValidatingTheLastChunk()
+    {
+        var bytes = ReadLogicalGolden();
+        var checksum = ZLinkCrc32C.Compute(bytes);
+        using var accepted = new ZLinkRelocationChunkAssembler((ulong)bytes.Length, (uint)bytes.Length, checksum);
+        using var rejected = new ZLinkRelocationChunkAssembler((ulong)bytes.Length, (uint)bytes.Length, checksum ^ 1U);
+        for (var index = 0; index < bytes.Length - 1; index++)
+        {
+            accepted.Append((uint)index, bytes.AsMemory(index, 1));
+            rejected.Append((uint)index, bytes.AsMemory(index, 1));
+        }
+        Assert.False(accepted.Completed.IsCompleted);
+        Assert.False(rejected.Completed.IsCompleted);
+
+        var ordinal = (uint)(bytes.Length - 1);
+        accepted.Append(ordinal, bytes.AsMemory(bytes.Length - 1));
+        var envelope = await accepted.Completed;
+        Assert.True(envelope.IsCanonicalStream);
+        Assert.True(envelope.CanonicalLogicalStream.IsEmpty);
+        Assert.Equal(3, envelope.Participants.Count);
+
+        var error = Assert.Throws<ZLinkRelocationDataLostException>(() =>
+            rejected.Append(ordinal, bytes.AsMemory(bytes.Length - 1))
+        );
+        Assert.Contains("relocation-stream-crc32c", error.Message, StringComparison.Ordinal);
+        Assert.False(rejected.Completed.IsCompleted);
     }
 
     [Fact]
     public async Task DurableTree_WritesProtobufEnvelopeAndRejectsV1Manifest()
     {
-        var logicalStream = ReadGolden("relocation-envelope-v1", "logicalHex");
+        var logicalStream = ReadLogicalGolden();
         var inventory = Enumerable.Range(0, 32).Select(static value => (byte)value).ToArray();
         var checksum = ZLinkCrc32C.Compute(logicalStream);
         var chunk = ZLinkServiceDurableEnvelope.Encode(
@@ -106,19 +142,34 @@ public sealed class GeneratedRelocationCodecConformanceTests
         Assert.Contains("formatVersion", failure.InnerException.Message, StringComparison.Ordinal);
     }
 
-    private static void AssertRejectedByBoth(byte[] encoded)
-    {
-        Assert.ThrowsAny<Exception>(() => ZLinkRelocationEnvelopeCodec.Decode(encoded));
-        Assert.ThrowsAny<Exception>(() =>
-            ServiceWirePilotCodec.DecodeRelocationEnvelopeV1(encoded)
-        );
-    }
-
     private static byte[] ReadGolden(string name, string property) =>
         ReadFixture($"golden/{name}.json", property);
 
-    private static byte[] ReadProjection(string name, string property) =>
-        ReadFixture($"generated/fixtures/{name}-pilot.json", property);
+    internal static byte[] ReadLogicalGolden()
+    {
+        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/relocation-envelope-v2.json");
+        using var fixture = JsonDocument.Parse(File.ReadAllText(path));
+        return Convert.FromHexString(fixture.RootElement.GetProperty("canonical")[0]
+            .GetProperty("streamHex").GetString()!);
+    }
+
+    internal static byte[] RewriteLogicalGolden(Func<Pb.RelocationRecordHeader, byte[], byte[]?> rewrite)
+    {
+        using var source = new MemoryStream(ReadLogicalGolden(), writable: false);
+        using var output = new MemoryStream();
+        while (source.Position < source.Length)
+        {
+            var header = Pb.RelocationRecordHeader.Parser.ParseDelimitedFrom(source);
+            var payload = new byte[checked((int)header.PayloadLength)];
+            source.ReadExactly(payload);
+            if (rewrite(header, payload) is not { } rewritten)
+                continue;
+            header.PayloadLength = (ulong)rewritten.Length;
+            header.WriteDelimitedTo(output);
+            output.Write(rewritten);
+        }
+        return output.ToArray();
+    }
 
     private static byte[] ReadFixture(string relativePath, string property)
     {

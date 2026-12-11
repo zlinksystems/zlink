@@ -1,11 +1,53 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using Google.Protobuf;
 using Zlink.Framework.Runtime.Actors;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
 {
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void Case_15_golden_preserves_operation_and_completion_presence(
+        int vectorIndex,
+        bool completionRequested
+    )
+    {
+        using var golden = JsonDocument.Parse(
+            File.ReadAllText(Common.FrameworkTestEnvironment.GetWirePath("golden/zljr-v2.json"))
+        );
+        var frames = golden.RootElement.GetProperty("canonical")[vectorIndex].GetProperty("framesHex");
+        var header = Convert.FromHexString(frames[0].GetString()!);
+        var payload = Convert.FromHexString(frames[1].GetString()!);
+        Assert.InRange(header.Length, 128, 16_383);
+        byte[] encoded = [(byte)(header.Length | 0x80), (byte)(header.Length >> 7), .. header, .. payload];
+
+        var recovery = ZLinkActorRemoteJoinRecoveryCodec.Decode(encoded);
+        Assert.Equal(completionRequested, recovery.CompletionRequested);
+        Assert.Equal(31UL, recovery.OperationIdHigh);
+        Assert.Equal(37UL, recovery.OperationIdLow);
+        Assert.Equal("actor-a", recovery.Request.ActorId);
+        Assert.Equal("{}"u8.ToArray(), recovery.Request.Request);
+        Assert.Equal("[]"u8.ToArray(), recovery.Reply);
+        Assert.Equal(encoded, ZLinkActorRemoteJoinRecoveryCodec.Encode(recovery));
+
+        var invalid = Pb.RelocationRecordHeader.Parser.ParseFrom(header);
+        var savedWork = invalid.SavedWork.Record.Body.JoinRelocationSavedWork;
+        foreach (var missingOrZero in new Pb.OperationId?[] { null, new() { High = 0, Low = 0 } })
+        {
+            savedWork.Operation = missingOrZero;
+            using var stream = new MemoryStream();
+            invalid.WriteDelimitedTo(stream);
+            stream.Write(payload);
+            Assert.Throws<InvalidDataException>(() =>
+                ZLinkActorRemoteJoinRecoveryCodec.Decode(stream.ToArray())
+            );
+        }
+    }
+
     [Fact]
     public void Typed_reply_keeps_outer_profile_through_recovery()
     {
@@ -64,20 +106,19 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
             expected.TargetAuthorityOwnerGeneration,
             restored.TargetAuthorityOwnerGeneration
         );
-        Assert.Equal(expected.Request.BoundSessionNodeRid, restored.Request.BoundSessionNodeRid);
-        Assert.Equal(expected.Request.BoundSessionRid, restored.Request.BoundSessionRid);
-        Assert.Equal(
-            expected.Request.BoundSessionBindingToken,
-            restored.Request.BoundSessionBindingToken
-        );
-        Assert.Equal(
-            expected.Request.BoundSessionBindingGeneration,
-            restored.Request.BoundSessionBindingGeneration
-        );
-        Assert.Equal(
-            expected.Request.BoundSessionAcceptedHighWater,
-            restored.Request.BoundSessionAcceptedHighWater
-        );
+        Assert.Null(restored.Request.BoundSessionNodeRid);
+        Assert.Null(restored.Request.BoundSessionRid);
+        Assert.Null(restored.Request.BoundSessionBindingToken);
+        Assert.Equal(0UL, restored.Request.BoundSessionBindingGeneration);
+        Assert.Equal(0UL, restored.Request.BoundSessionObjectGeneration);
+        Assert.Equal(0UL, restored.Request.BoundSessionAuthorityOwnerGeneration);
+        Assert.Null(restored.Request.BoundSessionMeshName);
+        Assert.Equal(0UL, restored.Request.BoundSessionTargetNodeGeneration);
+        Assert.Equal(0UL, restored.Request.BoundSessionOwnerLeaseGeneration);
+        Assert.Equal(0UL, restored.Request.BoundSessionOwnerNodeGeneration);
+        Assert.Equal(0UL, restored.Request.BoundSessionAcceptedHighWater);
+        Assert.Null(restored.Request.BoundSessionSessionOwnerId);
+        Assert.Equal(0UL, restored.Request.BoundSessionSessionOwnerLeaseGeneration);
         Assert.Equal(expected.ReplyContentType, restored.ReplyContentType);
     }
 
@@ -115,16 +156,10 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
         var encoded = ZLinkActorRemoteJoinRecoveryCodec.Encode(
             CreateRecovery([1, 2, 3], [4, 5, 6])
         );
-        var zljrOffset = encoded.AsSpan().IndexOf("ZLJR"u8);
-        Assert.True(zljrOffset >= 0);
-        var requestLengthOffset = zljrOffset + 9;
-        var declaredLength = BinaryPrimitives.ReadUInt32BigEndian(
-            encoded.AsSpan(requestLengthOffset, sizeof(uint))
-        );
-        BinaryPrimitives.WriteUInt32BigEndian(
-            encoded.AsSpan(requestLengthOffset, sizeof(uint)),
-            declaredLength + 1
-        );
+        Assert.True(ZLinkActorRemoteJoinRecoveryCodec.TryReadSavedWork(encoded, out _, out var attachment));
+        var requestField = attachment.IndexOf(new byte[] { 0x12, 3, 1, 2, 3 });
+        Assert.True(requestField >= 0);
+        encoded[encoded.Length - attachment.Length + requestField + 1] = 127;
 
         Assert.Throws<InvalidDataException>(() =>
             ZLinkActorRemoteJoinRecoveryCodec.Decode(encoded)
@@ -224,6 +259,8 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
                 BoundSessionOwnerLeaseGeneration: 37,
                 BoundSessionOwnerNodeGeneration: 41,
                 BoundSessionAcceptedHighWater: 43,
+                BoundSessionSessionOwnerId: "session-owner",
+                BoundSessionSessionOwnerLeaseGeneration: 47,
                 ReservationToken: "reservation-1",
                 ReservedPayloadBytes: requestPayload.Length,
                 TargetNodeRid: targetRid,

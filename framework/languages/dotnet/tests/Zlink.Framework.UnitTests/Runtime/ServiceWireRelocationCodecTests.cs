@@ -3,6 +3,8 @@ using System.Text.Json;
 using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
@@ -16,17 +18,21 @@ public sealed class ServiceWireRelocationCodecTests
         var data = new byte[maximumDataBytes];
         data[^1] = 0xad;
 
-        var encoded = ServiceWirePilotCodec.EncodeRelocationDataChunkV1(new(3, data));
-        var decoded = ServiceWirePilotCodec.DecodeRelocationDataChunkV1(encoded);
+        var format = ServiceWireValidator.DURABLE.RelocationDataChunkV2;
+        var chunk = new Pb.RelocationDataChunkV2
+        {
+            Order = 3,
+            Data = UnsafeByteOperations.UnsafeWrap(data),
+        };
+        Assert.Null(ServiceWireValidator.Validate(chunk));
+        var encoded = ZLinkServiceDurableEnvelope.Encode(format, chunk);
+        var decoded = ZLinkServiceDurableEnvelope.Decode(format, encoded, Pb.RelocationDataChunkV2.Parser);
 
-        Assert.Equal(maximumDataBytes + 23, encoded.Length);
+        Assert.Equal(maximumDataBytes + 22, encoded.Length);
         Assert.Equal(3U, decoded.Order);
-        Assert.True(data.AsSpan().SequenceEqual(decoded.Data));
-        Assert.Throws<InvalidDataException>(() =>
-            ServiceWirePilotCodec.EncodeRelocationDataChunkV1(
-                new(3, new byte[maximumDataBytes + 1])
-            )
-        );
+        Assert.True(data.AsSpan().SequenceEqual(decoded.Data.Span));
+        chunk.Data = UnsafeByteOperations.UnsafeWrap(new byte[maximumDataBytes + 1]);
+        Assert.Equal("durable-blob", ServiceWireValidator.Validate(chunk)?.Rule);
     }
 
     [Theory]
@@ -182,7 +188,7 @@ public sealed class ServiceWireRelocationCodecTests
             }
         )
         {
-            var golden = ReadRelocationControlGolden(name);
+            var golden = ReadRelocationControlV2("canonical", name)[0];
             Assert.True(
                 ZLinkServiceWireCodec.TryDecodeRelocationState(
                     golden,
@@ -215,7 +221,7 @@ public sealed class ServiceWireRelocationCodecTests
                     out var trailing
                 )
             );
-            Assert.Equal(ZLinkServiceWireCodec.DecodeError.TrailingByte, trailing);
+            Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailing);
         }
 
         foreach (
@@ -229,16 +235,33 @@ public sealed class ServiceWireRelocationCodecTests
                     "relocationStateTruncatedChunkData",
                     ZLinkServiceWireCodec.DecodeError.TruncatedField
                 ),
-                ("relocationStateTrailingByte", ZLinkServiceWireCodec.DecodeError.TrailingByte),
+                ("relocationStateTrailingByte", ZLinkServiceWireCodec.DecodeError.TruncatedField),
             }
         )
         {
-            var malformed = ReadRelocationControlMalformed(name);
+            var malformed = ReadRelocationControlV2("reject", name)[0];
             Assert.False(
                 ZLinkServiceWireCodec.TryDecodeRelocationState(malformed, out _, out var error)
             );
             Assert.Equal(expected, error);
         }
+    }
+
+    [Fact]
+    public void Command_52_allows_inline_chunks_above_the_control_head_bound()
+    {
+        var chunk = new byte[256 * 1024 + 1];
+        chunk[^1] = 0xad;
+        var encoded = ZLinkServiceWireCodec.EncodeRelocationState(
+            new(new(4, 5), 6, Coordinator(), 1, Object(), 0, chunk)
+        );
+        using var head = Message.From(encoded);
+        using var extra = Message.From(new byte[] { 1 });
+        Assert.True(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([head], out var command));
+        Assert.Equal(ServiceWireConstants.Command.RelocationState, command);
+        Assert.False(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([head, extra], out _));
+        Assert.True(ZLinkServiceWireCodec.TryDecodeRelocationState(encoded, out var decoded, out _));
+        Assert.True(chunk.AsSpan().SequenceEqual(decoded.ChunkData.Span));
     }
 
     [Fact]
@@ -601,9 +624,6 @@ public sealed class ServiceWireRelocationCodecTests
 
     private static byte[] ReadRelocationControlGolden(string name) =>
         ReadGolden("relocation-control-v1.json", "canonical", name);
-
-    private static byte[] ReadRelocationControlMalformed(string name) =>
-        ReadGolden("relocation-control-v1.json", "malformed", name);
 
     private static byte[] ReadGolden(string file, string name) =>
         ReadGolden(file, "canonical", name);

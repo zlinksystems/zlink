@@ -38,6 +38,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private const int ReceiveBatchSize = 64;
     private const int MaxInfrastructureControlParts = 64;
     private const long MaxInfrastructureControlBytes = 256 * 1024;
+    private const long MaxRelocationStateHeadBytes =
+        ServiceWireValidator.BOUNDS.relocationChunkBytes + MaxInfrastructureControlBytes;
     private const long MaxInfrastructurePayloadBytes = ServiceWireValidator.BOUNDS.applicationPayloadAbsoluteBytes;
     private static readonly TimeSpan DefaultInboundOperationShutdownTimeout = TimeSpan.FromSeconds(
         2
@@ -7010,16 +7012,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var head = parts[0].AsReadOnlySpan();
         if (!HasLegacyServiceMagic(head))
         {
-            if (head.Length > MaxInfrastructureControlBytes
+            if (head.Length > MaxRelocationStateHeadBytes
                 || !ZLinkServiceWireCodec.TryDecodeServiceRecord(
                     head, parts.Count, out var wire, out _,
                     parts.Count == 2 ? parts[1].Size : null
-                ))
+                )
+                || !IsWithinServiceHeadBounds(head.Length, wire))
                 return false;
             command = (ServiceWireConstants.Command)wire.CommandCase;
             return wire.RelocationPrepare is not null
                 || wire.RelocationData is not null
                 || wire.RelocationCutover is not null
+                || wire.RelocationState is not null
                 || wire.ReplyRelay is not null
                 || wire.ReplyRelayAck is not null
                 || ZLinkServiceWireCodec.TryProjectRouteAdmission(wire, out _);
@@ -7058,7 +7062,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 or ServiceWireConstants.Command.ActorLeft
                 or ServiceWireConstants.Command.RelocationReady
                 or ServiceWireConstants.Command.RelocationFailed
-                or ServiceWireConstants.Command.RelocationState
                 or ServiceWireConstants.Command.MessageFollow
                 or ServiceWireConstants.Command.BoundSessionReplaced
                 or ServiceWireConstants.Command.BoundSessionClose
@@ -7066,6 +7069,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 or ServiceWireConstants.Command.SessionRelocationSeal
                 or ServiceWireConstants.Command.SessionRelocationSealed
                 or ServiceWireConstants.Command.SessionRelocationRoute;
+
+    private static bool IsWithinServiceHeadBounds(int headBytes, Pb.ServiceRecord wire) =>
+        headBytes <= MaxInfrastructureControlBytes || wire.RelocationState is not null;
 
     private static bool HasLegacyServiceMagic(ReadOnlySpan<byte> head) =>
         head.Length >= 2
@@ -7230,6 +7236,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     sourceGeneration,
                     ZLinkServiceWireCodec.ProjectRelocationCutover(cutover)
                 );
+                return true;
+            }
+            if (wire.RelocationState is { } state)
+            {
+                if (replyToken is not null)
+                    return false;
+                ProcessRelocationState(sourceRid, sourceGeneration, ZLinkServiceWireCodec.ProjectRelocationState(state));
                 return true;
             }
             if (!ZLinkServiceWireCodec.TryProjectRouteAdmission(wire, out var admission))
@@ -7437,16 +7450,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"canonical_ready_decode_skipped source={sourceRid} error={relocationReadyError}"
             );
-        if (ZLinkServiceWireCodec.TryDecodeRelocationState(head, out var relocationState, out _))
-        {
-            if (parts.Count != 1)
-            {
-                Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
-                return true;
-            }
-            ProcessRelocationState(sourceRid, sourceGeneration, relocationState);
-            return true;
-        }
         if (
             ZLinkServiceWireCodec.TryDecodeSessionRelocationSeal(
                 head,
@@ -7557,7 +7560,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var head = received.Parts[0].AsReadOnlySpan();
         if (!HasLegacyServiceMagic(head))
         {
-            if (head.Length > MaxInfrastructureControlBytes)
+            if (head.Length > MaxRelocationStateHeadBytes)
             {
                 if (TryClaimIngressSource(sourceRid, received.RouteGeneration, default, out _))
                     RejectProtocolRecord(received, sourceRid, 0);
@@ -7574,6 +7577,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 if (TryClaimIngressSource(sourceRid, received.RouteGeneration,
                     (ServiceWireConstants.Command)(wire?.CommandCase ?? default), out _))
                     RejectProtocolRecord(received, sourceRid, wire is null ? 0 : ApplicationCorrelation(wire));
+                return false;
+            }
+
+            if (!IsWithinServiceHeadBounds(head.Length, wire))
+            {
+                if (TryClaimIngressSource(sourceRid, received.RouteGeneration, default, out _))
+                    RejectProtocolRecord(received, sourceRid, 0);
                 return false;
             }
 
@@ -7670,6 +7680,27 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 }
             }
 
+            if (wire.InstanceSpotFollow is { } follow)
+            {
+                if (received.MessageType != ReceivedMessageType.Raw
+                    || !ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(follow.PayloadDescriptor)
+                    || !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(received.Parts[1], out var payload))
+                {
+                    RejectProtocolRecord(received, sourceRid, 0);
+                    return false;
+                }
+
+                return ProcessStateful(
+                    RoutingId.From(follow.SourceNodeRid.Span),
+                    follow.SourceNodeGeneration,
+                    ZLinkServiceWireCodec.ProjectInstanceSpotFollow(follow),
+                    ref ownership,
+                    instanceFollow: true,
+                    rawPayload: payload,
+                    rawMetadata: ZLinkInstanceActivationRecoveryCodec.FromWireMetadata(follow.Metadata)
+                );
+            }
+
             if (wire.RelocationPrepare is { } prepare
                 && received.MessageType == ReceivedMessageType.Request
                 && received.ReplyToken is not null)
@@ -7759,26 +7790,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     received.Reply(),
                     canonical.Request,
                     ref ownership
-                );
-            }
-            case ServiceWireConstants.Command.InstanceSpotFollow:
-            {
-                if (
-                    received.MessageType != ReceivedMessageType.Raw
-                    || !ZLinkServiceWireCodec.TryDecodeInstanceSpotFollow(
-                        head,
-                        out var follow,
-                        out var originalSource
-                    )
-                    || received.Parts.Count != (follow.HasMetadata ? 3 : 2)
-                )
-                    break;
-                return ProcessStateful(
-                    originalSource,
-                    follow.SourceNodeGeneration,
-                    follow,
-                    ref ownership,
-                    instanceFollow: true
                 );
             }
             case ServiceWireConstants.Command.UserSpotCreate:
@@ -8440,9 +8451,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 deadline.Cancel();
             else
                 deadline.CancelAfter(remaining);
+            ZLinkRelocationEnvelope envelope;
             try
             {
-                await assembler.Completed.WaitAsync(deadline.Token).ConfigureAwait(false);
+                envelope = await assembler.Completed.WaitAsync(deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException exception)
                 when (releasePreparation is not null
@@ -8456,7 +8468,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     innerException: exception
                 );
             }
-            var envelope = assembler.VerifyAndDecode();
             TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Received, "chunks_assembled");
             TraceRelocationStage(
                 prepare,
@@ -8480,6 +8491,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (releasePreparation is not null && !lease.IsPrepared)
                 await releasePreparation().ConfigureAwait(false);
             throw;
+        }
+        finally
+        {
+            assembler.Dispose();
         }
     }
 
@@ -8813,10 +8828,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         try
         {
-            //  Spec 33: the chunk is copied into the framework-owned assembly
-            //  buffer synchronously and the transport buffer returns
-            //  immediately — chunk bytes never transfer into a backlog lease.
-            preparation.Assembler.Append(state.ChunkOrdinal, state.ChunkData.Span);
+            preparation.Assembler.Append(state.ChunkOrdinal, state.ChunkData);
         }
         catch (ZLinkRelocationDataLostException exception)
         {
@@ -9375,15 +9387,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         stateful.SourceSpotId,
                         stateful.TargetSpotId,
                         stateful.MessageFollowHopCount,
-                        rawPayload is not null
-                            ? rawMetadata.GetValueOrDefault().Span
-                            : stateful.HasMetadata ? received.Parts[1].AsReadOnlySpan() : default,
-                        rawPayload is not null
-                            ? ZLinkApplicationPayloadEnvelopeCodec.Encode(
-                                ServiceWireConstants.FrameworkMultipartPacketName,
-                                ServiceWireConstants.FrameworkMultipartContentType,
-                                received.Parts[payloadOffset].AsReadOnlySpan())
-                            : received.Parts[payloadOffset].AsReadOnlySpan(),
+                        rawMetadata.GetValueOrDefault(),
+                        received.Parts[payloadOffset].AsReadOnlySpan(),
                         route
                     )
                 )
@@ -9656,7 +9661,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         string? sourceSpotId,
         string targetSpotId,
         byte previousHop,
-        ReadOnlySpan<byte> metadata,
+        ReadOnlyMemory<byte> metadata,
         ReadOnlySpan<byte> payload,
         ZLinkSpotMessageFollow route
     )
@@ -9677,19 +9682,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             sourceSpotId,
             targetSpotId,
             previousHop,
-            !metadata.IsEmpty,
+            metadata,
+            payload.Length,
             route
         );
-        var bytes = head.LongLength + metadata.Length + payload.Length;
+        var bytes = head.LongLength + payload.Length;
         if (!route.TryAcquire(bytes, out var admission))
             return false;
 
         var scheduled = false;
         try
         {
-            ReadOnlyMemory<byte>[] wire = metadata.IsEmpty
-                ? [head, payload.ToArray()]
-                : [head, metadata.ToArray(), payload.ToArray()];
+            ReadOnlyMemory<byte>[] wire = [head, payload.ToArray()];
             scheduled = RunRoutedOperation(async () =>
             {
                 using (admission!)

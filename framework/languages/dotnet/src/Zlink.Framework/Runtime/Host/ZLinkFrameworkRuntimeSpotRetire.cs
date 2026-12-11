@@ -766,7 +766,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (stage.Envelope.CanonicalLogicalStream.IsEmpty)
+        if (!stage.Envelope.IsCanonicalStream)
         {
             if (capturedReply is not null)
                 throw new ZLinkRelocationDataLostException(

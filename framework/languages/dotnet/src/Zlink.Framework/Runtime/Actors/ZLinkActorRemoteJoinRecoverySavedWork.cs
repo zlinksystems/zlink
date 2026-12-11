@@ -1,13 +1,10 @@
 using Zlink.Framework.Runtime.Locations;
-using Zlink.Framework.Runtime.Protocol.ServiceWire;
 
 namespace Zlink.Framework.Runtime.Actors;
 
 /// <summary>Canonical saved-work representation for a pending routed Actor join.</summary>
 internal static class ZLinkActorRemoteJoinRecoverySavedWork
 {
-    internal const string PacketName = ServiceWireValidator.CONSTANTS.joinRecoveryPacketName;
-
     internal static ZLinkRelocationQueuedJob Create(
         ulong order,
         ZLinkActorRelocationSourceFence source,
@@ -50,5 +47,27 @@ internal static class ZLinkActorRemoteJoinRecoverySavedWork
         {
             return false;
         }
+    }
+
+    internal static bool TryReadUnique(
+        ZLinkRelocationParticipantEnvelope participant,
+        out ZLinkActorRelocationSourceFence source,
+        out ZLinkActorRelocationRecoveryRecord recovery
+    )
+    {
+        source = default!;
+        recovery = default!;
+        var found = false;
+        foreach (var job in participant.AcceptedJobs)
+        {
+            if (!TryDecode(job.Payload.Span, out var candidateSource, out var candidateRecovery))
+                continue;
+            if (found)
+                return false;
+            source = candidateSource;
+            recovery = candidateRecovery;
+            found = true;
+        }
+        return found;
     }
 }

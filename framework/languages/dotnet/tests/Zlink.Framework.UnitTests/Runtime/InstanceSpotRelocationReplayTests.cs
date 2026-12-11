@@ -53,37 +53,24 @@ public sealed partial class EntrySpotActorDispatchTests
                 var seal = Assert.IsType<ZLinkSpotRelocationSeal>(
                     await activation.TrySealRelocationAsync()
                 );
-                var envelopeBytes = Wire.EncodeRelocationEnvelopeV1(
-                    new(
-                        new(new(1), new(2)),
-                        new Wire.RelocationObjectIdentityCase2(
-                            Wire.StatefulObjectKind.InstanceSpot,
-                            new(RelocatedRoomType),
-                            new("room"),
-                            new(17)
-                        ),
-                        new(0),
-                        new([
-                            new(new(1), new Wire.RelocationApplicationStateCase0(Wire.Bool8.False)),
-                        ]),
-                        new(
-                            !relay
-                                ?
-                                [
-                                    new(new(1), new(1), RelocatedRoomRecord(false)),
-                                    new(new(1), new(2), RelocatedRoomRecord(true)),
-                                ]
-                            : replayedPrefixCount > 0
-                                ? [new(new(1), new(5), RelocatedRoomRecord(false))]
-                            : []
-                        ),
-                        new([]),
-                        new([]),
-                        new([])
-                    ),
-                    RelocatedRoomWire
-                );
-                var envelope = ZLinkRelocationEnvelopeCodec.Decode(envelopeBytes);
+                using var stream = new MemoryStream();
+                ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream,
+                    new Guid("00000000-0000-0001-0000-000000000002"),
+                    new((byte)ZLinkPlacementObjectKind.InstanceSpot, RelocatedRoomType, "room", 17, 0), 0);
+                ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
+                {
+                    ApplicationState = new() { ParticipantId = 1 },
+                }, []);
+                if (!relay)
+                {
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, 1, ZLinkFrozenRecordCodec.Encode(RelocatedRoomRecord(false)));
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, 2, ZLinkFrozenRecordCodec.Encode(RelocatedRoomRecord(true)));
+                }
+                else if (replayedPrefixCount > 0)
+                {
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, 5, ZLinkFrozenRecordCodec.Encode(RelocatedRoomRecord(false)));
+                }
+                var envelope = ZLinkRelocationEnvelopeCodec.Decode(stream.ToArray());
                 var stage = new TargetStage(
                     target,
                     prepared,

@@ -1,5 +1,3 @@
-using System.Buffers.Binary;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -66,49 +64,19 @@ internal static class ZLinkCanonicalActorRelocationWriter
                 )
             );
         }
-        var savedWork = new List<ServiceWirePilotCodec.RelocationSavedWork>(accepted.Count);
-        foreach (var job in accepted)
+        using var stream = new MemoryStream();
+        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream, inventory.AggregateId,
+            new((byte)ZLinkPlacementObjectKind.Actor, string.Empty, actorId, participant.ObjectGeneration,
+                participant.AuthorityOwnerGeneration), applicationVersion);
+        ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
         {
-            if (!ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(job.Payload.Span))
-                throw new ZLinkRelocationDataLostException(
-                    "Standalone Actor saved work contains a malformed frozen record."
-                );
-            savedWork.Add(
-                new ServiceWirePilotCodec.RelocationSavedWork(
-                    ParticipantId: ParticipantId,
-                    job.AcceptedSequence,
-                    job.Payload.ToArray()
-                )
-            );
-        }
-        var aggregateId = inventory.AggregateId.ToByteArray(bigEndian: true);
-        var encoded = ServiceWirePilotCodec.EncodeRelocationEnvelopeV1(
-            new(
-                BinaryPrimitives.ReadUInt64BigEndian(aggregateId.AsSpan(0, 8)),
-                BinaryPrimitives.ReadUInt64BigEndian(aggregateId.AsSpan(8, 8)),
-                new ServiceWirePilotCodec.RelocationActorIdentity(
-                    actorId,
-                    participant.ObjectGeneration,
-                    participant.AuthorityOwnerGeneration
-                ),
-                applicationVersion,
-                [
-                    new ServiceWirePilotCodec.RelocationApplicationState(
-                        ParticipantId: ParticipantId,
-                        HasState: true,
-                        participant.ApplicationState.ToArray()
-                    ),
-                ],
-                savedWork,
-                [],
-                [],
-                participant.SessionBinding is { } binding
-                    ? [binding with { ParticipantId = ParticipantId }]
-                    : []
-            )
-        );
-        using var stream = new MemoryStream(encoded, writable: false);
-        var canonical = ZLinkRelocationEnvelopeCodec.Decode(stream, inventory.InventoryDigest);
+            ApplicationState = new() { ParticipantId = ParticipantId, ApplicationState = new() },
+        }, participant.ApplicationState.Span);
+        foreach (var job in accepted)
+            ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, ParticipantId, job);
+        if (participant.SessionBinding is { } binding)
+            ZLinkRelocationEnvelopeCodec.WriteStreamBinding(stream, ParticipantId, binding);
+        var canonical = ZLinkRelocationEnvelopeCodec.DecodeOwned(stream.ToArray(), inventory.InventoryDigest);
         var projected = canonical.Participants.Single() with
         {
             AuthorityKey = participant.AuthorityKey,

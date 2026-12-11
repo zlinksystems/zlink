@@ -1625,45 +1625,25 @@ internal static partial class ZLinkServiceWireCodec
         return true;
     }
 
-    internal static bool TryDecodeInstanceSpotFollow(
-        ReadOnlySpan<byte> bytes,
-        out StatefulRecord record,
-        out RoutingId sourceNodeRid
-    )
+    internal static StatefulRecord ProjectInstanceSpotFollow(Pb.InstanceSpotFollow follow)
     {
-        record = default;
-        sourceNodeRid = default;
-        ServiceWireCodec.InstanceSpotFollow55 follow;
-        try
-        {
-            follow = ServiceWireCodec.DecodeInstanceSpotFollow55Header(
-                bytes,
-                ServiceWireCodec.DecodeContext.Empty
-            );
-        }
-        catch (Exception error) when (error is InvalidDataException or EndOfStreamException)
-        {
-            return false;
-        }
         var target = follow.TargetSpot;
-        sourceNodeRid = follow.SourceNodeRid.RoutingId;
-        record = new StatefulRecord(
+        return new StatefulRecord(
             ServiceWireConstants.Command.SpotSend,
             0,
             default,
-            follow.SourceSpotId.Value ?? string.Empty,
-            target.Spot.SpotId.Value,
-            target.Spot.ObjectGeneration.Value,
+            follow.SourceSpotId,
+            target.SpotId,
+            target.SpotObjectGeneration,
             default,
-            target.TargetNodeRid.RoutingId,
-            target.TargetNodeGeneration.Value,
-            target.ExpectedAuthorityOwnerGeneration.Value,
-            target.ExpectedOwnerLeaseGeneration.Value,
-            follow.MessageFollowHopCount.Value,
-            (follow.Flags & (byte)ServiceWireConstants.Flag.Metadata) != 0,
-            SourceNodeGeneration: follow.SourceNodeGeneration.Value
+            RoutingId.From(target.TargetNodeRid.Span),
+            target.TargetNodeGeneration,
+            target.ExpectedAuthorityOwnerGeneration,
+            target.ExpectedOwnerLeaseGeneration,
+            checked((byte)follow.MessageFollowHopCount),
+            follow.Metadata is not null,
+            SourceNodeGeneration: follow.SourceNodeGeneration
         );
-        return true;
     }
 
     internal static byte[] EncodeInstanceSpotFollow(
@@ -1672,30 +1652,35 @@ internal static partial class ZLinkServiceWireCodec
         string? sourceSpotId,
         string targetSpotId,
         byte previousHop,
-        bool hasMetadata,
+        ReadOnlyMemory<byte> metadata,
+        int payloadBytes,
         ZLinkSpotMessageFollow route
-    ) =>
-        ServiceWireCodec.EncodeInstanceSpotFollow55Header(
-            new ServiceWireCodec.InstanceSpotFollow55(
-                hasMetadata ? (byte)ServiceWireConstants.Flag.Metadata : (byte)0,
-                default,
-                default,
-                new(sourceNodeGeneration),
-                new(sourceNodeRid),
-                new(string.IsNullOrEmpty(sourceSpotId) ? null : sourceSpotId),
-                new(checked((byte)(previousHop + 1))),
-                new(
-                    new(new(targetSpotId), new(route.ObjectGeneration)),
-                    new(route.TargetNodeRid),
-                    new(route.TargetNodeGeneration),
-                    new(route.TargetAuthorityOwnerGeneration),
-                    new(checked((ulong)route.TargetOwner.LeaseGeneration))
-                ),
-                default,
-                default
-            ),
-            ServiceWireCodec.DecodeContext.Empty
-        );
+    )
+    {
+        var body = new Pb.InstanceSpotFollow
+        {
+            SourceNodeGeneration = sourceNodeGeneration,
+            SourceNodeRid = ByteString.CopyFrom(sourceNodeRid.ToBytes()),
+            MessageFollowHopCount = (uint)previousHop + 1,
+            TargetSpot = new()
+            {
+                SpotId = targetSpotId,
+                SpotObjectGeneration = route.ObjectGeneration,
+                TargetNodeRid = ByteString.CopyFrom(route.TargetNodeRid.ToBytes()),
+                TargetNodeGeneration = route.TargetNodeGeneration,
+                ExpectedAuthorityOwnerGeneration = route.TargetAuthorityOwnerGeneration,
+                ExpectedOwnerLeaseGeneration = checked((ulong)route.TargetOwner.LeaseGeneration),
+            },
+            Metadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata),
+            PayloadDescriptor = FrameworkMultipartDescriptor(),
+        };
+        if (!string.IsNullOrEmpty(sourceSpotId))
+            body.SourceSpotId = sourceSpotId;
+        var wire = new Pb.ServiceRecord { InstanceSpotFollow = body };
+        if (ServiceWireValidator.Validate(wire, new() { FrameCount = 2, PayloadBytes = payloadBytes }) is { } error)
+            throw new ArgumentException($"Invalid Instance Spot Follow record at {error.Field} ({error.Rule}).");
+        return wire.ToByteArray();
+    }
 
     internal static byte[] EncodeInstanceSpotActivation(
         InstanceSpotActivationOperation operation,

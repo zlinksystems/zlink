@@ -110,8 +110,8 @@ internal sealed class ZLinkBackendSpotWrapper
                 received.SpotId,
                 SpotId,
                 received.MessageFollowHopCount,
-                ZLinkMeshMetadataCodec.Encode(received.Metadata).Span,
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(received.Parts),
+                ZLinkMeshMetadataCodec.Encode(received.Metadata),
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(received.Parts),
                 route
             );
 

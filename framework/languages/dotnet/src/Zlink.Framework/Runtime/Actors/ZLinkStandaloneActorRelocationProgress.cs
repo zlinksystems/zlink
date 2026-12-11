@@ -387,7 +387,7 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
             root.AggregateId != identity.AggregateId
             || root.CanonicalRelocationHigh != identity.CanonicalRelocationHigh
             || root.CanonicalRelocationLow != identity.CanonicalRelocationLow
-            || root.CanonicalLogicalStream.IsEmpty
+            || !root.IsCanonicalStream
                 && root.AggregateGeneration != 0
                 && root.AggregateGeneration != publication.AggregateGeneration
         )

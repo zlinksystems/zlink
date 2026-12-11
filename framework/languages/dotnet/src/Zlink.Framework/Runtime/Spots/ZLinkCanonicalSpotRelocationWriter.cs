@@ -1,5 +1,6 @@
-using System.Buffers.Binary;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Wire = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -31,133 +32,87 @@ internal static class ZLinkCanonicalSpotRelocationWriter
                     or ZLinkPlacementObjectKind.InstanceSpot
         );
         var spotParticipantId = checked((ulong)Array.IndexOf(ordered, spot) + 1);
-        Wire.RelocationObjectIdentity identity =
-            spot.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
-                ? new Wire.RelocationObjectIdentityCase2(
-                    Wire.StatefulObjectKind.InstanceSpot,
-                    new(stableType),
-                    new(spotId),
-                    new(spot.ObjectGeneration)
-                )
-                : new Wire.RelocationObjectIdentityCase1(
-                    Wire.StatefulObjectKind.UserSpot,
-                    new(new(spotId), new(spot.ObjectGeneration)),
-                    new(spot.AuthorityOwnerGeneration)
-                );
-        var states = ordered
-            .Select(
-                (participant, index) =>
-                    new Wire.RelocationParticipantApplicationState(
-                        new(checked((ulong)index + 1)),
-                        new Wire.RelocationApplicationStateCase1(
-                            Wire.Bool8.True,
-                            new(participant.ApplicationState.ToArray())
-                        )
-                    )
-            )
-            .ToArray();
-        var savedWork = new List<Wire.SavedWorkEntry>();
+        var identity = new ZLinkServiceWireCodec.RelocationObjectRecord(
+            (byte)spot.ObjectKind,
+            spot.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot ? stableType : string.Empty,
+            spotId,
+            spot.ObjectGeneration,
+            spot.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot ? 0 : spot.AuthorityOwnerGeneration
+        );
+        using var stream = new MemoryStream();
+        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream, inventory.AggregateId, identity, applicationVersion);
+        for (var index = 0; index < ordered.Length; index++)
+            ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
+            {
+                ApplicationState = new()
+                {
+                    ParticipantId = checked((ulong)index + 1),
+                    ApplicationState = new(),
+                },
+            }, ordered[index].ApplicationState.Span);
+
         for (var index = 0; index < ordered.Length; index++)
         {
             var participant = ordered[index];
-            foreach (
-                var job in participant.AcceptedJobs.OrderBy(static job => job.AcceptedSequence)
-            )
+            var participantId = checked((ulong)index + 1);
+            foreach (var job in participant.AcceptedJobs.OrderBy(static job => job.AcceptedSequence))
             {
-                var record =
-                    participant == spot
-                        ? CreateAcceptedRecord(job, spotId, spot, targetNodeRid)
-                        : Wire.DecodeFrozenRecord(job.Payload.ToArray(), WireContext);
-                savedWork.Add(
-                    new(new(checked((ulong)index + 1)), new(job.AcceptedSequence), record)
-                );
+                if (participant == spot)
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, participantId, job.AcceptedSequence,
+                        ZLinkFrozenRecordCodec.Encode(CreateAcceptedRecord(job, spotId, spot, targetNodeRid)));
+                else
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, participantId, job);
             }
         }
-        var snapshots = spot
-            .LogicalTimers.Select(timer =>
-                (Timer: timer, Snapshot: ZLinkSpotTimerRelocationCodec.Decode(timer))
-            )
-            .ToArray();
-        var timers = snapshots
-            .OrderBy(static item => item.Timer.TimerId, StringComparer.Ordinal)
-            .Select(item =>
+
+        var snapshots = spot.LogicalTimers.Select(timer =>
+            (Timer: timer, Snapshot: ZLinkSpotTimerRelocationCodec.Decode(timer))
+        ).ToArray();
+        foreach (var snapshot in snapshots.OrderBy(static item => item.Timer.TimerId, StringComparer.Ordinal))
+        {
+            var timer = snapshot.Snapshot.Timer;
+            ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
             {
-                var timer = item.Snapshot.Timer;
-                return new Wire.RelocationTimerRegistration(
-                    new(spotParticipantId),
-                    new(timer.Name),
-                    new(
-                        item.Snapshot.HandlerType.AssemblyQualifiedName
-                            ?? item.Snapshot.HandlerType.FullName
-                            ?? item.Snapshot.HandlerType.Name
-                    ),
-                    new(checked((ulong)Math.Max(1, Math.Ceiling(timer.Period.TotalMilliseconds)))),
-                    (Wire.TimerOverrunPolicyKind)timer.Options.OverrunPolicy,
-                    new(checked((ulong)Math.Max(1, timer.Options.MaxCatchUpTicks))),
-                    timer.Options.StopOnUnhandledException ? Wire.Bool8.True : Wire.Bool8.False,
-                    new(timer.DeliveryIndex),
-                    new(timer.LastScheduledIndex),
-                    new(
-                        checked(
-                            (ulong)
-                                (
-                                    timer.NextScheduledAt ?? timer.StartedAt + timer.Period
-                                ).ToUnixTimeMilliseconds()
-                        )
-                    )
-                );
-            })
-            .ToArray();
-        var pending = snapshots
-            .Where(static item => item.Snapshot.Timer.PendingTick.HasValue)
-            .OrderBy(static item => item.Timer.PendingAcceptedSequence)
-            .Select(item =>
+                TimerRegistration = new()
+                {
+                    ParticipantId = spotParticipantId,
+                    Name = timer.Name,
+                    HandlerType = snapshot.Snapshot.HandlerType.AssemblyQualifiedName
+                        ?? snapshot.Snapshot.HandlerType.FullName
+                        ?? snapshot.Snapshot.HandlerType.Name,
+                    PeriodMilliseconds = checked((ulong)Math.Max(1, Math.Ceiling(timer.Period.TotalMilliseconds))),
+                    OverrunPolicy = (Pb.TimerOverrunPolicyKind)((int)timer.Options.OverrunPolicy + 1),
+                    MaxCatchUpTicks = checked((ulong)Math.Max(1, timer.Options.MaxCatchUpTicks)),
+                    StopOnUnhandledException = timer.Options.StopOnUnhandledException,
+                    LastCompletedDeliveryIndex = timer.DeliveryIndex,
+                    LastCompletedScheduledIndex = timer.LastScheduledIndex,
+                    NextScheduledAtUnixMilliseconds = checked((ulong)
+                        (timer.NextScheduledAt ?? timer.StartedAt + timer.Period).ToUnixTimeMilliseconds()),
+                },
+            }, []);
+        }
+        foreach (var snapshot in snapshots.Where(static item => item.Snapshot.Timer.PendingTick.HasValue)
+            .OrderBy(static item => item.Timer.PendingAcceptedSequence))
+        {
+            var tick = snapshot.Snapshot.Timer.PendingTick!.Value;
+            ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
             {
-                var tick = item.Snapshot.Timer.PendingTick!.Value;
-                return new Wire.RelocationPendingTimerTick(
-                    new(spotParticipantId),
-                    new(item.Timer.PendingAcceptedSequence),
-                    new(item.Timer.TimerId),
-                    new(tick.DeliveryIndex),
-                    new(tick.ScheduledIndex),
-                    new(checked((ulong)tick.ScheduledAt.ToUnixTimeMilliseconds())),
-                    new(tick.SkippedTicks)
-                );
-            })
-            .ToArray();
-        var aggregateId = inventory.AggregateId.ToByteArray(bigEndian: true);
-        var bindings = new List<Wire.RelocationSessionBinding>();
+                PendingTimerTick = new()
+                {
+                    ParticipantId = spotParticipantId,
+                    Order = snapshot.Timer.PendingAcceptedSequence,
+                    TimerName = snapshot.Timer.TimerId,
+                    DeliveryIndex = tick.DeliveryIndex,
+                    ScheduledIndex = tick.ScheduledIndex,
+                    ScheduledAtUnixMilliseconds = checked((ulong)tick.ScheduledAt.ToUnixTimeMilliseconds()),
+                    SkippedTicks = tick.SkippedTicks,
+                },
+            }, []);
+        }
         for (var index = 0; index < ordered.Length; index++)
             if (ordered[index].SessionBinding is { } binding)
-                bindings.Add(
-                    new(
-                        new(checked((ulong)index + 1)),
-                        new(binding.SessionOwnerNodeRid),
-                        new(binding.SessionOwnerNodeGeneration),
-                        new(binding.SessionOwnerId),
-                        new(binding.SessionOwnerLeaseGeneration),
-                        new(binding.SessionRid),
-                        new(binding.BindingGeneration)
-                    )
-                );
-        var encoded = Wire.EncodeLogicalRelocationEnvelopeV1(
-            new(
-                new(
-                    new(BinaryPrimitives.ReadUInt64BigEndian(aggregateId.AsSpan(0, 8))),
-                    new(BinaryPrimitives.ReadUInt64BigEndian(aggregateId.AsSpan(8, 8)))
-                ),
-                identity,
-                new(applicationVersion),
-                new(states),
-                new(savedWork),
-                new(timers),
-                new(pending),
-                new(bindings)
-            ),
-            WireContext
-        );
-        using var stream = new MemoryStream(encoded, writable: false);
-        var canonical = ZLinkRelocationEnvelopeCodec.Decode(stream, inventory.InventoryDigest);
+                ZLinkRelocationEnvelopeCodec.WriteStreamBinding(stream, checked((ulong)index + 1), binding);
+        var canonical = ZLinkRelocationEnvelopeCodec.DecodeOwned(stream.ToArray(), inventory.InventoryDigest);
         var projected = ordered
             .Select(
                 (participant, index) =>

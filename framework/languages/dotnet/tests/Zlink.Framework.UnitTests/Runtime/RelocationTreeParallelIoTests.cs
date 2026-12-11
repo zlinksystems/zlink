@@ -1,10 +1,11 @@
-using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
+using Zlink.Framework.UnitTests.Runtime;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -358,40 +359,15 @@ public sealed class RelocationTreeParallelIoTests
     [Fact]
     public void NonSeekableCanonicalAcceptedPayloadUsesGeneratedOwnedBuffer()
     {
-        var golden = ReadCanonicalRelocationGolden();
-        var projected = ZLinkRelocationEnvelopeCodec.Decode(golden);
-        var accepted = Assert.IsType<ZLinkCanonicalAcceptedRequest>(
-            projected
-                .Participants.SelectMany(static participant => participant.AcceptedJobs)
-                .Select(static job => job.CanonicalRequest)
-                .First(static request => request is not null)
-        );
-        var originalPayload = accepted.ApplicationPayload.Payload.ToArray();
-        var payloadStart = golden.AsSpan().IndexOf(originalPayload);
-        Assert.True(payloadStart > 0);
-        var packetBytes = Encoding.UTF8.GetByteCount(accepted.ApplicationPayload.PacketName);
-        var contentBytes = Encoding.UTF8.GetByteCount(accepted.ApplicationPayload.ContentType);
-        var bodyStart = payloadStart - sizeof(uint) - (1 + contentBytes) - (1 + packetBytes);
-        var bodyLengthOffset = bodyStart - sizeof(uint);
-        Assert.Equal(1, golden[bodyLengthOffset - 1]);
         var replacementBytes = ZLinkRelocationTreeStore.ChunkBytes;
-        var expanded = GC.AllocateUninitializedArray<byte>(
-            checked(golden.Length - originalPayload.Length + replacementBytes)
-        );
-        golden.AsSpan(0, payloadStart).CopyTo(expanded);
-        expanded.AsSpan(payloadStart, replacementBytes).Fill(0x5e);
-        golden
-            .AsSpan(payloadStart + originalPayload.Length)
-            .CopyTo(expanded.AsSpan(payloadStart + replacementBytes));
-        BinaryPrimitives.WriteUInt32BigEndian(
-            expanded.AsSpan(payloadStart - sizeof(uint)),
-            checked((uint)replacementBytes)
-        );
-        var oldBodyLength = BinaryPrimitives.ReadUInt32BigEndian(golden.AsSpan(bodyLengthOffset));
-        BinaryPrimitives.WriteUInt32BigEndian(
-            expanded.AsSpan(bodyLengthOffset),
-            checked(oldBodyLength + (uint)(replacementBytes - originalPayload.Length))
-        );
+        var expanded = GeneratedRelocationCodecConformanceTests.RewriteLogicalGolden((header, payload) =>
+        {
+            if (header.SavedWork is null)
+                return payload;
+            var replacement = GC.AllocateUninitializedArray<byte>(replacementBytes);
+            replacement.AsSpan().Fill(0x5e);
+            return replacement;
+        });
         using var input = new NonSeekableReadStream(expanded);
 
         var before = GC.GetAllocatedBytesForCurrentThread();
@@ -418,63 +394,16 @@ public sealed class RelocationTreeParallelIoTests
         Assert.InRange(allocated, expanded.Length, 24L * expanded.Length + 16L * 1024 * 1024);
     }
 
-    private static byte[] ReadCanonicalRelocationGolden()
-    {
-        var path = Common.FrameworkTestEnvironment.GetWirePath(
-            "golden/relocation-envelope-v1.json"
-        );
-        using var document = JsonDocument.Parse(File.ReadAllText(path));
-        return Convert.FromHexString(document.RootElement.GetProperty("logicalHex").GetString()!);
-    }
-
     private static byte[] CreateCanonicalEnvelopeWithState(int stateBytes)
     {
         using var stream = new MemoryStream(checked(stateBytes + 256));
-        stream.Write(Enumerable.Range(1, 16).Select(static value => (byte)value).ToArray());
-        stream.WriteByte(1); // Actor.
-        using (var objectBody = new MemoryStream())
+        var id = new Guid(Enumerable.Range(1, 16).Select(static value => (byte)value).ToArray(), bigEndian: true);
+        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream, id, new(1, string.Empty, "actor", 1, 1), 1);
+        ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
         {
-            objectBody.WriteByte(5);
-            objectBody.Write("actor"u8);
-            WriteUInt64BigEndian(objectBody, 1);
-            WriteUInt64BigEndian(objectBody, 1);
-            WriteUInt16BigEndian(stream, checked((ushort)objectBody.Length));
-            objectBody.Position = 0;
-            objectBody.CopyTo(stream);
-        }
-        WriteUInt64BigEndian(stream, 1); // Application version.
-        WriteUInt32BigEndian(stream, 1); // State count.
-        WriteUInt64BigEndian(stream, 1); // Participant id.
-        stream.WriteByte(1); // Application state only.
-        WriteUInt64BigEndian(stream, checked((ulong)stateBytes + sizeof(ulong)));
-        WriteUInt64BigEndian(stream, checked((ulong)stateBytes));
-        stream.Write(new byte[stateBytes]);
-        WriteUInt32BigEndian(stream, 0); // Saved-work count.
-        WriteUInt32BigEndian(stream, 0); // Timer count.
-        WriteUInt32BigEndian(stream, 0); // Pending timer tick count.
-        WriteUInt32BigEndian(stream, 0); // Session-binding count.
+            ApplicationState = new() { ParticipantId = 1, ApplicationState = new() },
+        }, new byte[stateBytes]);
         return stream.ToArray();
-    }
-
-    private static void WriteUInt16BigEndian(Stream stream, ushort value)
-    {
-        Span<byte> encoded = stackalloc byte[sizeof(ushort)];
-        BinaryPrimitives.WriteUInt16BigEndian(encoded, value);
-        stream.Write(encoded);
-    }
-
-    private static void WriteUInt32BigEndian(Stream stream, uint value)
-    {
-        Span<byte> encoded = stackalloc byte[sizeof(uint)];
-        BinaryPrimitives.WriteUInt32BigEndian(encoded, value);
-        stream.Write(encoded);
-    }
-
-    private static void WriteUInt64BigEndian(Stream stream, ulong value)
-    {
-        Span<byte> encoded = stackalloc byte[sizeof(ulong)];
-        BinaryPrimitives.WriteUInt64BigEndian(encoded, value);
-        stream.Write(encoded);
     }
 
     private static ZLinkRelocationEnvelope CreateSpotWideEnvelope()
@@ -643,8 +572,12 @@ public sealed class RelocationTreeParallelIoTests
                 UpdateMaximum(ref _maxConcurrentChunkReads, active);
                 try
                 {
-                    var order = BinaryPrimitives.ReadUInt32BigEndian(payload.AsSpan(11, 4));
-                    await Task.Delay(order == 0 ? 20 : 5, cancellationToken);
+                    var chunk = ZLinkServiceDurableEnvelope.Decode(
+                        ServiceWireValidator.DURABLE.RelocationDataChunkV2,
+                        payload,
+                        Pb.RelocationDataChunkV2.Parser
+                    );
+                    await Task.Delay(chunk.Order == 0 ? 20 : 5, cancellationToken);
                 }
                 finally
                 {

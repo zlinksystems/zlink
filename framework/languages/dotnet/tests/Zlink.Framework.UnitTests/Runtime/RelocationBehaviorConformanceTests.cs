@@ -5401,7 +5401,7 @@ internal sealed class CanonicalRelocationTransportProbe
             ?? throw new InvalidOperationException("No canonical relocation target was captured.")
         ).PrepareAsync(
             _prepare ?? throw new InvalidOperationException("No canonical prepare was captured."),
-            //  Direct transfer carries the schema relocation-envelope-v1
+            //  Direct transfer carries the schema relocation-envelope-v2
             //  logical stream. Decode it through the transfer payload codec
             //  so the probe follows the production wire boundary.
             ZLinkRelocationTransferPayload.DecodeEnvelope(
