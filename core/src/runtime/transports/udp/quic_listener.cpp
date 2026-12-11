@@ -20,8 +20,6 @@
 #include <utility>
 #include <vector>
 
-extern "C" uint16_t zlink_msquic_datagram_max_send_length (HQUIC handle_);
-
 namespace
 {
 const char stream_alpn[] = "zlink-stream/1";
@@ -29,6 +27,35 @@ const char stream_alpn[] = "zlink-stream/1";
 constexpr uint32_t receive_window = 128 * 1024;
 constexpr int linger_timer_id = 1;
 constexpr int handshake_timer_id = 1;
+
+uint16_t initial_datagram_limit (const QUIC_API_TABLE &api_, HQUIC handle_)
+{
+    QUIC_STATISTICS_V2 stats = {};
+    uint32_t size = sizeof stats;
+    if (QUIC_FAILED (api_.GetParam (handle_, QUIC_PARAM_CONN_STATISTICS_V2,
+                                    &size, &stats)))
+        return 0;
+
+    QUIC_ADDR remote = {};
+    size = sizeof remote;
+    if (QUIC_FAILED (api_.GetParam (handle_, QUIC_PARAM_CONN_REMOTE_ADDRESS,
+                                    &size, &remote)))
+        return 0;
+
+    // Match MsQuic's path overhead (datagram.c:17-24, 62-72).
+    // The v1 maximum destination CID length bounds the active CID overhead.
+    // At MsQuic's minimum MTU, the resulting payload still exceeds the Core limit.
+    constexpr uint16_t max_destination_cid = 20;
+    constexpr uint16_t short_header = 1 + 4;
+    constexpr uint16_t datagram_header = 3;
+    constexpr uint16_t encryption_tag = 16;
+    constexpr uint16_t udp_header = 8;
+    const uint16_t ip_header =
+      QuicAddrGetFamily (&remote) == QUIC_ADDRESS_FAMILY_INET ? 20 : 40;
+    const uint16_t overhead = ip_header + udp_header + short_header
+                              + max_destination_cid + datagram_header + encryption_tag;
+    return stats.SendPathMtu > overhead ? stats.SendPathMtu - overhead : 0;
+}
 
 QUIC_STATUS configure_server_version (const QUIC_API_TABLE &api_)
 {
@@ -335,7 +362,7 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
                 return true;
             }
         }
-        outbox->record_discard ();
+        complete_datagram (nullptr, QUIC_DATAGRAM_SEND_CANCELED);
         return true;
     }
 
@@ -363,11 +390,13 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
         }
     }
 
-    void release_datagram (datagram_send_t *send_, QUIC_DATAGRAM_SEND_STATE state_)
+    void complete_datagram (datagram_send_t *send_, QUIC_DATAGRAM_SEND_STATE state_)
     {
-        zlink_assert (datagrams_in_flight != 0);
-        --datagrams_in_flight;
-        delete send_;
+        if (send_) {
+            zlink_assert (datagrams_in_flight != 0);
+            --datagrams_in_flight;
+            delete send_;
+        }
         if (state_ == QUIC_DATAGRAM_SEND_CANCELED)
             outbox->record_discard ();
     }
@@ -643,7 +672,7 @@ QUIC_STATUS QUIC_API quic_listener_t::on_connection (
               handle_, QUIC_PARAM_CONN_DATAGRAM_SEND_ENABLED, &size, &datagrams);
             if (QUIC_SUCCEEDED (status) && datagrams)
                 owner.post (callback_event::datagram_limit, &connection,
-                            zlink_msquic_datagram_max_send_length (handle_));
+                            initial_datagram_limit (*owner._api, handle_));
             owner.post (callback_event::connected, &connection,
                         QUIC_SUCCEEDED (status) && datagrams ? QUIC_STATUS_SUCCESS
                                                            : QUIC_STATUS_PROTOCOL_ERROR);
@@ -866,8 +895,8 @@ void quic_listener_t::process_quic_callback (unsigned char event_, void *subject
             break;
         }
         case callback_event::datagram_released:
-            connection.release_datagram (static_cast<connection_t::datagram_send_t *> (data_),
-                                         static_cast<QUIC_DATAGRAM_SEND_STATE> (status_));
+            connection.complete_datagram (static_cast<connection_t::datagram_send_t *> (data_),
+                                          static_cast<QUIC_DATAGRAM_SEND_STATE> (status_));
             break;
         case callback_event::stream_opened:
             zlink_assert (!connection.stream);
