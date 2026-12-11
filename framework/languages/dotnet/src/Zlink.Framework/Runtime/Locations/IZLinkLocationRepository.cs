@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Locations;
+
 namespace Zlink.Framework.Contracts.Locations;
 
 /// <summary>
@@ -94,6 +96,19 @@ internal interface IZLinkLocationRepository
         ZLinkAuthorityKey key,
         CancellationToken cancellationToken = default
     );
+
+    async ValueTask<ZLinkAuthorityReadResult> ReadTypedAuthorityAsync(
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var result = await ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false);
+        if (result is ZLinkAuthorityReadResult.Found found)
+            ZLinkLocationStoreRead.ValidateAuthorityPayload(
+                key, found.Snapshot.Allocation, found.Snapshot.Payload.Span, requireTypedPayload: true
+            );
+        return result;
+    }
 
     ValueTask<bool> CleanupDiscardedAuthorityAsync(
         ZLinkAuthorityKey key,

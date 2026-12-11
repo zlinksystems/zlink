@@ -111,13 +111,27 @@ internal sealed partial class ZLinkProviderLocationRepository
         return null;
     }
 
-    public async ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
+    public ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
         ZLinkAuthorityKey key,
         CancellationToken cancellationToken = default
+    ) => ReadAuthorityAsync(key, requireTypedPayload: false, cancellationToken);
+
+    public ValueTask<ZLinkAuthorityReadResult> ReadTypedAuthorityAsync(
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken = default
+    ) => ReadAuthorityAsync(key, requireTypedPayload: true, cancellationToken);
+
+    private async ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
+        ZLinkAuthorityKey key,
+        bool requireTypedPayload,
+        CancellationToken cancellationToken
     )
     {
         ValidateAuthorityKey(key);
-        var stored = await ReadAuthorityRecordAsync(key, cancellationToken).ConfigureAwait(false);
+        var stored = await ReadAuthorityRecordAsync(
+                key, null, projectCommittedAggregate: true, cancellationToken, requireTypedPayload
+            )
+            .ConfigureAwait(false);
         ZLinkAuthorityReadResult result = stored is null
             ? new ZLinkAuthorityReadResult.Missing(
                 await ReadStoreNowAsync(cancellationToken).ConfigureAwait(false)
@@ -3309,7 +3323,8 @@ internal sealed partial class ZLinkProviderLocationRepository
         ZLinkAuthorityKey key,
         ZLinkStoreValue? knownMeta,
         bool projectCommittedAggregate,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool requireTypedPayload = false
     )
     {
         const int MaximumProjectionReadAttempts = 8;
@@ -3330,7 +3345,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             if (first is ZLinkStoreReadResult.Missing)
                 return null;
             var found = ((ZLinkStoreReadResult.Found)first).Value;
-            var meta = ReadAuthorityMeta(metaKey, found.Bytes);
+            var meta = ReadAuthorityMeta(metaKey, found.Bytes, requireTypedPayload);
             var visibleVersion = found.Version;
             if (projectCommittedAggregate && meta.Participant is { } marker)
             {
@@ -3382,7 +3397,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                             break;
                     }
                 }
-                catch (ZLinkRelocationDataLostException)
+                catch (ZLinkRelocationDataLostException error)
                 {
                     var current = await _provider
                         .ReadAsync(metaKey, cancellationToken)
@@ -3392,6 +3407,8 @@ internal sealed partial class ZLinkProviderLocationRepository
                         || row.Value.Version != found.Version
                     )
                         continue;
+                    if (requireTypedPayload)
+                        throw ZLinkLocationStoreFailure.UnreadableAuthority(key, metaKey, error);
                     throw;
                 }
             }
@@ -3779,7 +3796,11 @@ internal sealed partial class ZLinkProviderLocationRepository
         return value;
     }
 
-    private static AuthorityMeta ReadAuthorityMeta(ZLinkStoreKey key, ReadOnlyMemory<byte> bytes)
+    private static AuthorityMeta ReadAuthorityMeta(
+        ZLinkStoreKey key,
+        ReadOnlyMemory<byte> bytes,
+        bool requireTypedPayload = false
+    )
     {
         try
         {
@@ -3800,12 +3821,9 @@ internal sealed partial class ZLinkProviderLocationRepository
             )
                 throw new InvalidDataException("The authority record has invalid required fields.");
 
-            var payload = meta.Payload.AsSpan();
-            if (
-                payload.StartsWith(ZLinkCanonicalRelocationAuthorityStateCodec.AuthorityMagic)
-                && !CanReadCanonicalAuthorityPayload(payload, allocation.ObjectKind)
-            )
-                throw new InvalidDataException("The canonical authority payload is invalid.");
+            ZLinkLocationStoreRead.ValidateAuthorityPayload(
+                DecodeAuthorityKey(key), allocation, meta.Payload, requireTypedPayload
+            );
             return meta;
         }
         catch (Exception error) when (
@@ -3814,28 +3832,6 @@ internal sealed partial class ZLinkProviderLocationRepository
         {
             throw ZLinkLocationStoreFailure.UnreadableAuthority(DecodeAuthorityKey(key), key, error);
         }
-    }
-
-    private static bool CanReadCanonicalAuthorityPayload(
-        ReadOnlySpan<byte> payload,
-        ZLinkPlacementObjectKind kind
-    )
-    {
-        if (ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(payload, out var relocation))
-            payload = relocation.SteadyAuthorityPayload.Span;
-        return kind switch
-        {
-            ZLinkPlacementObjectKind.Actor => ZLinkActorAuthorityPayloadCodec.TryDecodeDirect(
-                payload, out _
-            ),
-            ZLinkPlacementObjectKind.UserSpot => ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
-                payload, out _
-            ),
-            ZLinkPlacementObjectKind.InstanceSpot => ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                payload, out _
-            ),
-            _ => false,
-        };
     }
 
     // Authority-record reader (spec 21 §420-425: every opaque record reader

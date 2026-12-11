@@ -99,6 +99,14 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         try
         {
+            var repository = new ZLinkProviderLocationRepository(store);
+            var resolver = new ZLinkStoreLocationResolvers(
+                repository, new ZLinkOwnerLeaseTracker(repository, new ZLinkLocationOptions())
+            );
+            var routeFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                resolver.ResolveActorRowAsync(new ZLinkActorLocationKey(actor.ActorId)).AsTask()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DataLost, routeFailure.Kind);
             var manager = new ZLinkActorManagerService(runtime);
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 manager.FindAsync(actor.ActorId).AsTask()

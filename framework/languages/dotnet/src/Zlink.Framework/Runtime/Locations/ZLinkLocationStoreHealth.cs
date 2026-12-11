@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Locations;
@@ -109,6 +111,40 @@ internal sealed class ZLinkLocationStoreHealth
 internal static class ZLinkLocationStoreRead
 {
     internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+
+    internal static void ValidateAuthorityPayload(
+        ZLinkAuthorityKey key,
+        ZLinkPlacementAllocation allocation,
+        ReadOnlySpan<byte> payload,
+        bool requireTypedPayload
+    )
+    {
+        if (!(requireTypedPayload && allocation.State == ZLinkPlacementAllocationState.Active)
+            && !payload.StartsWith(ZLinkCanonicalRelocationAuthorityStateCodec.AuthorityMagic))
+            return;
+        var kind = allocation.ObjectKind;
+        if (kind != ZLinkPlacementObjectKind.Actor)
+            payload = ZLinkRelocationAuthorityPayloadCodec.ApplicationPayloadOrOriginal(payload);
+        var valid = kind switch
+        {
+            ZLinkPlacementObjectKind.Actor => ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
+                payload, out _
+            ),
+            ZLinkPlacementObjectKind.UserSpot => ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
+                payload, out _
+            ),
+            ZLinkPlacementObjectKind.InstanceSpot => ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                payload, out _
+            ),
+            _ => false,
+        };
+        if (!valid)
+            throw ZLinkLocationStoreFailure.UnreadableAuthority(
+                key,
+                ZLinkProviderLocationRepository.AuthorityMetaKey(key),
+                new InvalidDataException("The authority payload is invalid.")
+            );
+    }
 
     internal static async ValueTask<T> ExecuteAsync<T>(
         ZLinkLocationStoreHealth? health,
