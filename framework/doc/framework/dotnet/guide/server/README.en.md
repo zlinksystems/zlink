@@ -16,7 +16,7 @@ messaging matters** out of several cooperating processes. It goes straight into
 A single on-premises node that uses Spots and Actors still requires a Location Store.
 The Framework reserves its built-in in-memory Location Store for internal tests.
 Use the official Redis provider for development and single-node on-premises deployments.
-A PostgreSQL provider is planned for 0.36.1 ([#6841](https://github.com/zlink-systems/zlink/issues/6841)).
+A PostgreSQL provider is planned for 0.36.1 ([#28](https://github.com/zlinksystems/zlink/issues/28)).
 For automatic Location Store failover, use the production configuration of the official etcd provider.
 See the registration examples in [Store setup](25-location.en.md#store-setup) and [Single-process chat server](#single-process-chat).
 
