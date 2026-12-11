@@ -687,14 +687,19 @@ stream_host_service_t::listener_t::get_or_create_core_session (
     auto connected = _runtime.dispatch_infrastructure_async (
       created->stream,
       [created, dispatch_stream = created->stream] () mutable -> task_t<void> {
-          co_await created->route_ready.task ();
-          {
-              const std::lock_guard lock (created->gate);
-              if (created->closing)
-                  co_return;
-              created->connected = true;
-          }
-          co_await created->session->on_connected (dispatch_stream);
+          // CP.51: the coroutine owns copies of its inputs; the capturing
+          // lambda may be destroyed while the coroutine is suspended.
+          return [] (std::shared_ptr<core_session_t> session,
+                     stream_t stream) -> task_t<void> {
+              co_await session->route_ready.task ();
+              {
+                  const std::lock_guard lock (session->gate);
+                  if (session->closing)
+                      co_return;
+                  session->connected = true;
+              }
+              co_await session->session->on_connected (stream);
+          }(std::move (created), std::move (dispatch_stream));
       },
       [self = shared_from_this (), rid] (const result_t<void> &result) {
           if (!result)
