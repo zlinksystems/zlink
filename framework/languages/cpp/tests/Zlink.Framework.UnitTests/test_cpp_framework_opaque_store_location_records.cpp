@@ -393,7 +393,7 @@ TEST (CppFrameworkOpaqueLocationStore, MissingRecordVersionFailsClosed)
         FAIL () << "Missing authority recordVersion must fail";
     }
     catch (const framework_exception_t &error) {
-        EXPECT_EQ (error.kind (), framework_error_kind_t::internal_failure);
+        EXPECT_EQ (error.kind (), framework_error_kind_t::data_lost);
         EXPECT_STREQ (error.what (), "unrecognized authority recordVersion");
     }
     const auto descriptor_failure = reopened.list_mesh_nodes ("play").result ();
