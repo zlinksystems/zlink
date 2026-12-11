@@ -17,7 +17,7 @@
 #include <thread>
 
 namespace wire = zlink::framework::runtime::protocol::generated::detail;
-namespace pb = zlink::framework::service::v1;
+namespace spb = zlink::framework::service::v1;
 using Bytes = std::vector<uint8_t>;
 using Frame = std::shared_ptr<const Bytes>;
 using Frames = std::vector<Frame>;
@@ -40,7 +40,7 @@ bool terminalFailure(int terminal, int failure) {
     return zlink::framework::runtime::protocol::valid_terminal_failure(
         terminal - 1, static_cast<framework_error_code>(failure - 1));
 }
-void validateMetadata(const pb::MetadataFrame& metadata) {
+void validateMetadata(const spb::MetadataFrame& metadata) {
     check(metadata.ByteSizeLong() <= 1024 && metadata.items_size() <= 255, "metadata-frame");
     std::set<std::string_view> keys;
     for (const auto& item : metadata.items()) {
@@ -110,11 +110,11 @@ bool matches(const Admission& peer, const Bytes& node, uint64_t generation) {
     return peer.rid == node && peer.generation == generation;
 }
 
-Fence fence(const pb::ActorRouteFence& f) {
+Fence fence(const spb::ActorRouteFence& f) {
     return {f.actor_id(), bytes(f.target_node_rid()), f.actor_object_generation(),
             f.target_node_generation(), f.expected_authority_owner_generation(), f.expected_owner_lease_generation()};
 }
-Fence fence(const pb::SpotRouteFence& f) {
+Fence fence(const spb::SpotRouteFence& f) {
     return {f.spot_id(), bytes(f.target_node_rid()), f.spot_object_generation(),
             f.target_node_generation(), f.expected_authority_owner_generation(), f.expected_owner_lease_generation()};
 }
@@ -202,12 +202,12 @@ size_t application_payload_hwm_bytes(std::span<const uint8_t> bytes, Descriptor*
 
 struct Scratch {
     std::weak_ptr<const Admission> owner;
-    std::optional<pb::ServiceRecord> message;
+    std::optional<spb::ServiceRecord> message;
     uint64_t lifetime{};
 };
 thread_local Scratch scratch;
 
-const pb::ServiceRecord& parse(const Bytes& head, const Peer& admitted) {
+const spb::ServiceRecord& parse(const Bytes& head, const Peer& admitted) {
     if (!scratch.message || scratch.owner.owner_before(admitted) || admitted.owner_before(scratch.owner)) {
         scratch.message.emplace();
         scratch.owner = admitted;
@@ -219,19 +219,19 @@ const pb::ServiceRecord& parse(const Bytes& head, const Peer& admitted) {
 
 // Reply completion is not receive_next: only receive_next owns the thread-local scratch, reply callbacks stay fresh
 // (reuse-design.md:13-14). One message is constructed and parsed per reply record.
-pb::ServiceRecord parse_fresh(const Bytes& head) {
-    pb::ServiceRecord message;
+spb::ServiceRecord parse_fresh(const Bytes& head) {
+    spb::ServiceRecord message;
     check(message.ParseFromArray(head.data(), static_cast<int>(head.size())), "parse");
     return message;
 }
 
-Projection project(const pb::ServiceRecord& record, const Frames& frames, const Peer& peer) {
+Projection project(const spb::ServiceRecord& record, const Frames& frames, const Peer& peer) {
     Projection out;
     out.command = record.command_case();
     out.connection = peer->serial;
     if (frames.size() == 2) out.payload = frames[1];
     switch (record.command_case()) {
-        case pb::ServiceRecord::kActorSend: {
+        case spb::ServiceRecord::kActorSend: {
             check(frames.size() == 2, "actorSend");
             const auto& v = record.actor_send();
             validateActorSend(v, frames.size() == 2);
@@ -241,7 +241,7 @@ Projection project(const pb::ServiceRecord& record, const Frames& frames, const 
             check(matches(*peer, out.primary.node, out.primary.node_generation), "target-node-fence");
             break;
         }
-        case pb::ServiceRecord::kActorRequest: {
+        case spb::ServiceRecord::kActorRequest: {
             check(frames.size() == 2, "actorRequest");
             const auto& v = record.actor_request();
             validateActorRequest(v, frames.size() == 2);
@@ -252,7 +252,7 @@ Projection project(const pb::ServiceRecord& record, const Frames& frames, const 
             check(matches(*peer, out.primary.node, out.primary.node_generation), "target-node-fence");
             break;
         }
-        case pb::ServiceRecord::kActorJoin: {
+        case spb::ServiceRecord::kActorJoin: {
             check(frames.size() <= 2, "actorJoin");
             const auto& v = record.actor_join();
             validateActorJoin(v, frames.size() == 2);
@@ -266,7 +266,7 @@ Projection project(const pb::ServiceRecord& record, const Frames& frames, const 
             check(matches(*peer, out.primary.node, out.primary.node_generation), "admitted-source-fence");
             break;
         }
-        case pb::ServiceRecord::kReply: {
+        case spb::ServiceRecord::kReply: {
             check(frames.size() <= 2, "reply");
             const auto& v = record.reply();
             validateReply(v, frames.size() == 2);
@@ -282,7 +282,7 @@ Projection project(const pb::ServiceRecord& record, const Frames& frames, const 
             }
             break;
         }
-        case pb::ServiceRecord::kRelocationPrepare: {
+        case spb::ServiceRecord::kRelocationPrepare: {
             check(frames.size() == 1, "relocationPrepare");
             const auto& v = record.relocation_prepare();
             validateRelocationPrepare(v);
@@ -305,8 +305,8 @@ Projection project(const pb::ServiceRecord& record, const Frames& frames, const 
             out.secondary = {c.coordinator_owner_id(), bytes(c.coordinator_node_rid()),
                 c.coordinator_lease_generation(), c.coordinator_node_generation(), 0, 0};
             const auto role = v.initiator_role();
-            check(role == pb::RELOCATION_ROLE_TARGET ? matches(*peer, t.target_node_rid(), t.target_node_generation())
-                : role == pb::RELOCATION_ROLE_COORDINATOR ? matches(*peer, c.coordinator_node_rid(), c.coordinator_node_generation())
+            check(role == spb::RELOCATION_ROLE_TARGET ? matches(*peer, t.target_node_rid(), t.target_node_generation())
+                : role == spb::RELOCATION_ROLE_COORDINATOR ? matches(*peer, c.coordinator_node_rid(), c.coordinator_node_generation())
                 : matches(*peer, v.source_node_rid(), v.source_node_generation()), "admitted-source-fence");
             out.high = v.relocation().high();
             out.low = v.relocation().low();
@@ -575,7 +575,7 @@ void scratch_tests(const Fixture& fixture) {
 
     for (const auto& other : {peer, replacement}) {
         std::barrier parsed(2);
-        std::array<const pb::ServiceRecord*, 2> addresses{};
+        std::array<const spb::ServiceRecord*, 2> addresses{};
         std::array<Projection, 2> results;
         std::jthread a([&] {
             const auto& message = parse(*fixture.pass[0], peer);

@@ -167,7 +167,7 @@ if lang == "java":
               "final class Rules {"]
 for name, checks in rules.items():
     if lang == "cpp":
-        signature = f"void validate{name}(const pb::{name}& value" + (", bool payloadFrame)" if name in payload_rules else ")")
+        signature = f"void validate{name}(const spb::{name}& value" + (", bool payloadFrame)" if name in payload_rules else ")")
     elif lang == "js":
         signature = f"function validate{name}(value" + (", payloadFrame)" if name in payload_rules else ")")
     else:
