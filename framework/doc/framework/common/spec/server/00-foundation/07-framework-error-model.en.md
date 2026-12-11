@@ -50,8 +50,8 @@ does not add a kind or a retry boolean.
 
 ### 2.1 Wire Failure Codes and `ErrorKind`
 
-Each failure code of a Framework failure a remote node sends (a non-`NONE` value of `FrameworkErrorCode` in the
-[service wire `.proto`](../02-channel-transport/07-service-wire-schema.en.md#1-normative-file-and-consumers)) maps to one `ErrorKind`. Whether the code comes with a terminal
+Each failure code of a Framework failure a remote node sends (a `FrameworkErrorCode` value in the
+[service wire `.proto`](../02-channel-transport/07-service-wire-schema.en.md#1-normative-file-and-consumers); an absent failure code is an absent field) maps to one `ErrorKind`. Whether the code comes with a terminal
 result (`typedFrameworkFailure`) or alone, as in a relocation failure (command 53), the receiver classifies it
 with the table below, regardless of the command or path it arrived on. To send an `ErrorKind` on the
 wire, use the failure code in that kind's row that names the cause; if there is none, use the

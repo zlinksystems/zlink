@@ -202,7 +202,8 @@ record 하나는 다음 순서의 bytes다.
 
 1. **header 길이.** varint(protobuf의 length-delimited와 같은 길이 표기).
 2. **header.** 그 길이만큼의 `RelocationRecordHeader` message. 어떤 record인지(`record` oneof)와 `payload_length`를 담는다. 첫 record는 root다.
-3. **payload.** header가 선언한 `payload_length` byte의 raw application payload. 없으면 0 byte다.
+3. **payload.** header가 선언한 `payload_length` byte의 raw application payload. 없으면 0 byte다. 예외는 join relocation saved work(`record` case 15)로,
+   payload가 `.proto`의 `JoinRelocationSavedWorkPayload` message bytes다.
 
 - **record의 종류와 순서, header 필드는 `.proto`가 정한다.** application state와 saved work의 record만 payload를 가진다. participant별 vector의 정렬·유일은 validator가 검사한다.
 - **chunk는 stream을 모든 byte 경계에서 나눌 수 있다.** header 길이, header, payload 안쪽에서 끊겨도 된다. chunk 크기와 전송은 [06 §9](06-wire-protocol.ko.md#9-maintenance-capture와-relocation-envelope)와

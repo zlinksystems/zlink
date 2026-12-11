@@ -303,7 +303,7 @@ Service wire는 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `5
 | 52 | `relocationState` | infrastructure | 없음 | — | source memory에서 target으로 직접 전달하는 payload chunk 전송(base·final stage) |
 | 53 | `relocationFailed` | infrastructure | 없음 | — | 대응하는 `relocationPrepare`에 대한 assembly·준비 실패 명시 reply |
 | 54 | `boundSessionClose` | infrastructure | 없음 | — | current binding의 physical connection close를 Session owner에 요청한다 |
-| 55 | `instanceSpotFollow` | application | 필수 | 허용 | Message Follow로 전달하는 Ready Instance Spot one-way(operation ID 0, reply route 없음). [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다) |
+| 55 | `instanceSpotFollow` | application | 필수 | 허용 | Message Follow로 전달하는 Ready Instance Spot one-way(operation ID·reply route 필드 없음). [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다) |
 
 표의 "계층"·"application payload frame"·"metadata" 열은 `.proto`의 message 주석과 `metadata` 필드 유무를 그대로 옮긴 것이다. `actorSend`·`actorRequest`는 선택적 `bound_session_tail`도 가진다.
 **application 계층 command만 application handler로 들어간다.** infrastructure command는 runtime이

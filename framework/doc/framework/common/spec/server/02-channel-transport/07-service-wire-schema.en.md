@@ -255,7 +255,8 @@ protobuf message but a sequence of records, and one record is the following byte
 1. **Header length.** A varint (the same length notation as protobuf length-delimited).
 2. **Header.** A `RelocationRecordHeader` message of that length. It carries which record this is (the `record` oneof) and
    `payload_length`. The first record is the root.
-3. **Payload.** The raw application payload of the `payload_length` bytes the header declared. It is 0 bytes when absent.
+3. **Payload.** The raw application payload of the `payload_length` bytes the header declared. It is 0 bytes when absent. The
+   exception is join-relocation saved work (`record` case 15), whose payload is the bytes of the `.proto` message `JoinRelocationSavedWorkPayload`.
 
 - **The `.proto` fixes the kinds of record, their order, and the header fields.** Only application-state and saved-work records
   carry a payload. The validator checks the order and uniqueness of each participant vector.
