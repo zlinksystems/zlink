@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/operations/call_id.hpp"
+#include "runtime/protocol/operation_reply.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/foundation/operation_terminal.hpp"
 #include "runtime/diagnostics/mesh_request_metrics.hpp"
@@ -37,6 +38,24 @@ namespace zlink::framework::runtime::foundation
 using call_id_t = runtime::call_id_t;
 struct operation_registry_state_t;
 
+struct completion_payload_t
+{
+    result_t<zlink::message_t> frame = result_t<zlink::message_t>::success ({});
+    std::shared_ptr<protocol::application_payload_t> application;
+
+    completion_payload_t () = default;
+    completion_payload_t (zlink::message_t message) :
+        frame (result_t<zlink::message_t>::success (std::move (message)))
+    {
+    }
+    completion_payload_t (result_t<zlink::message_t> frame) : frame (std::move (frame)) {}
+    completion_payload_t (protocol::operation_reply_t reply) :
+        frame (result_t<zlink::message_t>::success (std::move (reply.head))),
+        application (std::move (reply.application))
+    {
+    }
+};
+
 // The pending entry carries the receiver and its admission phase together.
 // Copies share receiver ownership; synchronous codec projections add no task state.
 class completion_sink_t
@@ -46,15 +65,38 @@ class completion_sink_t
     completion_sink_t (std::nullptr_t) {}
     template <typename TCallback>
         requires (!std::is_same_v<std::decay_t<TCallback>, completion_sink_t>)
-    completion_sink_t (TCallback &&callback) : _complete (std::forward<TCallback> (callback))
+    completion_sink_t (TCallback &&callback)
     {
+        if constexpr (requires { static_cast<bool> (callback); }) {
+            if (!callback)
+                return;
+        }
+        _complete = [callback = std::forward<TCallback> (callback)] (
+                      operation_terminal_t terminal, completion_payload_t payload) mutable {
+            callback (terminal, std::move (payload.frame));
+        };
     }
 
     template <typename TOwner, typename TInvoke>
-    completion_sink_t (std::shared_ptr<TOwner> owner, TInvoke invoke) :
-        _complete (std::move (owner), invoke)
+    completion_sink_t (std::shared_ptr<TOwner> owner, TInvoke) :
+        _complete (std::move (owner), [] (TOwner &stored, operation_terminal_t terminal,
+                                         completion_payload_t payload) {
+            if constexpr (std::is_invocable_v<TInvoke, TOwner &, operation_terminal_t,
+                                              completion_payload_t>)
+                TInvoke{} (stored, terminal, std::move (payload));
+            else
+                TInvoke{} (stored, terminal, std::move (payload.frame));
+        })
     {
     }
+
+    template <typename TCallback> static completion_sink_t with_reply (TCallback &&callback)
+    {
+        completion_sink_t sink;
+        sink._complete = std::forward<TCallback> (callback);
+        return sink;
+    }
+
     explicit operator bool () const noexcept { return bool (_complete); }
     std::shared_ptr<void> completion_storage () const noexcept
     {
@@ -65,10 +107,10 @@ class completion_sink_t
         _admitted = std::move (admitted);
         return std::move (*this);
     }
-    void operator() (operation_terminal_t terminal, result_t<zlink::message_t> payload) const;
+    void operator() (operation_terminal_t terminal, completion_payload_t payload) const;
 
   private:
-    detail::request_callback_t<operation_terminal_t, result_t<zlink::message_t>> _complete;
+    detail::request_callback_t<operation_terminal_t, completion_payload_t> _complete;
     std::shared_ptr<task_completion_source_t<void>> _admitted;
 };
 
@@ -78,8 +120,6 @@ class operation_registry_t
     using clock_t = std::chrono::steady_clock;
     using callback_t = completion_sink_t;
     using before_dispatch_t = std::function<void ()>;
-    using relocated_reply_packer_t = std::function<zlink::message_t (
-      std::uint32_t, std::uint32_t, std::optional<zlink::message_t>)>;
     // The management budget reads this clock; tests inject a deterministic one.
     using now_t = clock_t::time_point (*) ();
 
@@ -107,8 +147,7 @@ class operation_registry_t
                              std::vector<std::uint8_t> target_routing_id = {},
                              mesh_request_metric_t request_metric = {},
                              std::optional<request_identity_t> request = {},
-                             std::stop_token cancellation = {},
-                             relocated_reply_packer_t relocated_reply_packer = {});
+                             std::stop_token cancellation = {});
     bool continue_operation (call_id_t id,
                              callback_t &&callback,
                              std::vector<std::uint8_t> target_routing_id = {});
@@ -116,49 +155,22 @@ class operation_registry_t
     bool contains (const call_id_t &id) const;
     std::size_t fail_target (const std::vector<std::uint8_t> &target_routing_id,
                              operation_terminal_t terminal);
-    bool complete (const call_id_t &id, zlink::message_t payload)
-    {
-        return complete (id, result_t<zlink::message_t>::success (std::move (payload)));
-    }
-    bool complete (const call_id_t &id, result_t<zlink::message_t> payload);
-    bool complete_relocated (const call_id_t &id, zlink::message_t payload);
-    // Packed infrastructure replies retain their delivery terminal and payload
-    // for the caller to decode; request_terminal observes their semantic result.
+    bool complete (const call_id_t &id, completion_payload_t payload);
+    // The delivery terminal and request metric can observe different outcomes.
     bool complete (const call_id_t &id,
-                   result_t<zlink::message_t> payload,
+                   completion_payload_t payload,
                    before_dispatch_t before_dispatch,
                    operation_terminal_t request_terminal = operation_terminal_t::completed);
-    bool complete (const call_id_t &id,
-                   zlink::message_t payload,
-                   before_dispatch_t before_dispatch,
-                   operation_terminal_t request_terminal = operation_terminal_t::completed)
-    {
-        return complete (id, result_t<zlink::message_t>::success (std::move (payload)),
-                         std::move (before_dispatch), request_terminal);
-    }
     bool complete_async (const call_id_t &id, std::function<task_t<void> ()> before_dispatch);
     bool cancel (const call_id_t &id);
     bool fail (const call_id_t &id,
                operation_terminal_t terminal,
-               result_t<zlink::message_t> payload = result_t<zlink::message_t>::success ({}));
+               completion_payload_t payload = {});
     bool fail (const call_id_t &id,
                operation_terminal_t terminal,
-               result_t<zlink::message_t> payload,
+               completion_payload_t payload,
                before_dispatch_t before_dispatch,
                std::optional<operation_terminal_t> request_terminal = {});
-    bool fail (const call_id_t &id, operation_terminal_t terminal, zlink::message_t payload)
-    {
-        return fail (id, terminal, result_t<zlink::message_t>::success (std::move (payload)));
-    }
-    bool fail (const call_id_t &id,
-               operation_terminal_t terminal,
-               zlink::message_t payload,
-               before_dispatch_t before_dispatch,
-               std::optional<operation_terminal_t> request_terminal = {})
-    {
-        return fail (id, terminal, result_t<zlink::message_t>::success (std::move (payload)),
-                     std::move (before_dispatch), request_terminal);
-    }
     bool unregister (const call_id_t &id);
     task_t<std::size_t> expire (clock_t::time_point now);
     // An already reserved visit survives terminal removal, including the last entry.

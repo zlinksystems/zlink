@@ -436,13 +436,14 @@ void verify_durable_reply_relay_single_winner ()
     const foundation::call_id_t slot{source_descriptor.lifecycle_generation, relay.reply_route_id};
     assert (source.operation_registry ()->register_operation (
       slot, std::chrono::steady_clock::now () + 10s,
-      [&] (foundation::operation_terminal_t terminal, result_t<zlink::message_t> payload) {
+      foundation::completion_sink_t::with_reply (
+        [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
           assert (published);
           assert (terminal == foundation::operation_terminal_t::completed);
-          assert (protocol::decode_application_payload (payload.value ().to_bytes ()) == reply);
+          assert (payload.application && *payload.application == reply);
           ++completion_count;
           completion.set_value ();
-      },
+        }),
       {}, {},
       foundation::operation_registry_t::request_identity_t{{operation.high, operation.low},
                                                            source_lease}));
@@ -786,16 +787,15 @@ void verify_restored_request_completes_local_native_alias ()
     assert (await_task (target->transport ().request_to_actor (
       remote.node_routing_id, std::nullopt, old_route,
       protocol::application_payload_t::from_parts ({zlink::message_t::from ("request")}), 10s,
-      [&] (foundation::operation_terminal_t terminal,
-           ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-          auto payload = std::move (completion_payload.value ());
-          assert (terminal == foundation::operation_terminal_t::completed);
-          const auto parts = protocol::decode_application_parts (
-            protocol::decode_application_payload (payload.to_bytes ()));
-          assert (parts.size () == 1);
-          completed_payload = parts.front ().to_bytes ();
-          ++completions;
-      },
+      foundation::completion_sink_t::with_reply (
+        [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
+            assert (terminal == foundation::operation_terminal_t::completed);
+            assert (payload.application);
+            const auto parts = protocol::decode_application_parts (*payload.application);
+            assert (parts.size () == 1);
+            completed_payload = parts.front ().to_bytes ();
+            ++completions;
+        }),
       original, std::nullopt, reply_route)));
     assert (!target->transport ().operation_pending ({original.high, original.low}));
     assert (target->transport ().operation_pending ({local.lifecycle_generation, reply_route}));
@@ -915,11 +915,12 @@ void verify_public_host_dispatches_durable_reply_relay ()
     const foundation::call_id_t slot{source_status.lifecycle_generation (), relay.reply_route_id};
     assert (source->transport ().operation_registry ()->register_operation (
       slot, std::chrono::steady_clock::now () + 10s,
-      [&] (foundation::operation_terminal_t terminal, result_t<zlink::message_t> payload) {
+      foundation::completion_sink_t::with_reply (
+        [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
           assert (terminal == foundation::operation_terminal_t::completed);
-          assert (protocol::decode_application_payload (payload.value ().to_bytes ()) == reply);
+          assert (payload.application && *payload.application == reply);
           ++completions;
-      },
+        }),
       {}, {},
       foundation::operation_registry_t::request_identity_t{{operation.high, operation.low},
                                                            source_lease}));
