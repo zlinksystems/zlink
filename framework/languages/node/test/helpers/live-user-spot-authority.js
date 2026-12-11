@@ -83,7 +83,7 @@ async function liveUserSpotAuthority(store, meshName, spotId, objectGeneration) 
         ownerId,
         ownerLeaseGeneration: owner.token.leaseGeneration,
         ownerMeshName: meshName,
-        ownerNodeRid: nodeRid,
+        ownerNodeRid: String(nodeRid),
         ownerNodeGeneration: 1n
       })
     });
