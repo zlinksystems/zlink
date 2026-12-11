@@ -589,6 +589,9 @@ jobs:
             -Parallel $env:BUILD_PARALLEL `
             -IncludeTests
           if ($LASTEXITCODE -ne 0) { throw "Framework C++ build failed: $LASTEXITCODE" }
+          # The archive limit is 4 GiB (LNK1248, #110); keep its size in the log.
+          $frameworkLib = Join-Path $buildDir "Release\zlink_framework.lib"
+          "zlink_framework.lib bytes=$((Get-Item -LiteralPath $frameworkLib).Length)"
           sccache --show-stats
           if ($LASTEXITCODE -ne 0) { throw "sccache statistics failed: $LASTEXITCODE" }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "FRAMEWORK_CPP_BUILD_DIR=$buildDir"
