@@ -310,8 +310,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
             if (wire.kind == protocol::command::boundSessionBind) {
-                const auto bind = protocol::decode_bound_session_bind (
-                  protocol::message_bytes (mailbox_record.parts ().front ()));
+                const auto bind = protocol::read_bound_session_bind (mailbox_record.service_control->record.bound_session_bind ());
                 const auto local = status ();
                 const auto actor = co_await _objects.find_async (stateful::object_kind_t::actor,
                                                                  bind.actor.actor_id);
@@ -379,8 +378,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
             if (wire.kind == protocol::command::boundSessionClose) {
-                const auto request = protocol::decode_bound_session_close (
-                  protocol::message_bytes (mailbox_record.parts ().front ()));
+                const auto request = protocol::read_bound_session_close (mailbox_record.service_control->record.bound_session_close ());
                 const auto local = status ();
                 // Session-Actor binding §4: compare with this host's current
                 // descriptor identity.
@@ -889,8 +887,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
 
             if (wire.kind == protocol::command::actorCreate) {
-                const auto request = protocol::decode_actor_create_header (
-                  protocol::message_bytes (mailbox_record.parts ().front ()));
+                const auto request = protocol::read_actor_create (mailbox_record.service_control->record.actor_create ());
                 if (!actor_create_target || request.deadline_unix_ms <= unix_milliseconds_now ()) {
                     actor_create_operation_result_t result;
                     result.reply.header.correlation = request.correlation;
@@ -974,8 +971,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
 
             if (wire.kind == protocol::command::userSpotCreate) {
-                const auto request = protocol::decode_user_spot_create_header (
-                  protocol::message_bytes (mailbox_record.parts ().front ()));
+                const auto request = protocol::read_user_spot_create (mailbox_record.service_control->record.user_spot_create ());
                 auto fingerprint_request = request;
                 fingerprint_request.correlation = 1;
                 const auto request_fingerprint =
@@ -1259,8 +1255,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
 
-            const auto request = protocol::decode_user_spot_close_header (
-              protocol::message_bytes (mailbox_record.parts ().front ()));
+            const auto request = protocol::read_user_spot_close (mailbox_record.service_control->record.user_spot_close ());
             auto fingerprint_request = request;
             fingerprint_request.correlation = 1;
             const auto request_fingerprint =
