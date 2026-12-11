@@ -1,5 +1,5 @@
 import { creationPreparationError } from '../creation-preparation-error';
-import { scheduleDeadline } from '../execution/deadline-timer';
+import { scheduleDeadline, scheduleWallClockDeadline } from '../execution/deadline-timer';
 import { startActorTeardown } from '../actors/actor-runtime-state';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
@@ -1368,9 +1368,8 @@ export class ZLinkFrameworkRuntimeHost
     this.shutdownDeadline = deadline;
     const ownsRuntimeDeadline = this.runtimeDeadline === undefined;
     this.runtimeDeadline ??= new Date(Date.now() + deadlineMs);
-    const timer = scheduleDeadline(
-      () => deadline.abort(createDeadlineExceededError('Shutdown deadline exceeded.')),
-      Math.max(0, this.runtimeDeadline.getTime() - Date.now())
+    const timer = scheduleWallClockDeadline(this.runtimeDeadline.getTime(), () =>
+      deadline.abort(createDeadlineExceededError('Shutdown deadline exceeded.'))
     );
     try {
       return await operation();
