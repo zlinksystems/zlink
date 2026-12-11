@@ -56,7 +56,7 @@ TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
     detail::bind_stream_serializers (builder, serializers);
     auto streams = detail::stream_runtime_t::from (builder);
     auto stream = streams.open_session ("allocation");
-    streams.attach_udp_transport (stream, {});
+    streams.attach_unreliable_receive (stream, {});
     auto owner = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
       .mesh = {
         .descriptor = {.mesh_name = "allocation",
