@@ -220,6 +220,7 @@ void zlink::object_t::process_command (const command_t &cmd_)
         case command_t::quic_callback:
             process_quic_callback (cmd_.args.quic_callback.event,
                                    cmd_.args.quic_callback.subject,
+                                   cmd_.args.quic_callback.data,
                                    cmd_.args.quic_callback.status);
             process_seqnum ();
             break;
@@ -600,9 +601,10 @@ void zlink::object_t::process_own (own_t *)
     zlink_assert (false);
 }
 
-void zlink::object_t::process_attach (i_engine *)
+zlink::pipe_t *zlink::object_t::process_attach (i_engine *)
 {
     zlink_assert (false);
+    return NULL;
 }
 
 void zlink::object_t::process_bind (pipe_t *)
@@ -666,7 +668,7 @@ void zlink::object_t::process_term_ack ()
 }
 
 #ifdef ZLINK_WITH_QUIC_SERVER
-void zlink::object_t::process_quic_callback (unsigned char, void *, uint32_t)
+void zlink::object_t::process_quic_callback (unsigned char, void *, void *, uint32_t)
 {
     zlink_assert (false);
 }

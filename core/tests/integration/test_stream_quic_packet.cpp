@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -34,7 +35,10 @@ std::atomic<unsigned> sent;
 std::atomic<size_t> received;
 std::atomic<uint64_t> pending_receive;
 std::atomic<bool> pause_receive;
+std::atomic<bool> stopped;
+std::atomic<bool> received_fin;
 std::atomic<QUIC_STATUS> start_status;
+std::mutex incoming_mutex;
 bytes_t incoming;
 bytes_t outgoing;
 
@@ -49,8 +53,10 @@ void wait_until (Predicate ready_, const char *description_)
     }
 }
 
-QUIC_STATUS QUIC_API on_connection (HQUIC, void *, QUIC_CONNECTION_EVENT *)
+QUIC_STATUS QUIC_API on_connection (HQUIC, void *, QUIC_CONNECTION_EVENT *event_)
 {
+    if (event_->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE)
+        stopped = true;
     return QUIC_STATUS_SUCCESS;
 }
 
@@ -65,6 +71,7 @@ QUIC_STATUS QUIC_API on_stream (HQUIC, void *, QUIC_STREAM_EVENT *event_)
                 ++sent;
             break;
         case QUIC_STREAM_EVENT_RECEIVE: {
+            const std::lock_guard<std::mutex> lock (incoming_mutex);
             const auto &receive = event_->RECEIVE;
             for (uint32_t i = 0; i < receive.BufferCount; ++i) {
                 const auto &buffer = receive.Buffers[i];
@@ -78,6 +85,9 @@ QUIC_STATUS QUIC_API on_stream (HQUIC, void *, QUIC_STREAM_EVENT *event_)
             }
             break;
         }
+        case QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN:
+            received_fin = true;
+            break;
         default:
             break;
     }
@@ -210,9 +220,17 @@ void expect_no_packet ()
     TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&body));
 }
 
+bytes_t snapshot_incoming ()
+{
+    const std::lock_guard<std::mutex> lock (incoming_mutex);
+    return incoming;
+}
+
 void test_bidi_packet_echo ()
 {
-    const auto rid = start ();
+    // Keep the echo vector within an explicit SNDHWM. The pressure cases
+    // below use a one-frame HWM to exercise EAGAIN and completion.
+    const auto rid = start (8 * frame_size);
     const bytes_t frames[] = {
       packet (0, 0, 0), packet (0, 1, 3),
       packet (1, frame_size - 8, 9), packet (2, frame_size - 8, 17),
@@ -238,8 +256,9 @@ void test_bidi_packet_echo ()
     for (const auto &wire : frames)
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_from_server (rid, wire));
     wait_until ([] { return received >= outgoing.size (); }, "Expected PACKET echo bytes");
-    TEST_ASSERT_EQUAL_UINT64 (outgoing.size (), received.load ());
-    TEST_ASSERT_EQUAL_MEMORY (outgoing.data (), incoming.data (), outgoing.size ());
+    const auto echo = snapshot_incoming ();
+    TEST_ASSERT_EQUAL_UINT64 (outgoing.size (), echo.size ());
+    TEST_ASSERT_EQUAL_MEMORY (outgoing.data (), echo.data (), outgoing.size ());
     expect_no_packet ();
 }
 
@@ -278,6 +297,23 @@ void wait_for_blocked_send (const zlink_routing_id_t &rid_, const bytes_t &wire_
     TEST_ASSERT_NOT_EQUAL (0, *id_);
 }
 
+void receive_writable (const zlink_routing_id_t &rid_, zlink_completion_id_t id_,
+                       zlink_completion_t &completion_)
+{
+    wait_until ([&] {
+        const auto result = zlink_completion_recv (
+          server, &completion_, ZLINK_RECV_FLAGS_DONTWAIT);
+        if (result == ZLINK_RECV_NO_DATA)
+            return false;
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, result);
+        return true;
+    }, "Expected RID-scoped WRITABLE");
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion_.kind);
+    TEST_ASSERT_EQUAL_UINT64 (id_, completion_.completion_id);
+    TEST_ASSERT_EQUAL_UINT (rid_.size, completion_.peer_rid.size);
+    TEST_ASSERT_EQUAL_MEMORY (rid_.data, completion_.peer_rid.data, rid_.size);
+}
+
 void test_send_backpressure_and_writable ()
 {
     const auto rid = start (frame_size + sizeof (zlink_msg_t));
@@ -291,25 +327,15 @@ void test_send_backpressure_and_writable ()
 
     pause_receive = false;
     api->StreamReceiveComplete (stream, pending_receive.load ());
-    wait_until ([&] {
-        const auto result = zlink_completion_recv (
-          server, &completion, ZLINK_RECV_FLAGS_DONTWAIT);
-        if (result == ZLINK_RECV_NO_DATA)
-            return false;
-        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, result);
-        return true;
-    }, "Expected RID-scoped WRITABLE");
-    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion.kind);
-    TEST_ASSERT_EQUAL_UINT64 (id, completion.completion_id);
-    TEST_ASSERT_EQUAL_UINT (rid.size, completion.peer_rid.size);
-    TEST_ASSERT_EQUAL_MEMORY (rid.data, completion.peer_rid.data, rid.size);
+    receive_writable (rid, id, completion);
     TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, completion.send_result);
     zlink_completion_close (&completion);
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_from_server (rid, wire));
     wait_until ([&] { return received >= 2 * wire.size (); }, "Expected both server packets");
-    TEST_ASSERT_EQUAL_UINT64 (2 * wire.size (), received.load ());
-    TEST_ASSERT_EQUAL_MEMORY (wire.data (), incoming.data (), wire.size ());
-    TEST_ASSERT_EQUAL_MEMORY (wire.data (), incoming.data () + wire.size (), wire.size ());
+    const auto echo = snapshot_incoming ();
+    TEST_ASSERT_EQUAL_UINT64 (2 * wire.size (), echo.size ());
+    TEST_ASSERT_EQUAL_MEMORY (wire.data (), echo.data (), wire.size ());
+    TEST_ASSERT_EQUAL_MEMORY (wire.data (), echo.data () + wire.size (), wire.size ());
     completion = {};
     completion.struct_size = sizeof completion;
     TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA,
@@ -328,9 +354,36 @@ void test_peer_close_with_blocked_send ()
     TEST_ASSERT_EQUAL_MEMORY (rid.data, disconnected.routing_id.data, rid.size);
     TEST_ASSERT_EQUAL_UINT64 (0, read_event (ZLINK_EVENT_CONNECTION_READY).value);
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, send_from_server (rid, wire));
+    zlink_completion_t completion = {};
+    completion.struct_size = sizeof completion;
+    receive_writable (rid, id, completion);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SEND_NOT_CONNECTED, completion.send_result);
+    TEST_ASSERT_EQUAL_INT (ENOTCONN, completion.send_terminal_errno);
+    zlink_completion_close (&completion);
     zlink_monitor_event_t event = {};
     TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA, zlink_socket_monitor_recv (
       monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT));
+}
+
+void test_server_close_drains_pending_send ()
+{
+    const int linger = -1;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      server, ZLINK_OPT_LINGER, &linger, sizeof linger));
+    const auto rid = start (frame_size + sizeof (zlink_msg_t));
+    const auto wire = packet (0, frame_size - 6, 71);
+    zlink_completion_id_t id = 0;
+    wait_for_blocked_send (rid, wire, &id);
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (server));
+    server = nullptr;
+    pause_receive = false;
+    api->StreamReceiveComplete (stream, pending_receive.load ());
+    wait_until ([] { return stopped.load (); }, "Expected server CONNECTION_CLOSE after drain");
+    TEST_ASSERT_FALSE (received_fin.load ());
+    const auto received_wire = snapshot_incoming ();
+    TEST_ASSERT_EQUAL_UINT64 (wire.size (), received_wire.size ());
+    TEST_ASSERT_EQUAL_MEMORY (wire.data (), received_wire.data (), wire.size ());
 }
 
 void test_peer_stream_limits ()
@@ -351,6 +404,8 @@ void setUp ()
     received = 0;
     pending_receive = 0;
     pause_receive = false;
+    stopped = false;
+    received_fin = false;
     context = zlink_ctx_new ();
     TEST_ASSERT_NOT_NULL (context);
     server = zlink_socket (context, ZLINK_SOCKET_STREAM);
@@ -401,6 +456,10 @@ void setUp ()
 
 void tearDown ()
 {
+    if (stream && !stopped) {
+        api->ConnectionShutdown (connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+        wait_until ([] { return stopped.load (); }, "Expected client shutdown in tearDown");
+    }
     if (additional_stream)
         api->StreamClose (additional_stream);
     if (stream)
@@ -435,6 +494,7 @@ int main ()
     RUN_TEST (test_receive_pause_and_resume);
     RUN_TEST (test_send_backpressure_and_writable);
     RUN_TEST (test_peer_close_with_blocked_send);
+    RUN_TEST (test_server_close_drains_pending_send);
     RUN_TEST (test_peer_stream_limits);
     return UNITY_END ();
 }

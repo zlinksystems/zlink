@@ -7,9 +7,14 @@
 #include "core/session_base.hpp"
 #include "sockets/common/socket_base.hpp"
 
+#include <algorithm>
 #include <cstring>
+#include <iterator>
+#include <list>
+#include <memory>
 #include <mutex>
 #include <new>
+#include <vector>
 
 namespace
 {
@@ -100,6 +105,48 @@ namespace zlink
 {
 struct quic_listener_t::connection_t final : i_engine, io_object_t
 {
+    struct receive_t
+    {
+        receive_t (const QUIC_BUFFER *buffers_, uint32_t count_, uint64_t size_) :
+            buffers (buffers_, buffers_ + count_), size (size_)
+        {
+            const int rc = chunk.init ();
+            errno_assert (rc == 0);
+        }
+
+        ~receive_t ()
+        {
+            const int rc = chunk.close ();
+            errno_assert (rc == 0);
+        }
+
+        std::vector<QUIC_BUFFER> buffers;
+        uint64_t size;
+        size_t index = 0;
+        msg_t chunk;
+    };
+
+    struct send_t
+    {
+        send_t ()
+        {
+            const int rc = message.init ();
+            errno_assert (rc == 0);
+        }
+
+        ~send_t ()
+        {
+            credit.complete (&message);
+            const int rc = message.close ();
+            errno_assert (rc == 0);
+        }
+
+        msg_t message;
+        pipe_t::transport_read_t credit;
+        QUIC_BUFFER buffer = {};
+        std::list<send_t>::iterator position;
+    };
+
     connection_t (quic_listener_t &owner_, HQUIC handle_, const QUIC_ADDR &remote_) :
         io_object_t (owner_._io_thread),
         owner (owner_),
@@ -119,14 +166,103 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
     void terminate () override
     {
         session = nullptr;
+        shutdown (owner._termination_linger == 0
+                    ? QUIC_CONNECTION_SHUTDOWN_FLAG_SILENT
+                    : QUIC_CONNECTION_SHUTDOWN_FLAG_NONE);
+    }
+
+    bool has_pending_output () const override { return !sends.empty (); }
+
+    bool restart_input () override
+    {
+        if (!receive || !session || closing)
+            return true;
+
+        while (receive->index != receive->buffers.size ()) {
+            auto &buffer = receive->buffers[receive->index];
+            if (receive->chunk.size () == 0) {
+                size_t size = buffer.Length;
+                if (owner.options.maxmsgsize > 0)
+                    size = std::min<uint64_t> (size, owner.options.maxmsgsize);
+                // The STREAM socket parses PACKET on its own thread. The
+                // pipe message must outlive StreamReceiveComplete.
+                if (receive->chunk.init_buffer (buffer.Buffer, size) != 0) {
+                    fail_stream ();
+                    return false;
+                }
+            }
+
+            const auto size = static_cast<uint32_t> (receive->chunk.size ());
+            if (session->push_msg (&receive->chunk) != 0) {
+                session->flush ();
+                return true;
+            }
+            buffer.Buffer += size;
+            buffer.Length -= size;
+            if (buffer.Length == 0)
+                ++receive->index;
+        }
+
+        session->flush ();
+        const auto size = receive->size;
+        receive.reset ();
+        owner._api->StreamReceiveComplete (stream, size);
+        return true;
+    }
+
+    void restart_output () override
+    {
+        if (!stream || !session || closing)
+            return;
+
+        while (session && !closing) {
+            try {
+                sends.emplace_back ();
+            } catch (const std::bad_alloc &) {
+                fail_stream ();
+                return;
+            }
+            const auto pending = std::prev (sends.end ());
+            if (session->pull_msg_for_transport (&pending->message, pending->credit) != 0) {
+                sends.erase (pending);
+                break;
+            }
+
+            const size_t size = pending->message.size ();
+            if (size > UINT32_MAX) {
+                fail_stream ();
+                sends.erase (pending);
+                return;
+            }
+
+            pending->position = pending;
+            pending->buffer = {static_cast<uint32_t> (size),
+                               static_cast<uint8_t *> (pending->message.data ())};
+            if (QUIC_FAILED (owner._api->StreamSend (
+                  stream, &pending->buffer, 1, QUIC_SEND_FLAG_NONE, &*pending))) {
+                fail_stream ();
+                sends.erase (pending);
+                return;
+            }
+        }
+
+        if (session && session->is_termination_drain_pending () && !has_pending_output ())
+            session->finish_termination ();
+    }
+
+    void fail_stream ()
+    {
+        disconnect_reason = ZLINK_DISCONNECT_TRANSPORT_ERROR;
         shutdown (QUIC_CONNECTION_SHUTDOWN_FLAG_NONE);
     }
 
-    bool has_pending_output () const override { return false; }
-    bool restart_input () override { return true; }
-
-    // The reliable send path is introduced in stage 3.
-    void restart_output () override {}
+    void complete_send (send_t &send_, bool canceled_)
+    {
+        if (canceled_ && !closing)
+            fail_stream ();
+        sends.erase (send_.position);
+        restart_output ();
+    }
 
     const endpoint_uri_pair_t &get_endpoint () const override { return endpoint; }
 
@@ -151,6 +287,7 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
         if (closing)
             return;
         closing = true;
+        receive.reset ();
         stop_handshake_timer ();
         // Block submissions and RID publication on this route. The socket
         // owner resets its packet parser when it detaches the pipe.
@@ -179,6 +316,9 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
     const QUIC_ADDR remote;
     endpoint_uri_pair_t endpoint;
     session_base_t *session = nullptr;
+    HQUIC stream = nullptr;
+    std::unique_ptr<receive_t> receive;
+    std::list<send_t> sends;
     // Both pipe ends share the socket-assigned RID. Hold the pipe through
     // QUIC shutdown so the ordered disconnect command can use that same RID.
     pipe_t *route = nullptr;
@@ -237,6 +377,11 @@ int quic_listener_t::set_local_address (const char *address_)
     settings.ServerResumptionLevel = QUIC_SERVER_NO_RESUME;
     settings.IsSet.PeerBidiStreamCount = TRUE;
     settings.PeerBidiStreamCount = 1;
+    settings.IsSet.PeerUnidiStreamCount = TRUE;
+    settings.PeerUnidiStreamCount = 0;
+    // Keep pipe credit charged until msquic no longer needs the send buffer.
+    settings.IsSet.SendBufferingEnabled = TRUE;
+    settings.SendBufferingEnabled = FALSE;
     settings.IsSet.StreamRecvWindowDefault = TRUE;
     settings.StreamRecvWindowDefault = receive_window;
     settings.IsSet.ConnFlowControlWindow = TRUE;
@@ -303,12 +448,12 @@ bool quic_listener_t::reserve_slot ()
     return false;
 }
 
-void quic_listener_t::post (callback_event event_, void *subject_, QUIC_STATUS status_)
+void quic_listener_t::post (callback_event event_, void *subject_, QUIC_STATUS status_, void *data_)
 {
     command_t command;
     command.destination = this;
     command.type = command_t::quic_callback;
-    command.args.quic_callback = {subject_, status_, static_cast<unsigned char> (event_)};
+    command.args.quic_callback = {subject_, data_, status_, static_cast<unsigned char> (event_)};
     // ListenerClose.md and ConnectionClose.md make Close the final call on
     // the handle. Once Close returns its callbacks can no longer post here.
     inc_seqnum ();
@@ -371,10 +516,16 @@ QUIC_STATUS QUIC_API quic_listener_t::on_connection (
         case QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE:
             owner.post (callback_event::connection_complete, &connection);
             break;
-        case QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED:
-            owner._api->SetCallbackHandler (event_->PEER_STREAM_STARTED.Stream,
-                                            reinterpret_cast<void *> (on_stream), &owner);
+        case QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED: {
+            auto &started = event_->PEER_STREAM_STARTED;
+            // Keep the sole peer stream credit until the connection closes.
+            started.Flags |= QUIC_STREAM_OPEN_FLAG_DELAY_ID_FC_UPDATES;
+            owner._api->SetCallbackHandler (
+              started.Stream, reinterpret_cast<void *> (on_stream), &connection);
+            owner.post (callback_event::stream_opened, &connection,
+                        QUIC_STATUS_SUCCESS, started.Stream);
             break;
+        }
         case QUIC_CONNECTION_EVENT_DATAGRAM_RECEIVED:
             // The DATAGRAM receive path is introduced in stage 4.
             break;
@@ -385,13 +536,46 @@ QUIC_STATUS QUIC_API quic_listener_t::on_connection (
 }
 
 QUIC_STATUS QUIC_API quic_listener_t::on_stream (
-  HQUIC stream_, void *context_, QUIC_STREAM_EVENT *event_)
+  HQUIC, void *context_, QUIC_STREAM_EVENT *event_)
 {
-    if (event_->Type == QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE) {
-        auto &owner = *static_cast<quic_listener_t *> (context_);
-        owner.post (callback_event::stream_complete, stream_);
+    auto &connection = *static_cast<connection_t *> (context_);
+    auto &owner = connection.owner;
+    switch (event_->Type) {
+        case QUIC_STREAM_EVENT_RECEIVE: {
+            const auto &receive = event_->RECEIVE;
+            if (receive.BufferCount == 0)
+                break;
+            try {
+                auto *handoff = new connection_t::receive_t (
+                  receive.Buffers, receive.BufferCount, receive.TotalBufferLength);
+                owner.post (callback_event::stream_received, &connection,
+                            QUIC_STATUS_SUCCESS, handoff);
+                return QUIC_STATUS_PENDING;
+            } catch (const std::bad_alloc &) {
+                owner.post (callback_event::stream_peer_closed, &connection,
+                            QUIC_STATUS_OUT_OF_MEMORY);
+            }
+            break;
+        }
+        case QUIC_STREAM_EVENT_SEND_COMPLETE:
+            owner.post (callback_event::stream_sent, &connection,
+                        event_->SEND_COMPLETE.Canceled ? QUIC_STATUS_ABORTED
+                                                        : QUIC_STATUS_SUCCESS,
+                        event_->SEND_COMPLETE.ClientContext);
+            break;
+        case QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN:
+            owner.post (callback_event::stream_peer_closed, &connection);
+            break;
+        case QUIC_STREAM_EVENT_PEER_SEND_ABORTED:
+        case QUIC_STREAM_EVENT_PEER_RECEIVE_ABORTED:
+            owner.post (callback_event::stream_peer_closed, &connection, QUIC_STATUS_ABORTED);
+            break;
+        case QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:
+            owner.post (callback_event::stream_complete, &connection);
+            break;
+        default:
+            break;
     }
-    // Stage 3 will deliver RECEIVE buffers to Core. SUCCESS consumes them now.
     return QUIC_STATUS_SUCCESS;
 }
 
@@ -429,14 +613,11 @@ void quic_listener_t::admit (connection_t &connection_)
     _socket->event_accepted (connection_.endpoint, retired_fd);
     // This listener and the passive session share the I/O thread. Attach
     // before the next callback command can tear down the connection.
-    session->process_attach (&connection_);
-    // The synchronous attach on this thread creates the socket pipe, and no
-    // other thread can retire it yet. Without the route the connection would
-    // emit ACCEPTED with no matching DISCONNECTED.
-    pipe_t *const route = session->_socket_pipe;
-    const bool retained = route && route->retain_lifetime_ref ();
-    zlink_assert (retained);
-    connection_.route = route;
+    if (auto *route = session->process_attach (&connection_)) {
+        const bool retained = route->retain_lifetime_ref ();
+        zlink_assert (retained);
+        connection_.route = route;
+    }
 }
 
 void quic_listener_t::finish (connection_t &connection_)
@@ -454,6 +635,8 @@ void quic_listener_t::finish (connection_t &connection_)
     }
     if (connection_.session)
         connection_.session->engine_error (true, i_engine::connection_error);
+    if (connection_.stream)
+        _api->StreamClose (connection_.stream);
     _api->ConnectionClose (connection_.handle);
     _connections.erase (&connection_);
     delete &connection_;
@@ -462,7 +645,7 @@ void quic_listener_t::finish (connection_t &connection_)
 }
 
 void quic_listener_t::process_quic_callback (unsigned char event_, void *subject_,
-                                            uint32_t status_)
+                                            void *data_, uint32_t status_)
 {
     const auto event = static_cast<callback_event> (event_);
     switch (event) {
@@ -470,9 +653,6 @@ void quic_listener_t::process_quic_callback (unsigned char event_, void *subject
             _api->ListenerClose (_listener);
             _listener = nullptr;
             finish_term_if_drained ();
-            return;
-        case callback_event::stream_complete:
-            _api->StreamClose (static_cast<HQUIC> (subject_));
             return;
         default:
             break;
@@ -506,6 +686,34 @@ void quic_listener_t::process_quic_callback (unsigned char event_, void *subject
                 admit (connection);
             }
             break;
+        case callback_event::stream_opened:
+            zlink_assert (!connection.stream);
+            connection.stream = static_cast<HQUIC> (data_);
+            connection.restart_output ();
+            break;
+        case callback_event::stream_received: {
+            std::unique_ptr<connection_t::receive_t> receive (
+              static_cast<connection_t::receive_t *> (data_));
+            if (!connection.closing) {
+                zlink_assert (!connection.receive);
+                connection.receive = std::move (receive);
+                connection.restart_input ();
+            }
+            break;
+        }
+        case callback_event::stream_sent:
+            connection.complete_send (*static_cast<connection_t::send_t *> (data_),
+                                      QUIC_FAILED (status_));
+            break;
+        case callback_event::stream_peer_closed:
+            if (QUIC_FAILED (status_))
+                connection.fail_stream ();
+            else
+                connection.shutdown (QUIC_CONNECTION_SHUTDOWN_FLAG_NONE);
+            break;
+        case callback_event::stream_complete:
+            connection.shutdown (QUIC_CONNECTION_SHUTDOWN_FLAG_NONE);
+            break;
         case callback_event::transport_shutdown:
             if (!connection.closing && !connection.route)
                 handshake_failed (connection.endpoint, status_);
@@ -534,13 +742,19 @@ void quic_listener_t::process_term (int linger_)
     _termination_linger = linger_;
     process_release_endpoint ();
     for (auto *connection : _connections) {
-        connection->shutdown (linger_ == 0 ? QUIC_CONNECTION_SHUTDOWN_FLAG_SILENT
-                                           : QUIC_CONNECTION_SHUTDOWN_FLAG_NONE);
+        if (!connection->session)
+            connection->shutdown (linger_ == 0 ? QUIC_CONNECTION_SHUTDOWN_FLAG_SILENT
+                                               : QUIC_CONNECTION_SHUTDOWN_FLAG_NONE);
     }
     if (linger_ > 0 && !_connections.empty ()) {
         add_timer (linger_, linger_timer_id);
         _linger_timer = true;
     }
+    // Use the session drain path with one deadline. The listener timer
+    // forces shutdown at the deadline and engine_error ends the child drain.
+    // Hold the listener through STOP_COMPLETE and the final handle close.
+    register_term_acks (1);
+    own_t::process_term (linger_ == 0 ? 0 : -1);
     finish_term_if_drained ();
 }
 
@@ -562,6 +776,6 @@ void quic_listener_t::finish_term_if_drained ()
         cancel_timer (linger_timer_id);
         _linger_timer = false;
     }
-    own_t::process_term (*_termination_linger);
+    unregister_term_ack ();
 }
 }

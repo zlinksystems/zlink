@@ -124,7 +124,7 @@ class object_t
     virtual void process_stop ();
     virtual void process_plug ();
     virtual void process_own (zlink::own_t *object_);
-    virtual void process_attach (zlink::i_engine *engine_);
+    virtual pipe_t *process_attach (zlink::i_engine *engine_);
     virtual void process_bind (zlink::pipe_t *pipe_);
     virtual void process_activate_read ();
     virtual void process_activate_write (uint64_t generation_,
@@ -147,7 +147,7 @@ class object_t
     virtual void process_conn_failed ();
 #ifdef ZLINK_WITH_QUIC_SERVER
     virtual void process_quic_callback (unsigned char event_, void *subject_,
-                                        uint32_t status_);
+                                        void *data_, uint32_t status_);
     virtual void process_quic_disconnected (pipe_t *pipe_, uint64_t reason_);
 #endif
     virtual void process_transport_pair_owner_request (

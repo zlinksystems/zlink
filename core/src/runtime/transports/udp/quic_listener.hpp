@@ -34,6 +34,10 @@ class quic_listener_t final : public own_t, public io_object_t
         transport_shutdown,
         peer_shutdown,
         connection_complete,
+        stream_opened,
+        stream_received,
+        stream_sent,
+        stream_peer_closed,
         stream_complete,
         listener_stopped
     };
@@ -47,9 +51,9 @@ class quic_listener_t final : public own_t, public io_object_t
 
     bool reserve_slot ();
     void post (callback_event event_, void *subject_ = nullptr,
-               QUIC_STATUS status_ = QUIC_STATUS_SUCCESS);
+               QUIC_STATUS status_ = QUIC_STATUS_SUCCESS, void *data_ = nullptr);
     void process_quic_callback (unsigned char event_, void *subject_,
-                                uint32_t status_) override;
+                                void *data_, uint32_t status_) override;
     void admit (connection_t &connection_);
     void finish (connection_t &connection_);
     void handshake_failed (const endpoint_uri_pair_t &endpoint_, QUIC_STATUS status_);
