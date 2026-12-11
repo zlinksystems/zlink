@@ -5094,11 +5094,7 @@ export class ServiceStatefulRuntime {
         this.releaseExpiredUserSpotOperations();
       }
       if (this.admittedUserSpotOperations.size >= USER_SPOT_OPERATION_CAPACITY) {
-        const busy =
-          record.kind === 'userSpotClose'
-            ? { terminalResult: RequestResult.Busy, failureCode: 0 }
-            : internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.WorkerQueueFull);
-        this.replyWire(ingress, record.correlation, busy.terminalResult, busy.failureCode);
+        this.replyWire(ingress, record.correlation, RequestResult.Busy, 0);
         return 'infrastructure';
       }
       const replayExpiresAtMs =
