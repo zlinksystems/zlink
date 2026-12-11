@@ -116,7 +116,8 @@ void memory_aggregate_authority_t::abort (aggregate_relocation_fence_t fence)
 source_relocation_settlement_t
 settlement_authority_t::settle_source_relocation (const relocation_authority_fence_t &fence,
                                                   const std::vector<object_ref_t> &participants,
-                                                  bool preserve)
+                                                  bool preserve,
+                                                  zlink::framework::location_store_cancellation_t)
 {
     std::lock_guard lock (mutex);
     observed = fence;

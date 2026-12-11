@@ -68,13 +68,18 @@ class provider_location_repository_t final : public location_repository_t
                                       provider_location_repository_t &repository) noexcept;
 
         task_t<store_read_result_t> read (store_key_t key) override;
+        task_t<store_read_result_t> read (store_key_t key,
+                                          location_store_cancellation_t cancellation);
 
         task_t<store_write_result_t> write (store_write_request_t request) override;
 
         task_t<store_write_result_t> write_as (store_write_request_t request,
-                                               const char *operation);
+                                               const char *operation,
+                                               location_store_cancellation_t cancellation = {});
 
         task_t<store_scan_result_t> scan (store_scan_request_t request) override;
+        task_t<store_scan_result_t> scan (store_scan_request_t request,
+                                          location_store_cancellation_t cancellation);
 
       private:
         [[noreturn]] static void rethrow_provider_failure ();
@@ -100,7 +105,9 @@ class provider_location_repository_t final : public location_repository_t
     task_t<owner_lease_claim_result_t>
     claim_owner_lease (std::string owner_id, std::chrono::milliseconds lease_ttl) override;
 
-    task_t<owner_lease_read_result_t> read_owner_lease (std::string owner_id) override;
+    task_t<owner_lease_read_result_t>
+    read_owner_lease (std::string owner_id,
+                      location_store_cancellation_t cancellation = {}) override;
 
     task_t<owner_lease_renew_result_t>
     renew_owner_lease (location_owner_token_t token, std::chrono::milliseconds lease_ttl) override;
@@ -147,20 +154,21 @@ class provider_location_repository_t final : public location_repository_t
     list_fanout_publishers (std::string channel_name, location_page_request_t page = {}) override;
 
     task_t<authority_read_result_t>
-    read_authority_core (authority_key_t key, std::stop_token cancellation = {}) override;
+    read_authority_core (authority_key_t key,
+                         location_store_cancellation_t cancellation = {}) override;
 
     task_t<authority_compare_exchange_result_t>
     compare_exchange_authority_core (authority_key_t key,
                                      std::string expected_store_version,
                                      authority_mutation_t mutation,
-                                     std::stop_token cancellation = {}) override;
+                                     location_store_cancellation_t cancellation = {}) override;
 
   private:
     task_t<authority_compare_exchange_result_t>
     compare_exchange_authority_core (authority_key_t key,
                                      std::string expected_store_version,
                                      authority_mutation_t mutation,
-                                     std::stop_token cancellation,
+                                     location_store_cancellation_t cancellation,
                                      std::optional<std::chrono::steady_clock::time_point> deadline);
 
   public:
@@ -186,12 +194,14 @@ class provider_location_repository_t final : public location_repository_t
       location_owner_token_t owner,
       std::optional<std::chrono::system_clock::time_point> operation_deadline,
       const creation_terminal_record_t *terminal = nullptr,
-      std::chrono::system_clock::time_point *terminal_store_now = nullptr);
+      std::chrono::system_clock::time_point *terminal_store_now = nullptr,
+      location_store_cancellation_t cancellation = {});
 
     task_t<std::optional<framework_error_kind_t>>
     append_user_membership_conditions (const std::optional<actor_authority_payload_t> &old_member,
                                        const std::vector<std::byte> &payload,
-                                       store_write_request_t &write_request);
+                                       store_write_request_t &write_request,
+                                       location_store_cancellation_t cancellation = {});
 
     enum class stale_authority_reclaim_result_t;
 
@@ -299,7 +309,9 @@ class provider_location_repository_t final : public location_repository_t
     task_t<std::optional<std::vector<aggregate_participant_t>>> read_relocation_inventory (
       aggregate_fence_t fence, std::string digest, inventory_rejection_t &rejection);
 
-    task_t<bool> delete_relocation_inventory (aggregate_fence_t fence) override;
+    task_t<bool>
+    delete_relocation_inventory (aggregate_fence_t fence,
+                                 location_store_cancellation_t cancellation = {}) override;
 
     task_t<std::int64_t> remove_all_by_owner (location_owner_token_t owner) override;
 
@@ -350,12 +362,17 @@ class provider_location_repository_t final : public location_repository_t
     task_t<std::optional<std::vector<aggregate_participant_t>>>
     read_inventory (const aggregate_fence_t &fence,
                     const std::string &digest,
-                    inventory_rejection_t *rejection = nullptr);
+                    inventory_rejection_t *rejection = nullptr,
+                    location_store_cancellation_t cancellation = {});
 
-    task_t<std::optional<resolved_authority_t>> resolve_authority_async (const store_key_t &key,
-                                                                         store_read_result_t &read);
+    task_t<std::optional<resolved_authority_t>>
+    resolve_authority_async (const store_key_t &key,
+                             store_read_result_t &read,
+                             location_store_cancellation_t cancellation = {});
 
-    task_t<std::optional<resolved_authority_t>> project_authority_async (const store_found_t &row);
+    task_t<std::optional<resolved_authority_t>>
+    project_authority_async (const store_found_t &row,
+                             location_store_cancellation_t cancellation = {});
 
     task_t<store_write_result_t>
     write_async (store_write_request_t request,
@@ -363,11 +380,13 @@ class provider_location_repository_t final : public location_repository_t
                  std::chrono::system_clock::time_point terminal_store_now = {},
                  const char *operation = "compare_exchange",
                  std::chrono::steady_clock::time_point deadline =
-                   std::chrono::steady_clock::time_point::max ());
+                   std::chrono::steady_clock::time_point::max (),
+                 location_store_cancellation_t cancellation = {});
 
     task_t<std::optional<store_write_applied_t>>
     reconcile_write_async (const store_write_request_t &request,
-                           std::chrono::steady_clock::time_point deadline);
+                           std::chrono::steady_clock::time_point deadline,
+                           location_store_cancellation_t cancellation = {});
 
     static store_condition_t missing_condition (store_key_t key);
 
@@ -545,9 +564,12 @@ class provider_location_repository_t final : public location_repository_t
     static bool owner_lease_is_live (const owner_lease_found_t &lease,
                                      const location_owner_token_t &owner);
 
-    task_t<bool> owner_is_live_async (location_owner_token_t owner);
+    task_t<bool> owner_is_live_async (location_owner_token_t owner,
+                                      location_store_cancellation_t cancellation = {});
 
-    task_t<std::optional<store_found_t>> read_live_owner_async (location_owner_token_t owner);
+    task_t<std::optional<store_found_t>>
+    read_live_owner_async (location_owner_token_t owner,
+                           location_store_cancellation_t cancellation = {});
 
     static json_t encode_target (const object_creation_target_t &value);
 
@@ -607,7 +629,8 @@ class provider_location_repository_t final : public location_repository_t
     task_t<authority_compare_exchange_result_t>
     authority_conflict (const store_key_t &key,
                         store_read_result_t current,
-                        std::optional<framework_error_kind_t> membership_failure = std::nullopt);
+                        std::optional<framework_error_kind_t> membership_failure = std::nullopt,
+                        location_store_cancellation_t cancellation = {});
 
     static std::string version_of (const store_write_applied_t &applied, const store_key_t &key);
 
@@ -635,8 +658,11 @@ class provider_location_repository_t final : public location_repository_t
     static bool same_mesh_immutable (const mesh_node_descriptor_t &left,
                                      const mesh_node_descriptor_t &right);
 
-    task_t<std::optional<stored_target_t>> read_target_descriptor_async (
-      object_creation_target_t target, bool require_live = true, bool require_identity = true);
+    task_t<std::optional<stored_target_t>>
+    read_target_descriptor_async (object_creation_target_t target,
+                                  bool require_live = true,
+                                  bool require_identity = true,
+                                  location_store_cancellation_t cancellation = {});
 
     static bool target_accepts (const mesh_node_descriptor_t &descriptor,
                                 placement_object_kind_t kind,
@@ -668,7 +694,8 @@ class provider_location_repository_t final : public location_repository_t
 
     static bool batch_fits (const store_write_request_t &request);
 
-    task_t<authority_read_result_t> read_authority_value_async (std::string key);
+    task_t<authority_read_result_t>
+    read_authority_value_async (std::string key, location_store_cancellation_t cancellation = {});
 
     static json_t encode_aggregate (const aggregate_prepare_request_t &request,
                                     std::string_view state,
@@ -708,13 +735,15 @@ class provider_location_repository_t final : public location_repository_t
     void record_store_error (const char *operation) const;
     using capacity_snapshot_t = std::map<std::string, std::uint64_t>;
 
-    task_t<capacity_snapshot_t> read_capacity (const std::string &scope);
+    task_t<capacity_snapshot_t> read_capacity (const std::string &scope,
+                                               location_store_cancellation_t cancellation = {});
 
     static void project_capacity (const std::string &scope,
                                   placement_capacity_t &value,
                                   const capacity_snapshot_t &counters);
 
-    task_t<void> confirm_capacity (const std::string &scope);
+    task_t<void> confirm_capacity (const std::string &scope,
+                                   location_store_cancellation_t cancellation = {});
 
     std::atomic<std::uint64_t> _generation_floor{0};
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;

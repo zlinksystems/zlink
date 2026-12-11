@@ -678,6 +678,29 @@ struct relocation_renew_missing_t
 };
 using relocation_renew_result_t = std::variant<relocation_renewed_t, relocation_renew_missing_t>;
 
+// Settlement refreshes the token at submission time if the deadline worker
+// has not yet run. Other operations can pass a plain stop token.
+struct location_store_cancellation_t
+{
+    location_store_cancellation_t () = default;
+    location_store_cancellation_t (std::stop_token token) : token (std::move (token)) {}
+    location_store_cancellation_t (std::stop_token token,
+                                   std::shared_ptr<const std::function<void ()>> refresh) :
+        token (std::move (token)), refresh (std::move (refresh))
+    {
+    }
+
+    bool stop_requested () const
+    {
+        if (refresh && !token.stop_requested ())
+            (*refresh) ();
+        return token.stop_requested ();
+    }
+
+    std::stop_token token;
+    std::shared_ptr<const std::function<void ()>> refresh;
+};
+
 class location_repository_t
 {
     friend struct location_reclaim_test_access_t;
@@ -760,13 +783,14 @@ class location_repository_t
     list_fanout_publishers (std::string channel_name, location_page_request_t page = {}) = 0;
     virtual task_t<owner_lease_claim_result_t>
     claim_owner_lease (std::string owner_id, std::chrono::milliseconds lease_ttl) = 0;
-    virtual task_t<owner_lease_read_result_t> read_owner_lease (std::string owner_id) = 0;
+    virtual task_t<owner_lease_read_result_t>
+    read_owner_lease (std::string owner_id, location_store_cancellation_t cancellation = {}) = 0;
     virtual task_t<owner_lease_renew_result_t>
     renew_owner_lease (location_owner_token_t token, std::chrono::milliseconds lease_ttl) = 0;
     virtual task_t<owner_lease_release_result_t>
     release_owner_lease (location_owner_token_t token) = 0;
     task_t<authority_read_result_t> read_authority (authority_key_t key,
-                                                    std::stop_token cancellation = {})
+                                                    location_store_cancellation_t cancellation = {})
     {
         require_admission ();
         auto result = co_await read_authority_core (key, cancellation);
@@ -780,12 +804,12 @@ class location_repository_t
         co_return result;
     }
     virtual task_t<authority_read_result_t>
-    read_authority_core (authority_key_t key, std::stop_token cancellation = {}) = 0;
+    read_authority_core (authority_key_t key, location_store_cancellation_t cancellation = {}) = 0;
     task_t<authority_compare_exchange_result_t>
     compare_exchange_authority (authority_key_t key,
                                 std::string expected_store_version,
                                 authority_mutation_t mutation,
-                                std::stop_token cancellation = {})
+                                location_store_cancellation_t cancellation = {})
     {
         if (!std::holds_alternative<authority_delete_t> (mutation))
             require_admission ();
@@ -809,7 +833,7 @@ class location_repository_t
     compare_exchange_authority_core (authority_key_t key,
                                      std::string expected_store_version,
                                      authority_mutation_t mutation,
-                                     std::stop_token cancellation = {}) = 0;
+                                     location_store_cancellation_t cancellation = {}) = 0;
     virtual task_t<authority_scan_result_t>
     list_authorities (std::string prefix,
                       std::optional<authority_scan_cursor_t> cursor,
@@ -948,7 +972,11 @@ class location_repository_t
     {
         co_return std::nullopt;
     }
-    virtual task_t<bool> delete_relocation_inventory (aggregate_fence_t) { co_return false; }
+    virtual task_t<bool> delete_relocation_inventory (aggregate_fence_t,
+                                                      location_store_cancellation_t = {})
+    {
+        co_return false;
+    }
     virtual task_t<std::int64_t> remove_all_by_owner (location_owner_token_t owner) = 0;
     virtual task_t<std::int64_t>
     remove_all_by_owner (location_owner_token_t owner,

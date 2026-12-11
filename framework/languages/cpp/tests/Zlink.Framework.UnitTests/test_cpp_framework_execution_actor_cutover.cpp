@@ -261,10 +261,11 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             store_calls.fetch_add (1, std::memory_order_relaxed);
             return delegate.capture_source (primary, preparing_version);
         }
-        stateful::source_relocation_settlement_t
-        settle_source_relocation (const stateful::relocation_authority_fence_t &fence,
-                                  const std::vector<stateful::object_ref_t> &participants,
-                                  bool preserve) override
+        stateful::source_relocation_settlement_t settle_source_relocation (
+          const stateful::relocation_authority_fence_t &fence,
+          const std::vector<stateful::object_ref_t> &participants,
+          bool preserve,
+          zlink::framework::location_store_cancellation_t cancellation = {}) override
         {
             store_calls.fetch_add (1, std::memory_order_relaxed);
             // Stop the delay synchronously in the source decision that observes
@@ -278,7 +279,7 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             }
             if (keep_unknown)
                 return {};
-            return delegate.settle_source_relocation (fence, participants, preserve);
+            return delegate.settle_source_relocation (fence, participants, preserve, cancellation);
         }
         stateful::authority_publish_result_t
         publish (const stateful::object_ref_t &source,
@@ -314,10 +315,12 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             store_calls.fetch_add (1, std::memory_order_relaxed);
             return delegate.read (kind, key);
         }
-        std::optional<bool> owner_lease_live (const location_owner_token_t &owner) override
+        std::optional<bool> owner_lease_live (
+          const location_owner_token_t &owner,
+          zlink::framework::location_store_cancellation_t cancellation = {}) override
         {
             store_calls.fetch_add (1, std::memory_order_relaxed);
-            return delegate.owner_lease_live (owner);
+            return delegate.owner_lease_live (owner, cancellation);
         }
     };
 

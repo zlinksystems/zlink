@@ -225,7 +225,9 @@ class ready_auto_store_t : public in_memory_location_repository_t
         return task_t<location_page_t<mesh_node_descriptor_t>> (
           result_t<location_page_t<mesh_node_descriptor_t>>::success (std::move (page)));
     }
-    task_t<owner_lease_read_result_t> read_owner_lease (std::string owner) override
+    task_t<owner_lease_read_result_t>
+    read_owner_lease (std::string owner,
+                      zlink::framework::location_store_cancellation_t = {}) override
     {
         const auto now = std::chrono::system_clock::now ();
         return task_t<owner_lease_read_result_t> (result_t<owner_lease_read_result_t>::success (

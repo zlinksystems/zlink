@@ -51,7 +51,8 @@ class fixed_reconcile_authority_store_t final
     zlink::framework::runtime::stateful::source_relocation_settlement_t settle_source_relocation (
       const zlink::framework::runtime::stateful::relocation_authority_fence_t &fence,
       const std::vector<zlink::framework::runtime::stateful::object_ref_t> &participants,
-      bool preserve) override
+      bool preserve,
+      zlink::framework::location_store_cancellation_t = {}) override
     {
         namespace sf = zlink::framework::runtime::stateful;
         (void) preserve;

@@ -32,7 +32,7 @@ class counting_location_repository_t final
 
     zlink::framework::task_t<zlink::framework::authority_read_result_t>
     read_authority_core (zlink::framework::authority_key_t key,
-                         std::stop_token cancellation = {}) override
+                         zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         authority_reads.fetch_add (1, std::memory_order_relaxed);
         return in_memory_location_repository_t::read_authority_core (std::move (key), cancellation);
@@ -49,21 +49,24 @@ class counting_location_repository_t final
     }
 
     zlink::framework::task_t<zlink::framework::owner_lease_read_result_t>
-    read_owner_lease (std::string owner_id) override
+    read_owner_lease (std::string owner_id,
+                      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         owner_lease_reads.fetch_add (1);
         if (owner_lease_override)
             return zlink::framework::task_t<zlink::framework::owner_lease_read_result_t> (
               zlink::framework::result_t<zlink::framework::owner_lease_read_result_t>::success (
                 *owner_lease_override));
-        return in_memory_location_repository_t::read_owner_lease (std::move (owner_id));
+        return in_memory_location_repository_t::read_owner_lease (std::move (owner_id),
+                                                                  cancellation);
     }
 
     zlink::framework::task_t<zlink::framework::authority_compare_exchange_result_t>
-    compare_exchange_authority_core (zlink::framework::authority_key_t key,
-                                     std::string expected_store_version,
-                                     zlink::framework::authority_mutation_t mutation,
-                                     std::stop_token cancellation = {}) override
+    compare_exchange_authority_core (
+      zlink::framework::authority_key_t key,
+      std::string expected_store_version,
+      zlink::framework::authority_mutation_t mutation,
+      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         const std::vector<std::byte> *payload = nullptr;
         if (const auto *put = std::get_if<zlink::framework::authority_put_t> (&mutation))

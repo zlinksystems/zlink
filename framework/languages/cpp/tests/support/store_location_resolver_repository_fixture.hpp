@@ -190,12 +190,13 @@ class test_location_repository_t : public zlink::framework::location_repository_
     }
 
     zlink::framework::task_t<zlink::framework::owner_lease_read_result_t>
-    read_owner_lease (std::string owner_id) override
+    read_owner_lease (std::string owner_id,
+                      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         ++owner_read_count;
         if (auto hook = std::exchange (before_owner_read, {}))
             hook ();
-        return _inner.read_owner_lease (std::move (owner_id));
+        return _inner.read_owner_lease (std::move (owner_id), cancellation);
     }
 
     zlink::framework::task_t<zlink::framework::owner_lease_renew_result_t>
@@ -219,7 +220,7 @@ class test_location_repository_t : public zlink::framework::location_repository_
 
     zlink::framework::task_t<zlink::framework::authority_read_result_t>
     read_authority_core (zlink::framework::authority_key_t key,
-                         std::stop_token cancellation = {}) override
+                         zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         ++authority_read_count;
         if (fail_authority_queries) {
@@ -241,10 +242,11 @@ class test_location_repository_t : public zlink::framework::location_repository_
     }
 
     zlink::framework::task_t<zlink::framework::authority_compare_exchange_result_t>
-    compare_exchange_authority_core (zlink::framework::authority_key_t key,
-                                     std::string expected_store_version,
-                                     zlink::framework::authority_mutation_t mutation,
-                                     std::stop_token cancellation = {}) override
+    compare_exchange_authority_core (
+      zlink::framework::authority_key_t key,
+      std::string expected_store_version,
+      zlink::framework::authority_mutation_t mutation,
+      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         return _inner.compare_exchange_authority (
           std::move (key), std::move (expected_store_version), std::move (mutation), cancellation);

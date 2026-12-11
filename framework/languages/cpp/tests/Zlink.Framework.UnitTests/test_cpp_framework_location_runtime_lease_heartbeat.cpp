@@ -64,11 +64,13 @@ class advancing_claim_store_t : public in_memory_location_repository_t
     }
 
     zlink::framework::task_t<zlink::framework::owner_lease_read_result_t>
-    read_owner_lease (std::string owner_id) override
+    read_owner_lease (std::string owner_id,
+                      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         if (_fail_claim)
             throw std::runtime_error ("Store unavailable");
-        return in_memory_location_repository_t::read_owner_lease (std::move (owner_id));
+        return in_memory_location_repository_t::read_owner_lease (std::move (owner_id),
+                                                                  cancellation);
     }
 
   private:

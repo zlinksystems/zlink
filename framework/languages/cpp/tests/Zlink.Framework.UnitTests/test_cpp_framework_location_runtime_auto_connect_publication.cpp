@@ -255,7 +255,8 @@ class held_coordinator_read_store_t final : public in_memory_location_repository
     }
 
     zlink::framework::task_t<zlink::framework::owner_lease_read_result_t>
-    read_owner_lease (std::string owner) override
+    read_owner_lease (std::string owner,
+                      zlink::framework::location_store_cancellation_t = {}) override
     {
         using namespace zlink::framework;
         ++lease_reads;

@@ -158,6 +158,14 @@ provider_location_repository_t::provider_boundary_t::provider_boundary_t (
 task_t<store_read_result_t>
 provider_location_repository_t::provider_boundary_t::read (store_key_t key)
 {
+    return read (std::move (key), {});
+}
+
+task_t<store_read_result_t> provider_location_repository_t::provider_boundary_t::read (
+  store_key_t key, location_store_cancellation_t cancellation)
+{
+    if (cancellation.stop_requested ())
+        co_return co_await cancelled<store_read_result_t> ();
     try {
         co_return co_await _provider.read (std::move (key));
     }
@@ -173,10 +181,11 @@ provider_location_repository_t::provider_boundary_t::write (store_write_request_
     return write_as (std::move (request), "compare_exchange");
 }
 
-task_t<store_write_result_t>
-provider_location_repository_t::provider_boundary_t::write_as (store_write_request_t request,
-                                                               const char *operation)
+task_t<store_write_result_t> provider_location_repository_t::provider_boundary_t::write_as (
+  store_write_request_t request, const char *operation, location_store_cancellation_t cancellation)
 {
+    if (cancellation.stop_requested ())
+        co_return co_await cancelled<store_write_result_t> ();
     try {
         co_return co_await _provider.write (std::move (request));
     }
@@ -189,6 +198,14 @@ provider_location_repository_t::provider_boundary_t::write_as (store_write_reque
 task_t<store_scan_result_t>
 provider_location_repository_t::provider_boundary_t::scan (store_scan_request_t request)
 {
+    return scan (std::move (request), {});
+}
+
+task_t<store_scan_result_t> provider_location_repository_t::provider_boundary_t::scan (
+  store_scan_request_t request, location_store_cancellation_t cancellation)
+{
+    if (cancellation.stop_requested ())
+        co_return co_await cancelled<store_scan_result_t> ();
     try {
         co_return co_await _provider.scan (std::move (request));
     }
@@ -277,9 +294,10 @@ provider_location_repository_t::claim_owner_lease (std::string owner_id,
 }
 
 task_t<owner_lease_read_result_t>
-provider_location_repository_t::read_owner_lease (std::string owner_id)
+provider_location_repository_t::read_owner_lease (std::string owner_id,
+                                                  location_store_cancellation_t cancellation)
 {
-    auto result = co_await _store.read (key_owner (owner_id));
+    auto result = co_await _store.read (key_owner (owner_id), cancellation);
     const auto *found = std::get_if<store_found_t> (&result);
     if (!found)
         co_return owner_lease_read_result_t{owner_lease_missing_t{}};
@@ -463,18 +481,19 @@ provider_location_repository_t::list_fanout_publishers (std::string channel_name
 
 task_t<authority_read_result_t>
 provider_location_repository_t::read_authority_core (authority_key_t key,
-                                                     std::stop_token cancellation)
+                                                     location_store_cancellation_t cancellation)
 {
     if (cancellation.stop_requested ())
         co_return co_await cancelled<authority_read_result_t> ();
-    co_return co_await read_authority_value_async (std::move (key.value));
+    co_return co_await read_authority_value_async (std::move (key.value), cancellation);
 }
 
 task_t<authority_compare_exchange_result_t>
-provider_location_repository_t::compare_exchange_authority_core (authority_key_t key,
-                                                                 std::string expected_store_version,
-                                                                 authority_mutation_t mutation,
-                                                                 std::stop_token cancellation)
+provider_location_repository_t::compare_exchange_authority_core (
+  authority_key_t key,
+  std::string expected_store_version,
+  authority_mutation_t mutation,
+  location_store_cancellation_t cancellation)
 {
     return compare_exchange_authority_core (std::move (key), std::move (expected_store_version),
                                             std::move (mutation), cancellation, std::nullopt);
@@ -485,7 +504,7 @@ provider_location_repository_t::compare_exchange_authority_core (
   authority_key_t key,
   std::string expected_store_version,
   authority_mutation_t mutation,
-  std::stop_token cancellation,
+  location_store_cancellation_t cancellation,
   std::optional<std::chrono::steady_clock::time_point> deadline)
 {
     const auto *put = std::get_if<authority_put_t> (&mutation);
@@ -500,10 +519,11 @@ provider_location_repository_t::compare_exchange_authority_core (
             co_return co_await cancelled<authority_compare_exchange_result_t> ();
         check_deadline ();
         const auto row_key = key_authority (key.value);
-        auto current = co_await _store.read (row_key);
-        auto resolved = co_await resolve_authority_async (row_key, current);
+        auto current = co_await _store.read (row_key, cancellation);
+        auto resolved = co_await resolve_authority_async (row_key, current, cancellation);
         if (!resolved)
-            co_return co_await authority_conflict (row_key, std::move (current));
+            co_return co_await authority_conflict (row_key, std::move (current), std::nullopt,
+                                                   cancellation);
         const auto *found = &std::get<store_found_t> (current);
         auto observed = std::move (*resolved);
         auto snapshot = std::move (observed.snapshot);
@@ -511,7 +531,8 @@ provider_location_repository_t::compare_exchange_authority_core (
                                      ? std::optional{framework_error_kind_t::unavailable}
                                      : std::nullopt;
         if (snapshot.store_version != expected_store_version)
-            co_return co_await authority_conflict (row_key, std::move (current), conflict_kind);
+            co_return co_await authority_conflict (row_key, std::move (current), conflict_kind,
+                                                   cancellation);
         const bool replaces_attempt =
           observed.participation && snapshot.aggregate->relocation
           && snapshot.aggregate->relocation->relocation_id
@@ -535,16 +556,19 @@ provider_location_repository_t::compare_exchange_authority_core (
         std::optional<stored_target_t> relocation_target;
         if (std::holds_alternative<authority_delete_t> (mutation)) {
             if (snapshot.allocation.state != placement_allocation_state_t::active)
-                co_return co_await authority_conflict (row_key, std::move (current));
-            if (!co_await owner_is_live_async (snapshot.owner))
-                co_return co_await authority_conflict (row_key, std::move (current));
+                co_return co_await authority_conflict (row_key, std::move (current), std::nullopt,
+                                                       cancellation);
+            if (!co_await owner_is_live_async (snapshot.owner, cancellation))
+                co_return co_await authority_conflict (row_key, std::move (current), std::nullopt,
+                                                       cancellation);
             const auto descriptor_key = key_mesh (snapshot.allocation.target.mesh_name,
                                                   zlink::routing_id_t::from (std::string (
                                                     snapshot.allocation.target.node_rid.value ())));
-            const auto descriptor = co_await _store.read (descriptor_key);
+            const auto descriptor = co_await _store.read (descriptor_key, cancellation);
             const auto decoded_key = authority_key_codec_detail::decode_authority_key (key.value);
             if (!decoded_key)
-                co_return co_await authority_conflict (row_key, std::move (current));
+                co_return co_await authority_conflict (row_key, std::move (current), std::nullopt,
+                                                       cancellation);
             write_request.conditions = {version_condition (row_key, found->value.version),
                                         owner_condition (snapshot.owner),
                                         condition_for (descriptor_key, descriptor)};
@@ -555,15 +579,19 @@ provider_location_repository_t::compare_exchange_authority_core (
             capacity.append_to (write_request);
         } else if (put && put->preservation) {
             if (!put->matches_preserved (snapshot))
-                co_return co_await authority_conflict (row_key, std::move (current));
-            if (!co_await owner_is_live_async (qualification_owner))
-                co_return co_await authority_conflict (row_key, std::move (current));
+                co_return co_await authority_conflict (row_key, std::move (current), std::nullopt,
+                                                       cancellation);
+            if (!co_await owner_is_live_async (qualification_owner, cancellation))
+                co_return co_await authority_conflict (row_key, std::move (current), std::nullopt,
+                                                       cancellation);
             auto target = snapshot.allocation.target;
             target.owner = qualification_owner;
-            const auto descriptor = co_await read_target_descriptor_async (target, false, false);
+            const auto descriptor =
+              co_await read_target_descriptor_async (target, false, false, cancellation);
             if (!descriptor || descriptor->descriptor.owner_id != qualification_owner.owner_id
                 || descriptor->descriptor.lifecycle_generation != target.node_lifecycle_generation)
-                co_return co_await authority_conflict (row_key, std::move (current));
+                co_return co_await authority_conflict (row_key, std::move (current), std::nullopt,
+                                                       cancellation);
             snapshot.owner = qualification_owner;
             snapshot.allocation.target.owner = qualification_owner;
             snapshot.payload = put->payload;
@@ -573,18 +601,22 @@ provider_location_repository_t::compare_exchange_authority_core (
                              {store_put_t{row_key, encode_authority (snapshot), std::nullopt}}};
         } else if (const auto *restore = std::get_if<authority_restore_t> (&mutation)) {
             if (!same_owner (snapshot.owner, restore->expected_owner))
-                co_return co_await authority_conflict (row_key, std::move (current));
+                co_return co_await authority_conflict (row_key, std::move (current), std::nullopt,
+                                                       cancellation);
             snapshot.payload = restore->payload;
             write_request = {{version_condition (row_key, found->value.version)},
                              {store_put_t{row_key, encode_authority (snapshot), std::nullopt}}};
         } else if (retarget) {
             if (snapshot.allocation.state != placement_allocation_state_t::active)
-                co_return co_await authority_conflict (row_key, std::move (current));
-            auto target_descriptor = co_await read_target_descriptor_async (retarget->target);
+                co_return co_await authority_conflict (row_key, std::move (current), std::nullopt,
+                                                       cancellation);
+            auto target_descriptor =
+              co_await read_target_descriptor_async (retarget->target, true, true, cancellation);
             if (!target_descriptor
                 || !target_accepts (target_descriptor->descriptor, snapshot.allocation.object_kind,
                                     snapshot.allocation.stable_type))
-                co_return co_await authority_conflict (row_key, std::move (current));
+                co_return co_await authority_conflict (row_key, std::move (current), std::nullopt,
+                                                       cancellation);
             if (capacity_scope (snapshot.allocation.target) != capacity_scope (retarget->target)) {
                 source_allocation = snapshot.allocation;
                 relocation_target = target_descriptor;
@@ -609,10 +641,12 @@ provider_location_repository_t::compare_exchange_authority_core (
               store_put_t{row_key, encode_authority (snapshot), std::nullopt});
         } else {
             if (snapshot.allocation.state != placement_allocation_state_t::active)
-                co_return co_await authority_conflict (row_key, std::move (current), conflict_kind);
-            auto live_owner = co_await read_live_owner_async (snapshot.owner);
+                co_return co_await authority_conflict (row_key, std::move (current), conflict_kind,
+                                                       cancellation);
+            auto live_owner = co_await read_live_owner_async (snapshot.owner, cancellation);
             if (!live_owner)
-                co_return co_await authority_conflict (row_key, std::move (current), conflict_kind);
+                co_return co_await authority_conflict (row_key, std::move (current), conflict_kind,
+                                                       cancellation);
             write_request.conditions = {version_condition (row_key, found->value.version),
                                         owner_condition (snapshot.owner)};
             if (auto *reincarnate = std::get_if<authority_reincarnate_t> (&mutation)) {
@@ -647,10 +681,10 @@ provider_location_repository_t::compare_exchange_authority_core (
         if (!observed.participation
             && snapshot.allocation.object_kind == placement_object_kind_t::actor) {
             const auto membership_failure = co_await append_user_membership_conditions (
-              old_member, snapshot.payload, write_request);
+              old_member, snapshot.payload, write_request, cancellation);
             if (membership_failure)
                 co_return co_await authority_conflict (row_key, std::move (current),
-                                                       membership_failure);
+                                                       membership_failure, cancellation);
         }
         if (retarget)
             relocation_completion::append_accepted (write_request, retarget->relocation_replies);
@@ -658,21 +692,23 @@ provider_location_repository_t::compare_exchange_authority_core (
         if (source_allocation) {
             co_return co_await publish_retarget (
               key, row_key, found->value.version, std::move (snapshot), *source_allocation,
-              *relocation_target, std::move (write_request), cancellation,
+              *relocation_target, std::move (write_request), cancellation.token,
               operation_deadline.value_or (std::chrono::steady_clock::time_point::max ()));
         }
         auto written = co_await write_async (
           std::move (write_request), nullptr, {}, "compare_exchange",
-          operation_deadline.value_or (std::chrono::steady_clock::time_point::max ()));
+          operation_deadline.value_or (std::chrono::steady_clock::time_point::max ()),
+          cancellation);
         const auto *applied = std::get_if<store_write_applied_t> (&written);
         if (!applied) {
             if (!observed.participation) {
                 if (co_await conflict_qualification_unchanged (row_key, found->value.version,
-                                                               qualification_owner, std::nullopt))
+                                                               qualification_owner, std::nullopt,
+                                                               nullptr, nullptr, cancellation))
                     continue;
             }
-            co_return co_await authority_conflict (row_key, co_await _store.read (row_key),
-                                                   conflict_kind);
+            co_return co_await authority_conflict (
+              row_key, co_await _store.read (row_key, cancellation), conflict_kind, cancellation);
         }
         if (std::holds_alternative<authority_delete_t> (mutation)) {
             co_return authority_compare_exchange_result_t{
@@ -772,16 +808,18 @@ task_t<bool> provider_location_repository_t::conflict_qualification_unchanged (
   location_owner_token_t owner,
   std::optional<std::chrono::system_clock::time_point> operation_deadline,
   const creation_terminal_record_t *terminal,
-  std::chrono::system_clock::time_point *terminal_store_now)
+  std::chrono::system_clock::time_point *terminal_store_now,
+  location_store_cancellation_t cancellation)
 {
     if (terminal) {
-        const auto completed = co_await _store.read (key_creation_terminal (terminal->operation));
+        const auto completed =
+          co_await _store.read (key_creation_terminal (terminal->operation), cancellation);
         if (std::holds_alternative<store_found_t> (completed))
             co_return false;
         if (terminal_store_now)
             *terminal_store_now = std::get<store_missing_t> (completed).store_now;
     }
-    const auto current = co_await _store.read (std::move (key));
+    const auto current = co_await _store.read (std::move (key), cancellation);
     const auto *found = std::get_if<store_found_t> (&current);
     const bool unchanged = matches_store_version (current, original_version);
     const auto store_now =
@@ -793,14 +831,15 @@ task_t<bool> provider_location_repository_t::conflict_qualification_unchanged (
         || (operation_deadline && *operation_deadline != decltype (store_now){}
             && store_now >= *operation_deadline))
         co_return false;
-    co_return co_await owner_is_live_async (owner);
+    co_return co_await owner_is_live_async (owner, cancellation);
 }
 
 task_t<std ::optional<framework_error_kind_t>>
 provider_location_repository_t::append_user_membership_conditions (
   const std::optional<actor_authority_payload_t> &old_member,
   const std::vector<std::byte> &payload,
-  store_write_request_t &write_request)
+  store_write_request_t &write_request,
+  location_store_cancellation_t cancellation)
 {
     const auto member = decode_direct_actor_authority_payload (payload);
     if (member && member->current_spot_kind == actor_authority_spot_kind_t::user
@@ -808,8 +847,8 @@ provider_location_repository_t::append_user_membership_conditions (
             || old_member->current_spot_id != member->current_spot_id
             || old_member->current_spot_generation != member->current_spot_generation)) {
         const auto spot_key = key_authority (spot_authority_key (member->current_spot_id).value);
-        auto spot_read = co_await _store.read (spot_key);
-        const auto observed = co_await resolve_authority_async (spot_key, spot_read);
+        auto spot_read = co_await _store.read (spot_key, cancellation);
+        const auto observed = co_await resolve_authority_async (spot_key, spot_read, cancellation);
         if (!observed)
             co_return framework_error_kind_t::not_found;
         const auto *spot_row = &std::get<store_found_t> (spot_read);
@@ -823,7 +862,7 @@ provider_location_repository_t::append_user_membership_conditions (
             || spot.allocation.state != placement_allocation_state_t::active
             || spot.object_generation != member->current_spot_generation)
             co_return framework_error_kind_t::unavailable;
-        const auto owner_live = co_await owner_is_live_async (spot.owner);
+        const auto owner_live = co_await owner_is_live_async (spot.owner, cancellation);
         if (!owner_live)
             co_return framework_error_kind_t::unavailable;
         write_request.conditions.push_back (version_condition (spot_key, spot_row->value.version));
@@ -1700,7 +1739,8 @@ task_t<bool> provider_location_repository_t::write_inventory (
 task_t<std ::optional<std ::vector<aggregate_participant_t>>>
 provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
                                                 const std::string &digest,
-                                                inventory_rejection_t *rejection)
+                                                inventory_rejection_t *rejection,
+                                                location_store_cancellation_t cancellation)
 {
     using reason_t = inventory_rejection_t::reason_t;
     const auto reject = [rejection] (reason_t reason, const store_key_t &key) {
@@ -1708,8 +1748,8 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
             *rejection = {reason, key};
         return std::nullopt;
     };
-    const auto read_record = [this, rejection] (store_key_t &key) {
-        return _store.read (rejection ? key : std::move (key));
+    const auto read_record = [this, rejection, cancellation] (store_key_t &key) {
+        return _store.read (rejection ? key : std::move (key), cancellation);
     };
     auto record_key = key_inventory_root (fence);
     try {
@@ -1813,14 +1853,15 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
 
 task_t<std::optional<provider_location_repository_t::resolved_authority_t>>
 provider_location_repository_t::resolve_authority_async (const store_key_t &key,
-                                                         store_read_result_t &read)
+                                                         store_read_result_t &read,
+                                                         location_store_cancellation_t cancellation)
 {
     while (const auto *row = std::get_if<store_found_t> (&read)) {
-        if (auto authority = co_await project_authority_async (*row))
+        if (auto authority = co_await project_authority_async (*row, cancellation))
             co_return authority;
         // A cleanup can retire the aggregate between reading a participant and
         // its dependent records. The unchanged participant is the corruption case.
-        auto current = co_await _store.read (key);
+        auto current = co_await _store.read (key, cancellation);
         if (matches_store_version (current, row->value.version))
             authority_aggregate_codec::invalid_record ();
         read = std::move (current);
@@ -1829,7 +1870,8 @@ provider_location_repository_t::resolve_authority_async (const store_key_t &key,
 }
 
 task_t<std::optional<provider_location_repository_t::resolved_authority_t>>
-provider_location_repository_t::project_authority_async (const store_found_t &row)
+provider_location_repository_t::project_authority_async (const store_found_t &row,
+                                                         location_store_cancellation_t cancellation)
 {
     const auto record = parse_canonical_record (row.value.bytes, location_record_fields::authority);
     auto snapshot = decode_authority (record, row.value.version.value, row.value.store_now);
@@ -1845,7 +1887,7 @@ provider_location_repository_t::project_authority_async (const store_found_t &ro
       authority_aggregate_codec::number (aggregate, location_record_fields::aggregateGeneration);
     const auto suffix = aggregate_inventory::key_suffix (id, generation);
     auto key = key_aggregate (suffix);
-    const auto read = co_await _store.read (key);
+    const auto read = co_await _store.read (key, cancellation);
     const auto *found = std::get_if<store_found_t> (&read);
     if (!found)
         co_return std::nullopt;
@@ -1864,7 +1906,8 @@ provider_location_repository_t::project_authority_async (const store_found_t &ro
     if (status == aggregate_status::committed) {
         const auto target = decode_aggregate_target (state);
         const auto index = aggregate.at (location_record_fields::index).get<std::size_t> ();
-        const auto payload = co_await _store.read (key_inventory_payload (suffix, index));
+        const auto payload =
+          co_await _store.read (key_inventory_payload (suffix, index), cancellation);
         const auto *stored = std::get_if<store_found_t> (&payload);
         if (!stored)
             co_return std::nullopt;
@@ -1909,7 +1952,8 @@ task_t<store_write_result_t> provider_location_repository_t::write_async (
   const creation_terminal_record_t *terminal,
   std::chrono::system_clock::time_point terminal_store_now,
   const char *operation,
-  std::chrono::steady_clock::time_point deadline)
+  std::chrono::steady_clock::time_point deadline,
+  location_store_cancellation_t cancellation)
 {
     if (terminal) {
         const auto terminal_retention =
@@ -1924,17 +1968,17 @@ task_t<store_write_result_t> provider_location_repository_t::write_async (
     if (std::chrono::steady_clock::now () >= deadline)
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                      "Store cleanup deadline expired");
-    auto result = co_await await_result (_store.write_as (request, operation));
+    auto result = co_await await_result (_store.write_as (request, operation, cancellation));
     if (!result) {
-        if (auto applied = co_await reconcile_write_async (request, deadline))
+        if (auto applied = co_await reconcile_write_async (request, deadline, cancellation))
             co_return store_write_result_t{std::move (*applied)};
         if (result.error () != nullptr && detail::is_transient_error (result.error ()->kind ())) {
             if (std::chrono::steady_clock::now () >= deadline)
                 throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                              "Store cleanup deadline expired");
-            result = co_await await_result (_store.write_as (request, operation));
+            result = co_await await_result (_store.write_as (request, operation, cancellation));
             if (!result)
-                if (auto applied = co_await reconcile_write_async (request, deadline))
+                if (auto applied = co_await reconcile_write_async (request, deadline, cancellation))
                     co_return store_write_result_t{std::move (*applied)};
         }
     }
@@ -1953,14 +1997,16 @@ task_t<store_write_result_t> provider_location_repository_t::write_async (
                 scopes.insert (*scope);
         }
         for (const auto &scope : scopes)
-            (void) co_await await_result (confirm_capacity (scope));
+            (void) co_await await_result (confirm_capacity (scope, cancellation));
     }
     co_return written;
 }
 
 task_t<std ::optional<store_write_applied_t>>
 provider_location_repository_t::reconcile_write_async (
-  const store_write_request_t &request, std::chrono::steady_clock::time_point deadline)
+  const store_write_request_t &request,
+  std::chrono::steady_clock::time_point deadline,
+  location_store_cancellation_t cancellation)
 {
     if (std::all_of (
           request.mutations.begin (), request.mutations.end (),
@@ -1974,7 +2020,7 @@ provider_location_repository_t::reconcile_write_async (
         if (std::chrono::steady_clock::now () >= deadline)
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                          "Store cleanup deadline expired");
-        auto observed = co_await await_result (_store.read (key));
+        auto observed = co_await await_result (_store.read (key, cancellation));
         if (!observed)
             co_return std::nullopt;
         const auto &read = observed.value ();
@@ -2687,15 +2733,18 @@ bool provider_location_repository_t::owner_lease_is_live (const owner_lease_foun
     return same_owner (lease.token, owner) && lease.lease_expires_at > lease.store_now;
 }
 
-task_t<bool> provider_location_repository_t::owner_is_live_async (location_owner_token_t owner)
+task_t<bool>
+provider_location_repository_t::owner_is_live_async (location_owner_token_t owner,
+                                                     location_store_cancellation_t cancellation)
 {
-    co_return (co_await read_live_owner_async (std::move (owner))).has_value ();
+    co_return (co_await read_live_owner_async (std::move (owner), cancellation)).has_value ();
 }
 
 task_t<std ::optional<store_found_t>>
-provider_location_repository_t::read_live_owner_async (location_owner_token_t owner)
+provider_location_repository_t::read_live_owner_async (location_owner_token_t owner,
+                                                       location_store_cancellation_t cancellation)
 {
-    auto current = co_await _store.read (key_owner (owner.owner_id));
+    auto current = co_await _store.read (key_owner (owner.owner_id), cancellation);
     const auto *found = std::get_if<store_found_t> (&current);
     if (!found)
         co_return std::nullopt;
@@ -2979,9 +3028,10 @@ bool provider_location_repository_t::same_fence (const object_reservation_fence_
 task_t<authority_compare_exchange_result_t> provider_location_repository_t::authority_conflict (
   const store_key_t &key,
   store_read_result_t current,
-  std::optional<framework_error_kind_t> membership_failure)
+  std::optional<framework_error_kind_t> membership_failure,
+  location_store_cancellation_t cancellation)
 {
-    if (auto observed = co_await resolve_authority_async (key, current))
+    if (auto observed = co_await resolve_authority_async (key, current, cancellation))
         co_return authority_compare_exchange_result_t{
           authority_conflict_t{std::move (observed->snapshot), membership_failure}};
     co_return authority_compare_exchange_result_t{authority_conflict_t{
@@ -3142,13 +3192,15 @@ bool provider_location_repository_t::same_mesh_immutable (const mesh_node_descri
 }
 
 task_t<std ::optional<provider_location_repository_t::stored_target_t>>
-provider_location_repository_t::read_target_descriptor_async (object_creation_target_t target,
-                                                              bool require_live,
-                                                              bool require_identity)
+provider_location_repository_t::read_target_descriptor_async (
+  object_creation_target_t target,
+  bool require_live,
+  bool require_identity,
+  location_store_cancellation_t cancellation)
 {
     const auto row_key = key_mesh (
       target.mesh_name, zlink::routing_id_t::from (std::string (target.node_rid.value ())));
-    auto row = co_await _store.read (row_key);
+    auto row = co_await _store.read (row_key, cancellation);
     const auto *found = std::get_if<store_found_t> (&row);
     if (!found)
         co_return std::nullopt;
@@ -3161,7 +3213,7 @@ provider_location_repository_t::read_target_descriptor_async (object_creation_ta
         || (require_live && descriptor.state != framework_runtime_state_t::serving))
         co_return std::nullopt;
     const auto owner_id = require_identity ? target.owner.owner_id : descriptor.owner_id;
-    const auto owner = co_await _store.read (key_owner (owner_id));
+    const auto owner = co_await _store.read (key_owner (owner_id), cancellation);
     const auto *live = std::get_if<store_found_t> (&owner);
     if (require_live
         && (!live || owner_generation (live->value.bytes) != descriptor.lease_generation))
@@ -3378,12 +3430,12 @@ bool provider_location_repository_t::batch_fits (const store_write_request_t &re
     }
 }
 
-task_t<authority_read_result_t>
-provider_location_repository_t::read_authority_value_async (std::string key)
+task_t<authority_read_result_t> provider_location_repository_t::read_authority_value_async (
+  std::string key, location_store_cancellation_t cancellation)
 {
     const auto row_key = key_authority (key);
-    auto current = co_await _store.read (row_key);
-    if (auto observed = co_await resolve_authority_async (row_key, current))
+    auto current = co_await _store.read (row_key, cancellation);
+    if (auto observed = co_await resolve_authority_async (row_key, current, cancellation))
         co_return authority_read_result_t{std::move (observed->snapshot)};
     co_return authority_read_result_t{
       authority_missing_t{std::get<store_missing_t> (current).store_now}};
@@ -3626,14 +3678,15 @@ void provider_location_repository_t::record_store_error (const char *operation) 
 }
 
 task_t<provider_location_repository_t::capacity_snapshot_t>
-provider_location_repository_t::read_capacity (const std::string &scope)
+provider_location_repository_t::read_capacity (const std::string &scope,
+                                               location_store_cancellation_t cancellation)
 {
     for (;;) {
         capacity_snapshot_t counters;
         std::optional<store_scan_cursor_t> cursor;
         do {
             store_scan_request_t request{scope, cursor, location_page_item_limit};
-            auto result = co_await _store.scan (std::move (request));
+            auto result = co_await _store.scan (std::move (request), cancellation);
             const auto *page = std::get_if<store_scan_page_t> (&result);
             if (!page)
                 break;
@@ -3664,9 +3717,11 @@ void provider_location_repository_t::project_capacity (const std::string &scope,
         project (type.usage, capacity_type_dimension (type.object_kind, type.stable_type));
 }
 
-task_t<void> provider_location_repository_t::confirm_capacity (const std::string &scope)
+task_t<void>
+provider_location_repository_t::confirm_capacity (const std::string &scope,
+                                                  location_store_cancellation_t cancellation)
 {
-    const auto counters = co_await read_capacity (scope);
+    const auto counters = co_await read_capacity (scope, cancellation);
     _capacity_metrics.confirm (
       scope, [&] (placement_capacity_t &value) { project_capacity (scope, value, counters); });
 }

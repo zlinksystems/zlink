@@ -553,24 +553,27 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
     source_relocation_settlement_t
     settle_source_relocation (const relocation_authority_fence_t &fence,
                               const std::vector<object_ref_t> &participants,
-                              bool preserve) override
+                              bool preserve,
+                              location_store_cancellation_t cancellation = {}) override
     {
         try {
             const auto &primary = relocation_primary (participants);
             const auto key = relocation_authority_key (primary);
-            auto read =
-              infrastructure_result ([&] { return _store->read_authority (key); }).value ();
+            auto read = infrastructure_result ([&] {
+                            return _store->read_authority (key, cancellation);
+                        }).value ();
             auto result = source_settlement_of (read, fence, primary);
             if (result.outcome == relocation_authority_t::unsettled && preserve) {
-                const auto live = owner_lease_live (fence.source_owner);
-                if (!live)
+                const auto live = owner_lease_live (fence.source_owner, cancellation);
+                if (!live || cancellation.stop_requested ())
                     return {};
                 if (!*live)
                     return {relocation_authority_t::source_lease_expired, {}};
                 const auto &snapshot = std::get<authority_snapshot_t> (read);
-                const auto exchanged = infrastructure_result ([&] {
-                                           return preserve_source (key, snapshot, fence);
-                                       }).value ();
+                const auto exchanged =
+                  infrastructure_result ([&] {
+                      return preserve_source (key, snapshot, fence, cancellation);
+                  }).value ();
                 if (std::holds_alternative<authority_stored_t> (exchanged))
                     return {relocation_authority_t::source_preserved, {}};
                 if (const auto *conflict = std::get_if<authority_conflict_t> (&exchanged)) {
@@ -580,8 +583,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                     return {};
             }
             if (result.outcome == relocation_authority_t::source_preserved) {
-                const auto live = owner_lease_live (fence.source_owner);
-                if (!live)
+                const auto live = owner_lease_live (fence.source_owner, cancellation);
+                if (!live || cancellation.stop_requested ())
                     return {};
                 if (!*live)
                     return {relocation_authority_t::source_lease_expired, {}};
@@ -592,8 +595,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                       participant.kind == primary.kind && participant.key == primary.key
                         ? read
                         : infrastructure_result ([&] {
-                              return _store->read_authority (
-                                relocation_authority_key (participant));
+                              return _store->read_authority (relocation_authority_key (participant),
+                                                             cancellation);
                           }).value ();
                     const auto *current = std::get_if<authority_snapshot_t> (&observed);
                     if (current && current->object_generation == participant.object_generation
@@ -607,18 +610,21 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                           current->authority_owner_generation);
                 }
             }
-            return result;
+            return cancellation.stop_requested () ? source_relocation_settlement_t{} : result;
         }
         catch (...) {
             return {};
         }
     }
 
-    std::optional<bool> owner_lease_live (const location_owner_token_t &owner) override
+    std::optional<bool> owner_lease_live (const location_owner_token_t &owner,
+                                          location_store_cancellation_t cancellation = {}) override
     {
         try {
             live_location_reader_t reader (*_store);
-            return infrastructure_result ([&] { return reader.owner_available (owner); }).value ();
+            return infrastructure_result (
+                     [&] { return reader.owner_available (owner, cancellation); })
+              .value ();
         }
         catch (...) {
             return std::nullopt;
@@ -661,7 +667,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
     task_t<authority_compare_exchange_result_t>
     preserve_source (const authority_key_t &key,
                      const authority_snapshot_t &snapshot,
-                     const relocation_authority_fence_t &fence)
+                     const relocation_authority_fence_t &fence,
+                     location_store_cancellation_t cancellation = {})
     {
         authority_put_t preserved{snapshot.payload};
         if (snapshot.aggregate && snapshot.aggregate->relocation) {
@@ -670,8 +677,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         } else {
             clear_legacy_capture (preserved.payload);
         }
-        co_return co_await exchange_relocation_authority (key, snapshot, std::move (preserved),
-                                                          fence.kind, fence.relocation);
+        co_return co_await exchange_relocation_authority (
+          key, snapshot, std::move (preserved), fence.kind, fence.relocation, cancellation);
     }
 
     static bool same_owner (const location_owner_token_t &left,
@@ -806,28 +813,37 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                                    const authority_snapshot_t &snapshot,
                                    Mutation mutation,
                                    object_kind_t kind,
-                                   const protocol::relocation_id_t &relocation)
+                                   const protocol::relocation_id_t &relocation,
+                                   location_store_cancellation_t cancellation = {})
     {
         const bool removes_progress =
           snapshot.aggregate && snapshot.aggregate->relocation && mutation.replace_aggregate
           && (!*mutation.replace_aggregate || !(*mutation.replace_aggregate)->relocation);
-        auto result = co_await _store->compare_exchange_authority (key, snapshot.store_version,
-                                                                   std::move (mutation));
-        if (removes_progress && std::holds_alternative<authority_stored_t> (result))
-            co_await delete_relocation_inventory_after_progress_removal (kind, relocation);
+        auto result = co_await _store->compare_exchange_authority (
+          key, snapshot.store_version, std::move (mutation), cancellation);
+        if (std::holds_alternative<authority_stored_t> (result)) {
+            // The CAS settles authority before any inventory cleanup can suspend.
+            if (cancellation.stop_requested ())
+                std::rethrow_exception (detail::make_cancellation_exception (
+                  "relocation authority CAS missed Stop deadline"));
+            if (removes_progress)
+                co_await delete_relocation_inventory_after_progress_removal (kind, relocation,
+                                                                             cancellation);
+        }
         co_return result;
     }
 
-    task_t<void>
-    delete_relocation_inventory_after_progress_removal (object_kind_t kind,
-                                                        const protocol::relocation_id_t &relocation)
+    task_t<void> delete_relocation_inventory_after_progress_removal (
+      object_kind_t kind,
+      const protocol::relocation_id_t &relocation,
+      location_store_cancellation_t cancellation = {})
     {
         if (kind == object_kind_t::actor)
             co_return;
         const auto fence = sealed_inventory_fence (relocation);
         std::string error;
         try {
-            if (co_await _store->delete_relocation_inventory (fence))
+            if (co_await _store->delete_relocation_inventory (fence, cancellation))
                 co_return;
             error = "Location Store rejected inventory deletion";
         }

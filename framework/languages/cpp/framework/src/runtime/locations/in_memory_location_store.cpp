@@ -407,8 +407,11 @@ in_memory_location_repository_t::claim_owner_lease (std::string owner_id,
 }
 
 task_t<owner_lease_read_result_t>
-in_memory_location_repository_t::read_owner_lease (std::string owner_id)
+in_memory_location_repository_t::read_owner_lease (std::string owner_id,
+                                                   location_store_cancellation_t cancellation)
 {
+    if (cancellation.stop_requested ())
+        return cancelled<owner_lease_read_result_t> ();
     return _lane.run_task ([this, owner_id = std::move (owner_id)] () mutable {
         const auto now = clock_t::now ();
         const auto lease = _leases.find (owner_id);
@@ -462,7 +465,7 @@ in_memory_location_repository_t::release_owner_lease (location_owner_token_t tok
 
 task_t<authority_read_result_t>
 in_memory_location_repository_t::read_authority_core (authority_key_t key,
-                                                      std::stop_token cancellation)
+                                                      location_store_cancellation_t cancellation)
 {
     if (cancellation.stop_requested ())
         return cancelled<authority_read_result_t> ();
@@ -482,7 +485,7 @@ in_memory_location_repository_t::compare_exchange_authority_core (
   authority_key_t key,
   std::string expected_store_version,
   authority_mutation_t mutation,
-  std::stop_token cancellation)
+  location_store_cancellation_t cancellation)
 {
     if (cancellation.stop_requested ())
         return cancelled<authority_compare_exchange_result_t> ();
@@ -1357,8 +1360,11 @@ in_memory_location_repository_t::read_relocation_inventory (aggregate_fence_t fe
       .get ();
 }
 
-task_t<bool> in_memory_location_repository_t::delete_relocation_inventory (aggregate_fence_t fence)
+task_t<bool> in_memory_location_repository_t::delete_relocation_inventory (
+  aggregate_fence_t fence, location_store_cancellation_t cancellation)
 {
+    if (cancellation.stop_requested ())
+        co_return co_await cancelled<bool> ();
     co_return co_await _lane.run_task ([&] {
         const auto aggregate = _aggregates.find (aggregate_id_key (fence.aggregate_id));
         const bool matches =
