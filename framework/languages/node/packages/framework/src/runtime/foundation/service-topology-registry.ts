@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { ZLINK_MAX_IDENTITY_TEXT_BYTES } from '../../contracts/Common/CoreTypes';
 import type { ServiceLivenessConnection } from './service-liveness-registry';
 import {
@@ -45,7 +46,6 @@ export interface ServiceNodeDescriptor {
 
 interface ServiceRouteAdmission {
   readonly descriptor: ServiceNodeDescriptor;
-  readonly descriptorBytes?: Uint8Array;
   readonly connectionId?: string | bigint;
   readonly remoteAdmitReceived?: boolean;
 }
@@ -124,8 +124,7 @@ export class ServiceTopologyRegistry {
     connectionId: string | bigint,
     expected?: ServicePeerAdmissionExpectation,
     admitLiveness?: () => ServiceLivenessConnection,
-    command: number = ServiceWireCommand.hello,
-    descriptorBytes?: Uint8Array
+    command: number = ServiceWireCommand.hello
   ): PeerAdmissionResult {
     try {
       validateDescriptor(descriptor);
@@ -158,9 +157,7 @@ export class ServiceTopologyRegistry {
       if (
         descriptor.descriptorRevision < existing.descriptorRevision ||
         (descriptor.descriptorRevision === existing.descriptorRevision &&
-          !(previous.descriptorBytes !== undefined && descriptorBytes !== undefined
-            ? Buffer.compare(previous.descriptorBytes, descriptorBytes) === 0
-            : sameServiceNodeDescriptor(existing, descriptor))) ||
+          !sameServiceNodeDescriptor(existing, descriptor)) ||
         (descriptor.descriptorRevision > existing.descriptorRevision &&
           command !== ServiceWireCommand.update)
       )
@@ -175,7 +172,6 @@ export class ServiceTopologyRegistry {
     }
     const admission: ServiceRouteAdmission = {
       descriptor: cloneDescriptor(descriptor),
-      ...(descriptorBytes === undefined ? {} : { descriptorBytes: Buffer.from(descriptorBytes) }),
       connectionId,
       remoteAdmitReceived: receivedAdmit
     };
@@ -731,7 +727,10 @@ export function sameServiceNodeDescriptor(
   left: ServiceNodeDescriptor,
   right: ServiceNodeDescriptor
 ): boolean {
-  return JSON.stringify(toComparable(left)) === JSON.stringify(toComparable(right));
+  return isDeepStrictEqual(
+    { ...left, maintenanceWave: left.maintenanceWave },
+    { ...right, maintenanceWave: right.maintenanceWave }
+  );
 }
 
 function sameImmutableDescriptor(
@@ -757,13 +756,4 @@ function arraysEqual(left: readonly string[], right: readonly string[]): boolean
 
 function compareOrdinal(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function toComparable(descriptor: ServiceNodeDescriptor): unknown {
-  return {
-    ...descriptor,
-    lifecycleGeneration: descriptor.lifecycleGeneration.toString(),
-    descriptorRevision: descriptor.descriptorRevision.toString(),
-    applicationVersion: descriptor.applicationVersion.toString()
-  };
 }
