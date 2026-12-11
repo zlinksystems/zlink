@@ -7746,9 +7746,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 ? ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(parts)
                 : null;
             frame ??= packed;
-            using var head = Message.From(ZLinkServiceWireCodec.EncodeInstanceSpotReply(
-                correlation, RequestResult.Ok, 0, frame?.Size, Pb.MeshOperationKind.NodeRequest
-            ));
+            using var head = ZLinkServiceWireCodec.EncodeNativeApplicationReply(correlation, frame?.Size);
             return node.SubmitNativeTerminalReply(
                 frame is null ? reply.Message(head) : reply.Messages(new[] { head, frame })
             );
@@ -11316,16 +11314,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         using var routeHeader = channelName is null
             ? null : ZLinkEnvelopeCodec.AttachRouteMetadata(ref parts, metadata);
         var payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(parts);
+        Message? head = null;
         try
         {
-            var head = ZLinkServiceWireCodec.EncodeApplicationRecord(
+            head = ZLinkServiceWireCodec.EncodeNativeApplicationHead(
                 command, correlation, channelName, metadata, payload.Size
             );
             ZLinkApplicationPayloadEnvelopeCodec.ObserveEncoding("wire-list");
-            return [Message.From(head), payload];
+            return [head, payload];
         }
         catch
         {
+            head?.Dispose();
             payload.Dispose();
             throw;
         }

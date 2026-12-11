@@ -658,6 +658,9 @@ internal static partial class ZLinkServiceWireCodec
         return true;
     }
 
+    [ThreadStatic]
+    private static ApplicationReplyWriter? _applicationReplyWriter;
+
     internal static byte[] EncodeInstanceSpotReply(
         ulong correlation,
         RequestResult terminal,
@@ -665,27 +668,56 @@ internal static partial class ZLinkServiceWireCodec
         long? payloadBytes,
         Pb.MeshOperationKind operationKind = Pb.MeshOperationKind.InstanceSpotRequest,
         Pb.RequestSpecificTail? tail = null
-    )
+    ) => (_applicationReplyWriter ??= new()).Write(
+        correlation, (Pb.RequestTerminalResult)((int)terminal + 1),
+        failureCode == 0 ? null : (Pb.FrameworkErrorCode)(failureCode + 1),
+        payloadBytes, operationKind, tail, WriteServiceHeadBytes
+    );
+
+    internal static Message EncodeNativeApplicationReply(ulong correlation, long? payloadBytes) =>
+        (_applicationReplyWriter ??= new()).Write(
+            correlation, Pb.RequestTerminalResult.Ok, null, payloadBytes, Pb.MeshOperationKind.NodeRequest,
+            null, WriteNativeServiceHead
+        );
+
+    private sealed class ApplicationReplyWriter
     {
-        var reply = new Pb.Reply
+        private readonly Pb.ServiceRecord _wire = new() { Reply = new() };
+        private readonly Pb.RequestSpecificTail _ordinaryTail = new() { OtherwiseCase = new() };
+        private readonly Pb.PayloadDescriptor _descriptor = FrameworkMultipartDescriptor();
+
+        internal T Write<T>(
+            ulong correlation, Pb.RequestTerminalResult terminal, Pb.FrameworkErrorCode? failureCode,
+            long? payloadBytes, Pb.MeshOperationKind operationKind, Pb.RequestSpecificTail? tail,
+            Func<Pb.ServiceRecord, T> write
+        )
         {
-            Correlation = correlation,
-            TerminalResult = (Pb.RequestTerminalResult)((int)terminal + 1),
-            Tail = tail ?? new() { OtherwiseCase = new() },
-            PayloadDescriptor = payloadBytes.HasValue ? FrameworkMultipartDescriptor() : null,
-        };
-        if (failureCode != 0)
-            reply.FailureCode = (Pb.FrameworkErrorCode)(failureCode + 1);
-        var wire = new Pb.ServiceRecord { Reply = reply };
-        var context = new ValidatorContext
-        {
-            FrameCount = payloadBytes.HasValue ? 2 : 1,
-            PayloadBytes = payloadBytes,
-            OriginalOperationKind = (int)operationKind,
-        };
-        if (ServiceWireValidator.Validate(wire, context) is { } error)
-            throw new ArgumentException($"Invalid application reply at {error.Field} ({error.Rule}).");
-        return wire.ToByteArray();
+            var reply = _wire.Reply;
+            reply.Correlation = correlation;
+            reply.TerminalResult = terminal;
+            if (failureCode is { } code)
+                reply.FailureCode = code;
+            else
+                reply.ClearFailureCode();
+            reply.Tail = tail ?? _ordinaryTail;
+            reply.PayloadDescriptor = payloadBytes.HasValue ? _descriptor : null;
+            try
+            {
+                var context = new ValidatorContext
+                {
+                    FrameCount = payloadBytes.HasValue ? 2 : 1,
+                    PayloadBytes = payloadBytes,
+                    OriginalOperationKind = (int)operationKind,
+                };
+                if (ServiceWireValidator.Validate(_wire, context) is { } error)
+                    throw new ArgumentException($"Invalid application reply at {error.Field} ({error.Rule}).");
+                return write(_wire);
+            }
+            finally
+            {
+                reply.Tail = null;
+            }
+        }
     }
 
     internal static bool TryDecodeInstanceSpotReply(
@@ -722,6 +754,9 @@ internal static partial class ZLinkServiceWireCodec
         descriptor.PacketName == ServiceWireConstants.FrameworkMultipartPacketName
         && descriptor.ContentType == ServiceWireConstants.FrameworkMultipartContentType;
 
+    private static readonly MessageParser<Pb.ServiceRecord> ServiceRecordParser =
+        Pb.ServiceRecord.Parser.WithDiscardUnknownFields(true);
+
     internal static bool TryDecodeServiceRecord(
         ReadOnlySpan<byte> head,
         int frameCount,
@@ -733,7 +768,7 @@ internal static partial class ZLinkServiceWireCodec
     {
         try
         {
-            wire = Pb.ServiceRecord.Parser.ParseFrom(head);
+            wire = ServiceRecordParser.ParseFrom(head);
         }
         catch (InvalidProtocolBufferException)
         {
