@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
@@ -89,7 +90,7 @@ void test_cutover_replays_over_selected_network_route (test_context_t &test)
     int cutover_sends = 0;
     std::atomic<bool> stop{false};
     std::optional<std::thread> receiver;
-    relocation_boundary_checksum_t received_batch;
+    std::string received_batch;
     std::size_t records = 0;
     int verified_cutovers = 0;
     const auto deadline = std::chrono::steady_clock::now () + 2s;
@@ -169,13 +170,19 @@ void test_cutover_replays_over_selected_network_route (test_context_t &test)
                       const auto &entry = *claim->records.front ();
                       assert (entry.relocation_control);
                       const auto &control = *entry.relocation_control;
-                      if (const auto *data = std::get_if<protocol::relocation_data_t> (&control)) {
-                          received_batch.add (*data);
+                      if (std::holds_alternative<protocol::relocation_data_t> (control)) {
+                          const auto head = protocol::message_bytes (entry.parts ().front ());
+                          framework::service::v1::ServiceRecord wire_record;
+                          assert (wire_record.ParseFromArray (head.data (),
+                                                              static_cast<int> (head.size ())));
+                          assert (wire_record.relocation_data ().has_record ());
+                          received_batch += wire_record.relocation_data ().record ().SerializeAsString ();
                           ++records;
                       } else {
                           const auto &boundary = std::get<protocol::relocation_cutover_t> (control);
                           assert (boundary.boundary_record_count == records);
-                          assert (boundary.boundary_checksum_crc32c == received_batch.value ());
+                          assert (boundary.boundary_checksum_crc32c
+                                  == framework::tests::reference_boundary_crc32c (received_batch));
                           ++verified_cutovers;
                           std::lock_guard lock (authority->mutex);
                           authority->observed_authority = relocation_authority_t::target_committed;

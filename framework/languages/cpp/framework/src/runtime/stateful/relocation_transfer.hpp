@@ -38,10 +38,8 @@ struct relocation_payload_manifest_t
                             const relocation_payload_manifest_t &) = default;
 };
 
-/* Incremental CRC-32C (Castagnoli) matching
- * protocol::relocation_checksum_crc32c.  Used for the cutover boundary
- * checksum, which covers the concatenated canonical bytes of the
- * pre-boundary relay batch as the records stream in. */
+// Cutover CRC-32C covers the canonical FrozenRecord messages in relay order.
+// Each message contributes its bytes without the command header, framing, or payload.
 using relocation_crc32c_accumulator_t = zlink::framework::detail::crc32c_accumulator_t;
 inline constexpr std::uint64_t first_target_attempt_generation = 1;
 
@@ -83,14 +81,10 @@ inline std::uint32_t relocation_chunk_count (std::uint64_t total_length,
     return static_cast<std::uint32_t> ((total_length + chunk_limit - 1) / chunk_limit);
 }
 
-inline relocation_payload_manifest_t plan_relocation_payload (std::span<const std::uint8_t> payload,
-                                                              std::uint64_t chunk_limit)
+inline relocation_payload_manifest_t plan_relocation_payload (
+  std::size_t payload_bytes, std::uint64_t chunk_limit, std::uint32_t checksum)
 {
-    relocation_payload_manifest_t manifest;
-    manifest.total_length = payload.size ();
-    manifest.chunk_count = relocation_chunk_count (payload.size (), chunk_limit);
-    manifest.checksum_crc32c = protocol::relocation_checksum_crc32c (payload);
-    return manifest;
+    return {payload_bytes, relocation_chunk_count (payload_bytes, chunk_limit), checksum};
 }
 
 /* One chunk of the payload as a relocationState wire record.  The chunk

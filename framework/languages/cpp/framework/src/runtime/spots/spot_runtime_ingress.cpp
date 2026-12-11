@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
+
 #include "spot_runtime_ingress_internal.hpp"
 
 namespace zlink::framework
@@ -620,7 +622,7 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
         if (const auto hop = packet.metadata.find ("__zlink.messageFollowHopCount");
             hop != packet.metadata.end ()) {
             const auto parsed = std::stoul (hop->second);
-            if (parsed > runtime::protocol::messageFollowHopCount)
+            if (parsed > runtime::protocol::service_wire::BOUNDS.messageFollowHopCount)
                 co_return result_t<std::optional<zlink::message_t>>::failure (
                   framework_error_kind_t::protocol_error,
                   "Actor Message Follow hop count is invalid");

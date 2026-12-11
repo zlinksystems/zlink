@@ -32,7 +32,6 @@
 #include <ranges>
 #include <runtime/locations/location_repository.hpp>
 #include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -59,15 +58,6 @@ bool user_spot_operation_replay_expired (std::uint64_t deadline_unix_ms,
                 > static_cast<std::uint64_t> (
                   std::max<std::int64_t> (0, replay_retention.count ()));
 }
-
-void append_u32 (std::vector<std::uint8_t> &out, std::uint32_t value)
-{
-    out.push_back (static_cast<std::uint8_t> ((value >> 24u) & 0xffu));
-    out.push_back (static_cast<std::uint8_t> ((value >> 16u) & 0xffu));
-    out.push_back (static_cast<std::uint8_t> ((value >> 8u) & 0xffu));
-    out.push_back (static_cast<std::uint8_t> (value & 0xffu));
-}
-
 
 std::string user_spot_operation_key (const std::vector<std::uint8_t> &source,
                                      std::uint64_t source_generation,
@@ -135,27 +125,24 @@ public_host_runtime_t::dispatch_user_spot_batch (
         std::vector<zlink::message_t> parts;
         std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply;
         std::uint64_t peer_generation;
-        std::optional<protocol::instance_spot_service_record_t> instance;
+        protocol::instance_spot_service_record_t instance;
     };
     using retained_input_t = std::variant<instance_input_t, mesh::service_mailbox_record_t *>;
     for (std::size_t index = 0; index < claim->claimed_messages; ++index) {
         const mesh::service_mailbox_t::claim_handle_t slot{claim, index};
-        std::optional<protocol::instance_spot_activation_header_t> activation;
         auto ingress = _transport->mailbox ().take_unless (
-          slot, [&activation] (auto &original) -> std::optional<retained_input_t> {
+          slot, [] (auto &original) -> std::optional<retained_input_t> {
               try {
                   const auto kind = original.service_header ().kind;
                   // Only this infrastructure claim can take or release this original.
                   if (kind == protocol::command::relocationPrepare)
                       return retained_input_t{&original};
-                  if (kind != protocol::command::instanceSpot)
-                      return std::nullopt;
-                  activation = original.instance_spot->activation;
-                  if (activation->target.authority_owner_generation == 0)
+                  if (kind != protocol::command::instanceSpot || !original.instance_spot
+                      || original.instance_spot->activation.target.authority_owner_generation == 0)
                       return std::nullopt;
                   instance_input_t input{
                     {}, original.reply_source (), original.source_node_generation,
-                    original.instance_spot ? std::optional{*original.instance_spot} : std::nullopt};
+                    *original.instance_spot};
                   input.parts.reserve (original.parts ().size ());
                   for (const auto &part : original.parts ())
                       input.parts.push_back (part.copy ());
@@ -190,11 +177,11 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 || kind == protocol::command::instanceSpotFollow) {
                 const bool followed = kind == protocol::command::instanceSpotFollow;
                 const auto *instance = ready_input
-                                         ? (ready_input->instance ? &*ready_input->instance : nullptr)
+                                         ? &ready_input->instance
                                          : original->instance_spot.get ();
                 if (!instance)
                     throw protocol::service_wire_error_t ("Instance Spot ingress projection is missing");
-                auto request = activation ? std::move (*activation) : instance->activation;
+                auto request = instance->activation;
                 auto metadata = instance->metadata;
                 auto application = protocol::application_payload_t::from_service_frame (
                   instance->packet_name, instance->content_type, parts.back ().copy ());
@@ -278,8 +265,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
             if (wire.kind == protocol::command::messageFollow) {
-                if (mailbox_record.parts ().size () != 1
-                    || mailbox_record.source_node_generation == 0)
+                if (mailbox_record.source_node_generation == 0)
                     continue;
                 const auto notice = protocol::read_message_follow (
                   mailbox_record.service_control->record.message_follow ());
@@ -723,8 +709,6 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 throw protocol::service_wire_error_t ("unsupported infrastructure mailbox command");
 
             if (wire.kind == protocol::command::sessionRelocationSeal) {
-                if (mailbox_record.parts ().size () != 1)
-                    continue;
                 const auto seal = protocol::read_session_relocation_seal (
                   mailbox_record.service_control->record.session_relocation_seal ());
                 const auto owner =
@@ -751,7 +735,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
 
             if (wire.kind == protocol::command::sessionRelocationRoute) {
-                if (mailbox_record.parts ().size () != 1 || !session_route_owner_resolver) {
+                if (!session_route_owner_resolver) {
                     continue;
                 }
                 const auto route = protocol::read_session_relocation_route (

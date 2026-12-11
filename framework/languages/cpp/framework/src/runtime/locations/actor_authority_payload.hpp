@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -159,7 +158,6 @@ inline constexpr std::size_t canonical_envelope_header_bytes =
 inline constexpr std::size_t canonical_envelope_checksum_bytes = sizeof (std::uint32_t);
 inline constexpr std::size_t canonical_envelope_overhead =
   canonical_envelope_header_bytes + canonical_envelope_checksum_bytes;
-inline constexpr std::string_view instance_closing_prefix = "zlink:instance-spot:closing:v1\n";
 
 inline void append_u8 (std::vector<std::byte> &bytes, std::uint8_t value)
 {
@@ -1001,57 +999,5 @@ struct instance_closing_state_t
     std::uint64_t object_generation = 0;
     std::uint64_t authority_owner_generation = 0;
 };
-
-inline std::vector<std::byte> encode_instance_closing_state (const instance_closing_state_t &state)
-{
-    const std::string value = std::string (actor_authority_detail::instance_closing_prefix)
-                              + state.stable_type + "\n" + state.spot_id + "\n"
-                              + std::to_string (state.object_generation) + "\n"
-                              + std::to_string (state.authority_owner_generation);
-    std::vector<std::byte> result;
-    result.reserve (value.size ());
-    for (const auto character : value)
-        result.push_back (static_cast<std::byte> (static_cast<unsigned char> (character)));
-    return result;
-}
-
-inline std::optional<instance_closing_state_t>
-decode_instance_closing_state (const std::vector<std::byte> &payload)
-{
-    std::string value;
-    value.reserve (payload.size ());
-    for (const auto character : payload)
-        value.push_back (static_cast<char> (std::to_integer<unsigned char> (character)));
-    constexpr auto prefix = actor_authority_detail::instance_closing_prefix;
-    if (value.rfind (prefix, 0) != 0)
-        return std::nullopt;
-    std::vector<std::string> fields;
-    std::size_t begin = prefix.size ();
-    while (begin <= value.size ()) {
-        const auto end = value.find ('\n', begin);
-        fields.push_back (
-          value.substr (begin, end == std::string::npos ? std::string::npos : end - begin));
-        if (end == std::string::npos)
-            break;
-        begin = end + 1;
-    }
-    if (fields.size () != 4 || fields[0].empty () || fields[1].empty ())
-        return std::nullopt;
-    const auto generation = [] (const std::string &field) -> std::optional<std::uint64_t> {
-        std::uint64_t result = 0;
-        const auto *end = field.data () + field.size ();
-        const auto parsed = std::from_chars (field.data (), end, result);
-        if (parsed.ec != std::errc{} || parsed.ptr != end || field.front () == '0'
-            || result > std::uint64_t{std::numeric_limits<std::int64_t>::max ()})
-            return std::nullopt;
-        return result;
-    };
-    const auto object_generation = generation (fields[2]);
-    const auto owner_generation = generation (fields[3]);
-    if (!object_generation || !owner_generation)
-        return std::nullopt;
-    return instance_closing_state_t{std::move (fields[0]), std::move (fields[1]),
-                                    *object_generation, *owner_generation};
-}
 
 } // namespace zlink::framework::runtime

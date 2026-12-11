@@ -11,7 +11,6 @@
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/location_record_fields.hpp"
 #include "runtime/locations/location_store_write.hpp"
-#include "runtime/locations/relocation_authority_payload.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/protocol/service_runtime_rule.hpp"
 #include "runtime/transport/endpoint_notation.hpp"
@@ -92,36 +91,15 @@ void require_spot_authority_payload (const authority_snapshot_t &snapshot,
                && spot.node_rid.value () == allocation.target.node_rid.value ()
                && spot.node_generation == allocation.target.node_lifecycle_generation;
     };
-    const auto matches_payload = [&] (std::span<const std::byte> bytes) {
-        if (allocation.object_kind == placement_object_kind_t::user_spot) {
-            const auto spot = decode_direct_user_spot_authority_payload (bytes);
-            return spot && matches (*spot)
-                   && reserved == (spot->state == user_spot_authority_state_t::creating);
-        }
-        if (allocation.object_kind == placement_object_kind_t::instance_spot) {
-            const auto spot = decode_instance_spot_authority_payload (bytes);
-            return spot && matches (*spot)
-                   && reserved == (spot->state == instance_spot_authority_state_t::cold_activating);
-        }
-        return false;
-    };
-    if (matches_payload (snapshot.payload))
-        return;
-
-    // Older authority records can wrap the current application payload in
-    // relocation state. Validate the projection while keeping the stored row intact.
-    if (const auto reference =
-          stateful::authority_relocation_payload_codec_t::decode_legacy_reference (snapshot);
-        reference && reference->target.key == key.object_id
-        && reference->target.object_generation == snapshot.object_generation
-        && matches_payload (reference->application_payload))
-        return;
-    if (allocation.object_kind == placement_object_kind_t::instance_spot && !reserved) {
-        if (const auto closing = decode_instance_closing_state (snapshot.payload);
-            closing && closing->spot_id == key.object_id
-            && closing->stable_type == allocation.stable_type
-            && closing->object_generation == snapshot.object_generation
-            && closing->authority_owner_generation == snapshot.authority_owner_generation)
+    if (allocation.object_kind == placement_object_kind_t::user_spot) {
+        const auto spot = decode_direct_user_spot_authority_payload (snapshot.payload);
+        if (spot && matches (*spot)
+            && reserved == (spot->state == user_spot_authority_state_t::creating))
+            return;
+    } else if (allocation.object_kind == placement_object_kind_t::instance_spot) {
+        const auto spot = decode_instance_spot_authority_payload (snapshot.payload);
+        if (spot && matches (*spot)
+            && reserved == (spot->state == instance_spot_authority_state_t::cold_activating))
             return;
     }
     throw std::invalid_argument ("Spot authority payload is unreadable or disagrees with the row");
@@ -892,7 +870,7 @@ provider_location_repository_t::append_user_membership_conditions (
             co_return framework_error_kind_t::unavailable;
         const auto &spot = observed->snapshot;
         const auto ready =
-          stateful::authority_relocation_payload_codec_t::decode_ready_user_spot (spot);
+          decode_ready_user_spot_authority_payload (spot.payload);
         if (!ready || ready->spot_id != member->current_spot_id
             || spot.allocation.object_kind != placement_object_kind_t::user_spot
             || spot.allocation.state != placement_allocation_state_t::active
@@ -1184,7 +1162,7 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
                                          "Actor is not steady Ready");
         if (!discarded && current.allocation.object_kind == placement_object_kind_t::user_spot) {
             const auto spot =
-              stateful::authority_relocation_payload_codec_t::decode_ready_user_spot (current);
+              decode_ready_user_spot_authority_payload (current.payload);
             if (!spot || spot->spot_id != request->key.global_id
                 || spot->stable_type != request->intent.stable_type)
                 throw framework_exception_t (framework_error_kind_t::unavailable,

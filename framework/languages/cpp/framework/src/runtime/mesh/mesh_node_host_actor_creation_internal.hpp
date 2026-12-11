@@ -4,18 +4,12 @@
 #include "runtime/locations/location_repository.hpp"
 #include "runtime/actors/actor_ref_access.hpp"
 
-#include <service_wire_codec_types.hpp>
-
-#include <service_wire_codec_types.hpp>
-
 #include <zlink/framework/contracts/messaging/message.hpp>
 
 #include <functional>
 
 namespace zlink::framework::runtime::mesh_node_host_service_detail
 {
-
-namespace terminal_codec = zlink::framework::runtime::protocol::generated::detail;
 
 actor_create_result_t actor_result_from_terminal (
   const creation_terminal_record_t &terminal,

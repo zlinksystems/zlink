@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
+
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -86,7 +88,7 @@ advance_message_follow_path (const std::map<std::string, std::string> &metadata,
             }
         }
     }
-    if (path.visited.size () >= runtime::protocol::messageFollowHopCount
+    if (path.visited.size () >= runtime::protocol::service_wire::BOUNDS.messageFollowHopCount
         || path.visited.contains (local_node)) {
         return result_t<message_follow_path_t>::failure (
           framework_error_kind_t::unavailable,

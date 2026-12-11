@@ -6,6 +6,8 @@
 #include "runtime/protocol/instance_spot_service_record.hpp"
 #include "runtime/protocol/relocation_stream_record.hpp"
 
+#include <zlink/framework/detail/crc32c.hpp>
+
 #include <algorithm>
 #include <google/protobuf/io/coded_stream.h>
 #include <charconv>
@@ -204,7 +206,8 @@ void read_metadata (const pb::MetadataFrame &wire, frozen_record_t &record)
             const auto value = std::string_view (entry.value ());
             const auto end = value.data () + value.size ();
             const auto parsed = std::from_chars (value.data (), end, hop);
-            if (parsed.ec != std::errc{} || parsed.ptr != end || hop > messageFollowHopCount)
+            if (parsed.ec != std::errc{} || parsed.ptr != end
+                || hop > service_wire::BOUNDS.messageFollowHopCount)
                 throw service_wire_error_t ("invalid frozen Message Follow hop count");
             record.message_follow_hop_count = static_cast<std::uint8_t> (hop);
         } else {
@@ -452,24 +455,48 @@ void validate_references (const relocation_envelope_t &envelope)
             throw service_wire_error_t ("Relocation binding refers to an unknown participant");
 }
 
-void append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &header,
-                    std::span<const std::uint8_t> payload = {})
+std::span<const std::uint8_t>
+append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &header,
+               std::span<const std::uint8_t> payload = {})
 {
     using google::protobuf::io::CodedOutputStream;
     header.set_payload_length (payload.size ());
-    const auto header_size = header.ByteSizeLong ();
-    if (header_size > service_wire::BOUNDS.relocationRecordHeaderBytes)
-        throw service_wire_error_t ("relocation-record-header-size");
-    const auto prefix_size = CodedOutputStream::VarintSize64 (header_size);
+    require_valid (service_wire::validate (header));
+    const auto serialized_size = header.ByteSizeLong ();
+    if (serialized_size > service_wire::BOUNDS.relocationRecordHeaderBytes)
+        throw service_wire_error_t ("Relocation header exceeds the wire bound");
+    const auto header_size = static_cast<std::uint32_t> (serialized_size);
+    const auto prefix_size = CodedOutputStream::VarintSize32 (header_size);
     const auto next_size = stream.size () + prefix_size + header_size + payload.size ();
     if (next_size > service_wire::BOUNDS.relocationEnvelopeBytes)
-        throw service_wire_error_t ("relocation-stream-envelope-size");
+        throw service_wire_error_t ("Relocation stream exceeds the wire bound");
     const auto offset = stream.size ();
     stream.resize (offset + prefix_size + header_size);
-    auto *wire = CodedOutputStream::WriteVarint64ToArray (header_size, stream.data () + offset);
+    auto *wire = CodedOutputStream::WriteVarint32ToArray (header_size, stream.data () + offset);
     if (!header.SerializeToArray (wire, static_cast<int> (header_size)))
         throw service_wire_error_t ("cannot serialize relocation stream header");
     stream.insert (stream.end (), payload.begin (), payload.end ());
+    return std::span<const std::uint8_t> (stream).subspan (offset);
+}
+
+std::span<const std::uint8_t>
+append_saved_work (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &header,
+                   const frozen_record_t &record)
+{
+    auto &wire = *header.mutable_saved_work ()->mutable_record ();
+    pb::JoinRelocationSavedWorkPayload attachment;
+    if (write_frozen_header (record, wire, attachment)) {
+        require_valid (service_wire::validate (attachment));
+        if (attachment.metadata ().ByteSizeLong () > service_wire::BOUNDS.joinRelocationMetadataBytes)
+            throw service_wire_error_t ("Join relocation metadata exceeds the wire bound");
+        const auto bytes = attachment.SerializeAsString ();
+        return append_record (
+          stream, header, {reinterpret_cast<const std::uint8_t *> (bytes.data ()), bytes.size ()});
+    }
+    if (record.application && record.application->parts ())
+        return append_record (stream, header, encode_raw_application_payload (*record.application));
+    return append_record (stream, header, record.application ? record.application->payload_view ()
+                                                             : std::span<const std::uint8_t>{});
 }
 
 } // namespace
@@ -519,35 +546,31 @@ frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
 
 std::vector<std::uint8_t> encode_frozen_record (const frozen_record_t &record)
 {
-    // A standalone turn uses the same record framing as one saved-work stream entry.
+    constexpr std::uint64_t first_participant = 1;
+    constexpr std::uint64_t first_turn = 1;
     pb::RelocationRecordHeader header;
     auto &work = *header.mutable_saved_work ();
-    work.set_participant_id (1);
-    work.set_order (1);
-    const auto payload = write_frozen_service_record (record, *work.mutable_record ());
-    header.set_payload_length (payload.size ());
-    service_wire::RelocationAttachment attachment;
-    require_valid (service_wire::validate_relocation_record_payload (
-      header, std::as_bytes (std::span (payload)), attachment));
+    work.set_participant_id (first_participant);
+    work.set_order (first_turn);
     std::vector<std::uint8_t> bytes;
-    append_record (bytes, header, payload);
+    append_saved_work (bytes, header, record);
     return bytes;
 }
 
 frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes)
 {
     if (bytes.size () > service_wire::BOUNDS.relocationEnvelopeBytes)
-        throw service_wire_error_t ("relocation-stream-envelope-size");
+        throw service_wire_error_t ("Saved turn exceeds the relocation wire bound");
     const auto record_bytes = bytes;
-    const auto prefix = bytes.first (std::min<std::size_t> (bytes.size (), 10));
-    google::protobuf::io::CodedInputStream input (prefix.data (), static_cast<int> (prefix.size ()));
-    std::uint64_t size = 0;
-    if (!input.ReadVarint64 (&size) || size > service_wire::BOUNDS.relocationRecordHeaderBytes
-        || size > bytes.size () - input.CurrentPosition ())
+    google::protobuf::io::CodedInputStream input (bytes.data (), static_cast<int> (bytes.size ()));
+    int size = 0;
+    if (!input.ReadVarintSizeAsInt (&size)
+        || static_cast<std::uint64_t> (size) > service_wire::BOUNDS.relocationRecordHeaderBytes)
         throw service_wire_error_t ("invalid saved turn header length");
     bytes = bytes.subspan (input.CurrentPosition ());
     pb::RelocationRecordHeader header;
-    if (!header.ParseFromArray (bytes.data (), static_cast<int> (size)) || !header.has_saved_work ())
+    if (static_cast<std::size_t> (size) > bytes.size ()
+        || !header.ParseFromArray (bytes.data (), size) || !header.has_saved_work ())
         throw service_wire_error_t ("expected saved turn header");
     const auto payload = bytes.subspan (size);
     service_wire::RelocationAttachment attachment;
@@ -575,16 +598,23 @@ std::string frozen_service_record_checksum_bytes (const frozen_record_t &record)
     return wire.SerializeAsString ();
 }
 
-std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_t &envelope)
+std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_t &envelope,
+                                                      std::uint32_t *checksum)
 {
+    validate_references (envelope);
     std::vector<std::uint8_t> stream;
+    zlink::framework::detail::crc32c_accumulator_t crc;
+    const auto accumulate = [&] (std::span<const std::uint8_t> record_bytes) {
+        if (checksum)
+            crc.update (record_bytes);
+    };
     pb::RelocationRecordHeader header;
     auto &root = *header.mutable_root ();
     root.mutable_relocation ()->set_high (envelope.relocation.high);
     root.mutable_relocation ()->set_low (envelope.relocation.low);
     write_relocation_object (envelope.object, *root.mutable_object ());
     root.set_application_version (envelope.application_version);
-    append_record (stream, header);
+    accumulate (append_record (stream, header));
 
     for (const auto &state : envelope.application_states) {
         header.Clear ();
@@ -592,15 +622,14 @@ std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_
         value.set_participant_id (state.participant_id);
         if (state.has_state)
             (void) value.mutable_application_state ();
-        append_record (stream, header, state.state);
+        accumulate (append_record (stream, header, state.state));
     }
     for (const auto &work : envelope.saved_work) {
         header.Clear ();
         auto &value = *header.mutable_saved_work ();
         value.set_participant_id (work.participant_id);
         value.set_order (work.order);
-        const auto payload = write_frozen_service_record (work.record, *value.mutable_record ());
-        append_record (stream, header, payload);
+        accumulate (append_saved_work (stream, header, work.record));
     }
     for (const auto &timer : envelope.timer_registrations) {
         header.Clear ();
@@ -615,7 +644,7 @@ std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_
         value.set_last_completed_delivery_index (timer.last_completed_delivery_index);
         value.set_last_completed_scheduled_index (timer.last_completed_scheduled_index);
         value.set_next_scheduled_at_unix_milliseconds (timer.next_scheduled_at_unix_milliseconds);
-        append_record (stream, header);
+        accumulate (append_record (stream, header));
     }
     for (const auto &tick : envelope.pending_timer_ticks) {
         header.Clear ();
@@ -627,7 +656,7 @@ std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_
         value.set_scheduled_index (tick.scheduled_index);
         value.set_scheduled_at_unix_milliseconds (tick.scheduled_at_unix_milliseconds);
         value.set_skipped_ticks (tick.skipped_ticks);
-        append_record (stream, header);
+        accumulate (append_record (stream, header));
     }
     for (const auto &binding : envelope.session_bindings) {
         header.Clear ();
@@ -640,15 +669,11 @@ std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_
         value.set_session_owner_lease_generation (binding.session_owner_lease_generation);
         value.set_session_rid (binding.session_rid.data (), binding.session_rid.size ());
         value.set_binding_generation (binding.binding_generation);
-        append_record (stream, header);
+        accumulate (append_record (stream, header));
     }
 
-    const auto wire = std::as_bytes (std::span (stream));
-    service_wire::RelocationStreamValidator verify (
-      {.declaredBytes = wire.size (), .expectedCrc32c = service_wire::crc32c (wire)});
-    require_valid (verify.push (wire));
-    require_valid (verify.finish ());
-    validate_references (envelope);
+    if (checksum)
+        *checksum = crc.value ();
     return stream;
 }
 

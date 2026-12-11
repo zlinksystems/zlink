@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_task.hpp"
@@ -149,9 +150,11 @@ void test_relocation_target_shutdown (test_context_t &test, int mode)
         }
         const protocol::relocation_object_t object{protocol::relocation_object_kind_t::actor,
                                                    "production.actor", actor_id, 1, 1};
+        std::uint32_t checksum = 0;
         const auto payload = maintenance_runtime_t::encode_envelope (
-          {frozen_object_state_t{source_actor, "production.actor", {}, {}, {}}}, relocation, 1);
-        const auto manifest = plan_relocation_payload (payload, 1024);
+          {frozen_object_state_t{source_actor, "production.actor", {}, {}, {}}}, relocation, 1, {},
+          &checksum);
+        const auto manifest = plan_relocation_payload (payload.size (), 1024, checksum);
         const protocol::relocation_prepare_t request{
           relocation,
           target_descriptor.lifecycle_generation,
@@ -203,14 +206,16 @@ void test_relocation_target_shutdown (test_context_t &test, int mode)
     const auto cutover = [&] (const protocol::relocation_object_t &object,
                               protocol::relocation_id_t relocation,
                               const std::vector<protocol::relocation_data_t> &batch) {
-        relocation_crc32c_accumulator_t checksum;
+        std::string frozen_records;
         for (const auto &data : batch)
-            checksum.update (data.record.canonical_bytes);
+            frozen_records += zlink::framework::tests::saved_turn_header (
+              data.record.canonical_bytes).SerializeAsString ();
         protocol::relocation_cutover_t value{relocation, target_descriptor.lifecycle_generation,
                                              coordinator, protocol::relocation_role_t::source,
                                              object};
         value.boundary_record_count = batch.size ();
-        value.boundary_checksum_crc32c = checksum.value ();
+        value.boundary_checksum_crc32c =
+          zlink::framework::tests::reference_boundary_crc32c (frozen_records);
         (void) await_task (
           source.send_relocation_control (target_descriptor.node_routing_id, value));
     };

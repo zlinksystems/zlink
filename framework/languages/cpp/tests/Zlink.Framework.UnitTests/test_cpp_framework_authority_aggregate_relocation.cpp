@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/spot_authority_fixture.hpp"
+#include "../support/authority_aggregate_relocation_case.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
@@ -12,6 +13,7 @@
 #include "../support/actor_authority_fixture.hpp"
 #include "../support/stateful_object_sync.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <set>
 #include <filesystem>
@@ -97,24 +99,28 @@ TEST (AuthorityAggregateRelocation, CutoverBoundaryChecksumMatchesCanonicalWireR
     // (06-wire-protocol CRC-32C input: relayed frozen record bytes in relay order).
     const auto path =
       std::filesystem::path (ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH).parent_path ()
-      / "canonical-wire-regressions-v1.json";
+      / "canonical-wire-regressions-v2.json";
     std::ifstream input (path);
     ASSERT_TRUE (input.good ()) << "fixture open failed: " << path;
-    const auto vector = nlohmann::json::parse (input).at ("H");
+    const auto fixture = nlohmann::json::parse (input);
+    const auto &canonical = fixture.at ("canonical");
+    const auto boundary = std::find_if (canonical.begin (), canonical.end (), [] (const auto &row) {
+        return row.at ("name") == "H.boundaryChecksum";
+    });
+    ASSERT_NE (boundary, canonical.end ());
     std::vector<std::vector<std::uint8_t>> records;
-    for (const auto &record : vector.at ("frozenRecordHex")) {
+    for (const auto &record : boundary->at ("frozenRecordHex")) {
         auto &frozen = records.emplace_back ();
         for (const auto byte : zlink::framework::tests::from_hex (record.get<std::string> ()))
             frozen.push_back (std::to_integer<std::uint8_t> (byte));
     }
-    const auto &expected = vector.at ("expected");
-    EXPECT_EQ (records.size (), expected.at ("boundaryRecordCount").get<std::size_t> ());
+    EXPECT_EQ (records.size (), boundary->at ("boundaryRecordCount").get<std::size_t> ());
     EXPECT_EQ (compute_relocation_boundary_checksum (records,
                                                      [] (const std::vector<std::uint8_t> &bytes) {
                                                          return std::span<const std::uint8_t> (
                                                            bytes);
                                                      }),
-               expected.at ("boundaryChecksumCrc32c").get<std::uint32_t> ());
+               boundary->at ("expectedCrc32c").get<std::uint32_t> ());
 }
 
 TEST (AuthorityAggregateRelocation, OwnerLocationProjectionMatchesAggregateStorageGolden)
@@ -318,28 +324,7 @@ TEST (AuthorityAggregateRelocation, SharedRecordsRoundTripAndMalformedRecordsFai
     const auto golden = golden_records ();
     for (const auto &item : golden.at ("cases")) {
         SCOPED_TRACE (item.at ("name").get<std::string> ());
-        const auto &aggregate = item.at ("aggregate");
-        if (aggregate.contains ("relocation")
-            && aggregate.at ("relocation").contains ("completion")) {
-            try {
-                (void) authority_aggregate_codec::read (aggregate);
-                ADD_FAILURE () << "Retired completion metadata was accepted";
-            }
-            catch (const framework_exception_t &failure) {
-                EXPECT_EQ (failure.kind (), framework_error_kind_t::data_lost);
-            }
-        } else if (item.at ("expect") == "reject") {
-            EXPECT_THROW ((void) authority_aggregate_codec::read (aggregate),
-                          std::invalid_argument);
-        } else {
-            const auto decoded = authority_aggregate_codec::read (aggregate);
-            EXPECT_EQ (decoded->encoded.dump (), aggregate.dump ());
-            if (decoded->relocation) {
-                const auto rewritten =
-                  authority_aggregate_codec::replace (decoded, aggregate.at ("relocation"));
-                EXPECT_EQ (rewritten->encoded.dump (), aggregate.dump ());
-            }
-        }
+        EXPECT_NO_THROW (zlink::framework::test::check_authority_aggregate_relocation_case (item));
     }
 }
 

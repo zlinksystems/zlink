@@ -71,7 +71,7 @@ void test_aggregate_lost_session_seal_aborts_confirmed_participant (test_context
     source.configure_relocation_runtime (authority, roots, aggregates);
     // Keep the confirmed seal alive past the coordinator's wait for the second reply.
     const auto seal_wait = 1s;
-    source.configure_spot_route_fence_resolver ({}, detail::default_owner_lease_fencing_margin,
+    source.configure_spot_route_fence_resolver ({}, detail::default_owner_lease_fencing_margin (),
                                                 seal_wait);
     std::atomic<unsigned> session_controls{0};
     session_owner.configure_session_route_owner ([&] {

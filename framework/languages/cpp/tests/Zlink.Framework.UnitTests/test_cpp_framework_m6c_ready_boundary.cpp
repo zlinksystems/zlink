@@ -162,9 +162,11 @@ void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t
         bindings.push_back ({{actor.key, actor.object_generation},
                              {0, session_node.node_routing_id, session_node.lifecycle_generation,
                               "session-owner", 17, bytes ("bound-session"), 1}});
+    std::uint32_t checksum = 0;
     const auto payload = maintenance_runtime_t::encode_envelope (
-      {frozen_object_state_t{actor, "production.actor", {}, {}, {}}}, relocation, 1, bindings);
-    const auto manifest = plan_relocation_payload (payload, 1024);
+      {frozen_object_state_t{actor, "production.actor", {}, {}, {}}}, relocation, 1, bindings,
+      &checksum);
+    const auto manifest = plan_relocation_payload (payload.size (), 1024, checksum);
     const p::relocation_object_t object{p::relocation_object_kind_t::actor, "production.actor",
                                         actor.key, 1, 1};
     const p::relocation_prepare_t prepare{

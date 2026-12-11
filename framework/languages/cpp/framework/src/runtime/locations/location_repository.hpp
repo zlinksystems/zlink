@@ -141,7 +141,7 @@ decode_instance_closing_state (const authority_snapshot_t &snapshot)
         return instance_closing_state_t{instance->stable_type, instance->spot_id,
                                        snapshot.object_generation,
                                        snapshot.authority_owner_generation};
-    return decode_instance_closing_state (snapshot.payload);
+    return std::nullopt;
 }
 
 } // namespace runtime
@@ -1053,7 +1053,7 @@ class location_repository_t
     std::map<std::pair<std::string, std::int64_t>, std::chrono::steady_clock::time_point>
       _authority_reclaim_observations;
     std::uint64_t _reclaim_sequence = 0;
-    std::chrono::milliseconds _reclaim_margin{detail::default_owner_lease_fencing_margin};
+    std::chrono::milliseconds _reclaim_margin{detail::default_owner_lease_fencing_margin ()};
     std::function<std::chrono::steady_clock::time_point ()> _reclaim_now{
       std::chrono::steady_clock::now};
 };

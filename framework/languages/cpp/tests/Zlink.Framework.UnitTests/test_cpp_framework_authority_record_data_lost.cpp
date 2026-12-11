@@ -3,6 +3,8 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/base64.hpp"
+#include "runtime/locations/in_memory_store_providers.hpp"
+#include <algorithm>
 #include <iostream>
 #include <nlohmann/json.hpp>
 
@@ -120,12 +122,56 @@ int main ()
     canonical_closing.back () ^= std::byte{1};
     closing_row["payload"] = base64_encode (canonical_closing);
     rejected &= reject (closing_row, "Instance Spot Closing ZLAU checksum");
-    auto legacy_closing = encode_instance_closing_state ({"room", "spot", 1, 2});
-    closing_row["payload"] = base64_encode (legacy_closing);
-    if (read (closing_row).payload != legacy_closing)
-        return 2;
-    legacy_closing.push_back (std::byte{'x'});
-    closing_row["payload"] = base64_encode (legacy_closing);
-    rejected &= reject (closing_row, "legacy Instance Spot Closing with a malformed generation");
+    const auto reject_stored = [&] (json row, std::vector<std::byte> old_payload,
+                                    std::string_view name) {
+        row["payload"] = base64_encode (old_payload);
+        const bool row_rejected = reject (row, name);
+
+        in_memory_location_store_t store;
+        provider_location_repository_t repository (store);
+        const store_key_t key{std::string ("authority") + '\0' + "spot" + '\0' + "spot"};
+        const auto authority_key = spot_authority_key ("spot");
+        const auto text = row.dump ();
+        const auto bytes = std::as_bytes (std::span (text));
+        store_write_request_t seed;
+        seed.mutations.push_back (store_put_t{key, {bytes.begin (), bytes.end ()}, std::nullopt});
+        const auto seeded = store.write (std::move (seed)).result ().value ();
+        const auto &version = std::get<store_write_applied_t> (seeded).put_versions.front ().version;
+        const auto lookup = repository.read_authority (authority_key).result ();
+        const auto deletion =
+          repository.compare_exchange_authority (authority_key, version.value, authority_delete_t{})
+            .result ();
+        const auto after = store.read (key).result ().value ();
+        const auto *stored = std::get_if<store_found_t> (&after);
+        const bool store_rejected =
+          !lookup && lookup.error_kind () == framework_error_kind_t::data_lost
+          && !deletion && deletion.error_kind () == framework_error_kind_t::data_lost
+          && stored && stored->value.version.value == version.value
+          && std::ranges::equal (stored->value.bytes, bytes);
+        if (!store_rejected)
+            std::cerr << "FAIL: expected DataLost and an unchanged authority row for " << name << '\n';
+        return row_rejected && store_rejected;
+    };
+
+    constexpr std::string_view closing_text = "zlink:instance-spot:closing:v1\nroom\nspot\n1\n2";
+    const auto closing_bytes = std::as_bytes (std::span (closing_text));
+    rejected &= reject_stored (closing_row, {closing_bytes.begin (), closing_bytes.end ()},
+                               "legacy Instance Spot Closing");
+
+    // ZLRA3 reference for the matching User Spot, followed by its canonical application payload.
+    constexpr char reference[] =
+      "ZLRA3\1"
+      "\0\0\0\4" "spot" "\0\0\0\4" "mesh" "\0\0\0\4" "node"
+      "\0\0\0\0\0\0\0\1" "\0\0\0\0\0\0\0\1"
+      "\0\0\0\4" "mesh" "\0\0\0\4" "node" "\0\0\0\0" "\0\0\0\0"
+      "\0\0\0\0\0\0\0\0" "\0\0\0\0\0\0\0\0"
+      "\0\0\0\0\0\0\0\0" "\0\0\0\0\0\0\0\0";
+    const auto reference_bytes = std::as_bytes (std::span (reference).first (sizeof (reference) - 1));
+    std::vector<std::byte> wrapped{reference_bytes.begin (), reference_bytes.end ()};
+    const auto size = static_cast<std::uint32_t> (payload.size ());
+    for (int shift = 24; shift >= 0; shift -= 8)
+        wrapped.push_back (static_cast<std::byte> ((size >> shift) & 0xff));
+    wrapped.insert (wrapped.end (), payload.begin (), payload.end ());
+    rejected &= reject_stored (valid, std::move (wrapped), "legacy User Spot relocation wrapper");
     return rejected ? 0 : 1;
 }

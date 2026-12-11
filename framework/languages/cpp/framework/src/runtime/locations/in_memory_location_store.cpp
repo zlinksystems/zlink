@@ -9,7 +9,6 @@
 #include "runtime/locations/location_record_fields.hpp"
 #include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/pending_creation_projection.hpp"
-#include "runtime/locations/relocation_authority_payload.hpp"
 #include "service_wire_constants.hpp"
 
 #include <zlink/framework/contracts/locations/stores.hpp>
@@ -1396,7 +1395,7 @@ in_memory_location_repository_t::user_membership_commit_failure (
         if (spot == _authorities.end ())
             return framework_error_kind_t::not_found;
         const auto ready =
-          stateful::authority_relocation_payload_codec_t::decode_ready_user_spot (spot->second);
+          decode_ready_user_spot_authority_payload (spot->second.payload);
         if (authority_mutation_locked_on_lane (spot->first) || !ready
             || ready->spot_id != member->current_spot_id
             || spot->second.allocation.object_kind != placement_object_kind_t::user_spot
@@ -1476,7 +1475,7 @@ bool in_memory_location_repository_t::release_ended_reservation_on_lane (
                                          "Actor is not steady Ready");
         if (!discarded && snapshot.allocation.object_kind == placement_object_kind_t::user_spot) {
             const auto spot =
-              stateful::authority_relocation_payload_codec_t::decode_ready_user_spot (snapshot);
+              decode_ready_user_spot_authority_payload (snapshot.payload);
             if (!spot || spot->spot_id != request->key.global_id
                 || spot->stable_type != request->intent.stable_type)
                 throw framework_exception_t (framework_error_kind_t::unavailable,

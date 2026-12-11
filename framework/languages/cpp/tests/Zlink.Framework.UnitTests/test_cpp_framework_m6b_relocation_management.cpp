@@ -346,8 +346,9 @@ void verify_relocation_assembly_rejects_mismatched_identity_chunk ()
       protocol::relocation_object_kind_t::actor, {}, "assembly-actor", 2, 4};
     const protocol::relocation_envelope_t envelope{
       relocation, object, 1, {{1, true, bytes ("assembly-payload")}}};
-    const auto payload = protocol::encode_relocation_envelope (envelope);
-    const auto manifest = stateful::plan_relocation_payload (payload, payload.size ());
+    std::uint32_t checksum = 0;
+    const auto payload = protocol::encode_relocation_envelope (envelope, &checksum);
+    const auto manifest = stateful::plan_relocation_payload (payload.size (), payload.size (), checksum);
     assert (manifest.chunk_count == 1);
 
     stateful::relocation_state_assembly_t assembly (relocation, 31, coordinator, object, manifest);
@@ -398,12 +399,13 @@ void verify_relocation_assembly_rejects_checksum_mismatch ()
       protocol::relocation_object_kind_t::actor, {}, "checksum-actor", 2, 4};
     const protocol::relocation_envelope_t envelope{
       relocation, object, 1, {{1, true, bytes ("honest-payload")}}};
-    const auto honest_payload = protocol::encode_relocation_envelope (envelope);
+    std::uint32_t checksum = 0;
+    const auto honest_payload = protocol::encode_relocation_envelope (envelope, &checksum);
     // The manifest declares the checksum of the honest payload, exactly as
     // the source's plan_relocation_payload would when the sender computes
     // it from its own captured bytes.
     const auto manifest =
-      stateful::plan_relocation_payload (honest_payload, honest_payload.size ());
+      stateful::plan_relocation_payload (honest_payload.size (), honest_payload.size (), checksum);
     assert (manifest.chunk_count == 1);
 
     stateful::relocation_state_assembly_t assembly (relocation, 41, coordinator, object, manifest);

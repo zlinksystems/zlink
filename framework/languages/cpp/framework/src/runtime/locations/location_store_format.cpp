@@ -52,9 +52,6 @@ user_spot_authority_state_t read_active_spot_state (const authority_snapshot_t &
                 if (instance->state == instance_spot_authority_state_t::closing)
                     return user_spot_authority_state_t::closing;
             }
-            if (const auto closing = decode_instance_closing_state (snapshot.payload);
-                closing && closing->spot_id == spot_id)
-                return user_spot_authority_state_t::closing;
             break;
         case placement_object_kind_t::actor:
             break;
@@ -2075,10 +2072,8 @@ store_location_resolvers_t::admit_ready_authority (authority_read_result_t read,
     if (snapshot->allocation.state != placement_allocation_state_t::active)
         co_return std::nullopt;
     std::optional<user_spot_authority_state_t> spot_state;
-    if (spot_id) {
-        stateful::authority_relocation_payload_codec_t::project_application_payload (*snapshot);
+    if (spot_id)
         spot_state = read_active_spot_state (*snapshot, *spot_id);
-    }
     const auto owner_admission_lifetime =
       co_await _store->owner_admission_lifetime (snapshot->owner);
     const auto owner_admission_deadline =

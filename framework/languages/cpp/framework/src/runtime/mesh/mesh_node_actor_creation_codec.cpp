@@ -14,19 +14,16 @@ namespace wire = protocol::service_wire;
 namespace proto = wire::pb;
 
 std::vector<std::byte>
-actor_terminal_envelope (terminal_codec::request_terminal_result_t terminal_result,
-                         terminal_codec::framework_error_code_t failure_code,
-                         std::optional<terminal_codec::actor_create_result_t> creation_result,
+actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
+                         std::optional<service::v1::FrameworkErrorCode> failure_code,
+                         std::optional<protocol::actor_create_result_t> creation_result,
                          const std::optional<actor_ref_t> &actor,
                          const std::optional<protocol::application_payload_t> &reply)
 {
     proto::CreationOperationTerminalV2 terminal;
-    // The generated v2 enum reserves zero and offsets the binding result values by one.
-    terminal.set_terminal_result (
-      static_cast<proto::RequestTerminalResult> (static_cast<int> (terminal_result) + 1));
-    if (failure_code != terminal_codec::framework_error_code_t::none)
-        terminal.set_failure_code (
-          static_cast<proto::FrameworkErrorCode> (static_cast<int> (failure_code) + 1));
+    terminal.set_terminal_result (terminal_result);
+    if (failure_code)
+        terminal.set_failure_code (*failure_code);
     if (creation_result) {
         auto &creation = *terminal.mutable_creation ();
         const auto set_actor = [&] (auto &entry) {
@@ -36,13 +33,13 @@ actor_terminal_envelope (terminal_codec::request_terminal_result_t terminal_resu
             entry.set_actor_object_generation (actor->object_generation ());
         };
         switch (*creation_result) {
-            case terminal_codec::actor_create_result_t::existing:
+            case protocol::actor_create_result_t::existing:
                 set_actor (*creation.mutable_case_1 ());
                 break;
-            case terminal_codec::actor_create_result_t::created:
+            case protocol::actor_create_result_t::created:
                 set_actor (*creation.mutable_case_2 ());
                 break;
-            case terminal_codec::actor_create_result_t::rejected:
+            case protocol::actor_create_result_t::rejected:
                 creation.mutable_case_3 ();
                 break;
         }

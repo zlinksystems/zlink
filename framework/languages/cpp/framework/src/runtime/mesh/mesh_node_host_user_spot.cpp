@@ -8,7 +8,6 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/pending_creation_projection.hpp"
-#include "runtime/locations/relocation_authority_payload.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/locations/source_creation_cleanup.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
@@ -203,7 +202,6 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                       framework_error_kind_t::unavailable,
                       "User Spot authority cannot be released after its owner ended");
             }
-            stateful::authority_relocation_payload_codec_t::project_application_payload (*current);
             const auto authority = decode_direct_user_spot_authority_payload (current->payload);
             if (current->allocation.state == placement_allocation_state_t::active && authority
                 && authority->state == user_spot_authority_state_t::ready)

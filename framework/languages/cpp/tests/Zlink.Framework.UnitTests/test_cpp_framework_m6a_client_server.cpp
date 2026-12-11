@@ -293,6 +293,16 @@ void verify_client_server_independent_raw_path ()
     client_server::raw_client_server_server_t server (
       zlink::framework::test::runtime_failure_options (
         client_server::raw_client_server_server_options_t{server_descriptor}));
+    // A two-frame record is sent to application decoding even when its head
+    // can be parsed as a control message. That path owns the protocol error.
+    zlink::received_t application_candidate;
+    application_candidate.parts ().push_back (zlink::message_t::from (
+      protocol::encode_liveness (protocol::command::livenessProbe, 7)));
+    application_candidate.parts ().push_back (zlink::message_t::allocate (0));
+    assert (!server.consume_control (application_candidate));
+    zlink::received_t invalid_control;
+    assert (server.consume_control (invalid_control)
+            == client_server::client_server_pump_result_t::protocol_error);
     server.start ();
     auto expected_server = server.descriptor ();
     auto manual_server = expected_server;

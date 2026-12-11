@@ -170,7 +170,7 @@ class mesh_node_runtime_t
     void configure_spot_route_fence_resolver (
       host::spot_route_fence_resolver_t resolver,
       std::chrono::milliseconds owner_lease_fencing_margin =
-        zlink::framework::detail::default_owner_lease_fencing_margin,
+        zlink::framework::detail::default_owner_lease_fencing_margin (),
       std::chrono::milliseconds session_relocation_seal_timeout =
         zlink::framework::detail::default_session_relocation_seal_timeout);
     void configure_actor_route_resolver (

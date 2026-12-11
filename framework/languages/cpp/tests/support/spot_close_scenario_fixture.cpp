@@ -270,15 +270,18 @@ class scenario_client_t final : public zf::hosted_service_t
                     return "Closing";
             }
         }
-        const std::string_view instance_closing = "zlink:instance-spot:closing:v1\n";
-        if (snapshot->payload.size () >= instance_closing.size ()
-            && std::equal (instance_closing.begin (), instance_closing.end (),
-                           snapshot->payload.begin (), [] (char left, std::byte right) {
-                               return static_cast<unsigned char> (left)
-                                      == std::to_integer<unsigned char> (right);
-                           }))
-            return "Closing";
-        return "Ready";
+        if (const auto instance = zf::runtime::decode_instance_spot_authority_payload (
+              snapshot->payload)) {
+            switch (instance->state) {
+                case zf::runtime::instance_spot_authority_state_t::cold_activating:
+                    return "Creating";
+                case zf::runtime::instance_spot_authority_state_t::ready:
+                    return "Ready";
+                case zf::runtime::instance_spot_authority_state_t::closing:
+                    return "Closing";
+            }
+        }
+        throw std::runtime_error ("Unreadable Spot authority in Close scenario");
     }
 
     zf::spot_ref_t create_room (zf::service_provider_t &services, const std::string &spot_id)

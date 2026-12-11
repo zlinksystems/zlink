@@ -188,12 +188,24 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
     auto extra = success_bytes;
     extra.push_back (0);
     expect_invalid_reply (extra);
-    auto failure_tail = protocol::encode_service_binding_reply (
+    const auto failure_bytes = protocol::encode_service_binding_reply (
       {9, static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
        static_cast<std::uint32_t> (protocol::framework_error_code::routeNotConnected)},
       std::nullopt, true);
-    failure_tail.push_back (0);
-    expect_invalid_reply (failure_tail);
+    assert (!decode (failure_bytes).binding);
+    service::v1::ServiceRecord failure;
+    assert (protocol::parse_service_record_head (failure_bytes, failure));
+    auto *binding = failure.mutable_reply ()->mutable_tail ()->mutable_case_3 ();
+    binding->set_binding_generation (19);
+    binding->set_authority_owner_generation (11);
+    const auto failure_with_binding = failure.SerializeAsString ();
+    try {
+        (void) decode ({failure_with_binding.begin (), failure_with_binding.end ()});
+        assert (false && "a failed bind reply carried a successful binding tail");
+    }
+    catch (const protocol::service_wire_validation_error_t &error) {
+        assert (error.rule == "request-specific-tail");
+    }
 
     const auto stale = request_and_reply (protocol::request_terminal_result::conflict,
                                           protocol::framework_error_code::actorLocationStale);

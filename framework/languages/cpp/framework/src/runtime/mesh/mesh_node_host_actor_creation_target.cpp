@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
+#include "service-wire-v1.pb.h"
 
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/execution/task_result.hpp"
@@ -15,7 +16,6 @@
 
 namespace zlink::framework::runtime
 {
-namespace terminal_codec = zlink::framework::runtime::protocol::generated::detail;
 
 void mesh_node_host_service_detail::execute_actor_create_operation_target (
   std::shared_ptr<detail::mesh_node_runtime_t> node,
@@ -79,8 +79,7 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
                   host::actor_create_operation_result_t result;
                   result.reply.header = {
                     correlation,
-                    static_cast<std::uint32_t> (
-                      terminal_codec::request_terminal_result_t::internalError),
+                    static_cast<std::uint32_t> (zlink::request_result_t::internal_error),
                     static_cast<std::uint32_t> (protocol::framework_error_code::routeNotConnected)};
                   completion (std::move (result));
               });
@@ -88,15 +87,15 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
         }
         const auto publish =
           [request, store, target, node,
-           fence] (std::optional<terminal_codec::actor_create_result_t> creation_result,
+           fence] (std::optional<protocol::actor_create_result_t> creation_result,
                    std::optional<actor_ref_t> actor,
                    const std::optional<protocol::application_payload_t> &application_reply,
                    std::function<void (bool)> done) {
               const auto envelope = actor_terminal_envelope (
-                creation_result ? terminal_codec::request_terminal_result_t::ok
-                                : terminal_codec::request_terminal_result_t::internalError,
-                creation_result ? terminal_codec::framework_error_code_t::none
-                                : terminal_codec::framework_error_code_t::actorCreateFailed,
+                creation_result ? service::v1::REQUEST_TERMINAL_RESULT_OK
+                                : service::v1::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                creation_result ? std::nullopt
+                                : std::optional{service::v1::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED},
                 creation_result, actor, application_reply);
               const auto deadline = std::chrono::system_clock::time_point (
                 std::chrono::milliseconds (request.deadline_unix_ms));
@@ -107,13 +106,13 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
                 {request.operation.high, request.operation.low}};
               const creation_terminal_publication_t terminal{operation, envelope, deadline};
               object_creation_completion_t target_completion;
-              if (creation_result == terminal_codec::actor_create_result_t::created) {
+              if (creation_result == protocol::actor_create_result_t::created) {
                   target_completion = object_creation_completed_t{
                     target_actor_authority_payload (actor_authority_state_t::ready,
                                                     request.stable_type,
                                                     actor_id_t (request.actor_id), target),
                     terminal};
-              } else if (creation_result == terminal_codec::actor_create_result_t::rejected) {
+              } else if (creation_result == protocol::actor_create_result_t::rejected) {
                   target_completion = object_creation_rejected_t{terminal};
               } else {
                   target_completion = object_creation_failed_t{terminal};
@@ -226,8 +225,8 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
                     result.reply.actor_id = std::string (actor.actor_id ().value ());
                     result.reply.object_generation = actor.object_generation ();
                     const auto creation_result =
-                      accepted ? terminal_codec::actor_create_result_t::created
-                               : terminal_codec::actor_create_result_t::rejected;
+                      accepted ? protocol::actor_create_result_t::created
+                               : protocol::actor_create_result_t::rejected;
                     publish (creation_result, accepted ? std::make_optional (actor) : std::nullopt,
                              application_reply,
                              [request, result = std::move (result), finish_creation,

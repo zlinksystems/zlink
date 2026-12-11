@@ -16,7 +16,6 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
-#include "runtime/protocol/actor_join_recovery_codec.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 
@@ -26,8 +25,6 @@
 #include <limits>
 #include <memory>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -111,8 +108,13 @@ bool public_host_runtime_t::register_relocation_completion (
                         return relocation_replies ().source_lease_live (identity.source);
                     }).value ())
                    return raw_relocation_delivery_t::source_lease_expired;
-               std::tie (wire, payload) =
-                 protocol::decode_relocation_completion_reply (**saved_reply, capture_flow ());
+               try {
+                   std::tie (wire, payload) =
+                     protocol::decode_relocation_completion_reply (**saved_reply);
+               }
+               catch (const protocol::service_wire_error_t &error) {
+                   throw framework_exception_t (framework_error_kind_t::data_lost, error.what ());
+               }
                return raw_relocation_delivery_t::ready;
            }
            catch (const framework_exception_t &error) {
@@ -234,7 +236,7 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
     } else
         complete = [] (const auto &) { return true; };
     const auto staged = co_await _stateful_dispatch->stage_relocated (
-      target, {0, protocol::encode_frozen_record (data.record)}, std::move (complete));
+      target, {.frozen_record = data.record}, std::move (complete));
     if (staged != stateful::stateful_error_t::none)
         co_return false;
     if (row)

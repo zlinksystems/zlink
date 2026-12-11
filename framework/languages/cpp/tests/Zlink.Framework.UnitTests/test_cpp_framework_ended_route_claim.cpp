@@ -4,7 +4,7 @@
 #include "runtime/channels/route_packet_dispatcher.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
-#include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 
 #include <gtest/gtest.h>
 #include <zlink.hpp>
@@ -331,7 +331,7 @@ TEST_F (EndedRouteClaim, DropsHandshakeFromEndedRoute)
     ASSERT_NO_FATAL_FAILURE (admit (source));
     send_admission (source, wire::command::hello);
     send_admission (source, wire::command::admit);
-    source.send ().message (zlink::message_t::from (wire::encode_reject (3))).submit ();
+    source.send ().message (zlink::message_t::from (wire::encode_service_reject (framework::service::v1::REJECT_REASON_TOPOLOGY_MISMATCH))).submit ();
     ASSERT_NO_FATAL_FAILURE (end (source));
 
     for (int i = 0; i < 3; ++i) {
@@ -347,9 +347,11 @@ TEST_F (EndedRouteClaim, DropsReplyRelayFromEndedAdmittedRoute)
     ASSERT_NO_FATAL_FAILURE (admit (source));
     const wire::reply_relay_t relay{
       {1, 2}, 3, {4, 5}, 6, {"coordinator", 7, remote.node_routing_id, 1, "authority-v1"}, 8, 9};
+    const wire::application_payload_t reply{"Reply", "application/json", {'1'}};
+    const auto frames = wire::encode_reply_relay_service_record (relay, &reply);
     source.send ()
-      .message (zlink::message_t::from (wire::encode_reply_relay (relay)))
-      .message (wire::encode_application_payload_message ({"Reply", "application/json", {'1'}}))
+      .message (zlink::message_t::from (frames[0]))
+      .message (zlink::message_t::from (frames[1]))
       .submit ();
     ASSERT_NO_FATAL_FAILURE (end (source));
 

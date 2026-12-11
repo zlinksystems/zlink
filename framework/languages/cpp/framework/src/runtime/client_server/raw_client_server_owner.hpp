@@ -175,10 +175,8 @@ class raw_client_server_server_t
     std::size_t
     drain_monitor_events_owned (mesh::service_liveness_registry_t::clock_t::time_point now);
     bool record_application_activity_in_owner (const received_application_record_t &received);
-    struct control_record_t;
     client_server_pump_result_t
     process_control_received (const detail::backend::raw_received_t &received,
-                              const control_record_t &control,
                               mesh::service_liveness_registry_t::clock_t::time_point now);
     task_t<client_server_pump_result_t> enqueue_application_record (
       detail::backend::raw_received_t received,

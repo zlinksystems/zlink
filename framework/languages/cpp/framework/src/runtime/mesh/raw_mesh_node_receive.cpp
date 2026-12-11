@@ -25,7 +25,6 @@
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/protocol/instance_spot_service_record.hpp"
 
-#include <service_wire_pilot_codec.hpp>
 #include <service_wire_codec.hpp>
 
 #include <zlink/Contracts/Core/byte_count.hpp>
@@ -558,6 +557,20 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                     mailbox_record.source_original = request_source_t{std::move (*source)};
             return enqueue_received (std::move (mailbox_record), raw_mesh_pump_result_t::application);
         }
+    }
+    catch (const protocol::service_wire_validation_error_t &error) {
+        if (error.rule == "wire-major" && service_ingress.record.has_hello () && reply_source) {
+            const auto source = reply_source->to_bytes ();
+            const auto generation = received->route_generation ();
+            _lane.run_sync ([&] {
+                if (route_current_locked (source, generation)) {
+                    (void) submit_header_only_on_lane (
+                      source, protocol::encode_service_reject (
+                        service::v1::REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED));
+                }
+            });
+        }
+        return reject ();
     }
     catch (const protocol::service_wire_error_t &) {
         return reject ();

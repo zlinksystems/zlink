@@ -29,7 +29,6 @@
 #include <limits>
 #include <runtime/locations/location_repository.hpp>
 #include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -287,9 +286,7 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
               return;
           }
 
-          auto application = *snapshot;
-          stateful::authority_relocation_payload_codec_t::project_application_payload (application);
-          const auto ready = decode_instance_spot_authority_payload (application.payload);
+          const auto ready = decode_instance_spot_authority_payload (snapshot->payload);
           if (!ready) {
               complete_close_step (
                 completion, {result_t<bool>::failure (framework_error_kind_t::data_lost,
