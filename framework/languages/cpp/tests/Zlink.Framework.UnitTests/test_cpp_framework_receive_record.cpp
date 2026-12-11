@@ -2,9 +2,12 @@
 #include "mailbox_claim_fixture.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/mesh/receive_path_probe.hpp"
+#include "runtime/protocol/instance_spot_service_record.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 #include "../support/native_call_counter.hpp"
 #include "../support/allocation_counter.hpp"
+
+#include "service_wire_validator.generated.hpp"
 
 #include <gtest/gtest.h>
 #include <zlink.hpp>
@@ -672,21 +675,27 @@ TEST_F (ReceiveRecord, InstanceSpotFollowRejectsInvalidHopsAndReservedCommands)
     wire::instance_spot_activation_header_t original;
     original.source_node_routing_id = {'o', 'r', 'i', 'g', 'i', 'n'};
     original.source_node_generation = 17;
-    const auto head = wire::encode_instance_spot_follow_header (
-      original, {"room", 7, remote.node_routing_id, remote.lifecycle_generation, 12, 5}, 1);
-    const auto hop_offset = wire::prefix_size + 3 * sizeof (std::uint64_t) + 1
-                            + original.source_node_routing_id.size () + 1;
-    ASSERT_EQ (head[hop_offset], 1);
+    const auto application = payload ();
+    const auto body = wire::encode_service_payload_frame (application).to_bytes ();
+    const auto head = wire::encode_instance_spot_follow_service_record (
+      original, {"room", 7, remote.node_routing_id, remote.lifecycle_generation, 12, 5}, 1,
+      std::nullopt, application.packet_name (), application.content_type (), body.size ());
+    wire::service_wire::pb::ServiceRecord command;
+    ASSERT_TRUE (wire::parse_service_record_head (head, command));
     const auto port = mesh::raw_mesh_node_owner_test_access_t::lease (source);
-    const auto body = wire::encode_application_payload (payload ());
-    for (const auto value : {0, 9, 56, 255}) {
-        auto invalid = head;
-        invalid[value < 56 ? hop_offset : 3] = static_cast<std::uint8_t> (value);
-        ASSERT_TRUE (port->send (remote.node_routing_id, {invalid, body}).result ().value ());
+    const auto reject = [&] (std::vector<std::uint8_t> invalid) {
+        ASSERT_TRUE (port->send (remote.node_routing_id, {std::move (invalid), body}).result ().value ());
         const auto turn = target.begin_receive_turn ();
         EXPECT_EQ (target.receive_next (turn, now ()),
                    mesh::raw_mesh_pump_result_t::protocol_error);
+    };
+    for (const auto hop : {0u, wire::service_wire::BOUNDS.messageFollowHopCount + 1u}) {
+        command.mutable_instance_spot_follow ()->set_message_follow_hop_count (hop);
+        const auto invalid = command.SerializeAsString ();
+        reject ({invalid.begin (), invalid.end ()});
     }
+    reject ({0xc2, 0x03, 0x00}); // Field 56, length-delimited.
+    reject ({0xfa, 0x0f, 0x00}); // Field 255, length-delimited.
     EXPECT_EQ (target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::infrastructure),
                0u);
     EXPECT_EQ (target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application),

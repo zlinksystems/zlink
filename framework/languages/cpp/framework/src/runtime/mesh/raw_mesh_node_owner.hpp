@@ -224,13 +224,14 @@ class raw_mesh_node_owner_t
     task_t<zlink::submit_result_t>
     send_to_node_result (std::span<const std::uint8_t> target_routing_id,
                          protocol::application_payload_t application_payload);
+    static std::array<zlink::message_t, 2>
+    prepare_logical_multicast (const std::string &channel_name, const std::string &topic,
+                               const std::string &source_spot_id,
+                               const protocol::application_payload_t &application_payload,
+                               const std::vector<std::uint8_t> &metadata);
     task_t<zlink::submit_result_t>
     send_logical_multicast (const std::vector<std::uint8_t> &target_routing_id,
-                            const std::string &channel_name,
-                            const std::string &topic,
-                            const std::string &source_spot_id,
-                            const protocol::application_payload_t &application_payload,
-                            const std::vector<std::uint8_t> &metadata);
+                            const std::array<zlink::message_t, 2> &prepared);
     task_t<bool> request_to_node (std::span<const std::uint8_t> target_routing_id,
                                   const protocol::application_payload_t &application_payload,
                                   std::chrono::milliseconds timeout,
@@ -646,7 +647,6 @@ class raw_mesh_node_owner_t
       std::variant<protocol::application_payload_t, zlink::message_t> payload,
       detail::backend::raw_send_stage_trace_t trace = {},
       bool target_claimed = false,
-      std::optional<std::vector<std::uint8_t>> metadata = {},
       std::uint64_t target_lifecycle_generation = 0);
     task_t<bool> send_header_only (const std::vector<std::uint8_t> &target_routing_id,
                                    std::vector<std::uint8_t> header);

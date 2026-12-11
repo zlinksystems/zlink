@@ -6,7 +6,6 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
-#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -140,11 +139,12 @@ bool valid_relocation_object (const protocol::relocation_object_t &value) noexce
 
 std::size_t retained_bytes (const raw_relocation_terminal_target_registration_t &registration)
 {
-    auto total = protocol::encode_reply_relay (registration.relay).size ();
-    if (registration.application_reply)
-        total += protocol::encode_application_payload (*registration.application_reply).size ();
-    total += registration.request_source.owner_id.size ()
-             + registration.request_source.node_routing_id.size ();
+    auto total = registration.request_source.owner_id.size ()
+                 + registration.request_source.node_routing_id.size ();
+    const auto frames = protocol::encode_reply_relay_service_record (
+      registration.relay, registration.application_reply ? &*registration.application_reply : nullptr);
+    for (const auto &frame : frames)
+        total += frame.size ();
     return total;
 }
 
@@ -517,7 +517,7 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
     const auto hop = previous_hop + (advances ? 1 : 0);
     const bool can_forward = target_authority_generation
                              && *target_authority_generation >= owner.authority_owner_generation
-                             && hop <= protocol::messageFollowHopCount;
+                             && hop <= protocol::service_wire::BOUNDS.messageFollowHopCount;
     if (turn.instance_follow) {
         const auto &send = *turn.instance_follow;
         if (can_forward && advances) {
@@ -1314,9 +1314,9 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
             co_return stateful_error_t::invalid;
         turn.application_payload_bytes =
           protocol::application_payload_hwm_bytes (*frozen.application);
+        frozen.canonical_bytes.clear ();
         turn.frozen_record = frozen;
         turn.payload.clear ();
-        frozen.canonical_bytes.clear ();
     }
     catch (...) {
         co_return stateful_error_t::invalid;

@@ -100,7 +100,8 @@ class completion_sink_t
         }
         _complete = [callback = std::forward<TCallback> (callback)] (
                       operation_terminal_t terminal, completion_payload_t payload) mutable {
-            callback (terminal, std::move (payload.frame));
+            auto frame = take_frame (terminal, std::move (payload));
+            callback (terminal, std::move (frame));
         };
     }
 
@@ -111,8 +112,10 @@ class completion_sink_t
             if constexpr (std::is_invocable_v<TInvoke, TOwner &, operation_terminal_t,
                                               completion_payload_t>)
                 TInvoke{} (stored, terminal, std::move (payload));
-            else
-                TInvoke{} (stored, terminal, std::move (payload.frame));
+            else {
+                auto frame = take_frame (terminal, std::move (payload));
+                TInvoke{} (stored, terminal, std::move (frame));
+            }
         })
     {
     }
@@ -137,6 +140,8 @@ class completion_sink_t
     void operator() (operation_terminal_t terminal, completion_payload_t payload) const;
 
   private:
+    static result_t<zlink::message_t> take_frame (operation_terminal_t &terminal,
+                                                  completion_payload_t payload);
     detail::request_callback_t<operation_terminal_t, completion_payload_t> _complete;
     std::shared_ptr<task_completion_source_t<void>> _admitted;
 };

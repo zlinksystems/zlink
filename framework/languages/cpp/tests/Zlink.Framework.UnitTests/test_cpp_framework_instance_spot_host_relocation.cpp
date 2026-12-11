@@ -6,7 +6,6 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
-#include "runtime/locations/relocation_authority_payload.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
@@ -98,10 +97,7 @@ TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
     ASSERT_EQ (after.allocation.target.node_rid.value (), target_rid);
     EXPECT_EQ (after.object_generation, before.object_generation);
     EXPECT_GT (after.authority_owner_generation, before.authority_owner_generation);
-    auto application = after;
-    fw::runtime::stateful::authority_relocation_payload_codec_t::project_application_payload (
-      application);
-    const auto ready = fw::runtime::decode_instance_spot_authority_payload (application.payload);
+    const auto ready = fw::runtime::decode_instance_spot_authority_payload (after.payload);
     ASSERT_TRUE (ready);
     EXPECT_EQ (ready->state, fw::runtime::instance_spot_authority_state_t::ready);
     EXPECT_EQ (ready->spot_id, spot_id);

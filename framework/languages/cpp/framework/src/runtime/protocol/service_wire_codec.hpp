@@ -7,7 +7,6 @@
 #include "runtime/protocol/operation_reply.hpp"
 
 #include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 
@@ -772,7 +771,11 @@ struct session_relocation_seal_t
                             const session_relocation_seal_t &) = default;
 };
 
-using session_relocation_seal_result_t = service_wire_pilot_session_seal_result;
+enum class session_relocation_seal_result_t : std::uint8_t
+{
+    sealed = 1,
+    binding_absent = 2
+};
 
 struct session_relocation_sealed_t
 {
@@ -1038,14 +1041,12 @@ zlink::message_t encode_channel_send_header_message (const std::string &channel_
 std::vector<std::uint8_t> encode_bound_session_bind (const bound_session_bind_t &record);
 bound_session_bind_t decode_bound_session_bind (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_bound_session_replaced (const bound_session_replaced_t &record);
-bound_session_replaced_t decode_bound_session_replaced (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_message_follow (const message_follow_notice_t &notice);
 message_follow_notice_t decode_message_follow (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t>
 encode_session_relocation_route (const session_relocation_route_t &record);
 session_relocation_route_t decode_session_relocation_route (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_session_relocation_seal (const session_relocation_seal_t &record);
-session_relocation_seal_t decode_session_relocation_seal (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t>
 encode_session_relocation_sealed (const session_relocation_sealed_t &record);
 session_relocation_sealed_t decode_session_relocation_sealed (std::span<const std::uint8_t> bytes);
@@ -1055,7 +1056,7 @@ std::vector<std::byte>
 encode_relocation_completion_reply (const reply_relay_t &relay,
                                     const std::optional<application_payload_t> &reply);
 std::pair<reply_relay_t, std::optional<application_payload_t>>
-decode_relocation_completion_reply (std::span<const std::byte> bytes, bool capture_flow);
+decode_relocation_completion_reply (std::span<const std::byte> bytes);
 std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &record);
 reply_relay_ack_t decode_reply_relay_ack (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_relocation_service_record (const relocation_control_t &control);
@@ -1074,30 +1075,19 @@ frozen_record_t encode_frozen_application_record (frozen_application_record_t re
 frozen_record_t summarize_frozen_application_record (frozen_application_record_t record);
 frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &record);
-user_spot_create_header_t decode_user_spot_create_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_actor_create_header (const actor_create_header_t &record);
 actor_create_header_t decode_actor_create_header (std::span<const std::uint8_t> bytes);
-std::vector<std::uint8_t>
-encode_instance_spot_follow_header (const instance_spot_activation_header_t &source,
-                                    const spot_route_fence_t &target,
-                                    std::uint8_t hop);
-instance_spot_activation_header_t
-decode_instance_spot_follow_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t>
 encode_instance_activation_recovery (const instance_activation_recovery_t &record);
 instance_activation_recovery_t
 decode_instance_activation_recovery (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_user_spot_close_header (const user_spot_close_header_t &record);
-user_spot_close_header_t decode_user_spot_close_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_application_payload (const application_payload_t &payload);
 zlink::message_t encode_application_payload_message (const application_payload_t &payload);
 zlink::message_t
 encode_application_envelope_message (std::size_t header_size,
                                      const std::function<void (std::span<std::byte>)> &write_header,
-                                     std::span<const std::byte> body,
-                                     const std::optional<std::string> &flow_id = {},
-                                     std::optional<flow_origin_t> flow_origin = {},
-                                     bool wrapped = true);
+                                     std::span<const std::byte> body);
 /* capture_flow gates the observation-only flow pair (flow-correlation §4):
  * false skips it structurally — no semantic validation, no materialization —
  * so malformed observation fields cannot fail a frame at Off or at pure
@@ -1138,10 +1128,7 @@ encode_client_server_server_admission (command kind,
                                        const client_server_server_admission_t &admission);
 client_server_server_admission_t
 decode_client_server_server_admission (std::span<const std::uint8_t> bytes, command expected_kind);
-std::vector<std::uint8_t> encode_reject (std::uint32_t reason);
-std::uint32_t decode_reject (std::span<const std::uint8_t> bytes);
 
 std::vector<std::uint8_t> encode_liveness (command kind, std::uint64_t probe_id);
-liveness_record_t decode_liveness (std::span<const std::uint8_t> bytes);
 
 } // namespace zlink::framework::runtime::protocol
