@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
 
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
@@ -56,21 +57,25 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     CompletionStage<ZLinkActorCreateResponse> notifyActorCreated(
-            ZLinkActor actor, ZLinkMessage createRequest, Object createContext) {
+            ZLinkActor actor,
+            ZLinkMessage createRequest,
+            Object createContext,
+            long deadlineUnixMs) {
         ZLinkEntrySpot rawEntrySpot = entrySpot;
+        Supplier<CompletionStage<ZLinkActorCreateResponse>> callback =
+                () ->
+                        ZLinkObjectCreationDeadline.runWithinDeadline(
+                                deadlineUnixMs,
+                                () ->
+                                        ZLinkHandlerStages.fromStageSupplier(
+                                                () ->
+                                                        rawEntrySpot.onCreateActor(
+                                                                actor, createRequest)));
         if (createContext == context) {
-            return ZLinkHandlerStages.fromStageSupplier(
-                    () -> rawEntrySpot.onCreateActor(actor, createRequest));
+            return callback.get();
         }
         CompletableFuture<ZLinkActorCreateResponse> response = new CompletableFuture<>();
-        context.enqueueDispatch(
-                        () ->
-                                ZLinkHandlerStages.fromStageSupplier(
-                                                () ->
-                                                        (CompletionStage<ZLinkActorCreateResponse>)
-                                                                rawEntrySpot.onCreateActor(
-                                                                        actor, createRequest))
-                                        .thenAccept(response::complete))
+        context.enqueueDispatch(() -> callback.get().thenAccept(response::complete))
                 .whenComplete(
                         (ignored, error) -> {
                             if (error != null) {

@@ -23,6 +23,7 @@ import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
@@ -36,10 +37,15 @@ import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
+import systems.zlink.framework.spots.ZLinkSpotCreateResponse;
+import systems.zlink.framework.spots.ZLinkSpotCreateState;
 import systems.zlink.framework.testsupport.CommonPoolOccupation;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -49,9 +55,13 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkActorCreationDescriptorConflictTest {
     private static final AtomicInteger FACTORY_CALLS = new AtomicInteger();
+    private static final AtomicBoolean CREATE_CANCELS = new AtomicBoolean();
+    private static final AtomicReference<HeldCallback> HELD_CALLBACK = new AtomicReference<>();
+    private static final AtomicBoolean SPOT_REJECTS = new AtomicBoolean();
     private static final AtomicBoolean CREATE_THROWS = new AtomicBoolean();
     private static final AtomicInteger CALLBACK_CALLS = new AtomicInteger();
 
@@ -240,15 +250,155 @@ final class ZLinkActorCreationDescriptorConflictTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancelledCreateCallbackReleasesReservationWithoutTerminal(boolean actor) throws Exception {
+        CREATE_CANCELS.set(true);
+        var store = new InvalidRequestStore(null);
+        try (var runtime = startCreationRuntime(store)) {
+            var result =
+                    actor
+                            ? runtime.actorManager().create("player-1", "player").submit()
+                            : runtime.spotManager().create("room").submit();
+            assertThrows(
+                    ExecutionException.class,
+                    () -> result.toCompletableFuture().get(10, TimeUnit.SECONDS));
+            assertEquals(0, store.records("authority\0").size());
+            assertEquals(0, store.records("creation-request\0").size());
+            assertEquals(0, store.records("creation-terminal\0").size());
+        } finally {
+            CREATE_CANCELS.set(false);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void deadlineDuringCreateCallbackAbortsBeforeTheCallbackReturns(boolean actor)
+            throws Exception {
+        var held = new HeldCallback();
+        var store = new InvalidRequestStore(null);
+        try (var runtime = startCreationRuntime(store)) {
+            runtime.spotManager()
+                    .create("room")
+                    .submit()
+                    .toCompletableFuture()
+                    .get(10, TimeUnit.SECONDS);
+            var originalAuthorities =
+                    store.records("authority\0").stream().map(ZLinkStoreScanItem::key).toList();
+            HELD_CALLBACK.set(held);
+            try {
+                Duration timeout = Duration.ofSeconds(2);
+                var result =
+                        actor
+                                ? runtime.actorManager()
+                                        .create("player-1", "player")
+                                        .timeout(timeout)
+                                        .submit()
+                                : runtime.spotManager().create("room").timeout(timeout).submit();
+                result.whenComplete(
+                        (created, error) -> {
+                            if (error != null) held.entered().completeExceptionally(error);
+                        });
+                held.entered().get(5, TimeUnit.SECONDS);
+                var failure =
+                        assertThrows(
+                                ExecutionException.class,
+                                () -> result.toCompletableFuture().get(10, TimeUnit.SECONDS));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+                store.reservationDeleted.get(5, TimeUnit.SECONDS);
+                assertEquals(
+                        originalAuthorities,
+                        store.records("authority\0").stream()
+                                .map(ZLinkStoreScanItem::key)
+                                .toList());
+                assertEquals(0, store.records("creation-request\0").size());
+                assertEquals(0, store.records("creation-terminal\0").size());
+            } finally {
+                held.release().complete(null);
+            }
+        } finally {
+            HELD_CALLBACK.set(null);
+        }
+    }
+
+    private record HeldCallback(CompletableFuture<Void> entered, CompletableFuture<Void> release) {
+        HeldCallback() {
+            this(new CompletableFuture<>(), new CompletableFuture<>());
+        }
+    }
+
+    @Test
+    void rejectedUserSpotRecordsAnApplicationTerminal() throws Exception {
+        SPOT_REJECTS.set(true);
+        var store = new InvalidRequestStore(null);
+        try (var runtime = startCreationRuntime(store)) {
+            var result =
+                    runtime.spotManager()
+                            .create("room")
+                            .submit()
+                            .toCompletableFuture()
+                            .get(10, TimeUnit.SECONDS);
+            assertEquals(ZLinkSpotCreateState.REJECTED, result.state());
+            assertEquals("denied", result.reply().decode(String.class));
+            assertEquals(0, store.records("authority\0").size());
+            assertEquals(0, store.records("creation-request\0").size());
+            var terminals = store.records("creation-terminal\0");
+            assertEquals(1, terminals.size());
+            var terminal =
+                    new ZLinkServiceM6BWireCodec()
+                            .decodeCreationOperationTerminal(
+                                    terminals.getFirst().value().bytes(),
+                                    "creation-results",
+                                    RoutingId.from("creation-results"));
+            assertEquals(RequestResult.OK.value(), terminal.terminalResult());
+            assertEquals(0, terminal.failureCode());
+            assertEquals(
+                    ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED,
+                    terminal.creation().result());
+        } finally {
+            SPOT_REJECTS.set(false);
+        }
+    }
+
+    private static ZLinkFrameworkRuntime startCreationRuntime(InvalidRequestStore store)
+            throws Exception {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(store);
+        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+        var mesh = options.addRouteMesh("creation-results");
+        mesh.listen("inproc://creation-results-" + System.nanoTime())
+                .setRoutingId(RoutingId.from("creation-results"));
+        var objects = mesh.objects().server();
+        objects.addEntrySpot(Entry.class);
+        objects.addActorFactory(
+                "player", Player.class, Factory.class, factory -> factory.disableRelocation());
+        objects.addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
+        var runtime = ZLinkFrameworkRuntimeTestAccess.start(options);
+        try {
+            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            return runtime;
+        } catch (Exception failure) {
+            runtime.close();
+            throw failure;
+        }
+    }
+
     private enum InvalidRequest {
         MISSING,
         SIZE,
-        SHA256
+        SHA256,
+        REFERENCE,
+        ENVELOPE
     }
 
     private static final class InvalidRequestStore implements ZLinkLocationStore {
         private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
         private final InvalidRequest invalid;
+        private final CompletableFuture<Void> reservationDeleted = new CompletableFuture<>();
         private final AtomicInteger invalidations = new AtomicInteger();
 
         InvalidRequestStore(InvalidRequest invalid) {
@@ -265,7 +415,24 @@ final class ZLinkActorCreationDescriptorConflictTest {
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
             if (invalid == null) {
-                return inner.write(request, cancellation);
+                return inner.write(request, cancellation)
+                        .thenApply(
+                                result -> {
+                                    if (result instanceof ZLinkStoreWriteApplied
+                                            && request.mutations().stream()
+                                                    .anyMatch(
+                                                            mutation ->
+                                                                    mutation
+                                                                                    instanceof
+                                                                                    ZLinkStoreDelete
+                                                                            && mutation.key()
+                                                                                    .value()
+                                                                                    .startsWith(
+                                                                                            "authority\0"))) {
+                                        reservationDeleted.complete(null);
+                                    }
+                                    return result;
+                                });
             }
             var requestRecord =
                     request.mutations().stream()
@@ -283,6 +450,12 @@ final class ZLinkActorCreationDescriptorConflictTest {
             if (invalid == InvalidRequest.MISSING) {
                 mutations.remove(requestRecord);
             } else {
+                if (invalid == InvalidRequest.ENVELOPE) {
+                    var put = (ZLinkStorePut) requestRecord;
+                    mutations.set(
+                            mutations.indexOf(put),
+                            new ZLinkStorePut(put.key(), new byte[] {0}, put.retention()));
+                }
                 for (int index = 0; index < mutations.size(); index++) {
                     if (mutations.get(index) instanceof ZLinkStorePut authority
                             && authority.key().value().startsWith("authority\0")) {
@@ -311,6 +484,16 @@ final class ZLinkActorCreationDescriptorConflictTest {
                 if (invalid == InvalidRequest.SIZE) {
                     pending.put(
                             "requestEncodedSize", pending.path("requestEncodedSize").asInt() + 1);
+                } else if (invalid == InvalidRequest.REFERENCE) {
+                    pending.put("requestContentReference", "invalid-reference");
+                } else if (invalid == InvalidRequest.ENVELOPE) {
+                    pending.put("requestEncodedSize", 1);
+                    pending.put(
+                            "requestSha256",
+                            HexFormat.of()
+                                    .formatHex(
+                                            MessageDigest.getInstance("SHA-256")
+                                                    .digest(new byte[] {0})));
                 } else {
                     String digest = pending.path("requestSha256").asText();
                     pending.put(
@@ -319,7 +502,7 @@ final class ZLinkActorCreationDescriptorConflictTest {
                 }
                 return new ZLinkStorePut(
                         authority.key(), mapper.writeValueAsBytes(record), authority.retention());
-            } catch (IOException failure) {
+            } catch (IOException | NoSuchAlgorithmException failure) {
                 throw new AssertionError(failure);
             }
         }
@@ -345,6 +528,23 @@ final class ZLinkActorCreationDescriptorConflictTest {
         public Room {
             FACTORY_CALLS.incrementAndGet();
             if (CREATE_THROWS.get()) throw new IllegalStateException("create callback failed");
+        }
+
+        @Override
+        public CompletionStage<ZLinkSpotCreateResponse> onCreate(ZLinkMessage request) {
+            var held = HELD_CALLBACK.get();
+            if (held != null) {
+                held.entered().complete(null);
+                return held.release().thenApply(ignored -> ZLinkSpotCreateResponse.accept());
+            }
+            if (CREATE_CANCELS.get()) {
+                return CompletableFuture.failedFuture(
+                        new java.util.concurrent.CancellationException());
+            }
+            return CompletableFuture.completedFuture(
+                    SPOT_REJECTS.get()
+                            ? ZLinkSpotCreateResponse.reject("denied")
+                            : ZLinkSpotCreateResponse.accept());
         }
 
         public CompletionStage<Void> onJoinedActor(ZLinkActor actor) {
@@ -474,6 +674,15 @@ final class ZLinkActorCreationDescriptorConflictTest {
         public CompletionStage<ZLinkActorCreateResponse> onCreateActor(
                 Player actor, ZLinkMessage request) {
             CALLBACK_CALLS.incrementAndGet();
+            var held = HELD_CALLBACK.get();
+            if (held != null) {
+                held.entered().complete(null);
+                return held.release().thenApply(ignored -> ZLinkActorCreateResponse.accept());
+            }
+            if (CREATE_CANCELS.get()) {
+                return CompletableFuture.failedFuture(
+                        new java.util.concurrent.CancellationException());
+            }
             return CompletableFuture.completedFuture(ZLinkActorCreateResponse.accept());
         }
 

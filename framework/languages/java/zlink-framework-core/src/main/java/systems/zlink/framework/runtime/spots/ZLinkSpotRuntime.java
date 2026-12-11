@@ -5113,9 +5113,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     private CompletionStage<ZLinkActorCreateResponse> notifyEntrySpotActorCreated(
-            RoutingId nodeRid, ZLinkActor actor, ZLinkMessage createRequest, Object createContext) {
+            RoutingId nodeRid,
+            ZLinkActor actor,
+            ZLinkMessage createRequest,
+            Object createContext,
+            long deadlineUnixMs) {
         return spotLifecycle.notifyEntrySpotActorCreated(
-                nodeRid, actor, createRequest, createContext);
+                nodeRid, actor, createRequest, createContext, deadlineUnixMs);
     }
 
     ZLinkSpot<?> spotFor(String spotId) {

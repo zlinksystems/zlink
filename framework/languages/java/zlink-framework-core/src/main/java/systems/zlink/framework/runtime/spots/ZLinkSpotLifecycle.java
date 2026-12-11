@@ -157,6 +157,17 @@ final class ZLinkSpotLifecycle {
             String spotId,
             long objectGeneration,
             ZLinkMessage request) {
+        return prepareReserved(
+                admittingMeshName, spotType, spotId, objectGeneration, request, Long.MAX_VALUE);
+    }
+
+    CompletionStage<PreparedUserSpot> prepareReserved(
+            String admittingMeshName,
+            Class<? extends ZLinkSpot<?>> spotType,
+            String spotId,
+            long objectGeneration,
+            ZLinkMessage request,
+            long deadlineUnixMs) {
         requireRegistered(spotType);
         requireSpotId(spotId);
         // objectGeneration (Spot ObjectGeneration) is spec-bounded to
@@ -185,7 +196,12 @@ final class ZLinkSpotLifecycle {
                 .thenCompose(
                         backendSpot ->
                                 activationFactory
-                                        .activate(spotType, backendSpot, request, node.routingId())
+                                        .activate(
+                                                spotType,
+                                                backendSpot,
+                                                request,
+                                                node.routingId(),
+                                                deadlineUnixMs)
                                         .thenApply(
                                                 created ->
                                                         new PreparedUserSpot(
@@ -439,10 +455,15 @@ final class ZLinkSpotLifecycle {
     }
 
     CompletionStage<ZLinkActorCreateResponse> notifyEntrySpotActorCreated(
-            RoutingId nodeRid, ZLinkActor actor, ZLinkMessage createRequest, Object createContext) {
+            RoutingId nodeRid,
+            ZLinkActor actor,
+            ZLinkMessage createRequest,
+            Object createContext,
+            long deadlineUnixMs) {
         for (EntrySpotActivation activation : entrySpots) {
             if (activation.context.nodeRid().equals(nodeRid)) {
-                return activation.notifyActorCreated(actor, createRequest, createContext);
+                return activation.notifyActorCreated(
+                        actor, createRequest, createContext, deadlineUnixMs);
             }
         }
         return CompletableFuture.completedFuture(ZLinkActorCreateResponse.accept());

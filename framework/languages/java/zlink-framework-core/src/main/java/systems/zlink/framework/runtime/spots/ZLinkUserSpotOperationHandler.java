@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_SPOT_CREATE_FAILED;
 import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_SPOT_GENERATION_STALE;
 import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_SPOT_MOVING;
@@ -8,11 +9,14 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.ZLinkEncodedPayload;
 import systems.zlink.framework.ZLinkMessageSerializer;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.backend.ZLinkUserSpotOperationException;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableSpotFactory;
 import systems.zlink.framework.runtime.internal.locations.*;
@@ -31,6 +35,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -68,6 +73,7 @@ final class ZLinkUserSpotOperationHandler
     private final ZLinkServiceAuthorityPayloadCodec authorities =
             new ZLinkServiceAuthorityPayloadCodec();
     private final ZLinkServiceM6AWireCodec payloads = new ZLinkServiceM6AWireCodec();
+    private final ZLinkServiceM6BWireCodec wire = new ZLinkServiceM6BWireCodec();
 
     void setAfterCloseAuthorityDeletedForTest(Runnable callback) {
         afterCloseAuthorityDeletedForTest = callback;
@@ -112,7 +118,7 @@ final class ZLinkUserSpotOperationHandler
                 .thenCompose(
                         terminal -> {
                             if (terminal instanceof ZLinkCreationTerminalFound found) {
-                                return replayFailedTerminal(found.terminalEnvelope());
+                                return replayTerminal(request, found.terminalEnvelope());
                             }
                             return authorityStore
                                     .read(key, OPEN)
@@ -123,23 +129,36 @@ final class ZLinkUserSpotOperationHandler
                                                         ZLinkAuthoritySnapshot snapshot)) {
                                                     return failed(
                                                             TERMINAL_CONFLICT,
-                                                            FAILURE_SPOT_GENERATION_STALE,
+                                                            FAILURE_SPOT_MOVING,
                                                             "User Spot reservation is missing");
                                                 }
                                                 Admission admission =
                                                         validate(request, key, snapshot);
+                                                var beforeCallback =
+                                                        checkBeforeCallback(request, admission);
+                                                if (beforeCallback != null) {
+                                                    return beforeCallback;
+                                                }
                                                 return ZLinkCreationRequest.read(
                                                                 authorityStore,
                                                                 admission.pending(),
                                                                 OPEN)
                                                         .thenCompose(
                                                                 content -> {
+                                                                    var expired =
+                                                                            abortIfExpired(
+                                                                                    request,
+                                                                                    admission);
+                                                                    if (expired != null) {
+                                                                        return expired;
+                                                                    }
                                                                     if (content.isEmpty()) {
                                                                         return failCreate(
                                                                                 request,
                                                                                 operation,
                                                                                 admission
-                                                                                        .reservation());
+                                                                                        .reservation(),
+                                                                                null);
                                                                     }
                                                                     ZLinkMessage createRequest;
                                                                     try {
@@ -163,7 +182,8 @@ final class ZLinkUserSpotOperationHandler
                                                                                 request,
                                                                                 operation,
                                                                                 admission
-                                                                                        .reservation());
+                                                                                        .reservation(),
+                                                                                invalid);
                                                                     }
                                                                     return prepare(
                                                                             request,
@@ -174,6 +194,30 @@ final class ZLinkUserSpotOperationHandler
                                                                 });
                                             });
                         });
+    }
+
+    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> checkBeforeCallback(
+            ZLinkInternalMeshNode.UserSpotCreateRequest request, Admission admission) {
+        if (admission.factory() == null) {
+            return abortCreation(
+                    admission.reservation(),
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.NOT_CONFIGURED,
+                            "User Spot factory is not configured"));
+        }
+        return abortIfExpired(request, admission);
+    }
+
+    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> abortIfExpired(
+            ZLinkInternalMeshNode.UserSpotCreateRequest request, Admission admission) {
+        return System.currentTimeMillis() >= request.intent().deadlineUnixMs()
+                ? abortCreation(admission.reservation(), ZLinkObjectCreationDeadline.exceeded(null))
+                : null;
+    }
+
+    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> abortCreation(
+            ZLinkObjectReservation reservation, Throwable failure) {
+        return abort(reservation).thenCompose(ignored -> CompletableFuture.failedFuture(failure));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> prepare(
@@ -191,30 +235,48 @@ final class ZLinkUserSpotOperationHandler
                         spotType,
                         request.intent().spotId(),
                         snapshot.objectGeneration(),
-                        createRequest)
+                        createRequest,
+                        request.intent().deadlineUnixMs())
                 .handle(
-                        (prepared, failure) ->
-                                failure != null
-                                        // The create callback failed: one typed Failed
-                                        // terminal (location runtime §7 Exception row).
-                                        ? failCreate(request, operation, admission.reservation())
-                                        : finish(request, snapshot, admission, prepared)
-                                                .exceptionallyCompose(
-                                                        finishFailure ->
-                                                                abort(admission.reservation())
-                                                                        .thenCompose(
-                                                                                ignored ->
-                                                                                        CompletableFuture
-                                                                                                .failedFuture(
-                                                                                                        unwrap(
-                                                                                                                finishFailure)))))
+                        (prepared, failure) -> {
+                            if (failure == null) {
+                                return finish(request, operation, snapshot, admission, prepared)
+                                        .exceptionallyCompose(
+                                                finishFailure ->
+                                                        abortCreation(
+                                                                admission.reservation(),
+                                                                unwrap(finishFailure)));
+                            }
+                            var cause = unwrap(failure);
+                            if (ZLinkObjectCreationDeadline.isCancellation(cause)) {
+                                if (cause instanceof CancellationException) {
+                                    cause =
+                                            new ZLinkFrameworkException(
+                                                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                                    "User Spot creation was cancelled",
+                                                    cause);
+                                }
+                                return abortCreation(admission.reservation(), cause);
+                            }
+                            if (cause instanceof ZLinkFrameworkException) {
+                                return abortCreation(admission.reservation(), cause);
+                            }
+                            if (cause
+                                    instanceof
+                                    ZLinkSpotActivationFactory.CreateApplicationFailure
+                                            applicationFailure) {
+                                cause = applicationFailure.getCause();
+                            }
+                            return failCreate(request, operation, admission.reservation(), cause);
+                        })
                 .thenCompose(stage -> stage);
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> failCreate(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
             ZLinkCreationOperationIdentity operation,
-            ZLinkObjectReservation reservation) {
+            ZLinkObjectReservation reservation,
+            Throwable cause) {
         var terminal =
                 new ZLinkCreationOperationTerminal(
                         operation,
@@ -228,44 +290,74 @@ final class ZLinkUserSpotOperationHandler
                 .thenCompose(
                         result -> {
                             if (result == ZLinkObjectAbortResult.ABORTED) {
-                                return replayFailedTerminal(INVALID_REQUEST_TERMINAL);
+                                return CompletableFuture.failedFuture(
+                                        ZLinkRequestFailureMapping.receivedFailure(
+                                                ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
+                                                "User Spot creation failed",
+                                                FAILURE_SPOT_CREATE_FAILED,
+                                                Map.of(),
+                                                cause));
                             }
-                            return authorityStore
-                                    .readCreationTerminal(operation, OPEN)
-                                    .thenCompose(
-                                            read ->
-                                                    read instanceof ZLinkCreationTerminalFound found
-                                                            ? replayFailedTerminal(
-                                                                    found.terminalEnvelope())
-                                                            : failed(
-                                                                    TERMINAL_CONFLICT,
-                                                                    FAILURE_SPOT_GENERATION_STALE,
-                                                                    "User Spot reservation changed"));
+                            return replayAfterConflict(request, operation);
                         });
     }
 
-    /**
-     * Replays the retained Failed terminal from its stored result and failure code. The terminal is
-     * decoded, not compared with fixed bytes, so a terminal another language wrote replays too.
-     */
-    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> replayFailedTerminal(
-            byte[] envelope) {
-        ZLinkServiceM6BWireCodec.ActorCreationTerminal decoded;
+    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> replayAfterConflict(
+            ZLinkInternalMeshNode.UserSpotCreateRequest request,
+            ZLinkCreationOperationIdentity operation) {
+        return authorityStore
+                .readCreationTerminal(operation, OPEN)
+                .thenCompose(
+                        read ->
+                                read instanceof ZLinkCreationTerminalFound found
+                                        ? replayTerminal(request, found.terminalEnvelope())
+                                        : CompletableFuture.failedFuture(
+                                                moving("User Spot reservation changed")));
+    }
+
+    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> replayTerminal(
+            ZLinkInternalMeshNode.UserSpotCreateRequest request, byte[] envelope) {
         try {
-            decoded =
-                    new ZLinkServiceM6BWireCodec()
-                            .decodeCreationOperationTerminal(
-                                    envelope, meshName, node.status().routingId());
-        } catch (RuntimeException undecodable) {
+            var decoded =
+                    wire.decodeCreationOperationTerminal(
+                            envelope, meshName, node.status().routingId());
+            if (decoded.terminalResult() != RequestResult.OK.value()) {
+                return failed(
+                        decoded.terminalResult(),
+                        decoded.failureCode(),
+                        "User Spot creation failed");
+            }
+            if (decoded.creation().result()
+                    == ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED) {
+                var frame = decoded.applicationPayloadFrame();
+                ZLinkMessage reply =
+                        frame == null
+                                ? null
+                                : ZLinkMessage.fromEncoded(
+                                        ZLinkEncodedPayload.from(
+                                                payloads.decodeApplicationPayload(frame).payload()),
+                                        serializer);
+                return CompletableFuture.completedFuture(
+                        response(
+                                ZLinkServiceM6BWireCodec.UserSpotCreateResult.REJECTED,
+                                request,
+                                request.intent().reservation().objectGeneration(),
+                                reply));
+            }
+        } catch (IllegalArgumentException undecodable) {
             return failed(
-                    TERMINAL_CONFLICT,
-                    FAILURE_SPOT_GENERATION_STALE,
+                    RequestResult.PROTOCOL_ERROR.value(),
+                    (int)
+                            systems.zlink.framework.runtime.protocol.ServiceWireConstants
+                                    .FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR,
                     "Invalid retained User Spot creation terminal");
         }
         return failed(
-                decoded.terminalResult(),
-                decoded.failureCode(),
-                "User Spot creation failed");
+                RequestResult.PROTOCOL_ERROR.value(),
+                (int)
+                        systems.zlink.framework.runtime.protocol.ServiceWireConstants
+                                .FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR,
+                "Unexpected retained User Spot creation result");
     }
 
     @Override
@@ -712,6 +804,7 @@ final class ZLinkUserSpotOperationHandler
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> finish(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
+            ZLinkCreationOperationIdentity operation,
             ZLinkAuthoritySnapshot snapshot,
             Admission admission,
             ZLinkSpotLifecycle.PreparedUserSpot prepared) {
@@ -723,23 +816,49 @@ final class ZLinkUserSpotOperationHandler
                             snapshot.objectGeneration(),
                             null));
         }
+        try {
+            runtime.ensureOwnerAdmissionOpen();
+        } catch (ZLinkFrameworkException failure) {
+            return SpotActivationBase.finishCleanup(failure, lifecycle.discardReserved(prepared))
+                    .thenApply(ignored -> null);
+        }
         ZLinkMessage reply = prepared.created().response().reply();
         if (!prepared.created().response().accepted()) {
+            byte[] frame =
+                    reply == null
+                            ? null
+                            : payloads.encodeApplicationPayload(
+                                    new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                            "zlink.spot-create-reply",
+                                            LEGACY_JSON_CONTENT_TYPE,
+                                            reply.toEncodedPayload(serializer).bytes()));
+            byte[] envelope =
+                    wire.encodeCreationOperationTerminal(
+                            new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
+                                    RequestResult.OK.value(),
+                                    0,
+                                    new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
+                                            ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED,
+                                            null),
+                                    frame));
+            var terminal =
+                    new ZLinkCreationOperationTerminal(
+                            operation,
+                            admission.reservation(),
+                            ZLinkCreationTerminalState.REJECTED,
+                            envelope,
+                            Instant.ofEpochMilli(request.intent().deadlineUnixMs())
+                                    .plus(ZLinkCreationOperationTerminal.RETENTION));
             return lifecycle
                     .discardReserved(prepared)
-                    .handle(
-                            (ignored, failure) ->
-                                    SpotActivationBase.finishCleanup(
-                                            failure,
-                                            authorityStore.abort(admission.reservation(), OPEN)))
-                    .thenCompose(stage -> stage)
-                    .thenApply(
+                    .thenCompose(
                             ignored ->
-                                    response(
-                                            ZLinkServiceM6BWireCodec.UserSpotCreateResult.REJECTED,
-                                            request,
-                                            snapshot.objectGeneration(),
-                                            reply));
+                                    authorityStore.reject(admission.reservation(), terminal, OPEN))
+                    .thenCompose(
+                            result ->
+                                    result == ZLinkObjectRejectResult.REJECTED
+                                            ? replayTerminal(request, envelope)
+                                            : replayAfterConflict(request, operation));
         }
         byte[] ready =
                 authorities.encodeUser(
@@ -751,7 +870,6 @@ final class ZLinkUserSpotOperationHandler
                         meshName,
                         node.status().routingId(),
                         node.status().lifecycleGeneration());
-        runtime.ensureOwnerAdmissionOpen();
         return authorityStore
                 .commit(admission.reservation(), ready, request.intent().deadlineUnixMs())
                 .thenCompose(
@@ -803,15 +921,17 @@ final class ZLinkUserSpotOperationHandler
         var allocation = snapshot.allocation();
         var pending =
                 snapshot.pendingCreation()
-                        .orElseThrow(() -> stale("User Spot creation projection is missing"));
+                        .orElseThrow(() -> moving("User Spot creation projection is missing"));
+        if (!pending.reservationId().equals(fence.reservationId())) {
+            throw moving("stale User Spot create reservation");
+        }
         var authority =
                 authorities
                         .decode(snapshot.payload())
                         .orElseThrow(() -> stale("invalid User Spot authority"));
         var factory = factories.get(request.intent().stableType());
         require(
-                factory != null
-                        && authority.user().isPresent()
+                authority.user().isPresent()
                         && authority.state() == ZLinkServiceAuthorityPayloadCodec.State.CREATING
                         && authority.spotId().equals(request.intent().spotId())
                         && authority.stableType().equals(request.intent().stableType())
@@ -825,7 +945,6 @@ final class ZLinkUserSpotOperationHandler
                         && allocation.descriptor().rid().equals(node.status().routingId())
                         && allocation.descriptorLifecycleGeneration()
                                 == node.status().lifecycleGeneration()
-                        && pending.reservationId().equals(fence.reservationId())
                         && snapshot.storeVersion().equals(fence.storeVersion())
                         && snapshot.objectGeneration() == fence.objectGeneration()
                         && snapshot.authorityOwnerGeneration() == fence.authorityOwnerGeneration()

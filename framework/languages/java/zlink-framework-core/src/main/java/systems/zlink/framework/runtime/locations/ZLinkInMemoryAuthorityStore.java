@@ -112,7 +112,7 @@ final class ZLinkInMemoryAuthorityStore {
                         var reservation = reservations.get(entry.getKey());
                         if (reservation != null
                                 && pendingReservationMatches(row, reservation.reservation)) {
-                            removeCreationRequest(reservation);
+                            removeCreationRequest(row.allocation, reservation);
                         }
                         iterator.remove();
                         removed++;
@@ -171,7 +171,7 @@ final class ZLinkInMemoryAuthorityStore {
                 var participants = new ArrayList<>(request.participants());
                 participants.set(
                         representativeIndex, representative.withRelocation(put.relocation()));
-                aggregate.request =
+                var updated =
                         new ZLinkAggregatePrepareRequest(
                                 request.aggregateId(),
                                 request.aggregateGeneration(),
@@ -181,6 +181,22 @@ final class ZLinkInMemoryAuthorityStore {
                                 request.targetDescriptorLifecycleGeneration(),
                                 request.capacityBundle(),
                                 request.targetOwner());
+                long targetOwnerGeneration = authorityOwnerGeneration;
+                for (int index = 0; index <= representativeIndex; index++) {
+                    if (updated.participants().get(index).ownerTransition()
+                            == ZLinkAuthorityGenerationTransition.NEW_OWNER) {
+                        targetOwnerGeneration++;
+                    }
+                }
+                validateMarkedAuthority(
+                        current,
+                        updated,
+                        representativeIndex,
+                        representative.ownerTransition()
+                                        == ZLinkAuthorityGenerationTransition.NEW_OWNER
+                                ? targetOwnerGeneration
+                                : current.authorityOwnerGeneration);
+                aggregate.request = updated;
                 return stored(current, now);
             }
             if (current.relocation != null
@@ -211,12 +227,14 @@ final class ZLinkInMemoryAuthorityStore {
             if (revision == Long.MAX_VALUE) return new ZLinkAuthorityGenerationExhausted();
             Row stored =
                     new Row(
-                            nextVersion(),
+                            Long.toString(revision + 1),
                             preserve.payload(),
                             current.objectGeneration,
                             current.authorityOwnerGeneration,
                             preserve.replacementOwner(),
                             current.allocation);
+            stored.validate(null);
+            revision++;
             rows.put(key, stored);
             return stored(stored, now);
         }
@@ -240,13 +258,15 @@ final class ZLinkInMemoryAuthorityStore {
             }
             Row stored =
                     new Row(
-                            nextVersion(),
+                            Long.toString(revision + 1),
                             restore.payload(),
                             current.objectGeneration,
                             current.authorityOwnerGeneration,
                             current.owner,
                             current.allocation,
                             current.relocation);
+            stored.validate(null);
+            revision++;
             rows.put(key, stored);
             return stored(stored, now);
         }
@@ -268,13 +288,15 @@ final class ZLinkInMemoryAuthorityStore {
         }
         Row stored =
                 new Row(
-                        nextVersion(),
+                        Long.toString(revision + 1),
                         reincarnatePayload != null
                                 ? reincarnatePayload
                                 : ((ZLinkAuthorityPut) mutation).payload(),
-                        reincarnatePayload != null ? ++objectGeneration : current.objectGeneration,
                         reincarnatePayload != null
-                                ? ++authorityOwnerGeneration
+                                ? objectGeneration + 1
+                                : current.objectGeneration,
+                        reincarnatePayload != null
+                                ? authorityOwnerGeneration + 1
                                 : current.authorityOwnerGeneration,
                         current.owner,
                         current.allocation,
@@ -283,6 +305,12 @@ final class ZLinkInMemoryAuthorityStore {
                                 : ((ZLinkAuthorityPut) mutation).replaceRelocation()
                                         ? ((ZLinkAuthorityPut) mutation).relocation()
                                         : current.relocation);
+        stored.validate(null);
+        revision++;
+        if (reincarnatePayload != null) {
+            objectGeneration++;
+            authorityOwnerGeneration++;
+        }
         rows.put(key, stored);
         return stored(stored, now);
     }
@@ -541,7 +569,7 @@ final class ZLinkInMemoryAuthorityStore {
         var reservation = reservations.remove(key);
         if (reservation != null && !active) {
             reservation.state = State.ABORTED;
-            removeCreationRequest(reservation);
+            removeCreationRequest(current.allocation, reservation);
         }
         rows.remove(key);
         for (String memberKey : members) {
@@ -645,12 +673,12 @@ final class ZLinkInMemoryAuthorityStore {
                     }
                     String reservationVersion = UUID.randomUUID().toString();
                     var pending = request.describeCreation(reservationVersion);
-                    long nextGeneration = ++objectGeneration;
-                    long nextOwnerGeneration = ++authorityOwnerGeneration;
-                    String storeVersion = nextVersion();
+                    long nextGeneration = objectGeneration + 1;
+                    long nextOwnerGeneration = authorityOwnerGeneration + 1;
+                    String storeVersion = Long.toString(revision + 1);
                     ZLinkObjectReservation reservation =
                             new ZLinkObjectReservation(
-                                    request.authorityKey(),
+                                    key,
                                     storeVersion,
                                     nextGeneration,
                                     nextOwnerGeneration,
@@ -658,26 +686,29 @@ final class ZLinkInMemoryAuthorityStore {
                                     request.targetDescriptor(),
                                     request.targetDescriptorLifecycleGeneration(),
                                     request.targetOwner());
-                    rows.put(
-                            request.authorityKey(),
+                    var allocation =
+                            new ZLinkPlacementAllocation(
+                                    ZLinkPlacementAllocationState.PENDING,
+                                    request.objectKind(),
+                                    request.stableType(),
+                                    request.targetDescriptor(),
+                                    request.targetDescriptorLifecycleGeneration(),
+                                    request.capacityBundle());
+                    var row =
                             new Row(
                                     storeVersion,
                                     request.creatingPayload(),
                                     nextGeneration,
                                     nextOwnerGeneration,
                                     request.targetOwner(),
-                                    new ZLinkPlacementAllocation(
-                                            ZLinkPlacementAllocationState.PENDING,
-                                            request.objectKind(),
-                                            request.stableType(),
-                                            request.targetDescriptor(),
-                                            request.targetDescriptorLifecycleGeneration(),
-                                            request.capacityBundle())));
-                    adjustPending(
-                            rows.get(request.authorityKey()).allocation,
-                            request.capacityBundle(),
-                            1);
-                    if (request.instanceActivation() == null) {
+                                    allocation);
+                    row.validate(pending);
+                    revision++;
+                    objectGeneration = nextGeneration;
+                    authorityOwnerGeneration = nextOwnerGeneration;
+                    rows.put(key, row);
+                    adjustPending(allocation, request.capacityBundle(), 1);
+                    if (allocation.objectKind() != ZLinkPlacementObjectKind.INSTANCE_SPOT) {
                         creationRequests.put(reservationVersion, request.creationRequest());
                     }
                     reservations.put(
@@ -752,15 +783,17 @@ final class ZLinkInMemoryAuthorityStore {
         if (!hasCounterRoom(revision, 1)) {
             return ZLinkObjectCommitResult.GENERATION_EXHAUSTED;
         }
-        rows.put(
-                reservation.authorityKey(),
+        var ready =
                 current.withPayloadAndAllocation(
-                        nextVersion(),
+                        Long.toString(revision + 1),
                         readyPayload,
                         withAllocationState(
-                                current.allocation, ZLinkPlacementAllocationState.ACTIVE)));
+                                current.allocation, ZLinkPlacementAllocationState.ACTIVE));
+        ready.validate(null);
+        revision++;
+        rows.put(reservation.authorityKey(), ready);
         activateAllocation(current.allocation);
-        removeCreationRequest(state);
+        removeCreationRequest(current.allocation, state);
         state.state = State.COMMITTED;
         if (terminal != null) {
             creationTerminals.put(terminal.operation(), terminal);
@@ -800,7 +833,7 @@ final class ZLinkInMemoryAuthorityStore {
                     }
                     rows.remove(reservation.authorityKey());
                     adjustPending(current.allocation, current.allocation.capacityBundle(), -1);
-                    removeCreationRequest(state);
+                    removeCreationRequest(current.allocation, state);
                     state.state = State.ABORTED;
                     revision++;
                     creationTerminals.put(terminal.operation(), terminal);
@@ -828,7 +861,7 @@ final class ZLinkInMemoryAuthorityStore {
                     }
                     rows.remove(reservation.authorityKey());
                     adjustPending(current.allocation, current.allocation.capacityBundle(), -1);
-                    removeCreationRequest(state);
+                    removeCreationRequest(current.allocation, state);
                     state.state = State.ABORTED;
                     return completed(ZLinkObjectAbortResult.ABORTED);
                 });
@@ -866,7 +899,7 @@ final class ZLinkInMemoryAuthorityStore {
                     }
                     rows.remove(reservation.authorityKey());
                     adjustPending(current.allocation, current.allocation.capacityBundle(), -1);
-                    removeCreationRequest(state);
+                    removeCreationRequest(current.allocation, state);
                     state.state = State.ABORTED;
                     creationTerminals.put(terminal.operation(), terminal);
                     return completed(ZLinkObjectAbortResult.ABORTED);
@@ -885,8 +918,11 @@ final class ZLinkInMemoryAuthorityStore {
                 });
     }
 
-    private void removeCreationRequest(ReservationState state) {
-        creationRequests.remove(state.reservation.reservationVersion());
+    private void removeCreationRequest(
+            ZLinkPlacementAllocation allocation, ReservationState state) {
+        if (allocation.objectKind() != ZLinkPlacementObjectKind.INSTANCE_SPOT) {
+            creationRequests.remove(state.reservation.reservationVersion());
+        }
     }
 
     public CompletionStage<ZLinkCreationTerminalReadResult> readCreationTerminal(
@@ -1016,11 +1052,40 @@ final class ZLinkInMemoryAuthorityStore {
                                     != DescriptorAdmission.ACCEPTED) {
                         return completed(new ZLinkAggregateConflict());
                     }
+                    validatePreparedAuthorities(request);
                     adjustPending(aggregateTargetAllocation(request), request.capacityBundle(), 1);
                     aggregates.put(
                             request.aggregateId(), new AggregateState(request, State.PREPARED));
                     return completed(new ZLinkAggregatePrepared(fence));
                 });
+    }
+
+    private void validatePreparedAuthorities(ZLinkAggregatePrepareRequest request) {
+        long nextOwnerGeneration = authorityOwnerGeneration;
+        for (int index = 0; index < request.participants().size(); index++) {
+            var participant = request.participants().get(index);
+            var row = rows.get(participant.authorityKey());
+            long ownerGeneration =
+                    participant.ownerTransition() == ZLinkAuthorityGenerationTransition.NEW_OWNER
+                            ? ++nextOwnerGeneration
+                            : row.authorityOwnerGeneration;
+            validateMarkedAuthority(row, request, index, ownerGeneration);
+        }
+    }
+
+    private static void validateMarkedAuthority(
+            Row row, ZLinkAggregatePrepareRequest request, int index, long targetOwnerGeneration) {
+        ZLinkProviderLocationRepository.validateMarkedAuthorityRecord(
+                row.payload,
+                row.objectGeneration,
+                row.authorityOwnerGeneration,
+                row.owner,
+                row.allocation,
+                row.relocation,
+                row.storeVersion,
+                request,
+                index,
+                targetOwnerGeneration);
     }
 
     private static ZLinkAuthorityRelocation preparedRelocation(
@@ -1150,7 +1215,8 @@ final class ZLinkInMemoryAuthorityStore {
                                                                             .NEW_OWNER)
                                             .count());
                     if (!hasCounterRoom(authorityOwnerGeneration, ownerGenerationCount)
-                            || !hasCounterRoom(revision, state.request.participants().size())) {
+                            || !hasCounterRoom(
+                                    revision, (long) state.request.participants().size() + 1)) {
                         return completed(ZLinkAggregateCommitResult.GENERATION_EXHAUSTED);
                     }
                     var now = clock.instant();
@@ -1195,49 +1261,56 @@ final class ZLinkInMemoryAuthorityStore {
                     } catch (ZLinkFrameworkException failure) {
                         return CompletableFuture.failedFuture(failure);
                     }
-                    relocationReplies.values().removeIf(reply -> !reply.expiresAt().isAfter(now));
                     for (var row : replies) {
-                        if (relocationReplies.containsKey(row.key())) {
+                        var existing = relocationReplies.get(row.key());
+                        if (existing != null && existing.expiresAt().isAfter(now)) {
                             return CompletableFuture.failedFuture(
                                     new ZLinkAggregateRelocationCoordinator
                                             .RelocationDataLostException(
                                             "Accepted relocation reply row already exists."));
                         }
                     }
-                    for (var row : replies) {
-                        relocationReplies.put(row.key(), new Reply(row, now.plus(row.retention())));
-                    }
+                    var updatedRows = new ArrayList<Row>(state.request.participants().size());
+                    long nextOwnerGeneration = authorityOwnerGeneration;
                     for (int index = 0; index < state.request.participants().size(); index++) {
                         var participant = state.request.participants().get(index);
                         Row current = rows.get(participant.authorityKey());
                         boolean changesOwner =
                                 participant.ownerTransition()
                                         == ZLinkAuthorityGenerationTransition.NEW_OWNER;
-                        long ownerGeneration =
-                                changesOwner
-                                        ? ++authorityOwnerGeneration
-                                        : current.authorityOwnerGeneration;
-                        ZLinkPlacementAllocation targetAllocation =
-                                changesOwner
-                                        ? aggregateTargetAllocation(
-                                                state.request, current.allocation)
-                                        : current.allocation;
                         var relocation = preparedRelocation(participant, current);
-                        rows.put(
-                                participant.authorityKey(),
+                        var updated =
                                 new Row(
-                                        nextVersion(),
+                                        Long.toString(revision + index + 1),
                                         committedPayloads.get(index),
                                         current.objectGeneration,
-                                        ownerGeneration,
+                                        changesOwner
+                                                ? ++nextOwnerGeneration
+                                                : current.authorityOwnerGeneration,
                                         changesOwner ? state.request.targetOwner() : current.owner,
-                                        targetAllocation,
+                                        changesOwner
+                                                ? aggregateTargetAllocation(
+                                                        state.request, current.allocation)
+                                                : current.allocation,
                                         relocation != null && relocation.prepared()
                                                 ? relocation.phase("committed")
-                                                : relocation));
+                                                : relocation);
+                        updated.validate(null);
+                        updatedRows.add(updated);
+                    }
+                    relocationReplies.values().removeIf(reply -> !reply.expiresAt().isAfter(now));
+                    authorityOwnerGeneration = nextOwnerGeneration;
+                    revision += updatedRows.size();
+                    for (var row : replies) {
+                        relocationReplies.put(row.key(), new Reply(row, now.plus(row.retention())));
+                    }
+                    for (int index = 0; index < updatedRows.size(); index++) {
+                        var participant = state.request.participants().get(index);
+                        Row current = rows.put(participant.authorityKey(), updatedRows.get(index));
                         membershipMutations.put(
                                 participant.authorityKey(), participant.membershipMutation());
-                        if (changesOwner) {
+                        if (participant.ownerTransition()
+                                == ZLinkAuthorityGenerationTransition.NEW_OWNER) {
                             adjustActive(
                                     current.allocation, current.allocation.capacityBundle(), -1);
                         }
@@ -1596,6 +1669,16 @@ final class ZLinkInMemoryAuthorityStore {
                 move.acceptedReplies(),
                 replyConditions,
                 replyMutations);
+        var moved =
+                new Row(
+                        Long.toString(revision + 1),
+                        move.payload(),
+                        current.objectGeneration,
+                        authorityOwnerGeneration + 1,
+                        target,
+                        allocation,
+                        move.prepared().phase("committed"));
+        moved.validate(null);
         relocationReplies.values().removeIf(reply -> !reply.expiresAt().isAfter(now));
         for (var row : move.acceptedReplies()) {
             if (relocationReplies.containsKey(row.key())) {
@@ -1606,15 +1689,8 @@ final class ZLinkInMemoryAuthorityStore {
         for (var row : move.acceptedReplies()) {
             relocationReplies.put(row.key(), new Reply(row, now.plus(row.retention())));
         }
-        var moved =
-                new Row(
-                        nextVersion(),
-                        move.payload(),
-                        current.objectGeneration,
-                        ++authorityOwnerGeneration,
-                        target,
-                        allocation,
-                        move.prepared().phase("committed"));
+        revision++;
+        authorityOwnerGeneration++;
         adjustActive(current.allocation, current.allocation.capacityBundle(), -1);
         adjustActive(allocation, allocation.capacityBundle(), 1);
         rows.put(key, moved);
@@ -1870,7 +1946,7 @@ final class ZLinkInMemoryAuthorityStore {
         return true;
     }
 
-    private static boolean hasCounterRoom(long current, int increments) {
+    private static boolean hasCounterRoom(long current, long increments) {
         return increments >= 0 && current <= Long.MAX_VALUE - increments;
     }
 
@@ -1989,6 +2065,17 @@ final class ZLinkInMemoryAuthorityStore {
 
         private Row {
             payload = payload.clone();
+        }
+
+        private void validate(ZLinkPendingObjectCreation pending) {
+            ZLinkProviderLocationRepository.validateAuthorityRecord(
+                    payload,
+                    objectGeneration,
+                    authorityOwnerGeneration,
+                    owner,
+                    allocation,
+                    pending,
+                    relocation);
         }
 
         private Row withPayloadAndAllocation(

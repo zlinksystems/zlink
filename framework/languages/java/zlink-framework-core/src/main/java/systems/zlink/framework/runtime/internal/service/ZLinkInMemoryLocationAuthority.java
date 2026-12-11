@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.internal.service;
 
-import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
 import java.time.Instant;
@@ -80,9 +79,6 @@ final class ZLinkInMemoryLocationAuthority {
         }
 
         byte[] payload = Objects.requireNonNull(mutation.payload(), "payload");
-        if (payload.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
-            throw new IllegalArgumentException("authority payload exceeds 1 MiB");
-        }
         long nextObject;
         long nextOwner;
         switch (mutation.kind()) {

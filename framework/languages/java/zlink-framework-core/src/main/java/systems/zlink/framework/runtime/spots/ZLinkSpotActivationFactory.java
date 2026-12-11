@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatch
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
@@ -110,6 +111,15 @@ final class ZLinkSpotActivationFactory {
             ZLinkBackendSpot backendSpot,
             ZLinkMessage request,
             RoutingId nodeRid) {
+        return activate(spotType, backendSpot, request, nodeRid, Long.MAX_VALUE);
+    }
+
+    CompletionStage<SpotActivationCreateResult> activate(
+            Class<? extends ZLinkSpot<?>> spotType,
+            ZLinkBackendSpot backendSpot,
+            ZLinkMessage request,
+            RoutingId nodeRid,
+            long deadlineUnixMs) {
         ZLinkMessage effectiveRequest = request == null ? ZLinkMessage.empty() : request;
         DefaultSpotContext context =
                 new DefaultSpotContext(
@@ -126,7 +136,15 @@ final class ZLinkSpotActivationFactory {
                                 spotType, ZLinkSpotRelocationCoordinationMode.FRAMEWORK_MANAGED));
         return context.prepareActivation(
                         () -> {
-                            ZLinkSpot<?> spot = createSpot(spotType, context);
+                            ZLinkSpot<?> spot;
+                            try {
+                                spot = createSpot(spotType, context);
+                            } catch (ZLinkConfigurationException failure) {
+                                if (deadlineUnixMs == Long.MAX_VALUE) {
+                                    throw failure;
+                                }
+                                throw new CreateApplicationFailure(failure);
+                            }
                             if (spot == null) {
                                 return CompletableFuture.completedFuture(
                                         new SpotActivationCreateResult(
@@ -149,9 +167,14 @@ final class ZLinkSpotActivationFactory {
                             return host.runWithOutbound(
                                     context.dispatchOutbound(),
                                     () -> {
-                                        CompletionStage<ZLinkSpotCreateResponse> creating =
-                                                ZLinkHandlerStages.fromStageSupplier(
-                                                        () -> spot.onCreate(effectiveRequest));
+                                        var creating =
+                                                ZLinkObjectCreationDeadline.runWithinDeadline(
+                                                        deadlineUnixMs,
+                                                        () ->
+                                                                invokeCreateCallback(
+                                                                        spot,
+                                                                        effectiveRequest,
+                                                                        deadlineUnixMs));
                                         return ZLinkSerialExecutionQueue.manageCurrent(creating)
                                                 .thenCompose(
                                                         response ->
@@ -169,6 +192,28 @@ final class ZLinkSpotActivationFactory {
                                     .thenApply(ignored -> (SpotActivationCreateResult) null);
                         })
                 .thenCompose(stage -> stage);
+    }
+
+    private static CompletionStage<ZLinkSpotCreateResponse> invokeCreateCallback(
+            ZLinkSpot<?> spot, ZLinkMessage request, long deadlineUnixMs) {
+        var callback = ZLinkHandlerStages.fromStageSupplier(() -> spot.onCreate(request));
+        if (deadlineUnixMs == Long.MAX_VALUE) {
+            return callback;
+        }
+        return callback.exceptionallyCompose(
+                failure -> {
+                    var cause = SpotActivationBase.unwrapCompletion(failure);
+                    return CompletableFuture.failedFuture(
+                            ZLinkObjectCreationDeadline.isCancellation(cause)
+                                    ? cause
+                                    : new CreateApplicationFailure(cause));
+                });
+    }
+
+    static final class CreateApplicationFailure extends RuntimeException {
+        CreateApplicationFailure(Throwable cause) {
+            super(cause);
+        }
     }
 
     /** Activates a relocated User Spot on the target MeshNode {@code nodeRid}. */

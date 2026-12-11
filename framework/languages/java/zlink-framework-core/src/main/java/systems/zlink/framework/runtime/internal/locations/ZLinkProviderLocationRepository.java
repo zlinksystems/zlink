@@ -47,6 +47,71 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
                         this.provider, this.descriptors, this.ownerLeaseWait);
     }
 
+    public static void validateAuthorityRecord(
+            byte[] payload,
+            long objectGeneration,
+            long authorityOwnerGeneration,
+            ZLinkLocationOwnerToken owner,
+            ZLinkPlacementAllocation allocation,
+            ZLinkPendingObjectCreation pending,
+            ZLinkAuthorityRelocation relocation) {
+        ZLinkProviderAuthorityRepository.encode(
+                authorityRecord(
+                        payload,
+                        objectGeneration,
+                        authorityOwnerGeneration,
+                        owner,
+                        allocation,
+                        pending,
+                        relocation));
+    }
+
+    public static void validateMarkedAuthorityRecord(
+            byte[] payload,
+            long objectGeneration,
+            long authorityOwnerGeneration,
+            ZLinkLocationOwnerToken owner,
+            ZLinkPlacementAllocation allocation,
+            ZLinkAuthorityRelocation relocation,
+            String visibleVersion,
+            ZLinkAggregatePrepareRequest request,
+            int index,
+            long targetOwnerGeneration) {
+        var current =
+                authorityRecord(
+                        payload,
+                        objectGeneration,
+                        authorityOwnerGeneration,
+                        owner,
+                        allocation,
+                        null,
+                        relocation);
+        ZLinkProviderAuthorityRepository.encode(
+                ZLinkProviderAuthorityRepository.markAggregateParticipant(
+                        current, request, index, targetOwnerGeneration, visibleVersion));
+    }
+
+    private static ZLinkProviderAuthorityRepository.AuthorityRecord authorityRecord(
+            byte[] payload,
+            long objectGeneration,
+            long authorityOwnerGeneration,
+            ZLinkLocationOwnerToken owner,
+            ZLinkPlacementAllocation allocation,
+            ZLinkPendingObjectCreation pending,
+            ZLinkAuthorityRelocation relocation) {
+        return new ZLinkProviderAuthorityRepository.AuthorityRecord(
+                payload,
+                objectGeneration,
+                authorityOwnerGeneration,
+                owner.ownerId(),
+                owner.leaseGeneration(),
+                allocation,
+                Optional.ofNullable(pending),
+                null,
+                null,
+                relocation);
+    }
+
     @Override
     public CompletionStage<Void> convertStoreFormat(ZLinkStoreCancellation cancellation) {
         return new ZLinkLocationStoreFormat(

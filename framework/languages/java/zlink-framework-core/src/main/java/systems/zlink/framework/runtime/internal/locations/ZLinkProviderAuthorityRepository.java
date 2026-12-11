@@ -3921,25 +3921,6 @@ final class ZLinkProviderAuthorityRepository {
                                                                 return completed(
                                                                         AggregateMarkerInstallation
                                                                                 .exhaustedResult());
-                                                            var marker =
-                                                                    new AggregateParticipantMarker(
-                                                                            fence.aggregateId(),
-                                                                            fence
-                                                                                    .aggregateGeneration(),
-                                                                            index,
-                                                                            participant
-                                                                                    .expectedStoreVersion(),
-                                                                            participant
-                                                                                    .ownerTransition(),
-                                                                            counter.value(),
-                                                                            ZLinkAggregateInventoryStore
-                                                                                    .sha256(
-                                                                                            participant
-                                                                                                    .authorityPayload()),
-                                                                            ZLinkAggregateInventoryStore
-                                                                                    .sha256(
-                                                                                            participant
-                                                                                                    .membershipMutation()));
                                                             var visibleVersion =
                                                                     current.visibleStoreVersion()
                                                                                     == null
@@ -3949,17 +3930,12 @@ final class ZLinkProviderAuthorityRepository {
                                                                             : current
                                                                                     .visibleStoreVersion();
                                                             var marked =
-                                                                    current.withAggregate(
-                                                                                    marker,
-                                                                                    visibleVersion)
-                                                                            .withRelocation(
-                                                                                    participant
-                                                                                                            .relocation()
-                                                                                                    == null
-                                                                                            ? current
-                                                                                                    .relocation()
-                                                                                            : participant
-                                                                                                    .relocation());
+                                                                    markAggregateParticipant(
+                                                                            current,
+                                                                            request,
+                                                                            index,
+                                                                            counter.value(),
+                                                                            visibleVersion);
                                                             conditions.add(
                                                                     new ZLinkStoreVersionCondition(
                                                                             rowKey,
@@ -4800,6 +4776,30 @@ final class ZLinkProviderAuthorityRepository {
     // pendingCreation}. Except for `payload`, integer fields are JSON
     // strings (64-bit values). Aggregate markers and visibleStoreVersion
     // use the shared top-level fields during aggregate recovery.
+
+    static AuthorityRecord markAggregateParticipant(
+            AuthorityRecord current,
+            ZLinkAggregatePrepareRequest request,
+            int index,
+            long targetOwnerGeneration,
+            String visibleVersion) {
+        var participant = request.participants().get(index);
+        var marker =
+                new AggregateParticipantMarker(
+                        request.aggregateId(),
+                        request.aggregateGeneration(),
+                        index,
+                        participant.expectedStoreVersion(),
+                        participant.ownerTransition(),
+                        targetOwnerGeneration,
+                        ZLinkAggregateInventoryStore.sha256(participant.authorityPayload()),
+                        ZLinkAggregateInventoryStore.sha256(participant.membershipMutation()));
+        return current.withAggregate(marker, visibleVersion)
+                .withRelocation(
+                        participant.relocation() == null
+                                ? current.relocation()
+                                : participant.relocation());
+    }
 
     static byte[] encode(AuthorityRecord value) {
         byte[] encoded = encodeUnchecked(value);
