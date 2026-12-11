@@ -161,7 +161,9 @@ without endpoint side effects. The connect token's format, verification and cons
   with `ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL` (errno `EPROTO`) without a routing ID. A connection attempt with a different ALPN is
   refused by the QUIC layer before a connection exists, so the server raises no Core event; the peer sees a handshake failure. With client certificate verification enabled, a verification failure is `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH` (`EACCES`), as for TLS.
   A rejected connect token is not a Core event: the Framework closes that routing ID as an authentication failure (as for TLS and WSS).
-- **Close:** once a connection is closed, a new send to its routing ID fails with `ENOTCONN` and pending unreliable messages are dropped. Reliable sends already accepted follow `ZLINK_OPT_LINGER`.
+- **Close:** once a connection is closed and its route is reclaimed, a new reliable send (`zlink_send_rid`) to its routing ID fails with
+  `ZLINK_SUBMIT_NOT_CONNECTED`+`EHOSTUNREACH`, as for TCP (the "STREAM RID has no route" row of the [socket README](README.en.md)). A new unreliable
+  send fails with `ENOTCONN` per the table below, and pending unreliable messages are dropped. Reliable sends already accepted follow `ZLINK_OPT_LINGER`.
   `zlink_close` returns at once as it does today, and `zlink_ctx_term` returns after the QUIC shutdown of every `udp://` connection completes. With a finite LINGER, connections still open when it expires are closed silently.
   An infinite LINGER (-1) still ends: if the peer stops responding, a connection whose sent packets go unacknowledged for 16 seconds ends as disconnected (QUIC disconnect timeout),
   and the closing side completes shutdown three PTOs after CONNECTION_CLOSE (the closing period, RFC 9000 §10.2). A routing ID is not reused before its shutdown completes.

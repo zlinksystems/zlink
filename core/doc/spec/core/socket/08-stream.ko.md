@@ -154,7 +154,8 @@ UDP는 PACKET 수신 모드에서만 쓴다. RAW mode에서 `udp://`를 bind하�
   routing ID 없는 `ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL`(errno `EPROTO`)이다. ALPN이 다른 접속은 QUIC 계층이 연결을 만들기 전에
   거절하므로 서버 Core 이벤트가 없고, 상대는 핸드셰이크 실패를 받는다. client 인증서 검증을 켠 경우의 실패는 TLS와 같이 `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH`(`EACCES`)이다.
   접속 토큰 거절은 Core 이벤트가 아니다 — Framework가 인증 실패로 그 routing ID를 끊는다(TLS·WSS와 같음).
-- **종료:** 연결을 닫으면 그 routing ID의 새 송신은 `ENOTCONN`이고 대기 중인 비신뢰 건은 버린다. 이미 받은 신뢰 송신은 `ZLINK_OPT_LINGER`를 따른다.
+- **종료:** 연결이 닫혀 route가 회수되면 그 routing ID로의 새 신뢰 송신(`zlink_send_rid`)은 TCP와 같이 `ZLINK_SUBMIT_NOT_CONNECTED`+`EHOSTUNREACH`이다
+  ([socket README](README.ko.md)의 "STREAM RID에 route 없음" 행). 새 비신뢰 송신은 아래 표의 `ENOTCONN`이고 대기 중인 비신뢰 건은 버린다. 이미 받은 신뢰 송신은 `ZLINK_OPT_LINGER`를 따른다.
   `zlink_close`는 지금처럼 바로 돌아오고, `zlink_ctx_term`은 모든 `udp://` 연결의 QUIC 종료 완료 뒤 돌아온다. LINGER가 유한하면 그 시간이 지나 남은 연결을 조용히 닫는다.
   LINGER가 무한(-1)이어도 끝이 있다: 상대가 응답하지 않으면 보낸 packet의 ACK를 16초 받지 못한 연결은 끊긴 것으로 끝나고(QUIC disconnect timeout),
   연결을 닫은 쪽은 CONNECTION_CLOSE 뒤 PTO의 3배(closing period, RFC 9000 §10.2)가 지나면 종료를 완료한다. 종료 완료 전에는 그 routing ID를 다시 쓰지 않는다.
