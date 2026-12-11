@@ -21,8 +21,55 @@ bool parse_service_record_head (std::span<const std::uint8_t> head,
                                 service::v1::ServiceRecord &record);
 void validate_service_record (const service::v1::ServiceRecord &record, std::size_t frame_count,
                               std::optional<std::size_t> payload_bytes = std::nullopt);
+zlink::message_t encode_service_record_frame (const service::v1::ServiceRecord &record,
+                                               std::optional<std::size_t> payload_bytes);
+
+zlink::message_t encode_route_mesh_spot (const spot_message_header_t &route,
+                                         const application_payload_t &application,
+                                         std::size_t payload_bytes);
+zlink::message_t encode_route_mesh_actor (const actor_message_header_t &route,
+                                          const application_payload_t &application,
+                                          std::size_t payload_bytes);
+spot_message_header_t read_route_mesh_spot (const service::v1::ServiceRecord &record);
+actor_message_header_t read_route_mesh_actor (const service::v1::ServiceRecord &record);
+
+zlink::message_t encode_actor_join_service_record (
+  const actor_join_request_t &request, const application_payload_t *application,
+  std::optional<std::size_t> payload_bytes);
+actor_join_service_record_t read_actor_join_service_record (
+  const service::v1::ActorJoin &record, const zlink::message_t *payload);
+
+zlink::message_t encode_actor_join_service_reply (
+  const actor_join_reply_tail_t &result, const application_payload_t *application,
+  std::optional<std::size_t> payload_bytes);
+std::pair<actor_join_reply_tail_t, std::optional<application_payload_t>>
+decode_actor_join_service_reply (std::uint64_t correlation,
+                                 const std::vector<std::vector<std::uint8_t>> &frames);
+
+zlink::message_t encode_bound_session_service_send (
+  const bound_session_send_t &send, const application_payload_t &application,
+  std::size_t payload_bytes);
+bound_session_send_t read_bound_session_send (const service::v1::BoundSessionSend &record);
+bound_session_replaced_t read_bound_session_replaced (const service::v1::BoundSessionReplaced &record);
+
+actor_left_command_t read_actor_left (const service::v1::ActorLeft &record);
+actor_destroy_command_t read_actor_destroy (const service::v1::ActorDestroy &record);
+message_follow_notice_t read_message_follow (const service::v1::MessageFollow &record);
+
+struct route_mesh_ingress_t
+{
+    service::v1::ServiceRecord record;
+    std::optional<std::pair<command, std::uint64_t>> reply;
+};
+
+void read_route_mesh_ingress (std::span<const std::uint8_t> head,
+                              std::size_t frames,
+                              std::optional<std::size_t> payload_bytes,
+                              bool has_reply_token,
+                              route_mesh_ingress_t &ingress);
+
 relocation_control_t relocation_service_record (
-  const service::v1::ServiceRecord &record, std::span<const std::uint8_t> payload = {});
+  const service::v1::ServiceRecord &record, const zlink::message_t *payload = nullptr);
 mesh::service_node_descriptor_t
 route_mesh_descriptor (const service::v1::ServiceRecord &record,
                        std::vector<std::uint8_t> source_routing_id);

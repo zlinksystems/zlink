@@ -22,6 +22,7 @@
 #include "runtime/transport/listener_identity.hpp"
 
 #include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 
 #include <service_wire_pilot_codec.hpp>
 #include <service_wire_codec.hpp>
@@ -181,12 +182,17 @@ bool raw_mesh_node_owner_t::reply_actor_join (
     }
     if (!port)
         return false;
-    detail::backend::raw_message_t parts{protocol::encode_actor_join_reply (
-      *request.correlation, terminal_result, failure_code, join_result, spot, membership_epoch,
-      receive_chunk_limit_bytes)};
-    if (application_reply) {
-        parts.push_back (protocol::encode_application_payload (*application_reply));
-    }
+    std::optional<zlink::message_t> body;
+    if (application_reply)
+        body.emplace (protocol::encode_service_payload_frame (*application_reply));
+    std::vector<zlink::message_t> parts;
+    parts.push_back (protocol::encode_actor_join_service_reply (
+      {{*request.correlation, terminal_result, failure_code}, join_result, spot,
+       membership_epoch, receive_chunk_limit_bytes},
+      application_reply ? &*application_reply : nullptr,
+      body ? std::optional{body->size ()} : std::nullopt));
+    if (body)
+        parts.push_back (std::move (*body));
     return port->reply (request.source_rid (), *request.reply_token (), std::move (parts));
 }
 
