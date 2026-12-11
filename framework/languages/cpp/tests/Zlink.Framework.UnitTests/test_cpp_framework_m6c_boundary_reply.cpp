@@ -156,9 +156,9 @@ void test_boundary_application_preserves_original_reply (test_context_t &test,
             {actor.key, actor.object_generation, src.node_routing_id, src.lifecycle_generation,
              actor.authority_owner_generation, 1},
             {"ActorPacket", "application/json", {static_cast<std::uint8_t> (id)}}, 5s,
-            [&, id] (foundation::operation_terminal_t terminal,
-                     ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-                auto native_bytes = std::move (completion_payload.value ());
+            foundation::completion_sink_t::with_reply ([&, id] (foundation::operation_terminal_t terminal,
+                     foundation::completion_payload_t completion_payload) {
+                auto native_bytes = std::move (completion_payload.frame.value ());
                 auto bytes = native_bytes.to_bytes ();
                 if (id == 92 || (source_expired && id == 77)) {
                     if (terminal != foundation::operation_terminal_t::transport_failed
@@ -184,11 +184,12 @@ void test_boundary_application_preserves_original_reply (test_context_t &test,
                 } else {
                     reply_matches = reply_matches
                                     && terminal == foundation::operation_terminal_t::completed
-                                    && protocol::decode_application_payload (bytes).payload_bytes ()
+                                    && completion_payload.application
+                                    && completion_payload.application->payload_bytes ()
                                          == std::vector<std::uint8_t>{0x7a};
                 }
                 ++completed;
-            },
+            }),
             protocol::wire_operation_id_t{0x1087, id}, std::nullopt, id)),
           "original request must submit");
         const auto accepted = pump_ingress (objects, source, ingress, actor);

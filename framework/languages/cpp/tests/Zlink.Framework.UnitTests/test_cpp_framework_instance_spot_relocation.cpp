@@ -850,18 +850,17 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     test.require (
       requester.operation_registry ()->register_operation (
         slot, std::chrono::steady_clock::now () + relocation_wait_budget,
-        [&] (runtime::foundation::operation_terminal_t terminal,
-             fw::result_t<zlink::message_t> reply) {
+        runtime::foundation::completion_sink_t::with_reply ([&] (runtime::foundation::operation_terminal_t terminal,
+             runtime::foundation::completion_payload_t reply) {
             ++replies;
-            test.require (terminal == runtime::foundation::operation_terminal_t::completed && reply,
+            test.require (terminal == runtime::foundation::operation_terminal_t::completed && reply.frame && reply.application,
                           "host must deliver a successful terminal with an application reply");
-            if (reply) {
-                const auto response = wire::decode_application_parts (
-                  wire::decode_application_payload (reply.value ().to_bytes ()));
+            if (reply.application) {
+                const auto response = wire::decode_application_parts (*reply.application);
                 test.require (response.size () == 2 && response.back ().to_string () == "one reply",
                               "host must deliver the original request's application reply");
             }
-        },
+        }),
         {}, {},
         runtime::foundation::operation_registry_t::request_identity_t{
           {request.operation.high, request.operation.low}, requester_lease}),

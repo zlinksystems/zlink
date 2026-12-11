@@ -568,20 +568,18 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
           return target.reply_instance_spot_activation (record, 0, 0, reply_payload);
       });
 
-    std::promise<request_result_t> activation_failure_promise;
+    std::promise<std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>> activation_failure_promise;
     auto activation_failure = activation_failure_promise.get_future ();
     auto failed_activation = activation;
     failed_activation.operation.low = 92;
     require (
       await_task (source.request_instance_spot_activation (
         remote.node_routing_id, std::move (failed_activation), std::nullopt, request_payload, 2s,
-        [&activation_failure_promise] (
-          foundation::operation_terminal_t terminal,
-          ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-            auto native_payload = std::move (completion_payload.value ());
-            auto payload = native_payload.to_bytes ();
-            activation_failure_promise.set_value ({terminal, std::move (payload)});
-        })),
+        foundation::completion_sink_t::with_reply (
+          [&activation_failure_promise] (foundation::operation_terminal_t terminal,
+                                         foundation::completion_payload_t payload) {
+              activation_failure_promise.set_value ({terminal, std::move (payload)});
+          }))),
       "failed instance activation was not submitted");
     auto failed_activation_claim =
       claim_request (target, mesh::service_mailbox_domain_t::infrastructure);
@@ -606,12 +604,10 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
     const auto failed_activation_result = activation_failure.get ();
     require (failed_activation_result.first == foundation::operation_terminal_t::completed,
              "instance activation reply changed its callback terminal");
-    const auto failed_activation_parts =
-      protocol::unpack_infrastructure_reply (failed_activation_result.second);
-    require (failed_activation_parts.size () == 1,
+    require (!failed_activation_result.second.application,
              "failed instance activation reply carried an invalid payload");
-    const auto failed_activation_header =
-      protocol::decode_reply_header (failed_activation_parts.front ());
+    const auto failed_activation_header = protocol::decode_reply_header (
+      protocol::message_bytes (failed_activation_result.second.frame.value ()));
     require (failed_activation_header.terminal_result == 104
                && failed_activation_header.failure_code == 16,
              "failed instance activation reply lost its wire failure");

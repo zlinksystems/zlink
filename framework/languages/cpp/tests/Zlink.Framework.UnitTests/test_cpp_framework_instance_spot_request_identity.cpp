@@ -64,33 +64,38 @@ void test_instance_spot_request_identity (test_context_t &test)
     request.request = true;
     request.operation = {local.lifecycle_generation, 1};
     using completion_t =
-      std::pair<fw::runtime::foundation::operation_terminal_t, fw::result_t<zlink::message_t>>;
+      std::pair<fw::runtime::foundation::operation_terminal_t, fw::runtime::foundation::completion_payload_t>;
     std::promise<completion_t> completion;
     auto completed = completion.get_future ();
     const auto submitted = await_task (requester.request_instance_spot_activation (
       request.target.target_node_routing_id, request, std::nullopt,
       wire::application_payload_t{"spot-request", "application/octet-stream", {1}}, 2s,
-      [&] (auto value, auto payload) { completion.set_value ({value, std::move (payload)}); }));
+      fw::runtime::foundation::completion_sink_t::with_reply (
+        [&] (auto value, auto payload) { completion.set_value ({value, std::move (payload)}); })));
     const wire::wire_operation_id_t operation{local.lifecycle_generation, 1};
     const auto source = requester.relocated_request_source (operation, 1);
     test.require (submitted && source && source->owner_id == lease->owner_id
                     && source->lease_generation == 11,
                   "Instance Spot request registration must retain its wire identity and lease");
+    const std::vector<std::uint8_t> reply_bytes (4096, 9);
+    auto reply_body = zlink::message_t::from (reply_bytes);
+    const auto *reply_address = reply_body.data ();
     const auto replied = requester.complete_relocated_request (
       wire::reply_relay_t{operation, 1, {1, 2}, 1, {}, 1, 1, 0, wire::framework_error_code::none},
-      wire::application_payload_t{"spot-reply", "application/octet-stream", {9}});
+      wire::application_payload_t::from_service_frame (
+        "spot-reply", "application/octet-stream", std::move (reply_body)));
     bool has_infrastructure_reply = false;
     if (completed.wait_for (1s) == std::future_status::ready) {
         const auto [terminal, payload] = completed.get ();
-        if (terminal == fw::runtime::foundation::operation_terminal_t::completed && payload) {
+        if (terminal == fw::runtime::foundation::operation_terminal_t::completed && payload.frame) {
             try {
-                const auto parts =
-                  wire::unpack_infrastructure_reply (wire::message_bytes (payload.value ()));
-                const auto header = wire::decode_reply_header (parts.front ());
+                const auto header = wire::decode_reply_header (
+                  wire::message_bytes (payload.frame.value ()));
                 has_infrastructure_reply =
-                  header.correlation == 1 && parts.size () == 2
-                  && wire::decode_application_payload (parts[1]).payload_bytes ()
-                       == std::vector<std::uint8_t>{9};
+                  header.correlation == 1 && payload.application
+                  && payload.application->service_frame ()
+                  && payload.application->service_frame ()->data () == reply_address
+                  && payload.application->payload_bytes () == reply_bytes;
             }
             catch (const wire::service_wire_error_t &) {
             }
@@ -103,15 +108,16 @@ void test_instance_spot_request_identity (test_context_t &test)
     bool actor_keeps_application_payload = false;
     if (reservation) {
         using actor_completion_t =
-          std::pair<fw::runtime::foundation::operation_terminal_t, fw::result_t<zlink::message_t>>;
+          std::pair<fw::runtime::foundation::operation_terminal_t, fw::runtime::foundation::completion_payload_t>;
         std::promise<actor_completion_t> actor_completion;
         auto actor_completed = actor_completion.get_future ();
         const auto deadline = fw::runtime::foundation::operation_registry_t::clock_t::now () + 2s;
         const auto registered = requester.register_prepared_local_operation (
           *reservation, deadline,
-          [&] (auto terminal, auto payload) {
-              actor_completion.set_value ({terminal, std::move (payload)});
-          },
+          fw::runtime::foundation::completion_sink_t::with_reply (
+            [&] (auto terminal, auto payload) {
+                actor_completion.set_value ({terminal, std::move (payload)});
+            }),
           fw::runtime::mesh_request_surface_t::actor);
         if (registered) {
             const auto &id = reservation->first;
@@ -125,16 +131,9 @@ void test_instance_spot_request_identity (test_context_t &test)
             if (actor_completed.wait_for (1s) == std::future_status::ready) {
                 const auto [terminal, payload] = actor_completed.get ();
                 if (terminal == fw::runtime::foundation::operation_terminal_t::completed
-                    && payload) {
-                    try {
-                        actor_keeps_application_payload =
-                          wire::decode_application_payload (wire::message_bytes (payload.value ()))
-                            .payload_bytes ()
-                          == std::vector<std::uint8_t>{8, 9};
-                    }
-                    catch (const wire::service_wire_error_t &) {
-                    }
-                }
+                    && payload.application)
+                    actor_keeps_application_payload =
+                      payload.application->payload_bytes () == std::vector<std::uint8_t>{8, 9};
             }
             actor_keeps_application_payload = actor_replied && actor_keeps_application_payload;
         }

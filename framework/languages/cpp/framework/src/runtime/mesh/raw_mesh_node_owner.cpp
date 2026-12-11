@@ -171,13 +171,13 @@ void observe_infrastructure_request (
   std::shared_ptr<foundation::operation_registry_t> operations,
   foundation::call_id_t operation,
   std::optional<std::uint64_t> correlation,
-  std::function<std::vector<std::uint8_t> (const detail::backend::raw_message_t &)> decode_reply)
+  std::function<protocol::operation_reply_t (std::vector<zlink::message_t>)> decode_reply)
 {
     if (operations->contains (operation)) {
         if (!settled) {
             (void) operations->fail (operation, foundation::operation_terminal_t::transport_failed);
         } else {
-            const auto &result = settled.value ();
+            auto &result = settled.value ();
             trace_mesh ("infrastructure-request-result correlation="
                         + std::to_string (correlation.value_or (0))
                         + " result=" + std::to_string (static_cast<int> (result.terminal)));
@@ -197,7 +197,7 @@ void observe_infrastructure_request (
                         else
                             (void) operations->complete (
                               operation,
-                              detail::backend::materialize_binding_part (decode_reply (
+                              decode_reply (detail::backend::materialize_binding_parts (
                                 request_failure_reply_parts (*correlation, result.terminal))));
                     } else {
                         if (result.parts.empty ())
@@ -211,8 +211,7 @@ void observe_infrastructure_request (
                             throw protocol::service_wire_error_t (
                               "infrastructure reply correlation does not match");
                         (void) operations->complete (
-                          operation, detail::backend::materialize_binding_part (decode_reply (
-                                       detail::backend::copy_binding_parts (result.parts))));
+                          operation, decode_reply (std::move (result.parts)));
                     }
                 }
                 catch (const protocol::service_wire_error_t &) {
@@ -248,7 +247,7 @@ bool start_admitted_request (const std::shared_ptr<detail::backend::raw_route_po
 void deliver_request_terminal (const std::shared_ptr<foundation::operation_registry_t> &operations,
                                foundation::call_id_t operation,
                                foundation::operation_terminal_t terminal,
-                               result_t<zlink::message_t> payload,
+                               foundation::completion_payload_t payload,
                                const raw_mesh_node_owner_t::physical_receiver_t &receiver,
                                std::optional<foundation::operation_terminal_t> metric = {})
 {
@@ -262,7 +261,7 @@ void deliver_request_terminal (const std::shared_ptr<foundation::operation_regis
         ? operations->complete (operation, std::move (public_payload), receive,
                                 metric.value_or (terminal))
         : operations->fail (operation, terminal,
-                            public_payload ? std::move (public_payload)
+                            public_payload.frame ? std::move (public_payload)
                                            : result_t<zlink::message_t>::success ({}),
                             receive, metric);
     if (!claimed && receiver)
@@ -280,7 +279,7 @@ task_t<void> run_request_admission (
   std::optional<std::uint64_t> correlation,
   std::vector<std::uint8_t> target_routing_id,
   Parts request_parts,
-  std::function<std::vector<std::uint8_t> (const detail::backend::raw_message_t &)> decode_reply,
+  std::function<protocol::operation_reply_t (std::vector<zlink::message_t>)> decode_reply,
   foundation::operation_registry_t::clock_t::time_point deadline,
   task_t<TTerminal> terminal,
   std::shared_ptr<task_completion_source_t<void>> admitted,
@@ -408,7 +407,7 @@ task_t<bool> submit_registered_request (
   std::optional<std::uint64_t> correlation,
   std::vector<std::uint8_t> target_routing_id,
   Parts request_parts,
-  std::function<std::vector<std::uint8_t> (const detail::backend::raw_message_t &)> decode_reply,
+  std::function<protocol::operation_reply_t (std::vector<zlink::message_t>)> decode_reply,
   foundation::operation_registry_t::clock_t::time_point deadline,
   task_t<TTerminal> terminal,
   std::shared_ptr<task_completion_source_t<void>> admitted = {},
@@ -851,7 +850,7 @@ void raw_mesh_node_owner_t::observe_request (
   physical_receiver_t receiver)
 {
     const auto deliver = [&] (foundation::operation_terminal_t terminal,
-                              result_t<zlink::message_t> payload,
+                              foundation::completion_payload_t payload,
                               std::optional<foundation::operation_terminal_t> metric = {}) {
         deliver_request_terminal (operations, operation, terminal, std::move (payload), receiver,
                                   metric);
@@ -898,7 +897,9 @@ void raw_mesh_node_owner_t::observe_request (
                 auto payload = protocol::application_payload_t::from_service_frame (
                   std::move (descriptor.first), std::move (descriptor.second), std::move (body));
                 (void) protocol::application_payload_hwm_bytes (payload);
-                body = protocol::encode_application_payload_message (payload);
+                deliver (foundation::operation_terminal_t::completed,
+                         protocol::operation_reply_t{{}, std::move (payload)});
+                return;
             }
             deliver (foundation::operation_terminal_t::completed,
                      result_t<zlink::message_t>::success (std::move (body)));
@@ -1785,9 +1786,9 @@ bool raw_mesh_node_owner_t::complete_relocated_request (
     const auto &id = owner->second;
     const auto &operations = owner->first;
     if (relay.terminal_result == 0 && reply)
-        return operations->complete_relocated (id,
-                                               detail::backend::materialize_binding_part (
-                                                 protocol::encode_application_payload (*reply)));
+        return operations->complete (
+          id, protocol::operation_reply_t{
+                protocol::encode_reply_header_message (relay.reply_route_id, 0, 0), reply});
     const protocol::reply_header_t failure{relay.reply_route_id, relay.terminal_result,
                                            static_cast<std::uint32_t> (relay.failure_code)};
     return operations->fail (
@@ -1994,9 +1995,9 @@ task_t<bool> raw_mesh_node_owner_t::request_user_spot_create (
           request.correlation = correlation;
           return protocol::encode_user_spot_create_header (request);
       },
-      [] (const detail::backend::raw_message_t &parts, std::uint64_t correlation) {
+      [] (std::vector<zlink::message_t> parts, std::uint64_t correlation) {
           return protocol::complete_service_infrastructure_reply (
-            protocol::command::userSpotCreate, correlation, parts);
+            protocol::command::userSpotCreate, correlation, std::move (parts));
       },
       deadline, std::move (callback), target_generation);
 }
@@ -2072,10 +2073,11 @@ task_t<bool> raw_mesh_node_owner_t::request_bound_session_bind (
     }
     registered = operations->register_operation (
       id, deadline,
-      [callback = std::move (callback), terminal_wake] (auto terminal, auto payload) {
-          terminal_wake->complete (result_t<void>::success ());
-          callback (terminal, std::move (payload));
-      },
+      foundation::completion_sink_t::with_reply (
+        [callback = std::move (callback), terminal_wake] (auto terminal, auto payload) {
+            terminal_wake->complete (result_t<void>::success ());
+            callback (terminal, std::move (payload));
+        }),
       target_routing_id, {}, {}, detail::current_wait_owner ());
     if (!registered)
         co_return false;
@@ -2086,9 +2088,9 @@ task_t<bool> raw_mesh_node_owner_t::request_bound_session_bind (
       std::move (port), std::move (peer_observer), operations, id, std::nullopt, target_routing_id,
       std::move (request_parts),
       [correlation, active = record.binding.state == protocol::bound_session_binding_state_t::active]
-        (const detail::backend::raw_message_t &parts) {
+        (std::vector<zlink::message_t> parts) {
           return protocol::complete_service_infrastructure_reply (
-            protocol::command::boundSessionBind, correlation, parts, {}, active);
+            protocol::command::boundSessionBind, correlation, std::move (parts), {}, active);
       },
       deadline, terminal_wake->task (), std::move (admitted), {}, {}, target_generation);
 }
@@ -2122,9 +2124,9 @@ raw_mesh_node_owner_t::request_bound_session_close (protocol::bound_session_clos
           record.correlation = correlation;
           return protocol::encode_bound_session_close (record);
       },
-      [] (const detail::backend::raw_message_t &parts, std::uint64_t correlation) {
+      [] (std::vector<zlink::message_t> parts, std::uint64_t correlation) {
           return protocol::complete_service_infrastructure_reply (
-            protocol::command::boundSessionClose, correlation, parts);
+            protocol::command::boundSessionClose, correlation, std::move (parts));
       },
       deadline,
       [completion] (foundation::operation_terminal_t terminal,
@@ -2133,9 +2135,7 @@ raw_mesh_node_owner_t::request_bound_session_close (protocol::bound_session_clos
           try {
               protocol::reply_header_t reply{};
               if (terminal == foundation::operation_terminal_t::completed) {
-                  const auto parts =
-                    protocol::unpack_infrastructure_reply (protocol::message_bytes (packed));
-                  reply = protocol::decode_reply_header (parts.front ());
+                  reply = protocol::decode_reply_header (protocol::message_bytes (packed));
                   if (reply.terminal_result
                       == static_cast<std::uint32_t> (protocol::request_terminal_result::ok)) {
                       completion->complete (result_t<void>::success ());
@@ -2202,9 +2202,9 @@ raw_mesh_node_owner_t::request_actor_create (std::vector<std::uint8_t> target_ro
               request.correlation = correlation;
               return protocol::encode_actor_create_header (request);
           },
-          [target_routing_id] (const detail::backend::raw_message_t &parts, std::uint64_t correlation) {
+          [target_routing_id] (std::vector<zlink::message_t> parts, std::uint64_t correlation) {
               return protocol::complete_service_infrastructure_reply (
-                protocol::command::actorCreate, correlation, parts, target_routing_id);
+                protocol::command::actorCreate, correlation, std::move (parts), target_routing_id);
           },
           deadline, std::move (callback));
     }
@@ -2233,10 +2233,11 @@ raw_mesh_node_owner_t::request_actor_create (std::vector<std::uint8_t> target_ro
     }
     registered = operations->register_operation (
       id, deadline,
-      [callback = std::move (callback), terminal_wake] (auto terminal, auto payload) {
-          terminal_wake->complete (result_t<void>::success ());
-          callback (terminal, std::move (payload));
-      },
+      foundation::completion_sink_t::with_reply (
+        [callback = std::move (callback), terminal_wake] (auto terminal, auto payload) {
+            terminal_wake->complete (result_t<void>::success ());
+            callback (terminal, std::move (payload));
+        }),
       target_routing_id, {}, {}, detail::current_wait_owner ());
     if (!registered)
         co_return false;
@@ -2244,9 +2245,9 @@ raw_mesh_node_owner_t::request_actor_create (std::vector<std::uint8_t> target_ro
     co_return co_await submit_registered_request (
       std::move (port), observe_request_peer (target_routing_id), operations, id, std::nullopt,
       target_routing_id, std::move (request_parts),
-      [target_routing_id, correlation] (const detail::backend::raw_message_t &parts) {
+      [target_routing_id, correlation] (std::vector<zlink::message_t> parts) {
           return protocol::complete_service_infrastructure_reply (
-            protocol::command::actorCreate, correlation, parts, target_routing_id);
+            protocol::command::actorCreate, correlation, std::move (parts), target_routing_id);
       },
       deadline, terminal_wake->task (), {}, {}, {}, request.reservation.target_node_generation);
 }
@@ -2469,23 +2470,10 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
     parts.push_back (std::move (payload));
     const auto id = operation_id (local.lifecycle_generation, correlation);
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
-    auto relocated_reply_packer = [correlation] (std::uint32_t terminal_result,
-                                                 std::uint32_t failure_code,
-                                                 std::optional<zlink::message_t> payload) {
-        std::vector<std::vector<std::uint8_t>> parts{
-          protocol::encode_reply_header (correlation, terminal_result, failure_code)};
-        if (payload) {
-            const auto payload_bytes = protocol::message_bytes (*payload);
-            parts.emplace_back (payload_bytes.begin (), payload_bytes.end ());
-        }
-        auto packed = protocol::pack_infrastructure_reply (parts);
-        return detail::backend::materialize_binding_part (std::move (packed));
-    };
     if (!_operations->register_operation (
           id, deadline, std::move (callback).with_admission (admitted), target_routing_id,
           mesh_request_metric_t (_request_metrics, mesh_request_surface_t::instance_spot),
-          request_identity (request.operation), detail::current_wait_owner (),
-          relocated_reply_packer)) {
+          request_identity (request.operation), detail::current_wait_owner ())) {
         co_return false;
     }
     if (target_routing_id == local.node_routing_id) {
@@ -2499,13 +2487,13 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
         co_return accepted;
     }
     const auto operations = _operations;
-    auto observe = [operations, id, correlation, relocated_reply_packer] (
+    auto observe = [operations, id, correlation] (
                      result_t<detail::backend::raw_request_completion_t> settled) {
         if (!settled) {
             (void) operations->fail (id, foundation::operation_terminal_t::transport_failed);
             return;
         }
-        const auto &completion = settled.value ();
+        auto &completion = settled.value ();
         if (completion.terminal != zlink::request_result_t::ok) {
             if (const auto terminal =
                   messaging::request_failure_mapper_t{}.transport_terminal (completion.terminal)) {
@@ -2513,30 +2501,29 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
             } else {
                 (void) operations->complete (
                   id,
-                  detail::backend::materialize_binding_part (protocol::pack_infrastructure_reply (
-                    request_failure_reply_parts (correlation, completion.terminal))));
+                  detail::backend::materialize_binding_part (
+                    request_failure_reply_parts (correlation, completion.terminal).front ()));
             }
             return;
         }
         try {
-            const auto &parts = completion.parts;
+            auto &parts = completion.parts;
             if (parts.empty ())
                 throw protocol::service_wire_error_t ("Instance Spot activation reply has no head");
             std::pair<std::string, std::string> descriptor;
             const auto reply = protocol::decode_instance_spot_service_reply (
               correlation, protocol::message_bytes (parts.front ()), parts.size (),
               parts.size () > 1 ? std::optional{parts[1].size ()} : std::nullopt, descriptor);
-            std::optional<zlink::message_t> payload;
-            if (parts.size () == 2) {
-                auto application = protocol::application_payload_t::from_service_frame (
-                  std::move (descriptor.first), std::move (descriptor.second), parts[1].copy ());
-                payload = protocol::encode_application_payload_message (application);
-            }
-            (void) operations->complete (id,
-                                         relocated_reply_packer (reply.terminal_result,
-                                                                 reply.failure_code,
-                                                                 std::move (payload)),
-                                         {}, request_metric_terminal (reply));
+            std::optional<protocol::application_payload_t> application;
+            if (parts.size () == 2)
+                application = protocol::application_payload_t::from_service_frame (
+                  std::move (descriptor.first), std::move (descriptor.second), std::move (parts[1]));
+            (void) operations->complete (
+              id, protocol::operation_reply_t{
+                    protocol::encode_reply_header_message (correlation, reply.terminal_result,
+                                                           reply.failure_code),
+                    std::move (application)},
+              {}, request_metric_terminal (reply));
         }
         catch (const protocol::service_wire_error_t &) {
             //  Spec 32-framework-error-model:91-92 — a reply that can't be
@@ -2545,12 +2532,10 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
             //  and sink classify it via reply_header_exception.
             (void) operations->complete (
               id,
-              detail::backend::materialize_binding_part (protocol::pack_infrastructure_reply (
-                detail::backend::raw_message_t{protocol::encode_reply_header (
-                  correlation,
-                  static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError),
-                  static_cast<std::uint32_t> (
-                    protocol::framework_error_code::requestProtocolError))})),
+              protocol::encode_reply_header_message (
+                correlation,
+                static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError),
+                static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError)),
               {}, foundation::operation_terminal_t::protocol_error);
         }
     };
@@ -2581,9 +2566,9 @@ task_t<bool> raw_mesh_node_owner_t::request_user_spot_close (
           request.correlation = correlation;
           return protocol::encode_user_spot_close_header (request);
       },
-      [] (const detail::backend::raw_message_t &parts, std::uint64_t correlation) {
+      [] (std::vector<zlink::message_t> parts, std::uint64_t correlation) {
           return protocol::complete_service_infrastructure_reply (
-            protocol::command::userSpotClose, correlation, parts);
+            protocol::command::userSpotClose, correlation, std::move (parts));
       },
       deadline, std::move (callback), target_generation);
 }
@@ -2591,7 +2576,7 @@ task_t<bool> raw_mesh_node_owner_t::request_user_spot_close (
 task_t<bool> raw_mesh_node_owner_t::request_infrastructure (
   const std::vector<std::uint8_t> &target_routing_id,
   const std::function<std::vector<std::uint8_t> (std::uint64_t)> &header,
-  const std::function<std::vector<std::uint8_t> (const detail::backend::raw_message_t &, std::uint64_t)>
+  const std::function<protocol::operation_reply_t (std::vector<zlink::message_t>, std::uint64_t)>
     &decode_reply,
   foundation::operation_registry_t::clock_t::time_point deadline,
   foundation::operation_registry_t::callback_t callback,
@@ -2613,10 +2598,11 @@ task_t<bool> raw_mesh_node_owner_t::request_infrastructure (
     auto ended = std::make_shared<task_completion_source_t<void>> ();
     if (!_operations->register_operation (
           id, deadline,
-          [ended, callback = std::move (callback)] (auto terminal, auto payload) {
-              ended->complete (result_t<void>::success ());
-              callback (terminal, std::move (payload));
-          },
+          foundation::completion_sink_t::with_reply (
+            [ended, callback = std::move (callback)] (auto terminal, auto payload) {
+                ended->complete (result_t<void>::success ());
+                callback (terminal, std::move (payload));
+            }),
           target_routing_id, {}, {}, detail::current_wait_owner ())) {
         co_return false;
     }
@@ -2649,7 +2635,7 @@ task_t<bool> raw_mesh_node_owner_t::request_infrastructure (
         co_return co_await submit_registered_request (
           std::move (port), observe_request_peer (target_routing_id), std::move (operations), id,
           std::nullopt, target_routing_id, std::move (request_parts),
-          [decode_reply, correlation] (const auto &parts) { return decode_reply (parts, correlation); },
+          [decode_reply, correlation] (auto parts) { return decode_reply (std::move (parts), correlation); },
           deadline,
           ended->task (), {}, {}, {}, target_lifecycle_generation);
     };

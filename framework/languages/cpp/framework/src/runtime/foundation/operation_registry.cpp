@@ -36,7 +36,7 @@ namespace zlink::framework::runtime::foundation
 {
 
 void completion_sink_t::operator() (operation_terminal_t terminal,
-                                    result_t<zlink::message_t> payload) const
+                                    completion_payload_t payload) const
 {
     if (_admitted && terminal != operation_terminal_t::completed) {
         if (terminal == operation_terminal_t::cancelled)
@@ -67,7 +67,6 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
     using clock_t = std::chrono::steady_clock;
     using callback_t = operation_registry_t::callback_t;
     using before_dispatch_t = std::function<void ()>;
-    using relocated_reply_packer_t = operation_registry_t::relocated_reply_packer_t;
     // The management budget reads this clock; tests inject a deterministic one.
     using now_t = clock_t::time_point (*) ();
 
@@ -86,8 +85,7 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
                              std::vector<std::uint8_t> target_routing_id = {},
                              mesh_request_metric_t request_metric = {},
                              std::optional<request_identity_t> request = {},
-                             std::stop_token cancellation = {},
-                             relocated_reply_packer_t relocated_reply_packer = {});
+                             std::stop_token cancellation = {});
     bool continue_operation (call_id_t id,
                              callback_t &&callback,
                              std::vector<std::uint8_t> target_routing_id);
@@ -95,22 +93,21 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
     bool contains (const call_id_t &id) const;
     std::size_t fail_target (const std::vector<std::uint8_t> &target_routing_id,
                              operation_terminal_t terminal);
-    bool complete (const call_id_t &id, result_t<zlink::message_t> payload);
-    bool complete_relocated (const call_id_t &id, zlink::message_t payload);
+    bool complete (const call_id_t &id, completion_payload_t payload);
     // Packed infrastructure replies retain their delivery terminal and payload
     // for the caller to decode; request_terminal observes their semantic result.
     bool complete (const call_id_t &id,
-                   result_t<zlink::message_t> payload,
+                   completion_payload_t payload,
                    before_dispatch_t before_dispatch,
                    operation_terminal_t request_terminal = operation_terminal_t::completed);
     bool complete_async (const call_id_t &id, std::function<task_t<void> ()> before_dispatch);
     bool cancel (const call_id_t &id);
     bool fail (const call_id_t &id,
                operation_terminal_t terminal,
-               result_t<zlink::message_t> payload = result_t<zlink::message_t>::success ({}));
+               completion_payload_t payload = {});
     bool fail (const call_id_t &id,
                operation_terminal_t terminal,
-               result_t<zlink::message_t> payload,
+               completion_payload_t payload,
                before_dispatch_t before_dispatch,
                std::optional<operation_terminal_t> request_terminal = {});
     bool unregister (const call_id_t &id);
@@ -138,7 +135,6 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
         pending_t *deadline_previous = nullptr;
         pending_t *deadline_next = nullptr;
         std::optional<request_identity_t> request;
-        relocated_reply_packer_t relocated_reply_packer;
     };
 
     template <typename Map> static auto find_pending (Map &pending, const call_id_t &id)
@@ -245,7 +241,7 @@ struct operation_completion_item_t
     operation_registry_state_t::callback_t callback;
     std::shared_ptr<operation_registry_drain_state_t> drain_state;
     operation_terminal_t terminal = operation_terminal_t::transport_failed;
-    std::optional<result_t<zlink::message_t>> payload;
+    std::optional<completion_payload_t> payload;
     completion_item_ptr_t next;
     mesh_request_metric_t request_metric;
 };
@@ -266,7 +262,7 @@ struct operation_completion_chain_t
 {
     void append (completion_item_ptr_t completion,
                  operation_terminal_t terminal,
-                 result_t<zlink::message_t> payload = result_t<zlink::message_t>::success ({}),
+                 completion_payload_t payload = {},
                  std::optional<operation_terminal_t> request_terminal = {}) noexcept
     {
         completion->finish_metrics (request_terminal.value_or (terminal));
@@ -393,7 +389,7 @@ namespace
 {
 void notify (completion_item_ptr_t completion,
              operation_terminal_t terminal,
-             result_t<zlink::message_t> payload,
+             completion_payload_t payload,
              std::optional<operation_terminal_t> request_terminal = {}) noexcept
 {
     operation_completion_chain_t completions;
@@ -409,8 +405,7 @@ bool operation_registry_state_t::register_operation (
   std::vector<std::uint8_t> target_routing_id,
   mesh_request_metric_t request_metric,
   std::optional<request_identity_t> request,
-  std::stop_token cancellation,
-  relocated_reply_packer_t relocated_reply_packer)
+  std::stop_token cancellation)
 {
     if (!callback) {
         throw std::invalid_argument ("operation callback is required");
@@ -421,7 +416,6 @@ bool operation_registry_state_t::register_operation (
     pending_t prepared;
     prepared.target_routing_id = std::move (target_routing_id);
     prepared.request = std::move (request);
-    prepared.relocated_reply_packer = std::move (relocated_reply_packer);
     prepared.id = id;
     prepared.deadline = deadline;
     auto storage = callback.completion_storage ();
@@ -575,28 +569,13 @@ bool operation_registry_state_t::take (const call_id_t &id, completion_item_ptr_
     return true;
 }
 
-bool operation_registry_state_t::complete (const call_id_t &id, result_t<zlink::message_t> payload)
+bool operation_registry_state_t::complete (const call_id_t &id, completion_payload_t payload)
 {
     return complete (id, std::move (payload), {});
 }
 
-bool operation_registry_state_t::complete_relocated (const call_id_t &id, zlink::message_t payload)
-{
-    relocated_reply_packer_t packer;
-    {
-        std::lock_guard lock (_mutex);
-        const auto found = find_pending (_entries, id);
-        if (found == _entries.end ())
-            return false;
-        packer = found->second.relocated_reply_packer;
-    }
-    if (packer)
-        payload = packer (0, 0, std::move (payload));
-    return complete (id, result_t<zlink::message_t>::success (std::move (payload)));
-}
-
 bool operation_registry_state_t::complete (const call_id_t &id,
-                                           result_t<zlink::message_t> payload,
+                                           completion_payload_t payload,
                                            before_dispatch_t before_dispatch,
                                            operation_terminal_t request_terminal)
 {
@@ -609,7 +588,7 @@ bool operation_registry_state_t::complete (const call_id_t &id,
             before_dispatch ();
     }
     catch (...) {
-        payload = result_t<zlink::message_t>::success ({});
+        payload = {};
         notify (std::move (completion), operation_terminal_t::transport_failed,
                 result_t<zlink::message_t>::success ({}));
         return true;
@@ -655,14 +634,14 @@ bool operation_registry_state_t::cancel (const call_id_t &id)
 
 bool operation_registry_state_t::fail (const call_id_t &id,
                                        operation_terminal_t terminal,
-                                       result_t<zlink::message_t> payload)
+                                       completion_payload_t payload)
 {
     return fail (id, terminal, std::move (payload), {});
 }
 
 bool operation_registry_state_t::fail (const call_id_t &id,
                                        operation_terminal_t terminal,
-                                       result_t<zlink::message_t> payload,
+                                       completion_payload_t payload,
                                        before_dispatch_t before_dispatch,
                                        std::optional<operation_terminal_t> request_terminal)
 {
@@ -680,7 +659,7 @@ bool operation_registry_state_t::fail (const call_id_t &id,
     catch (...) {
         terminal = operation_terminal_t::transport_failed;
         request_terminal.reset ();
-        payload = result_t<zlink::message_t>::success ({});
+        payload = {};
     }
     notify (std::move (completion), terminal, std::move (payload), request_terminal);
     return true;
@@ -946,13 +925,11 @@ bool operation_registry_t::register_operation (call_id_t id,
                                                std::vector<std::uint8_t> target_routing_id,
                                                mesh_request_metric_t request_metric,
                                                std::optional<request_identity_t> request,
-                                               std::stop_token cancellation,
-                                               relocated_reply_packer_t relocated_reply_packer)
+                                               std::stop_token cancellation)
 {
     return _state->register_operation (std::move (id), std::move (deadline), std::move (callback),
                                        std::move (target_routing_id), std::move (request_metric),
-                                       std::move (request), std::move (cancellation),
-                                       std::move (relocated_reply_packer));
+                                       std::move (request), std::move (cancellation));
 }
 
 bool operation_registry_t::continue_operation (call_id_t id,
@@ -979,18 +956,13 @@ std::size_t operation_registry_t::fail_target (const std::vector<std::uint8_t> &
     return _state->fail_target (std::move (target_routing_id), std::move (terminal));
 }
 
-bool operation_registry_t::complete (const call_id_t &id, result_t<zlink::message_t> payload)
+bool operation_registry_t::complete (const call_id_t &id, completion_payload_t payload)
 {
     return _state->complete (std::move (id), std::move (payload));
 }
 
-bool operation_registry_t::complete_relocated (const call_id_t &id, zlink::message_t payload)
-{
-    return _state->complete_relocated (std::move (id), std::move (payload));
-}
-
 bool operation_registry_t::complete (const call_id_t &id,
-                                     result_t<zlink::message_t> payload,
+                                     completion_payload_t payload,
                                      before_dispatch_t before_dispatch,
                                      operation_terminal_t request_terminal)
 {
@@ -1011,14 +983,14 @@ bool operation_registry_t::cancel (const call_id_t &id)
 
 bool operation_registry_t::fail (const call_id_t &id,
                                  operation_terminal_t terminal,
-                                 result_t<zlink::message_t> payload)
+                                 completion_payload_t payload)
 {
     return _state->fail (std::move (id), std::move (terminal), std::move (payload));
 }
 
 bool operation_registry_t::fail (const call_id_t &id,
                                  operation_terminal_t terminal,
-                                 result_t<zlink::message_t> payload,
+                                 completion_payload_t payload,
                                  before_dispatch_t before_dispatch,
                                  std::optional<operation_terminal_t> request_terminal)
 {

@@ -351,7 +351,7 @@ class raw_mesh_node_owner_t
       std::optional<protocol::wire_operation_id_t> operation = std::nullopt,
       std::uint8_t message_follow_hop_count = 0);
     using physical_receiver_t =
-      std::function<void (foundation::operation_terminal_t, result_t<zlink::message_t>, bool)>;
+      std::function<void (foundation::operation_terminal_t, foundation::completion_payload_t, bool)>;
     task_t<bool> request_to_actor (
       const std::vector<std::uint8_t> &target_routing_id,
       const std::optional<std::pair<std::string, std::uint64_t>> &source_actor,
@@ -701,7 +701,7 @@ class raw_mesh_node_owner_t
     task_t<bool> request_infrastructure (
       const std::vector<std::uint8_t> &target_routing_id,
       const std::function<std::vector<std::uint8_t> (std::uint64_t)> &header,
-      const std::function<std::vector<std::uint8_t> (const detail::backend::raw_message_t &, std::uint64_t)>
+      const std::function<protocol::operation_reply_t (std::vector<zlink::message_t>, std::uint64_t)>
         &decode_reply,
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t callback,
