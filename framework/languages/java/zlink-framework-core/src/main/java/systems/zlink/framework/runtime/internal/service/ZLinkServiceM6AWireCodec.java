@@ -12,7 +12,6 @@ import zlink.framework.service.v1.ServiceWireV1.RequestTerminalResult;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -26,7 +25,6 @@ import java.util.Objects;
 /** Closed M6A codec for admission, Node/Channel messaging and reply records. */
 public final class ZLinkServiceM6AWireCodec {
     public static final String BINARY_CONTENT_TYPE = "application/octet-stream";
-    private static final int MAX_ENDPOINT_BYTES = 4096;
     private static final int APPLICATION_PREFIX_BYTES = 1 + Integer.BYTES;
     private static final WireStatuses<RequestTerminalResult> TERMINALS =
             new WireStatuses<>(Map.ofEntries(
@@ -577,8 +575,8 @@ public final class ZLinkServiceM6AWireCodec {
     }
 
     private static byte[] applicationProfileFields(String packet, String content) {
-        byte[] packetName = Writer.text(packet, "packetName");
-        byte[] contentType = Writer.text(content, "contentType");
+        byte[] packetName = text(packet, "packetName");
+        byte[] contentType = text(content, "contentType");
         if (packetName.length > 0xff || contentType.length > 0xff) {
             throw protocol("application payload text exceeds text8");
         }
@@ -736,139 +734,23 @@ public final class ZLinkServiceM6AWireCodec {
         }
     }
 
-    private static final class Writer {
-        private final ByteArrayOutputStream output = new ByteArrayOutputStream();
-
-        static byte[] bytes(Consumer consumer) {
-            Writer writer = new Writer();
-            consumer.accept(writer);
-            return writer.toByteArray();
+    private static byte[] text(String value, String field) {
+        if (value == null || value.isEmpty() || value.indexOf('\0') >= 0) {
+            throw protocol(field + " must be non-empty text without NUL");
         }
-
-        void u8(int value) {
-            if (value < 0 || value > 0xff) {
-                throw protocol("value exceeds u8");
-            }
-            output.write(value);
-        }
-
-        void u16(int value) {
-            if (value < 0 || value > 0xffff) {
-                throw protocol("value exceeds u16");
-            }
-            output.write(value >>> 8);
-            output.write(value);
-        }
-
-        void u32(long value) {
-            if (value < 0 || value > 0xffff_ffffL) {
-                throw protocol("value exceeds u32");
-            }
-            output.write((int) (value >>> 24));
-            output.write((int) (value >>> 16));
-            output.write((int) (value >>> 8));
-            output.write((int) value);
-        }
-
-        void u64(long value) {
-            if (value < 0) {
-                throw protocol("value exceeds supported u64 range");
-            }
-            opaqueU64(value);
-        }
-
-        /**
-         * Writes the raw 64-bit pattern of an opaque `nonzero-u64` equality token (see {@link
-         * Reader#opaqueNonzeroU64}). Fields that carry a magnitude use the range-checked {@link
-         * #u64} instead.
-         */
-        void opaqueU64(long value) {
-            for (int shift = Long.SIZE - Byte.SIZE; shift >= 0; shift -= Byte.SIZE) {
-                output.write((int) (value >>> shift));
-            }
-        }
-
-        void text8(String value, String field) {
-            byte[] bytes = text8Bytes(value, field);
-            u8(bytes.length);
-            raw(bytes);
-        }
-
-        private static byte[] text8Bytes(String value, String field) {
-            byte[] bytes = text(value, field);
-            if (bytes.length > 0xff) {
-                throw protocol(field + " exceeds text8");
-            }
-            return bytes;
-        }
-
-        void text16(String value, String field) {
-            byte[] bytes = text(value, field);
-            if (bytes.length > MAX_ENDPOINT_BYTES) {
-                throw protocol(field + " exceeds endpoint bound");
-            }
-            u16(bytes.length);
-            raw(bytes);
-        }
-
-        void tlv(int id, byte[] value) {
-            u8(id);
-            u32(value.length);
-            raw(value);
-        }
-
-        void raw(byte[] value) {
-            output.writeBytes(value);
-        }
-
-        int size() {
-            return output.size();
-        }
-
-        byte[] toByteArray() {
-            return output.toByteArray();
-        }
-
-        private static byte[] text(String value, String field) {
-            if (value == null || value.isEmpty() || value.indexOf('\0') >= 0) {
-                throw protocol(field + " must be non-empty text without NUL");
-            }
-            return value.getBytes(StandardCharsets.UTF_8);
-        }
-
-        @FunctionalInterface
-        interface Consumer {
-            void accept(Writer writer);
-        }
+        return value.getBytes(StandardCharsets.UTF_8);
     }
 
     private static final class Reader {
         private Reader() {}
 
-        static ByteBuffer view(byte[] value) {
-            return view(value, 0);
-        }
-
         static ByteBuffer view(ByteBuffer value) {
             return Objects.requireNonNull(value, "value").slice().order(ByteOrder.BIG_ENDIAN);
-        }
-
-        static ByteBuffer view(byte[] value, int offset) {
-            Objects.requireNonNull(value, "value");
-            if (offset < 0 || offset > value.length) {
-                throw protocol("invalid reader offset");
-            }
-            return ByteBuffer.wrap(value).order(ByteOrder.BIG_ENDIAN).position(offset);
         }
 
         static int u8(ByteBuffer input, String field) {
             require(input, 1, field);
             return Byte.toUnsignedInt(input.get());
-        }
-
-        static int u16(ByteBuffer input, String field) {
-            require(input, 2, field);
-            return Short.toUnsignedInt(input.getShort());
         }
 
         static long u32(ByteBuffer input, String field) {
@@ -884,37 +766,6 @@ public final class ZLinkServiceM6AWireCodec {
             return (int) value;
         }
 
-        static long nonzeroU64(ByteBuffer input, String field) {
-            long value = nonnegativeU64(input, field);
-            if (value == 0) {
-                throw protocol(field + " must be non-zero");
-            }
-            return value;
-        }
-
-        /**
-         * Reads a `nonzero-u64` whose value is an opaque equality token: the full unsigned 64-bit
-         * range is valid and the raw bit pattern is kept in a long. Only fields that are compared
-         * for ORDER (such as descriptorRevision) may use the range-checked {@link #nonzeroU64}.
-         */
-        static long opaqueNonzeroU64(ByteBuffer input, String field) {
-            require(input, 8, field);
-            long value = input.getLong();
-            if (value == 0) {
-                throw protocol(field + " must be non-zero");
-            }
-            return value;
-        }
-
-        static long nonnegativeU64(ByteBuffer input, String field) {
-            require(input, 8, field);
-            long value = input.getLong();
-            if (value < 0) {
-                throw protocol(field + " exceeds supported JVM u64 range");
-            }
-            return value;
-        }
-
         static String text8(ByteBuffer input, String field) {
             if (!input.hasRemaining()) {
                 throw protocol("truncated " + field + ".length");
@@ -922,17 +773,6 @@ public final class ZLinkServiceM6AWireCodec {
             int length = Byte.toUnsignedInt(input.get());
             if (length == 0) {
                 throw protocol(field + " must be non-empty");
-            }
-            return decodeText(bytes(input, length, field), field);
-        }
-
-        static String text16(ByteBuffer input, String field) {
-            if (input.remaining() < Short.BYTES) {
-                throw protocol("truncated " + field + ".length");
-            }
-            int length = Short.toUnsignedInt(input.getShort());
-            if (length == 0 || length > MAX_ENDPOINT_BYTES) {
-                throw protocol(field + " has invalid length");
             }
             return decodeText(bytes(input, length, field), field);
         }
@@ -949,10 +789,6 @@ public final class ZLinkServiceM6AWireCodec {
             ByteBuffer result = input.slice(input.position(), length);
             input.position(input.position() + length);
             return result;
-        }
-
-        static void skipRemaining(ByteBuffer input) {
-            input.position(input.limit());
         }
 
         static void end(ByteBuffer input) {
