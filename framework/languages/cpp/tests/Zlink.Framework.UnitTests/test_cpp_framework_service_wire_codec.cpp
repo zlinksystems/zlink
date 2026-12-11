@@ -1088,16 +1088,6 @@ void verify_session_owner_identity_contract ()
 int main (int argc, char **argv)
 {
     assert (protocol::native_wire_writer_bounds_test_access ());
-    const auto command_golden = [] (const char *path, std::uint8_t command) {
-        const auto fixture = load_fixture (path);
-        const auto &canonical = fixture.at ("canonical");
-        const auto found =
-          std::find_if (canonical.begin (), canonical.end (), [&] (const auto &item) {
-              return item.at ("command").template get<std::uint8_t> () == command;
-          });
-        assert (found != canonical.end ());
-        return found->at ("hex").template get<std::string> ();
-    };
     if (argc == 2 && std::string_view (argv[1]) == "--command40-deadline") {
         verify_service_control_goldens (protocol::command::relocationPrepare);
         return 0;
@@ -1922,64 +1912,41 @@ int main (int argc, char **argv)
         assert (rejected);
     }
 
-    auto data_record = frozen_source (1);
-    auto &data_source = *data_record.mutable_source ()->mutable_case_1 ();
-    data_source.set_source_node_rid ("n");
-    data_source.set_source_node_generation (1);
-    data_source.set_source_owner_id ("request-source");
-    data_source.set_source_owner_lease_generation (6);
-    set_frozen_operation (data_record, frozen_pb::MESH_OPERATION_KIND_SPOT_REQUEST, 42);
-    data_record.mutable_reply_route ()->mutable_case_3 ()->set_reply_route_id (99);
-    auto &data_body = *data_record.mutable_body ()->mutable_case_6 ();
-    auto &data_target = *data_body.mutable_target_spot ();
-    data_target.set_spot_id ("room");
-    data_target.set_spot_object_generation (1);
-    data_target.set_target_node_rid ("m");
-    data_target.set_target_node_generation (2);
-    data_target.set_expected_authority_owner_generation (7);
-    data_target.set_expected_owner_lease_generation (1);
-    data_body.mutable_payload_descriptor ()->set_packet_name ("ChatRequest");
-    data_body.mutable_payload_descriptor ()->set_content_type ("application/json");
-    const std::string_view data_payload = "{\"id\":1}";
-    const auto frozen_data = fixture::frame_saved_turn (
-      data_record, {reinterpret_cast<const std::uint8_t *> (data_payload.data ()),
-                    data_payload.size ()});
-    std::string relocation_data_hex =
-      "5a4d011f000000000000000004000000000000000500000000000000060b636f6f7264696e61746f720000000000"
-      "000007066e6f64652d61000000000000000b000773746f72652d33010200170673706f742d310000000000000009"
-      "000000000000000a";
-    for (const auto byte : frozen_data) {
-        relocation_data_hex.push_back ("0123456789abcdef"[byte >> 4]);
-        relocation_data_hex.push_back ("0123456789abcdef"[byte & 15]);
-    }
-    const std::vector<std::string> relocation_control_golden{
-      "5a4d011e000000000000000004000000000000000500000000000000060b636f6f7264696e61746f720000000000"
-      "000007066e6f64652d61000000000000000b000773746f72652d33066e6f64652d62000000000000000c0c746172"
-      "6765742d6f776e657200000000000000080200170673706f742d310000000000000009000000000000000a02",
-      relocation_data_hex,
-      "5a4d0122000000000000000004000000000000000500000000000000060b636f6f7264696e61746f720000000000"
-      "000007066e6f64652d61000000000000000b000773746f72652d33010200170673706f742d310000000000000009"
-      "000000000000000a0000000000000003e3069283",
-      command_golden (ZLINK_RELOCATION_CONTROL_GOLDEN_PATH, 40),
-      /* relocationStateChunk (golden): no payloadStage byte; chunkOrdinal
-       * follows object directly. */
-      "5a4d0134000000000000000004000000000000000500000000000000060b636f6f7264696e61746f720000000000"
-      "000007066e6f64652d61000000000000000b000773746f72652d33010200170673706f742d310000000000000009"
-      "000000000000000a0000000000000010000102030405060708090a0b0c0d0e0f",
-      "5a4d0134000000000000000004000000000000000500000000000000060b636f6f7264696e61746f720000000000"
-      "000007066e6f64652d61000000000000000b000773746f72652d33010200170673706f742d310000000000000009"
-      "000000000000000a00000001000000081011121314151617"};
+    const auto control_fixture = load_fixture (
+      (std::string (ZLINK_SERVICE_CONTROL_V2_GOLDEN_DIR) + "/relocation-control-v2.json").c_str ());
+    const auto control_frames = [] (const auto &entry) {
+        std::vector<std::vector<std::uint8_t>> frames;
+        for (const auto &frame : entry.at ("framesHex"))
+            frames.push_back (from_hex (frame.template get<std::string> ()));
+        return frames;
+    };
+    const auto decode_control = [] (const auto &frames) {
+        frozen_pb::ServiceRecord record;
+        if (frames.empty () || !protocol::parse_service_record_head (frames.front (), record))
+            throw protocol::service_wire_error_t ("missing relocation control head");
+        std::optional<zlink::message_t> body;
+        if (frames.size () == 2)
+            body = zlink::message_t::from (frames[1]);
+        protocol::validate_service_record (
+          record, frames.size (), body ? std::optional{body->size ()} : std::nullopt);
+        return protocol::relocation_service_record (record, body ? &*body : nullptr);
+    };
     std::vector<protocol::relocation_control_t> decoded_controls;
-    for (const auto fixture : relocation_control_golden) {
-        const auto bytes = from_hex (fixture);
-        const auto decoded = protocol::decode_relocation_control (bytes);
-        assert (protocol::encode_relocation_control (decoded) == bytes);
+    for (const auto *name : {"relocationReady", "relocationDataPostCaptureIngress",
+                             "relocationCutover", "relocationPrepareRestore", "relocationStateChunk",
+                             "relocationStateFinalChunk"}) {
+        const auto &entries = control_fixture.at ("canonical");
+        const auto entry = std::find_if (entries.begin (), entries.end (),
+                                         [name] (const auto &value) { return value.at ("name") == name; });
+        assert (entry != entries.end ());
+        auto frames = control_frames (*entry);
+        const auto decoded = decode_control (frames);
+        assert (protocol::encode_relocation_service_frames (decoded) == frames);
         decoded_controls.push_back (decoded);
-        auto truncated = bytes;
-        truncated.pop_back ();
+        frames.front ().pop_back ();
         bool rejected = false;
         try {
-            static_cast<void> (protocol::decode_relocation_control (truncated));
+            static_cast<void> (decode_control (frames));
         }
         catch (const protocol::service_wire_error_t &) {
             rejected = true;
@@ -1994,7 +1961,18 @@ int main (int argc, char **argv)
     assert (std::holds_alternative<protocol::relocation_state_t> (decoded_controls[5]));
     const auto &ready = std::get<protocol::relocation_ready_t> (decoded_controls[0]);
     const auto &data = std::get<protocol::relocation_data_t> (decoded_controls[1]);
-    const auto &cutover = std::get<protocol::relocation_cutover_t> (decoded_controls[2]);
+    const auto &golden_cutover = std::get<protocol::relocation_cutover_t> (decoded_controls[2]);
+    assert (golden_cutover.boundary_record_count == 2);
+    assert (golden_cutover.boundary_checksum_crc32c == 1309548759u);
+    auto cutover_fixture = protocol::encode_relocation_service_frames (golden_cutover);
+    frozen_pb::ServiceRecord cutover_wire;
+    assert (protocol::parse_service_record_head (cutover_fixture.front (), cutover_wire));
+    cutover_wire.mutable_relocation_cutover ()->set_boundary_record_count (3);
+    cutover_wire.mutable_relocation_cutover ()->set_boundary_checksum_crc32c (0xe3069283u);
+    const auto three_record_cutover = cutover_wire.SerializeAsString ();
+    cutover_fixture.front ().assign (three_record_cutover.begin (), three_record_cutover.end ());
+    const auto cutover = std::get<protocol::relocation_cutover_t> (decode_control (cutover_fixture));
+    assert (protocol::encode_relocation_service_frames (cutover) == cutover_fixture);
     const auto &prepare = std::get<protocol::relocation_prepare_t> (decoded_controls[3]);
     const auto &state_chunk = std::get<protocol::relocation_state_t> (decoded_controls[4]);
     const auto &state_final_chunk = std::get<protocol::relocation_state_t> (decoded_controls[5]);
@@ -2008,9 +1986,11 @@ int main (int argc, char **argv)
           ready.object,
           protocol::relocation_role_t::target,
           static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost)};
-        const auto encoded = protocol::encode_relocation_control (failure);
-        assert (encoded[3] == static_cast<std::uint8_t> (protocol::command::relocationFailed));
-        const auto decoded = protocol::decode_relocation_control (encoded);
+        const auto encoded = protocol::encode_relocation_service_frames (failure);
+        frozen_pb::ServiceRecord wire;
+        assert (protocol::parse_service_record_head (encoded.front (), wire));
+        assert (wire.has_relocation_failed ());
+        const auto decoded = decode_control (encoded);
         assert (std::get<protocol::relocation_failed_t> (decoded) == failure);
     }
     assert (data.sender_role == protocol::relocation_role_t::source);
@@ -2026,7 +2006,7 @@ int main (int argc, char **argv)
             invalid.deadline_unix_ms = deadline;
             bool rejected = false;
             try {
-                (void) protocol::encode_relocation_control (invalid);
+                (void) protocol::encode_relocation_service_frames (invalid);
             }
             catch (const protocol::service_wire_error_t &) {
                 rejected = true;
@@ -2067,31 +2047,22 @@ int main (int argc, char **argv)
             reinterpret_cast<const std::uint8_t *> (check_input.data ()), check_input.size ()})
           == 0xe3069283u);
     }
-    {
-        /* golden malformed: zero target attempt generation, truncated chunk
-         * data, and a trailing byte are all rejected. */
-        const std::vector<std::string_view> malformed{
-          "5a4d0134000000000000000004000000000000000500000000000000000b636f6f7264696e61746f72000000"
-          "0000000007066e6f64652d61000000000000000b000773746f72652d33010200170673706f742d3100000000"
-          "00000009000000000000000a0000000000000010000102030405060708090a0b0c0d0e0f",
-          "5a4d0134000000000000000004000000000000000500000000000000060b636f6f7264696e61746f72000000"
-          "0000000007066e6f64652d61000000000000000b000773746f72652d33010200170673706f742d3100000000"
-          "00000009000000000000000a0000000000000010000102030405060708090a0b0c0d0e",
-          "5a4d0134000000000000000004000000000000000500000000000000060b636f6f7264696e61746f72000000"
-          "0000000007066e6f64652d61000000000000000b000773746f72652d33010200170673706f742d3100000000"
-          "00000009000000000000000a0000000000000010000102030405060708090a0b0c0d0e0f00"};
-        for (const auto fixture : malformed) {
-            bool rejected = false;
-            try {
-                static_cast<void> (protocol::decode_relocation_control (from_hex (fixture)));
-            }
-            catch (const protocol::service_wire_error_t &) {
-                rejected = true;
-            }
-            assert (rejected);
+    for (const auto *name : {"relocationStateZeroTargetAttemptGeneration",
+                             "relocationStateTruncatedChunkData",
+                             "relocationStateTrailingByte"}) {
+        const auto &entries = control_fixture.at ("reject");
+        const auto entry = std::find_if (entries.begin (), entries.end (),
+                                         [name] (const auto &value) { return value.at ("name") == name; });
+        assert (entry != entries.end ());
+        bool rejected = false;
+        try {
+            static_cast<void> (decode_control (control_frames (*entry)));
         }
+        catch (const protocol::service_wire_error_t &) {
+            rejected = true;
+        }
+        assert (rejected);
     }
-
     std::vector<std::vector<std::uint8_t>> frozen_records;
     auto add = [&] (frozen_pb::FrozenRecord record, bool application = true) {
         if (application && !record.body ().has_case_11 ())
@@ -2392,11 +2363,12 @@ int main (int argc, char **argv)
     {
         auto data = std::get<protocol::relocation_data_t> (decoded_controls[1]);
         auto frozen = protocol::decode_frozen_record (frozen_records[1]);
-        data.record = frozen;
-        const auto encoded = protocol::encode_relocation_control (data);
-        const auto decoded =
-          std::get<protocol::relocation_data_t> (protocol::decode_relocation_control (encoded));
+        frozen.canonical_bytes.clear ();
+        data.record = std::move (frozen);
+        const auto encoded = protocol::encode_relocation_service_frames (data);
+        const auto decoded = std::get<protocol::relocation_data_t> (decode_control (encoded));
         assert (decoded.record == data.record);
+        assert (protocol::encode_frozen_record (decoded.record) == frozen_records[1]);
     }
     {
         auto invalid = saved_node_send;
