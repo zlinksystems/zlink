@@ -282,25 +282,25 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
   } = zlink.framework.service.v1.MeshOperationKind;
   const writerVectors = [
     frozenRecord(1, 1, undefined, 0n, undefined, payload, true),
-    frozenRecord(2, 4, MESH_OPERATION_KIND_NODE_REQUEST, 1n, { case_1: { replyRouteId: 12n } }, payload, true),
+    frozenRecord(2, 4, MESH_OPERATION_KIND_NODE_REQUEST, 1n, { case_1: { replyRouteId: 12 } }, payload, true),
     frozenRecord(3, 2, undefined, 0n, undefined, channel, true),
-    frozenRecord(4, 3, MESH_OPERATION_KIND_CHANNEL_REQUEST, 2n, { case_2: { replyRouteId: 13n } }, channel, true),
+    frozenRecord(4, 3, MESH_OPERATION_KIND_CHANNEL_REQUEST, 2n, { case_2: { replyRouteId: 13 } }, channel, true),
     frozenRecord(5, 1, undefined, 3n, undefined, spot, true),
-    frozenRecord(6, 4, MESH_OPERATION_KIND_SPOT_REQUEST, 4n, { case_3: { replyRouteId: 14n } }, spot, true),
+    frozenRecord(6, 4, MESH_OPERATION_KIND_SPOT_REQUEST, 4n, { case_3: { replyRouteId: 14 } }, spot, true),
     frozenRecord(7, 2, undefined, 0n, undefined, { ...channel, topic: 'topic' }, true),
     frozenRecord(8, 1, MESH_OPERATION_KIND_ACTOR_JOIN, 5n, undefined, { control: { case_1: { current: {
       actorId: 'actor', actorObjectGeneration: 3n, membershipSpotId: 'spot', membershipSpotObjectGeneration: 4n
     } } } }),
     frozenRecord(9, 3, undefined, 6n, undefined, actor, true),
-    frozenRecord(10, 4, MESH_OPERATION_KIND_ACTOR_REQUEST, 7n, { case_4: { replyRouteId: 15n } }, actor, true),
-    frozenRecord(11, 1, MESH_OPERATION_KIND_ACTOR_REQUEST, 8n, { case_4: { replyRouteId: 16n } }, { ...payload, terminalResult: 1 }),
+    frozenRecord(10, 4, MESH_OPERATION_KIND_ACTOR_REQUEST, 7n, { case_4: { replyRouteId: 15 } }, actor, true),
+    frozenRecord(11, 1, MESH_OPERATION_KIND_ACTOR_REQUEST, 8n, { case_4: { replyRouteId: 16 } }, { ...payload, terminalResult: 1 }),
     frozenRecord(12, 1, undefined, 0n, undefined, { destination: { case_1: { targetNodeRid: Buffer.from('node-t') } } }),
     frozenRecord(13, 1, undefined, 0n, undefined, { control: {
       phase: 5, role: 2, relocation: { high: 4n, low: 5n },
       object: { case_2: { spotId: 'spot-1', spotObjectGeneration: 9n, expectedAuthorityOwnerGeneration: 10n } },
       terminalResult: 1
     } }),
-    frozenRecord(14, 2, MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST, 9n, { case_5: { replyRouteId: 17n } }, {
+    frozenRecord(14, 2, MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST, 9n, { case_5: { replyRouteId: 17 } }, {
       ...payload, sourceNodeGeneration: 8n, operationKind: 3,
       route: { case_2: {
         targetNodeRid: Buffer.from('node-t'), targetNodeGeneration: 5n, targetSpotId: 'spot-1',
@@ -335,7 +335,7 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
   );
   assert.throws(
     () => readSavedWork(frozenRecord(
-      2, 4, MESH_OPERATION_KIND_NODE_REQUEST, 0n, { case_1: { replyRouteId: 12n } }, payload, true
+      2, 4, MESH_OPERATION_KIND_NODE_REQUEST, 0n, { case_1: { replyRouteId: 12 } }, payload, true
     )),
     { name: 'ServiceWireValidationError' }
   );
