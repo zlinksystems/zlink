@@ -571,9 +571,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::seal_remote_application_actor_jo
               "source Actor authority changed during Join admission");
         }
         const auto projection = runtime::decode_actor_authority_payload (
-          authority->payload, authority->object_generation);
-        if (!projection || projection->spot_id.empty () || projection->spot_generation == 0
-            || projection->actor.actor_id ().value () != s->actor.actor_id ().value ()) {
+          authority->payload, authority->object_generation, s->actor.actor_id ().value ());
+        if (!projection || projection->spot_id.empty () || projection->spot_generation == 0) {
             co_return co_await fail_remote_actor_join (
               *s,
               result_t<actor_join_reply_t>::failure (

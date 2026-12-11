@@ -417,13 +417,13 @@ class actor_client_impl_t final : public actor_client_t,
                                                                    "actor authority lookup failed");
         }
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read.value ());
-        const auto projection = snapshot
-                                  ? zlink::framework::runtime::decode_actor_authority_payload (
-                                      snapshot->payload, snapshot->object_generation)
-                                  : std::nullopt;
-        if (!snapshot || snapshot->allocation.state != placement_allocation_state_t::active
-            || snapshot->allocation.object_kind != placement_object_kind_t::actor || !projection
-            || projection->actor.actor_id ().value () != actor_id) {
+        const auto projection =
+          snapshot && snapshot->allocation.state == placement_allocation_state_t::active
+              && snapshot->allocation.object_kind == placement_object_kind_t::actor
+            ? zlink::framework::runtime::decode_actor_authority_payload (
+                snapshot->payload, snapshot->object_generation, actor_id)
+            : std::nullopt;
+        if (!projection) {
             co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::not_found,
                                                            "actor route was not found");
         }
@@ -470,14 +470,13 @@ class actor_client_impl_t final : public actor_client_t,
                                                                    "Actor authority lookup failed");
         }
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read.value ());
-        const auto projection = snapshot
-                                  ? zlink::framework::runtime::decode_actor_authority_payload (
-                                      snapshot->payload, snapshot->object_generation)
-                                  : std::nullopt;
-        if (!snapshot || snapshot->allocation.state != placement_allocation_state_t::active
-            || snapshot->allocation.object_kind != placement_object_kind_t::actor || !projection
-            || projection->actor.actor_id () != actor.actor_id ()
-            || projection->actor.node_rid ().value () != actor.node_rid ().value ()) {
+        const auto projection =
+          snapshot && snapshot->allocation.state == placement_allocation_state_t::active
+              && snapshot->allocation.object_kind == placement_object_kind_t::actor
+            ? zlink::framework::runtime::decode_actor_authority_payload (
+                snapshot->payload, snapshot->object_generation, actor.actor_id ().value ())
+            : std::nullopt;
+        if (!projection || projection->actor.node_rid ().value () != actor.node_rid ().value ()) {
             co_return result_t<resolved_actor_t>::failure (
               framework_error_kind_t::unavailable,
               "explicit Actor route no longer identifies the current incarnation");
