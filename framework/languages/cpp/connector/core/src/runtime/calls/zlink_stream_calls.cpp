@@ -1518,6 +1518,7 @@ void schedule_request_pump (std::shared_ptr<connector_state_t> state)
               return std::string (error ? "result=failure error=" + error.message ()
                                         : "result=success bytes=" + std::to_string (bytes.size ()));
           });
+          callback_scope_t scope (*state, callback_scope_t::kind_t::receive);
           process_inbound_buffer (state, error, std::move (bytes), connection);
       });
 }
@@ -2042,6 +2043,17 @@ result_t<request_reply_t> submit_request (std::shared_ptr<void> state_handle,
                                           std::chrono::milliseconds timeout,
                                           std::optional<actor_binding_ref_t> actor_binding)
 {
+    if (state_handle) {
+        if (auto validation = callback_scope_t::validate_blocking_request (); !validation) {
+            return result_t<request_reply_t>::failure (validation.error ()->code,
+                                                       validation.error ()->message);
+        }
+        request_sending_context_t sending{
+          packet.name, actor_binding ? std::optional<std::string> (actor_binding->actor_id)
+                                     : std::nullopt,
+          packet.metadata};
+        run_request_sending (state_handle, sending);
+    }
     auto promise = std::make_shared<std::promise<result_t<request_reply_t>>> ();
     auto future = promise->get_future ();
     submit_request_async (std::move (state_handle), std::move (packet), timeout,
