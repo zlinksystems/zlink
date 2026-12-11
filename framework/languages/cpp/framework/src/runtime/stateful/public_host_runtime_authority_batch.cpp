@@ -270,7 +270,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
             if (wire.kind == protocol::command::actorLeft) {
                 if (_actor_left_target) {
                     auto command = protocol::read_actor_left (
-                      mailbox_record.service_control->actor_left ());
+                      mailbox_record.service_control->record.actor_left ());
                     auto pending =
                       _actor_left_target (std::move (command), mailbox_record.source_routing_id,
                                           mailbox_record.source_node_generation);
@@ -284,7 +284,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
             if (wire.kind == protocol::command::actorDestroy) {
                 if (actor_destroy_target) {
                     auto command = protocol::read_actor_destroy (
-                      mailbox_record.service_control->actor_destroy ());
+                      mailbox_record.service_control->record.actor_destroy ());
                     auto pending = actor_destroy_target (std::move (command.actor));
                     detail::observe_task_completion (pending, [] (const result_t<bool> &result) {
                         if (!result && result.error ())
@@ -298,7 +298,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     || mailbox_record.source_node_generation == 0)
                     continue;
                 const auto notice = protocol::read_message_follow (
-                  mailbox_record.service_control->message_follow ());
+                  mailbox_record.service_control->record.message_follow ());
                 if (message_follow_handler) {
                     try {
                         message_follow_handler (notice);
@@ -410,7 +410,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
             if (wire.kind == protocol::command::boundSessionReplaced) {
                 const auto replacement = protocol::read_bound_session_replaced (
-                  mailbox_record.service_control->bound_session_replaced ());
+                  mailbox_record.service_control->record.bound_session_replaced ());
                 trace_mesh_host ("bound-session-replacement-received",
                                  "actor=" + replacement.actor_authority.actor_id);
                 if (bound_session_operations.replaced)

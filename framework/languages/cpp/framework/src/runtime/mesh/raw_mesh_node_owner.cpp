@@ -2972,7 +2972,7 @@ raw_mesh_node_owner_t::admit_control (const service_node_descriptor_t &local,
                   false, ingress);
                 record.classify ({static_cast<protocol::command> (ingress.record.command_case ()), 0});
                 record.service_control =
-                  std::make_shared<const ::zlink::framework::service::v1::ServiceRecord> (
+                  std::make_shared<const protocol::service_control_record_t> (
                     std::move (ingress.record));
             }
         }
@@ -2988,7 +2988,7 @@ raw_mesh_node_owner_t::admit_control (const service_node_descriptor_t &local,
                 if (!record.service_control)
                     return raw_mesh_pump_result_t::protocol_error;
                 const auto command = protocol::read_actor_destroy (
-                  record.service_control->actor_destroy ());
+                  record.service_control->record.actor_destroy ());
                 if (command.actor.target_node_routing_id != local.node_routing_id
                     || command.actor.target_node_generation != local.lifecycle_generation)
                     return raw_mesh_pump_result_t::protocol_error;
@@ -3020,7 +3020,7 @@ raw_mesh_node_owner_t::admit_control (const service_node_descriptor_t &local,
                 if (!record.service_control)
                     return raw_mesh_pump_result_t::protocol_error;
                 const auto replacement = protocol::read_bound_session_replaced (
-                  record.service_control->bound_session_replaced ());
+                  record.service_control->record.bound_session_replaced ());
                 if (replacement.actor_authority.target_node_routing_id
                       != actual_source.node_routing_id
                     || replacement.actor_authority.target_node_generation

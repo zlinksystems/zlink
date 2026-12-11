@@ -56,6 +56,11 @@ actor_left_command_t read_actor_left (const service::v1::ActorLeft &record);
 actor_destroy_command_t read_actor_destroy (const service::v1::ActorDestroy &record);
 message_follow_notice_t read_message_follow (const service::v1::MessageFollow &record);
 
+struct service_control_record_t
+{
+    service::v1::ServiceRecord record;
+};
+
 struct route_mesh_ingress_t
 {
     service::v1::ServiceRecord record;
