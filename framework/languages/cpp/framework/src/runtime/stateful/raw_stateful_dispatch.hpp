@@ -80,6 +80,7 @@ struct claimed_ingress_t
     std::optional<zlink::message_t> header;
     std::optional<protocol::service_wire_header_t> service_header;
     std::optional<zlink::message_t> body;
+    std::shared_ptr<const mesh::service_application_route_t> application_route;
     std::vector<std::uint8_t> source_routing_id;
     std::uint64_t source_node_generation = 0;
     std::optional<mesh::request_source_t> source_original;
