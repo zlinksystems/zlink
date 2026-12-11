@@ -98,7 +98,7 @@ apply_bound_session_bind_async (
         const auto current_route =
           actor_gateway_runtime.resolve_bound_session_push_route (actor, staged_route);
         if (!current_route || !current_route->session_rid)
-            throw framework_exception_t (framework_error_kind_t::not_configured,
+            throw framework_exception_t (bound_session_route_unavailable_error (channel),
                                          "Framework Actor bound Session route is unavailable");
         bound_session_send_stage_trace_context_t trace_context{
           &actor_gateway_runtime, actor.actor_id ().value (), &*current_route->session_rid};

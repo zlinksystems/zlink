@@ -98,6 +98,8 @@ make_session_owner_sink (std::weak_ptr<actor_gateway_state_t> weak_state,
                   || found->second.disconnected || !found->second.bound_session_route
                   || !same_bound_session_binding_identity (*found->second.bound_session_route,
                                                            staged_route)) {
+                  if (channel)
+                      return false;
                   //  spec 26 Detailed diagnostics: name the exact reason a
                   //  bound-session push was refused so a silent drop at the
                   //  application layer stays attributable.
@@ -146,12 +148,12 @@ make_session_owner_sink (std::weak_ptr<actor_gateway_state_t> weak_state,
           });
           if (!sender_snapshot) {
               return task_t<void> (
-                result_t<void>::failure (framework_error_kind_t::not_configured,
+                result_t<void>::failure (bound_session_route_unavailable_error (channel),
                                          "bound Session route fence changed before send"));
           }
           if (!sender) {
               return task_t<void> (
-                result_t<void>::failure (framework_error_kind_t::not_configured,
+                result_t<void>::failure (bound_session_route_unavailable_error (channel),
                                          "bound Session route sender is not configured"));
           }
           try {
@@ -254,15 +256,6 @@ result_t<void> admit_bound_session_registration (const actor_bound_session_route
     return result_t<void>::success ();
 }
 
-bound_session_sink_t adapt_reliable_bound_session_sink (bound_session_reliable_sink_t sink)
-{
-    return [sink = std::move (sink)] (std::string name, stream_codec_t codec,
-                                      const zlink::message_t &payload, std::optional<std::uint8_t>,
-                                      std::optional<message_flow_reason_t> *) {
-        return sink (std::move (name), codec, payload);
-    };
-}
-
 result_t<void> bind_session_components (
   const std::shared_ptr<actor_gateway_state_t> &state,
   actor_ref_t actor_ref,
@@ -276,6 +269,13 @@ result_t<void> bind_session_components (
     const auto actor_id = std::string (actor_ref.actor_id ().value ());
     return state->sync ([&] {
         auto found = state->actors_by_id.find (actor_id);
+        const auto install_sink = [&] {
+            const bool supports_unreliable = sink.is_native ();
+            state->bound_session_sinks[actor_id] =
+              std::make_shared<bound_session_sink_t> (std::move (sink));
+            found->second.bound_session_stream_sink = false;
+            found->second.bound_session_supports_unreliable = supports_unreliable;
+        };
         bool keep_existing_sink = false;
         if (found == state->actors_by_id.end ()) {
             if (before_publish && !before_publish (*route)) {
@@ -291,7 +291,7 @@ result_t<void> bind_session_components (
                     transition->changed = true;
                 }
             }
-            state->actors_by_id.emplace (actor_id, std::move (record));
+            found = state->actors_by_id.emplace (actor_id, std::move (record)).first;
         } else {
             if (!actor_types_compatible (found->second.ref, actor_ref)) {
                 return result_t<void>::failure (framework_error_kind_t::type_mismatch,
@@ -353,11 +353,8 @@ result_t<void> bind_session_components (
                     *route = merge_bound_session_route_fence (*found->second.bound_session_route,
                                                               std::move (*route));
                     found->second.bound_session_route = *route;
-                    if (!keep_existing_sink) {
-                        found->second.bound_session_stream_sink = false;
-                        state->bound_session_sinks[actor_id] =
-                          std::make_shared<bound_session_sink_t> (std::move (sink));
-                    }
+                    if (!keep_existing_sink)
+                        install_sink ();
                     if (transition != nullptr) {
                         transition->current = *route;
                         transition->changed = false;
@@ -372,13 +369,8 @@ result_t<void> bind_session_components (
                 found->second.bound_session_route = route;
             }
         }
-        if (!keep_existing_sink) {
-            const auto current = state->actors_by_id.find (actor_id);
-            if (current != state->actors_by_id.end ())
-                current->second.bound_session_stream_sink = false;
-            state->bound_session_sinks[actor_id] =
-              std::make_shared<bound_session_sink_t> (std::move (sink));
-        }
+        if (!keep_existing_sink)
+            install_sink ();
         return result_t<void>::success ();
     });
 }
@@ -644,6 +636,7 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
     found->second.disconnected.reset ();
     found->second.bound_session_codec = codec;
     found->second.bound_session_stream_sink = true;
+    found->second.bound_session_supports_unreliable = stream._state->udp;
     found->second.binding_session_id = session_id;
     found->second.binding_token = binding_token;
     found->second.next_session_relay_sequence = 1;
@@ -712,19 +705,12 @@ result_t<void> actor_gateway_runtime_t::bind_session_route (
     const auto actor_id = std::string (actor_ref.actor_id ().value ());
     actor_bound_session_route_t route{target_node_rid, std::move (session_rid),
                                       actor_ref.object_generation ()};
-    return bind_session_components (
-      _state, std::move (actor_ref),
+    bound_session_reliable_sink_t sink =
       [weak_state = std::weak_ptr (_state), actor_id, weak_node = std::weak_ptr (node),
        serializers = &serializers, route_channel_name = std::move (route_channel_name),
        target_node_rid = std::move (target_node_rid)] (
-        std::string packet_name, stream_codec_t payload_codec, const zlink::message_t &payload,
-        std::optional<std::uint8_t> channel,
-        std::optional<message_flow_reason_t> *) -> task_t<void> {
-          // Session-Actor binding requires a native route for an unreliable push.
-          if (channel)
-              throw framework_exception_t (
-                framework_error_kind_t::invalid_operation,
-                "unreliable bound Session push requires a native Session binding");
+        std::string packet_name, stream_codec_t payload_codec,
+        const zlink::message_t &payload) -> task_t<void> {
           // Both dispatch paths retain the registry until this sink reaches its terminal.
           const auto state = weak_state.lock ();
           const auto current_actor_ref = state->sync ([&] () -> std::optional<actor_ref_t> {
@@ -759,8 +745,10 @@ result_t<void> actor_gateway_runtime_t::bind_session_route (
               throw framework_exception_t (runtime::messaging::map_submit_result_error_kind (sent),
                                            "actor session send failed");
           co_return;
-      },
-      codec, replace_existing, std::move (route));
+      };
+    return bind_session_components (_state, std::move (actor_ref),
+                                    bound_session_sink_t (std::move (sink)), codec,
+                                    replace_existing, std::move (route));
 }
 
 result_t<void> actor_gateway_runtime_t::bind_session_sink (
@@ -770,7 +758,7 @@ result_t<void> actor_gateway_runtime_t::bind_session_sink (
   bool replace_existing)
 {
     return bind_session_components (_state, std::move (actor_ref),
-                                    adapt_reliable_bound_session_sink (std::move (sink)), codec,
+                                    bound_session_sink_t (std::move (sink)), codec,
                                     replace_existing, std::nullopt);
 }
 
@@ -782,9 +770,33 @@ result_t<void> actor_gateway_runtime_t::bind_session_route (
   bool replace_existing)
 {
     return bind_session_components (_state, std::move (actor_ref),
-                                    adapt_reliable_bound_session_sink (std::move (sink)), codec,
+                                    bound_session_sink_t (std::move (sink)), codec,
                                     replace_existing, std::move (route));
 }
+
+namespace
+{
+result_t<actor_bound_session_transition_t> replace_bound_session_route (
+  const std::shared_ptr<actor_gateway_state_t> &state,
+  actor_ref_t actor_ref,
+  bound_session_sink_t sink,
+  actor_bound_session_route_t route,
+  stream_codec_t codec,
+  const std::function<bool (const actor_bound_session_route_t &)> &before_publish)
+{
+    actor_bound_session_transition_t transition;
+    const auto bound =
+      bind_session_components (state, std::move (actor_ref), std::move (sink), codec, true,
+                               std::move (route), &transition, before_publish);
+    if (!bound) {
+        return result_t<actor_bound_session_transition_t>::failure (
+          bound.error_kind (),
+          bound.error () ? bound.error ()->what () : "bound Session route replacement failed");
+    }
+    return result_t<actor_bound_session_transition_t>::success (std::move (transition));
+}
+
+} // namespace
 
 result_t<actor_bound_session_transition_t> actor_gateway_runtime_t::replace_session_route (
   actor_ref_t actor_ref,
@@ -793,28 +805,21 @@ result_t<actor_bound_session_transition_t> actor_gateway_runtime_t::replace_sess
   stream_codec_t codec,
   std::function<bool (const actor_bound_session_route_t &)> before_publish)
 {
-    return replace_session_route (std::move (actor_ref),
-                                  adapt_reliable_bound_session_sink (std::move (sink)),
-                                  std::move (route), codec, std::move (before_publish));
+    return replace_bound_session_route (_state, std::move (actor_ref),
+                                        bound_session_sink_t (std::move (sink)),
+                                        std::move (route), codec, before_publish);
 }
 
 result_t<actor_bound_session_transition_t> actor_gateway_runtime_t::replace_session_route (
   actor_ref_t actor_ref,
-  bound_session_sink_t sink,
+  bound_session_native_sink_t sink,
   actor_bound_session_route_t route,
   stream_codec_t codec,
   std::function<bool (const actor_bound_session_route_t &)> before_publish)
 {
-    actor_bound_session_transition_t transition;
-    const auto bound =
-      bind_session_components (_state, std::move (actor_ref), std::move (sink), codec, true,
-                               std::move (route), &transition, before_publish);
-    if (!bound) {
-        return result_t<actor_bound_session_transition_t>::failure (
-          bound.error_kind (),
-          bound.error () ? bound.error ()->what () : "bound Session route replacement failed");
-    }
-    return result_t<actor_bound_session_transition_t>::success (std::move (transition));
+    return replace_bound_session_route (_state, std::move (actor_ref),
+                                        bound_session_sink_t (std::move (sink)),
+                                        std::move (route), codec, before_publish);
 }
 
 result_t<void>
@@ -925,7 +930,13 @@ record_bound_session_route_on_lane (const std::shared_ptr<actor_gateway_state_t>
     found->second.bound = true;
     found->second.disconnected.reset ();
     found->second.bound_session_route = std::move (route);
-    if (sink && !found->second.bound_session_stream_sink)
+    if (sink || (!found->second.bound_session_stream_sink
+                 && previous_sink == state->bound_session_sinks.end ())) {
+        const auto &published = *found->second.bound_session_route;
+        found->second.bound_session_supports_unreliable =
+          published.session_rid.has_value () && published.binding_generation != 0;
+    }
+    if (sink)
         state->bound_session_sinks.at (actor_id) = std::move (sink);
     if (found->second.bound_session_stream_sink)
         found->second.bound_session_route->binding_token = found->second.binding_token;
@@ -1048,6 +1059,7 @@ actor_gateway_runtime_t::retire_bound_session_route (const actor_ref_t &actor_re
                                             "bound Session route fence is stale");
         }
         found->second.bound_session_route.reset ();
+        found->second.bound_session_supports_unreliable = false;
         found->second.bound = false;
         found->second.disconnected = actor_disconnect_terminal (found->second.disconnected);
         _state->bound_session_sinks.erase (actor_id);
@@ -1178,6 +1190,7 @@ void actor_gateway_runtime_t::unbind_session_stream (std::string actor_id,
             stream = found->second.bound_stream;
             actor_slot = found->second.actor_slot;
             found->second.bound_session_stream_sink = false;
+            found->second.bound_session_supports_unreliable = false;
             found->second.bound_session_route.reset ();
             found->second.binding_session_id.clear ();
             found->second.binding_token = 0;

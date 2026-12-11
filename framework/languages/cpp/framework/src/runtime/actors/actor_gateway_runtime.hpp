@@ -21,6 +21,7 @@
 #include <set>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace zlink::framework::runtime::protocol
@@ -138,11 +139,47 @@ struct actor_bound_session_transition_t
 
 using bound_session_reliable_sink_t =
   std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &)>;
-using bound_session_sink_t = std::function<task_t<void> (std::string,
-                                                         stream_codec_t,
-                                                         const zlink::message_t &,
-                                                         std::optional<std::uint8_t>,
-                                                         std::optional<message_flow_reason_t> *)>;
+using bound_session_native_sink_t =
+  std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &,
+                              std::optional<std::uint8_t>,
+                              std::optional<message_flow_reason_t> *)>;
+
+class bound_session_sink_t
+{
+  public:
+    explicit bound_session_sink_t (bound_session_reliable_sink_t sink) : _sink (std::move (sink)) {}
+    explicit bound_session_sink_t (bound_session_native_sink_t sink) : _sink (std::move (sink)) {}
+
+    bool is_native () const
+    {
+        return std::holds_alternative<bound_session_native_sink_t> (_sink);
+    }
+
+    task_t<void> operator() (std::string name,
+                             stream_codec_t codec,
+                             const zlink::message_t &payload,
+                             std::optional<std::uint8_t> channel,
+                             std::optional<message_flow_reason_t> *drop_reason) const
+    {
+        if (!channel) {
+            if (const auto *reliable = std::get_if<bound_session_reliable_sink_t> (&_sink))
+                return (*reliable) (std::move (name), codec, payload);
+        }
+        return std::get<bound_session_native_sink_t> (_sink) (
+          std::move (name), codec, payload, channel, drop_reason);
+    }
+
+  private:
+    std::variant<bound_session_reliable_sink_t, bound_session_native_sink_t> _sink;
+};
+
+inline framework_error_kind_t bound_session_route_unavailable_error (
+  std::optional<std::uint8_t> channel)
+{
+    return channel ? framework_error_kind_t::invalid_operation
+                   : framework_error_kind_t::not_configured;
+}
+
 using bound_session_replacement_handler_t =
   std::function<bool (const runtime::protocol::bound_session_replaced_t &)>;
 
@@ -153,6 +190,7 @@ struct actor_record_t
     std::shared_ptr<task_completion_source_t<void>> disconnected;
     stream_codec_t bound_session_codec = stream_codec_t::message_pack;
     bool bound_session_stream_sink = false;
+    bool bound_session_supports_unreliable = false;
     std::optional<zlink::message_t> create_payload;
     std::optional<actor_bound_session_route_t> bound_session_route;
     std::string binding_session_id;
@@ -464,7 +502,7 @@ class actor_gateway_runtime_t
       std::function<bool (const actor_bound_session_route_t &)> before_publish = {});
     result_t<actor_bound_session_transition_t> replace_session_route (
       actor_ref_t actor_ref,
-      bound_session_sink_t sink,
+      bound_session_native_sink_t sink,
       actor_bound_session_route_t route,
       stream_codec_t codec,
       std::function<bool (const actor_bound_session_route_t &)> before_publish);

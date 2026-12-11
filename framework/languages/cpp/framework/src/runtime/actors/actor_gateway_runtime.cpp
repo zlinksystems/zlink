@@ -866,7 +866,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
     std::shared_ptr<runtime::stateful::stream_session_registry_t> session_registry;
     std::optional<std::uint64_t> stream_binding_token;
     bool local_submission = false;
-    bool udp_submission = false;
+    bool supports_unreliable = false;
     std::shared_ptr<detail::bound_session_delivery_fence_t> completion_fence;
     detail::actor_gateway_state_t::bound_session_sender_t remote_sender;
     stream_header_t header;
@@ -917,10 +917,9 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
             local_submission =
               found->second.bound_session_stream_sink || !found->second.bound_session_route;
             queue_key = bound_session_send_queue_key (actor_id, found->second);
+            supports_unreliable = found->second.bound_session_supports_unreliable;
             if (found->second.bound_session_stream_sink) {
                 stream_binding_token = found->second.binding_token;
-                udp_submission =
-                  found->second.bound_stream && found->second.bound_stream->_state->udp;
                 if (found->second.bound_stream)
                     session_registry = found->second.bound_stream->_state->session_registry.lock ();
             }
@@ -929,10 +928,6 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
     });
     if (admission)
         return bound_session_send_call_t (send_call_t (std::move (*admission)));
-    if (!sink && !remote_sender) {
-        return bound_session_send_call_t (send_call_t (result_t<void>::failure (
-          framework_error_kind_t::not_configured, "actor bound session has no send sink")));
-    }
     if (queue_key.actor_id.empty ()) {
         queue_key = {actor_id, {}, std::nullopt, _expected_binding_generation, 0, true};
     }
@@ -942,10 +937,16 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
        sink = std::move (sink), session_registry = std::move (session_registry),
        remote_sender = std::move (remote_sender), actor_ref = *_actor_ref,
        expected_binding_generation = _expected_binding_generation, header = std::move (header),
-       payload, codec, stream_binding_token, local_submission, udp_submission,
+       payload, codec, stream_binding_token, local_submission, supports_unreliable,
        completion_fence = std::move (completion_fence)] (
         const std::string &name, const send_call_t::metadata_map_t &,
         std::optional<std::uint8_t> channel) mutable -> task_t<void> {
+          if ((!sink && !remote_sender) || (channel && !supports_unreliable)) {
+              return task_t<void> (result_t<void>::failure (
+                detail::bound_session_route_unavailable_error (channel),
+                channel ? "actor bound Session has no unreliable push route"
+                        : "actor bound session has no send sink"));
+          }
           if (completion_fence && !completion_fence->try_add ())
               completion_fence.reset ();
           std::function<void (result_t<void>)> complete;
@@ -958,7 +959,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
           if (native_session ? tracer.enabled (message_flow_log_mode_t::detailed)
                              : tracer.capture_enabled ()) {
               complete = [state, actor_id, session_rid = queue_key.session_rid, native_session,
-                          after = std::move (complete)] (result_t<void> terminal) {
+                          channel, after = std::move (complete)] (result_t<void> terminal) {
                   if ((terminal || !native_session)
                       && detail::message_flow_tracer_t (state->dispatch)
                            .enabled (message_flow_log_mode_t::detailed)) {
@@ -967,7 +968,9 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                         [&] { return terminal ? "ok" : "failed"; }, nullptr,
                         session_rid ? &*session_rid : nullptr);
                   }
-                  if (!terminal && !native_session)
+                  if (!terminal && !native_session
+                      && !(channel && terminal.error ()
+                           && terminal.error ()->kind () == framework_error_kind_t::invalid_operation))
                       trace_detached_bound_session_send_failure (
                         state, actor_id, "delivery_failed", message_flow_reason_t::target_closed,
                         nullptr, session_rid ? &*session_rid : nullptr);
@@ -987,13 +990,13 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                   }
               };
           }
-          std::optional<task_t<void>> udp_accepted;
-          if (udp_submission && channel) {
-              auto accepted = std::make_shared<task_completion_source_t<void>> ();
-              udp_accepted.emplace (accepted->task ());
-              complete = [accepted = std::move (accepted),
-                          after = std::move (complete)] (result_t<void> terminal) mutable {
-                  accepted->complete (terminal);
+          std::optional<task_t<void>> unreliable_completion;
+          if (channel) {
+              auto completion = std::make_shared<task_completion_source_t<void>> ();
+              unreliable_completion.emplace (completion->task ());
+              complete = [completion = std::move (completion),
+                          after = std::move (complete)] (result_t<void> terminal) {
+                  completion->complete (terminal);
                   if (after)
                       after (std::move (terminal));
               };
@@ -1047,8 +1050,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                 state, queue_key.actor_id, "fifo_accepted", [] { return "accepted"; }, nullptr,
                 queue_key.session_rid ? &*queue_key.session_rid : nullptr);
           }
-          if (udp_accepted)
-              return std::move (*udp_accepted);
+          if (unreliable_completion)
+              return std::move (*unreliable_completion);
           return task_t<void> (result_t<void>::success ());
       }));
 }
