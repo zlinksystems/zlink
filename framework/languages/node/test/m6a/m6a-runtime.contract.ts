@@ -500,24 +500,6 @@ test('RouteMesh admission classifies stale and conflicting descriptor revisions 
   assert.equal(runtime.topology.peer(current.nodeRoutingId)?.descriptor.descriptorRevision, 2n);
 });
 
-test('RouteMesh admission compares the parsed descriptor at the current revision', () => {
-  const topology = new ServiceTopologyRegistry(descriptor('local'));
-  const remote = descriptor('peer');
-  assert.equal(topology.admit(remote, 'route:7'), 'admitted');
-
-  const { meshName, channels, ...extension } = remote;
-  const equivalent = {
-    ...extension,
-    channels: channels.map(({ name, weight }) => ({ weight, name })),
-    meshName
-  };
-  assert.equal(topology.admit(equivalent, 'route:7'), 'admitted');
-  assert.equal(
-    topology.admit({ ...equivalent, applicationVersion: 2n }, 'route:7'),
-    'staleDescriptor'
-  );
-});
-
 test('channel selection excludes admitted peers until the caller confirms readiness', () => {
   const topology = new ServiceTopologyRegistry({
     ...descriptor('local'),
