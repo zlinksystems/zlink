@@ -225,9 +225,16 @@ zlink_redis_is_bind_conflict() {
      "${details}" == *"bind for"*"failed"* ]]
 }
 
+# Every docker create/start/rm of a sample Redis container uses this one
+# deadline. A loaded host can need longer than the default; raise it with
+# ZLINK_REDIS_DOCKER_TIMEOUT_SECONDS.
+zlink_redis_docker_timeout_seconds() {
+  printf '%s\n' "${ZLINK_REDIS_DOCKER_TIMEOUT_SECONDS:-10}"
+}
+
 zlink_redis_remove_by_id() {
   local container_id="$1"
-  local docker_timeout_seconds=10
+  local docker_timeout_seconds="$(zlink_redis_docker_timeout_seconds)"
 
   [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || return 1
   timeout -k 2s "${docker_timeout_seconds}s" docker rm -fv "${container_id}" \
@@ -250,8 +257,8 @@ zlink_redis_remove_attempt() {
 zlink_redis_start_scoped() {
   local scope="$1"
   local image="${2:-redis:7-alpine}"
-  local docker_timeout_seconds="${3:-10}"
-  local run_id="${4:-$$}"
+  local docker_timeout_seconds="$(zlink_redis_docker_timeout_seconds)"
+  local run_id="${3:-$$}"
   local range_size=$((zlink_cpp_sample_redis_port_max - zlink_cpp_sample_redis_port_min + 1))
   local start_offset=$(((BASHPID + RANDOM) % range_size))
   local attempt port name create_output create_status container_id
