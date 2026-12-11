@@ -347,6 +347,43 @@ class asio_engine_t : public i_engine
     }
 
 #ifdef ZLINK_BUILD_TESTS
+    //  Test-only read-only view of the engine I/O state, for the wake-invariant
+    //  failure dump. Plain loads, no locks; the caller accepts that the values
+    //  are a racy snapshot taken from a foreign thread.
+    struct test_wake_snapshot_t
+    {
+        fd_t fd;
+        bool read_pending;
+        bool write_pending;
+        bool in_read_drain;
+        bool io_error;
+        bool output_stopped;
+        bool input_decoded_message_backpressure;
+        bool input_decoder_allocation_backpressure;
+        bool handshaking;
+        size_t total_pending_bytes;
+        size_t last_read_bytes;
+        size_t last_read_request_size;
+    };
+    test_wake_snapshot_t test_wake_snapshot () const
+    {
+        test_wake_snapshot_t s;
+        s.fd = _transport_adapter.fd;
+        s.read_pending = _pipeline.read_pending;
+        s.write_pending = _pipeline.write_pending;
+        s.in_read_drain = _pipeline.in_read_drain;
+        s.io_error = _pipeline.io_error;
+        s.output_stopped = _output_stopped;
+        s.input_decoded_message_backpressure =
+          _input_stop_reason == input_decoded_message_backpressure;
+        s.input_decoder_allocation_backpressure =
+          _input_stop_reason == input_decoder_allocation_backpressure;
+        s.handshaking = _connection_facade.handshaking;
+        s.total_pending_bytes = _pipeline.total_pending_bytes;
+        s.last_read_bytes = _pipeline.last_read_bytes;
+        s.last_read_request_size = _pipeline.last_read_request_size;
+        return s;
+    }
     void test_set_stream_encoder_write_target_size (size_t size_)
     {
         _pipeline.stream_encoder_write_target_size = size_;

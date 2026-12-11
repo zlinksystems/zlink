@@ -2,10 +2,11 @@
 
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
-
+#include "wake_state_dump.hpp"
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -775,10 +776,14 @@ struct multi_pollout_wait_state_t
     int errno_value;
     int64_t max_wait_ms;
     std::chrono::steady_clock::time_point latest_recovered_at;
+    //  Per client, for the failure dump only: when its POLLOUT was reported.
+    std::vector<std::chrono::steady_clock::time_point> recovered_at;
+    std::vector<unsigned char> recovered_seen;
 };
 
 void wait_for_dealer_pollout (void *poller_, void *client_,
-                              multi_pollout_wait_state_t *state_)
+                              multi_pollout_wait_state_t *state_,
+                              size_t client_index_)
 {
     const std::chrono::steady_clock::time_point started =
       std::chrono::steady_clock::now ();
@@ -808,6 +813,10 @@ void wait_for_dealer_pollout (void *poller_, void *client_,
         if (poll_rc == 1 && event.socket == client_
             && (event.events & ZLINK_POLLOUT) != 0) {
             ++state_->recovered_count;
+            if (client_index_ < state_->recovered_seen.size ()) {
+                state_->recovered_seen[client_index_] = 1;
+                state_->recovered_at[client_index_] = completed;
+            }
             if (state_->recovered_count == 1
                 || completed > state_->latest_recovered_at)
                 state_->latest_recovered_at = completed;
@@ -820,6 +829,50 @@ void wait_for_dealer_pollout (void *poller_, void *client_,
                                 : EIO);
         }
     }
+}
+
+//  Test-only forced failure for exercising the failure dump. Unset by default.
+//  "1": the drain gives up after its first record (one dump, at the drain).
+//  "2": same, and the POLLOUT-timeout dump is not suppressed.
+int forced_dump_failure_mode ()
+{
+    const char *value = getenv ("ZLINK_TEST_WAKE_DUMP_FORCE");
+    return value && *value ? atoi (value) : 0;
+}
+
+//  Called only after the case has already decided it failed.
+void dump_wake_failure_state (
+  const char *stage_, void *server_, const std::vector<void *> &clients_,
+  const std::vector<size_t> &drained_,
+  const std::vector<zlink_completion_id_t> &writable_tokens_,
+  multi_pollout_wait_state_t *wait_state_,
+  const std::chrono::steady_clock::time_point &drain_started_,
+  size_t drained_total_, int drain_error_)
+{
+    wake_dump_input_t input;
+    input.stage = stage_;
+    input.server = server_;
+    input.clients = clients_;
+    input.drained = drained_;
+    input.drained_total = drained_total_;
+    input.drain_errno = drain_error_;
+    input.elapsed_since_drain_start_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds> (
+        std::chrono::steady_clock::now () - drain_started_)
+        .count ();
+    input.pollout_ms.assign (clients_.size (), -1);
+    input.wait_tokens.assign (writable_tokens_.begin (),
+                              writable_tokens_.end ());
+    {
+        std::lock_guard<std::mutex> lock (wait_state_->mutex);
+        for (size_t i = 0; i < clients_.size (); ++i)
+            if (wait_state_->recovered_seen[i])
+                input.pollout_ms[i] =
+                  std::chrono::duration_cast<std::chrono::milliseconds> (
+                    wait_state_->recovered_at[i] - drain_started_)
+                    .count ();
+    }
+    wake_state_dump (input);
 }
 
 void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
@@ -1084,6 +1137,8 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
     }
 
     multi_pollout_wait_state_t wait_state;
+    wait_state.recovered_seen.assign (multi_dealer_count, 0);
+    wait_state.recovered_at.resize (multi_dealer_count);
     bool waiter_armed = false;
     bool waiters_blocked = false;
     std::vector<void *> pollers (multi_dealer_count, NULL);
@@ -1110,7 +1165,7 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
         for (size_t i = 0; i < multi_dealer_count; ++i)
             waiters.push_back (std::thread (wait_for_dealer_pollout,
                                             pollers[i], clients[i],
-                                            &wait_state));
+                                            &wait_state, i));
         {
             std::unique_lock<std::mutex> lock (wait_state.mutex);
             waiter_armed = wait_state.cv.wait_for (
@@ -1125,6 +1180,7 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
         for (size_t i = 0; waiters_blocked && i < multi_dealer_count; ++i)
             waiters_blocked = wait_until_poller_wait_is_active (pollers[i]);
 
+        const int forced_dump_mode = forced_dump_failure_mode ();
         while (lwm_ready_clients < multi_dealer_count) {
             const int recv_rc =
               zlink_recv (server, &payload[0], payload.size (), 0);
@@ -1152,8 +1208,16 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
             if (drained[client_index] == lwm_drain_records)
                 ++lwm_ready_clients;
             ++drained_total;
+            if (forced_dump_mode != 0 && drained_total == 1) {
+                drain_error = EAGAIN;
+                break;
+            }
         }
         drain_completed_at = std::chrono::steady_clock::now ();
+        if (drain_error != 0)
+            dump_wake_failure_state (
+              "drain_eagain", server, clients, drained, writable_tokens,
+              &wait_state, drain_started, drained_total, drain_error);
     }
 
     const int64_t drain_elapsed_ms =
@@ -1163,6 +1227,12 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
 
     for (size_t i = 0; i < waiters.size (); ++i)
         waiters[i].join ();
+
+    if (fill_ready && wait_state.errno_value != 0
+        && forced_dump_failure_mode () != 1)
+        dump_wake_failure_state (
+          "pollout_timeout", server, clients, drained, writable_tokens,
+          &wait_state, drain_started, drained_total, drain_error);
 
     int64_t recovery_after_drain_ms = -1;
     if (wait_state.recovered_count == multi_dealer_count) {

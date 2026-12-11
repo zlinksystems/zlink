@@ -1222,10 +1222,33 @@ endif()
 # Level-triggered wake/lost-wake contract suite. Keep the two exact internal
 # race reproducers in their owning executables and expose them as focused gates
 # beside the public poll/poller matrix.
+# The 100-client case dumps pipe, session and engine state when it fails, so
+# this executable links the test build of Core (ZLINK_BUILD_TESTS, no IPO)
+# like the unit tests do. Only the dump translation unit sees Core internals.
 add_executable(
   test_wake_invariants
-  ${INTEGRATION_TEST_ROOT}/test_wake_invariants.cpp)
-target_link_libraries(test_wake_invariants ${TESTUTIL_LIB})
+  ${INTEGRATION_TEST_ROOT}/test_wake_invariants.cpp
+  ${INTEGRATION_TEST_ROOT}/wake_state_dump.cpp)
+get_target_property(CORE_TEST_BINARY_DIR_FOR_WAKE test-core BINARY_DIR)
+set_source_files_properties(
+  ${INTEGRATION_TEST_ROOT}/wake_state_dump.cpp
+  PROPERTIES
+    INCLUDE_DIRECTORIES "${CORE_TEST_INTERNAL_INCLUDE_DIRS};${ZLINK_CORE_SOURCE_DIR}/src;${ZLINK_CORE_SOURCE_DIR}/src/runtime;${BUNDLED_BOOST_INCLUDE_DIR}"
+    COMPILE_DEFINITIONS "ZLINK_INTERNAL_BUILD=1;ZLINK_BUILD_TESTS=1")
+if(MSVC)
+  set_source_files_properties(
+    ${INTEGRATION_TEST_ROOT}/wake_state_dump.cpp
+    PROPERTIES COMPILE_OPTIONS "/FI${CORE_TEST_BINARY_DIR_FOR_WAKE}/platform.hpp")
+else()
+  set_source_files_properties(
+    ${INTEGRATION_TEST_ROOT}/wake_state_dump.cpp
+    PROPERTIES COMPILE_OPTIONS "-include;${CORE_TEST_BINARY_DIR_FOR_WAKE}/platform.hpp")
+endif()
+target_link_libraries(test_wake_invariants testutil-common test-core)
+set_property(TARGET test_wake_invariants PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)
+if(RT_LIBRARY)
+  target_link_libraries(test_wake_invariants ${RT_LIBRARY})
+endif()
 
 add_executable(
   test_two_poller_wake
