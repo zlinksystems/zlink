@@ -2503,11 +2503,8 @@ export class ServiceStatefulRuntime {
     try {
       binding = this.registry.validateBoundSession(actor, expectedBindingGeneration);
     } catch (error) {
-      if (error instanceof ServiceStaleGenerationError) {
-        return this.registry.binding(actor)?.sessionOwnerNodeRid === this.nodeRid
-          ? SubmitResult.NotConnected
-          : SubmitResult.NotFound;
-      }
+      // Session-Actor binding §12: a stale binding fence ends Unavailable wherever the owner is.
+      if (error instanceof ServiceStaleGenerationError) return SubmitResult.NotConnected;
       throw error;
     }
     const actorFence = this.tryActorFence(actor);
