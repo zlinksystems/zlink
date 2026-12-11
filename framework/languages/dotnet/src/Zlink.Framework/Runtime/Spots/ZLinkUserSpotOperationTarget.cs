@@ -45,6 +45,11 @@ internal sealed class ZLinkUserSpotOperationTarget(
             return ReadTerminal(operation, retained);
         if (snapshot is null)
             throw Moving(operation.SpotId);
+        if (
+            snapshot.Allocation.State == ZLinkPlacementAllocationState.Active
+            && snapshot.ObjectGeneration == reservation.ObjectGeneration
+        )
+            return SuccessCreate(UserSpotCreateResult.Created, operation, reply: null);
         ValidateCreateFence(operation, snapshot, reservation.TargetDescriptor);
         if (
             snapshot.ReservedCreation is not { } pending
@@ -95,7 +100,8 @@ internal sealed class ZLinkUserSpotOperationTarget(
             return await FailAsync(operation, operationId, reservation, CancellationToken.None)
                 .ConfigureAwait(false);
 
-        PreparedReservedSpot prepared;
+        PreparedReservedSpot? prepared = null;
+        var abortedWhilePreparing = false;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -112,7 +118,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 requestPayload,
                 codecs
             );
-            prepared = await catalog
+            var preparation = catalog
                 .PrepareReservedAsync(
                     factory.InstanceType,
                     operation.SpotId,
@@ -121,7 +127,27 @@ internal sealed class ZLinkUserSpotOperationTarget(
                     request,
                     cancellationToken
                 )
-                .ConfigureAwait(false);
+                .AsTask();
+            try
+            {
+                await ((Task)preparation)
+                    .WaitAsync(cancellationToken)
+                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                if (!preparation.IsCompleted)
+                {
+                    // Release the Store reservation while the callback drains.
+                    await authorityStore
+                        .AbortAsync(reservation, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    abortedWhilePreparing = true;
+                }
+            }
+            finally
+            {
+                prepared = await preparation.ConfigureAwait(false);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            locationLifecycle?.EnsureOwnerAdmissionOpen();
         }
         catch (Exception exception)
             when (ZLinkCreationApplicationException.IsPrimary(exception)
@@ -133,29 +159,19 @@ internal sealed class ZLinkUserSpotOperationTarget(
         }
         catch
         {
-            await authorityStore
-                .AbortAsync(reservation, CancellationToken.None)
-                .ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            throw;
-        }
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            locationLifecycle?.EnsureOwnerAdmissionOpen();
-        }
-        catch
-        {
             try
             {
-                await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
+                if (prepared is not null)
+                    await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
             }
             finally
             {
-                await authorityStore
-                    .AbortAsync(reservation, CancellationToken.None)
-                    .ConfigureAwait(false);
+                if (!abortedWhilePreparing)
+                    await authorityStore
+                        .AbortAsync(reservation, CancellationToken.None)
+                        .ConfigureAwait(false);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             throw;
         }
         if (prepared.Response is { Accepted: false } rejectedResponse)

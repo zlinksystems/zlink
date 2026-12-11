@@ -9875,9 +9875,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
 
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
-            _stop?.Token ?? CancellationToken.None
-        );
+        var stop = _stop?.Token ?? CancellationToken.None;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
         try
         {
@@ -9887,23 +9886,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     : await target.CloseAsync(record.Close, deadline.Token).ConfigureAwait(false);
             return ValidateUserSpotTerminal(record, terminal);
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
         {
-            return new UserSpotOperationTerminal(
-                RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
+            const string message = "User Spot operation was canceled.";
+            return MapUserSpotException(
+                stop.IsCancellationRequested
+                    ? ZLinkRequestFailureMapper.CreateShutdownRequestException(message, exception)
+                    : ZLinkRequestFailureMapper.CreateTimedOutRequestException(message, exception)
             );
         }
-        catch (ZLinkFrameworkException exception)
+        catch (Exception exception)
         {
             return MapUserSpotException(exception);
-        }
-        catch
-        {
-            return new UserSpotOperationTerminal(
-                RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.RequestFailed
-            );
         }
     }
 
@@ -10150,7 +10144,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
     }
 
-    private static UserSpotOperationTerminal MapUserSpotException(ZLinkFrameworkException exception)
+    private static UserSpotOperationTerminal MapUserSpotException(Exception exception)
     {
         var terminal = ZLinkRequestFailureMapper.TargetFailureReply(exception);
         return new UserSpotOperationTerminal(terminal.Result, terminal.FailureCode);
@@ -10349,9 +10343,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
 
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
-            _stop?.Token ?? CancellationToken.None
-        );
+        var stop = _stop?.Token ?? CancellationToken.None;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
         try
         {
@@ -10360,23 +10353,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 .ConfigureAwait(false);
             return ValidateActorCreateTerminal(operation, terminal);
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
         {
-            return new ActorCreateOperationTerminal(
-                RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
+            const string message = "Actor create was canceled.";
+            return MapActorCreateException(
+                stop.IsCancellationRequested
+                    ? ZLinkRequestFailureMapper.CreateShutdownRequestException(message, exception)
+                    : ZLinkRequestFailureMapper.CreateTimedOutRequestException(message, exception)
             );
         }
-        catch (ZLinkFrameworkException exception)
+        catch (Exception exception)
         {
             return MapActorCreateException(exception);
-        }
-        catch
-        {
-            return new ActorCreateOperationTerminal(
-                RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.ActorCreateFailed
-            );
         }
     }
 
@@ -10537,9 +10525,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
     }
 
-    private static ActorCreateOperationTerminal MapActorCreateException(
-        ZLinkFrameworkException exception
-    )
+    private static ActorCreateOperationTerminal MapActorCreateException(Exception exception)
     {
         var terminal = ZLinkRequestFailureMapper.TargetFailureReply(exception);
         return new ActorCreateOperationTerminal(terminal.Result, terminal.FailureCode);

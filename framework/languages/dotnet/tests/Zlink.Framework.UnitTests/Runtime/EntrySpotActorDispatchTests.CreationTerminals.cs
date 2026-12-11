@@ -12,6 +12,9 @@ public sealed partial class EntrySpotActorDispatchTests
 {
     [Theory]
     [InlineData("reject")]
+    [InlineData("accept-replay")]
+    [InlineData("active-without-local-spot")]
+    [InlineData("late-accept")]
     [InlineData("cancel")]
     [InlineData("before-callback")]
     [InlineData("pre-cancel")]
@@ -21,13 +24,24 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         var node = new CapturingSpotNode();
         IZLinkLocationRepository store = null!;
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var acceptedLate = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var probe = new BlockingSpotCreateProbe
         {
             Create = async token =>
             {
                 if (exit == "cancel")
                     await Task.Delay(Timeout.InfiniteTimeSpan, token);
-                return ZLinkSpotCreateResponse.Reject("denied");
+                if (exit == "late-accept")
+                {
+                    await released.Task;
+                    acceptedLate.SetResult();
+                }
+                return exit is "accept-replay" or "late-accept"
+                    ? ZLinkSpotCreateResponse.Accept()
+                    : ZLinkSpotCreateResponse.Reject("denied");
             },
         };
         var (runtime, _) = await CreateStartedRuntimeAsync(
@@ -127,13 +141,111 @@ public sealed partial class EntrySpotActorDispatchTests
                     checked((ulong)owner.LeaseGeneration),
                     1
                 ),
-                checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds())
+                checked(
+                    (ulong)
+                        DateTimeOffset
+                            .UtcNow.AddSeconds(exit == "late-accept" ? 1 : 5)
+                            .ToUnixTimeMilliseconds()
+                )
             );
             var operationId = new ZLinkCreationOperationId(operation.SourceNodeRid, 1, 1, 1);
             var target = node.UserSpotOperationTarget!;
             using var cancellation = new CancellationTokenSource();
             switch (exit)
             {
+                case "accept-replay":
+                case "active-without-local-spot":
+                    var created = new UserSpotCreateCompletion(
+                        UserSpotCreateResult.Created,
+                        spotId,
+                        reservation.ObjectGeneration
+                    );
+                    if (exit == "accept-replay")
+                    {
+                        var accepted = await target.CreateAsync(operation, cancellation.Token);
+                        Assert.Equal(created, accepted.Completion);
+                    }
+                    else
+                    {
+                        var readyPayload = ZLinkUserSpotAuthorityPayloadCodec.Encode(
+                            new(
+                                ZLinkUserSpotAuthorityState.Ready,
+                                stableType,
+                                spotId,
+                                owner.OwnerId,
+                                checked((ulong)owner.LeaseGeneration),
+                                "entry",
+                                node.RoutingId,
+                                descriptor.LifecycleGeneration
+                            )
+                        );
+                        Assert.IsType<ZLinkObjectCommitResult.Committed>(
+                            await store.CommitAsync(
+                                reservation,
+                                readyPayload,
+                                DateTimeOffset.UtcNow.AddSeconds(5)
+                            )
+                        );
+                    }
+                    Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
+                        await store.ReadCreationTerminalAsync(operationId)
+                    );
+                    var restartedTarget = new ZLinkUserSpotOperationTarget(
+                        store,
+                        runtime.GetSpotNodeRuntime("entry").Catalog,
+                        node,
+                        registration,
+                        runtime.Registration.Codecs
+                    );
+                    var acceptedReplay = await restartedTarget.CreateAsync(
+                        operation with
+                        {
+                            Correlation = 2,
+                        },
+                        cancellation.Token
+                    );
+                    Assert.Equal(created, acceptedReplay.Completion);
+                    if (exit == "accept-replay")
+                        Assert.Single(node.CreatedSpots);
+                    else
+                    {
+                        Assert.Empty(node.CreatedSpots);
+                        Assert.False(probe.Started.Task.IsCompleted);
+                    }
+                    var replaced = operation with
+                    {
+                        Reservation = operation.Reservation with
+                        {
+                            ObjectGeneration = reservation.ObjectGeneration + 1,
+                        },
+                    };
+                    var mismatch = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                        restartedTarget.CreateAsync(replaced, cancellation.Token).AsTask()
+                    );
+                    Assert.Equal(
+                        (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving,
+                        mismatch.FrameworkFailureCode
+                    );
+                    return;
+                case "late-accept":
+                    await AssertDeadlineAbortsBeforeLateAcceptAsync(
+                        () => target.CreateAsync(operation, cancellation.Token).AsTask(),
+                        cancellation,
+                        operation.DeadlineUnixMs,
+                        probe.Started.Task,
+                        released,
+                        acceptedLate.Task,
+                        store,
+                        key
+                    );
+                    Assert.Null(
+                        await runtime.GetSpotNodeRuntime("entry").Catalog.GetAsync(spotId, default)
+                    );
+                    Assert.Equal(1, Assert.Single(node.CreatedSpots).DisposeCount);
+                    Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
+                        await store.ReadCreationTerminalAsync(operationId)
+                    );
+                    break;
                 case "reject":
                     var rejected = await target.CreateAsync(operation, cancellation.Token);
                     Assert.Equal(
@@ -230,12 +342,17 @@ public sealed partial class EntrySpotActorDispatchTests
     [Theory]
     [InlineData("cancel")]
     [InlineData("fence")]
+    [InlineData("late-accept")]
     [InlineData("entry-unaccepted")]
     [InlineData("callback-exception")]
     public async Task ActorCreationUsesFencedTerminalOrAbort(string exit)
     {
         var node = new CapturingSpotNode();
         IZLinkLocationRepository store = null!;
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var acceptedLate = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var probe = new BlockingSpotCreateProbe
         {
             Create = async token =>
@@ -245,7 +362,13 @@ public sealed partial class EntrySpotActorDispatchTests
                         ZLinkFrameworkErrorKind.Unavailable,
                         "Application rejected its dependency."
                     );
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                if (exit == "late-accept")
+                {
+                    await released.Task;
+                    acceptedLate.SetResult();
+                }
+                else
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
                 return ZLinkSpotCreateResponse.Accept();
             },
         };
@@ -316,13 +439,34 @@ public sealed partial class EntrySpotActorDispatchTests
                     checked((ulong)owner.LeaseGeneration),
                     1
                 ),
-                checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds())
+                checked(
+                    (ulong)
+                        DateTimeOffset
+                            .UtcNow.AddSeconds(exit == "late-accept" ? 1 : 5)
+                            .ToUnixTimeMilliseconds()
+                )
             );
             var operationId = new ZLinkCreationOperationId(operation.SourceNodeRid, 1, 1, 1);
             var target = node.ActorCreateOperationTarget!;
             using var cancellation = new CancellationTokenSource();
             switch (exit)
             {
+                case "late-accept":
+                    await AssertDeadlineAbortsBeforeLateAcceptAsync(
+                        () => target.CreateAsync(operation, cancellation.Token).AsTask(),
+                        cancellation,
+                        operation.DeadlineUnixMs,
+                        probe.Started.Task,
+                        released,
+                        acceptedLate.Task,
+                        store,
+                        key
+                    );
+                    Assert.False(
+                        runtime.TryGetActorState(actorId, out var staged)
+                            && staged.Actor is not null
+                    );
+                    break;
                 case "cancel":
                     var running = target.CreateAsync(operation, cancellation.Token).AsTask();
                     await probe.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -376,6 +520,50 @@ public sealed partial class EntrySpotActorDispatchTests
         finally
         {
             await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task AssertDeadlineAbortsBeforeLateAcceptAsync(
+        Func<Task> create,
+        CancellationTokenSource cancellation,
+        ulong deadlineUnixMs,
+        Task started,
+        TaskCompletionSource release,
+        Task acceptedLate,
+        IZLinkLocationRepository store,
+        ZLinkAuthorityKey key
+    )
+    {
+        var deadline = DateTimeOffset.FromUnixTimeMilliseconds(checked((long)deadlineUnixMs));
+        var operation = create();
+        using var testTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        try
+        {
+            await started.WaitAsync(testTimeout.Token);
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            cancellation.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+            var deadlineReached = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var registration = cancellation.Token.Register(() =>
+                deadlineReached.TrySetResult()
+            );
+            await deadlineReached.Task.WaitAsync(testTimeout.Token);
+            var waitUntil = DateTimeOffset.UtcNow.AddSeconds(1);
+            while (
+                await store.ReadAuthorityAsync(key) is ZLinkAuthorityReadResult.Found
+                && DateTimeOffset.UtcNow < waitUntil
+            )
+                await Task.Delay(10, testTimeout.Token);
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await acceptedLate.WaitAsync(TimeSpan.FromSeconds(3));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                operation.WaitAsync(TimeSpan.FromSeconds(3))
+            );
         }
     }
 

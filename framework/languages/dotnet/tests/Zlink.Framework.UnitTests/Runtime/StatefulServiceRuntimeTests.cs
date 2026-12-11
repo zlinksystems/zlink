@@ -3844,8 +3844,10 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(2, operationTarget.CloseCount);
     }
 
-    [Fact]
-    public async Task RemoteActorCreateUsesNativeRequestReplyTerminal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemoteActorCreateUsesNativeRequestReplyTerminal(bool preparationFails)
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var source = NewNode(context, "actor-create-source");
@@ -3856,7 +3858,12 @@ public sealed partial class StatefulServiceRuntimeTests
         source.SetBind(sourceEndpoint);
         target.SetBind(targetEndpoint);
         source.ConnectPeer(targetEndpoint, target.RoutingId);
-        var operationTarget = new RecordingActorCreateOperationTarget("mesh");
+        var operationTarget = new RecordingActorCreateOperationTarget("mesh")
+        {
+            PreparationError = preparationFails
+                ? new InvalidOperationException("Actor preparation failed before the callback.")
+                : null,
+        };
         target.SetActorCreateOperationTarget(operationTarget);
         source.Start();
         target.Start();
@@ -3894,6 +3901,16 @@ public sealed partial class StatefulServiceRuntimeTests
         await WaitUntilAsync(() => operationTarget.CreateCount == 1);
         var (completion, _) = DrainCompletion(source, operation);
         Assert.Equal(MeshOperationKind.ActorCreate, completion.OperationKind);
+        if (preparationFails)
+        {
+            Assert.Equal((int)RequestResult.InternalError, completion.TerminalResult);
+            Assert.Equal(
+                (int)ServiceWireConstants.FrameworkErrorCode.RequestFailed,
+                completion.FailureErrno
+            );
+            Assert.Null(completion.ActorCreateCompletion);
+            return;
+        }
         Assert.Equal((int)RequestResult.Ok, completion.TerminalResult);
         Assert.Equal(
             new ActorCreateCompletion(
@@ -5496,6 +5513,7 @@ public sealed partial class StatefulServiceRuntimeTests
 
         internal int CreateCount => Volatile.Read(ref _createCount);
         internal ActorCreateOperation LastOperation { get; private set; }
+        internal Exception? PreparationError { get; init; }
 
         public ValueTask<ActorCreateOperationTerminal> CreateAsync(
             ActorCreateOperation operation,
@@ -5505,6 +5523,8 @@ public sealed partial class StatefulServiceRuntimeTests
             LastOperation = operation;
             Interlocked.Increment(ref _createCount);
             cancellationToken.ThrowIfCancellationRequested();
+            if (PreparationError is { } error)
+                throw error;
             return ValueTask.FromResult(
                 new ActorCreateOperationTerminal(
                     RequestResult.Ok,
