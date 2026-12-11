@@ -627,18 +627,6 @@ public final class ZLinkServiceFrozenRecordCodec {
                 output -> output.write(body));
     }
 
-    static void validateInstanceOperation(ServiceWireCodec.FrozenRecord record) {
-        if (record.body() instanceof ServiceWireCodec.FrozenRecordBodyInstanceSpotActivation body) {
-            validateInstanceOperation(
-                    body.operationKind(),
-                    record.operationKind().wire,
-                    record.operationId().high().value(),
-                    record.operationId().low().value(),
-                    record.replyRoute()
-                            instanceof ServiceWireCodec.FrozenReplyRouteInstanceSpotRequest);
-        }
-    }
-
     private static void validateInstanceOperation(
             ServiceWireCodec.InstanceOperationKind instanceOperation,
             long operationKind,

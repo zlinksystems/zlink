@@ -421,10 +421,6 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             assertArrayEquals(bytes, runtimeCommandRoundTrip(bytes));
             assertArrayEquals(bytes, generatedCommandRoundTrip(bytes));
         }
-        for (byte[] bytes : canonicalArray("relocation-control-v1.json")) {
-            assertArrayEquals(bytes, runtimeCommandRoundTrip(bytes));
-            assertArrayEquals(bytes, generatedCommandRoundTrip(bytes));
-        }
         for (byte[] bytes : canonicalArray("session-relocation-barrier-v1.json")) {
             assertArrayEquals(bytes, runtimeCommandRoundTrip(bytes));
             assertArrayEquals(bytes, generatedCommandRoundTrip(bytes));
@@ -433,8 +429,7 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
 
     @Test
     void batch3RuntimeAndGeneratedCodecsRejectTheSameMalformedBytes() throws Exception {
-        List<byte[]> malformed = new ArrayList<>(array("relocation-control-v1.json", "malformed"));
-        malformed.addAll(array("session-relocation-barrier-v1.json", "malformed"));
+        List<byte[]> malformed = new ArrayList<>(array("session-relocation-barrier-v1.json", "malformed"));
         for (byte[] bytes : canonicalArray("reply-relay-v1.json")) {
             malformed.addAll(mutations(bytes));
         }
@@ -543,10 +538,6 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
     private static byte[] runtimeCommandRoundTrip(byte[] bytes) {
         var codec = new ZLinkServiceM6BWireCodec();
         return switch (Byte.toUnsignedInt(bytes[3])) {
-            case 30, 31, 34, 40, 52, 53 -> {
-                var control = new ZLinkCanonicalRelocationControlCodec();
-                yield control.encode(control.decode(bytes));
-            }
             case 33 -> {
                 var relocation = new ZLinkServiceRelocationWireCodec();
                 yield relocation.encodeReplyRelay(relocation.decodeReplyRelay(bytes));
@@ -569,22 +560,10 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
 
     private static byte[] generatedCommandRoundTrip(byte[] bytes) throws Exception {
         return switch (Byte.toUnsignedInt(bytes[3])) {
-            case 30 ->
-                    ServiceWirePilotCodec.encodeRelocationReady30(
-                            ServiceWirePilotCodec.decodeRelocationReady30(bytes));
-            case 31 ->
-                    ServiceWirePilotCodec.encodeRelocationData31(
-                            ServiceWirePilotCodec.decodeRelocationData31(bytes));
             case 33 ->
                     ServiceWirePilotCodec.encodeReplyRelay33(
                                     ServiceWirePilotCodec.decodeReplyRelay33(List.of(bytes)))
                             .get(0);
-            case 34 ->
-                    ServiceWirePilotCodec.encodeRelocationCutover34(
-                            ServiceWirePilotCodec.decodeRelocationCutover34(bytes));
-            case 40 ->
-                    new ZLinkCanonicalRelocationControlCodec()
-                            .encode(new ZLinkCanonicalRelocationControlCodec().decode(bytes));
             case 42 ->
                     new ZLinkServiceM6BWireCodec()
                             .encodeSessionRelocationSeal(
@@ -608,12 +587,6 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             case 49 ->
                     ServiceWirePilotCodec.encodeActorCreate49(
                             ServiceWirePilotCodec.decodeActorCreate49(bytes));
-            case 52 ->
-                    ServiceWirePilotCodec.encodeRelocationState52(
-                            ServiceWirePilotCodec.decodeRelocationState52(bytes));
-            case 53 ->
-                    ServiceWirePilotCodec.encodeRelocationFailed53(
-                            ServiceWirePilotCodec.decodeRelocationFailed53(bytes));
             default -> throw new IllegalArgumentException("unknown command");
         };
     }

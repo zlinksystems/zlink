@@ -290,7 +290,7 @@ final class JavaTargetContractGapTest {
                 "systems.zlink.framework.runtime.internal.binding.spot.ActorTransferPhase");
 
         assertNotPublic(
-                "systems.zlink.framework.runtime.internal.service.ZLinkCanonicalRelocationControlCodec");
+                "systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocol");
         assertNotPublic(
                 "systems.zlink.framework.runtime.internal.service.ZLinkInMemoryLocationAuthority");
         for (String type :
