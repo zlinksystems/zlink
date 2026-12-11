@@ -510,7 +510,7 @@ field는 다른 record의 generation field와 마찬가지로 JSON number가 아
 
 생성을 실행하는 node는 생성 요청 record(§7)를 읽어 그 bytes의 길이가
 `requestEncodedSize`와 같고 SHA-256이 `requestSha256`과 같은지 확인한다. Record가 없거나 어느 하나라도
-다르면 factory를 실행하지 않고 그 생성을 실패로 기록한다. Record가 없는 것은 Store 불일치(Corrupt)가 아니라 그 생성의 실패다. 이 두 값이 요청 내용의 무결성을
+다르거나 요청 내용(application envelope)을 해석할 수 없으면 factory를 실행하지 않고 그 생성을 실패로 기록한다. Record가 없는 것은 Store 불일치(Corrupt)가 아니라 그 생성의 실패다. 이 두 값이 요청 내용의 무결성을
 판정하므로 reference 문자열에는 별도의 checksum 구간을 두지 않는다.
 
 예약은 별도의 record가 아니라 이 record의 상태다. `allocation.state`가 `reserved`이고
@@ -1151,6 +1151,7 @@ opaque record 규칙을 따르는 logical key preimage `creation-request\0{reser
 쓰지 않는다.
 예약 batch가 authority record의 `pendingCreation`과 함께 쓰고, `pendingCreation`을 지우는 batch(commit·reject·abort·
 stale reclaim·owner 제거)가 함께 지운다. 그래서 수명은 `pendingCreation`과 같고 따로 정한 보관 기간이 없다.
+Actor·User Spot은 `requestContentReference` 값이 무엇이든(읽을 수 없거나 손상되어도) `pendingCreation`과 함께 지운다.
 
 ```mermaid
 sequenceDiagram
