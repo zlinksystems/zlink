@@ -121,9 +121,8 @@ zlink::framework::task_t<zlink::framework::result_t<void>> send_bound_session_fr
         if (!route || !route->session_rid || route->binding_generation == 0
             || (expected_binding_generation != 0
                 && expected_binding_generation != route->binding_generation)) {
-            co_return result_t<void>::failure (
-              detail::bound_session_route_unavailable_error (channel),
-              "Actor bound Session route is not ready");
+            co_return result_t<void>::failure (framework_error_kind_t::unavailable,
+                                               "Actor bound Session route is not ready");
         }
         if (actor_gateway_runtime.trace_bound_session_send_stage_enabled ()) {
             actor_gateway_runtime.trace_bound_session_send_stage (

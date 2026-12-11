@@ -172,15 +172,6 @@ class bound_session_sink_t
     std::variant<bound_session_reliable_sink_t, bound_session_native_sink_t> _sink;
 };
 
-// A route lost after submit admission and before Core admission ends an unreliable push with
-// Unavailable (01-submit-and-completion.ko.md §7 table). A push with no unreliable route at
-// submit is rejected earlier with InvalidOperation (02-session-actor-binding.ko.md:276).
-inline framework_error_kind_t
-bound_session_route_unavailable_error (std::optional<std::uint8_t> channel)
-{
-    return channel ? framework_error_kind_t::unavailable : framework_error_kind_t::not_configured;
-}
-
 using bound_session_replacement_handler_t =
   std::function<bool (const runtime::protocol::bound_session_replaced_t &)>;
 

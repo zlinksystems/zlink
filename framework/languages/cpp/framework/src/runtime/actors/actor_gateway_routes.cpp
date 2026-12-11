@@ -146,14 +146,16 @@ make_session_owner_sink (std::weak_ptr<actor_gateway_state_t> weak_state,
               binding_generation = found->second.bound_session_route->binding_generation;
               return true;
           });
+          // A route lost after submit admission and before Core admission ends the push
+          // Unavailable, reliable or not (01-execution/01-submit-and-completion.ko.md §7 table).
           if (!sender_snapshot) {
               return task_t<void> (
-                result_t<void>::failure (bound_session_route_unavailable_error (channel),
+                result_t<void>::failure (framework_error_kind_t::unavailable,
                                          "bound Session route fence changed before send"));
           }
           if (!sender) {
               return task_t<void> (
-                result_t<void>::failure (bound_session_route_unavailable_error (channel),
+                result_t<void>::failure (framework_error_kind_t::unavailable,
                                          "bound Session route sender is not configured"));
           }
           try {
