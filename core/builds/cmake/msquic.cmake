@@ -27,8 +27,6 @@ function(zlink_add_msquic)
       IMPORTED_LOCATION "${ZLINK_QUIC_OPENSSL_${component}}"
       INTERFACE_INCLUDE_DIRECTORIES "${ZLINK_QUIC_OPENSSL_INCLUDE}")
   endforeach()
-  set(QUIC_EMBEDDED_OPENSSL_TARGETS ZlinkQuicOpenSSL::SSL ZlinkQuicOpenSSL::CRYPTO)
-
   set(QUIC_BUILD_EMBEDDED ON)
   set(QUIC_BUILD_SHARED OFF)
   set(QUIC_BUILD_TEST OFF)
@@ -39,7 +37,10 @@ function(zlink_add_msquic)
   set(QUIC_LINUX_IOURING_ENABLED OFF)
   set(QUIC_USE_EXTERNAL_OPENSSL ON)
   add_subdirectory(third_party/msquic EXCLUDE_FROM_ALL)
-  target_compile_definitions(msquic_core PRIVATE ZLINK_MSQUIC_VERSION_1_ONLY)
+  # Embedded msquic selects its OpenSSL interface before the external path
+  # options. Point that interface at the archives used by the embedding link.
+  set_property(TARGET OpenSSLQuic PROPERTY INTERFACE_LINK_LIBRARIES
+    ZlinkQuicOpenSSL::SSL ZlinkQuicOpenSSL::CRYPTO)
 
   # The Linux platform code uses GNU C extensions such as asm.
   set_target_properties(msquic_core msquic_platform PROPERTIES

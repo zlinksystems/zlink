@@ -18,12 +18,7 @@ extern "C" {
 //
 // This list is the versions that the server advertises support for.
 //
-#ifdef ZLINK_MSQUIC_VERSION_1_ONLY
-#define QUIC_DEFAULT_SUPPORTED_VERSION_COUNT 1
-#else
-#define QUIC_DEFAULT_SUPPORTED_VERSION_COUNT 4
-#endif
-extern const uint32_t DefaultSupportedVersionsList[QUIC_DEFAULT_SUPPORTED_VERSION_COUNT];
+extern const uint32_t DefaultSupportedVersionsList[4];
 
 #define QUIC_MAX_NEGOTIATION_VERSIONS 10
 

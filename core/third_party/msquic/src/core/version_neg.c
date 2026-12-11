@@ -28,15 +28,11 @@ const QUIC_COMPATIBLE_VERSION_MAP CompatibleVersionsMap[] = {
 //
 // This list is the versions the server advertises support for.
 //
-const uint32_t DefaultSupportedVersionsList[QUIC_DEFAULT_SUPPORTED_VERSION_COUNT] = {
-#ifndef ZLINK_MSQUIC_VERSION_1_ONLY
+const uint32_t DefaultSupportedVersionsList[4] = {
     QUIC_VERSION_2,
-#endif
     QUIC_VERSION_1,
-#ifndef ZLINK_MSQUIC_VERSION_1_ONLY
     QUIC_VERSION_MS_1,
     QUIC_VERSION_DRAFT_29,
-#endif
 };
 
 BOOLEAN
@@ -54,11 +50,7 @@ QuicVersionNegotiationExtIsVersionServerSupported(
             }
         }
     } else {
-        for (uint32_t i = 0; i < ARRAYSIZE(DefaultSupportedVersionsList); ++i) {
-            if (DefaultSupportedVersionsList[i] == Version) {
-                return TRUE;
-            }
-        }
+        return QuicIsVersionSupported(Version);
     }
     return FALSE;
 }

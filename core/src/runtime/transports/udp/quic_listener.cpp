@@ -8,7 +8,7 @@
 #include "sockets/common/socket_base.hpp"
 
 #include <cstring>
-#include <memory>
+#include <mutex>
 #include <new>
 
 namespace
@@ -18,6 +18,27 @@ const char stream_alpn[] = "zlink-stream/1";
 constexpr uint32_t receive_window = 128 * 1024;
 constexpr int linger_timer_id = 1;
 constexpr int handshake_timer_id = 1;
+
+QUIC_STATUS configure_server_version (const QUIC_API_TABLE &api_)
+{
+    // The binding reads global version settings before selecting a listener.
+    // Set them once per lifetime of the private msquic library. Replacing
+    // them during another listener's operation can free worker-visible data.
+    static std::mutex sync;
+    const std::lock_guard<std::mutex> lock (sync);
+    uint32_t size = 0;
+    const auto status = api_.GetParam (
+      nullptr, QUIC_PARAM_GLOBAL_VERSION_SETTINGS, &size, nullptr);
+    if (status != QUIC_STATUS_BUFFER_TOO_SMALL)
+        return status;
+    if (size > sizeof (QUIC_VERSION_SETTINGS))
+        return QUIC_STATUS_SUCCESS;
+
+    const uint32_t v1 = 1;
+    const QUIC_VERSION_SETTINGS versions = {&v1, &v1, &v1, 1, 1, 1};
+    return api_.SetParam (
+      nullptr, QUIC_PARAM_GLOBAL_VERSION_SETTINGS, sizeof versions, &versions);
+}
 
 std::string udp_uri (const QUIC_ADDR &address_)
 {
@@ -64,7 +85,7 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
     void plug (io_thread_t *, session_base_t *session_) override
     {
         session = session_;
-        session->engine_ready ();
+        session->engine_ready (true);
     }
 
     void terminate () override
@@ -103,8 +124,10 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
             return;
         closing = true;
         stop_handshake_timer ();
+        // Block submissions and RID publication on this route. The socket
+        // owner resets its packet parser when it detaches the pipe.
         if (route)
-            route->close_stream_route ();
+            route->close_stream_route (false);
     }
 
     void shutdown (QUIC_CONNECTION_SHUTDOWN_FLAGS flags_)
@@ -216,6 +239,8 @@ int quic_listener_t::set_local_address (const char *address_)
 
     QUIC_STATUS status = MsQuicOpen2 (&_api);
     if (QUIC_SUCCEEDED (status))
+        status = configure_server_version (*_api);
+    if (QUIC_SUCCEEDED (status))
         status = _api->RegistrationOpen (&registration, &_registration);
     if (QUIC_SUCCEEDED (status))
         status = _api->ConfigurationOpen (_registration, &alpn, 1, &settings,
@@ -285,15 +310,6 @@ QUIC_STATUS QUIC_API quic_listener_t::on_listener (
             self.post (callback_event::opened, connection);
             break;
         }
-        case QUIC_LISTENER_EVENT_ALPN_REJECTED:
-            if (self._accepting.load (std::memory_order_acquire)
-                && self._slots.load (std::memory_order_relaxed)
-                     < self.options.stream_udp_max_connections) {
-                auto *address = new (std::nothrow) QUIC_ADDR (*event_->ALPN_REJECTED.RemoteAddress);
-                alloc_assert (address);
-                self.post (callback_event::alpn_rejected, address);
-            }
-            break;
         case QUIC_LISTENER_EVENT_STOP_COMPLETE:
             self.post (callback_event::listener_stopped);
             break;
@@ -395,8 +411,8 @@ void quic_listener_t::finish (connection_t &connection_)
 {
     connection_.mark_closing ();
     if (connection_.route) {
-        // BIND is already in the socket mailbox. That owner publishes the RID
-        // before this command reads it, even for an immediate peer shutdown.
+        // BIND precedes this command. Only a route admitted before shutdown
+        // has a socket-assigned RID to report.
         command_t command;
         command.destination = _socket;
         command.type = command_t::quic_disconnected;
@@ -423,12 +439,6 @@ void quic_listener_t::process_quic_callback (unsigned char event_, void *subject
             _listener = nullptr;
             finish_term_if_drained ();
             return;
-        case callback_event::alpn_rejected: {
-            const std::unique_ptr<QUIC_ADDR> remote (static_cast<QUIC_ADDR *> (subject_));
-            handshake_failed (endpoint_uri_pair_t (_endpoint, udp_uri (*remote), endpoint_type_bind),
-                              QUIC_STATUS_ALPN_NEG_FAILURE);
-            return;
-        }
         case callback_event::stream_complete:
             _api->StreamClose (static_cast<HQUIC> (subject_));
             return;

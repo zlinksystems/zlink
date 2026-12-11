@@ -27,13 +27,6 @@ const int stream_batch_size_min = zlink::stream_batch_policy::minimum_send_batch
 // to split at the exact payload boundary.
 const int stream_batch_read_headroom = zlink::stream_batch_policy::read_headroom_bytes ();
 
-#ifdef ZLINK_WITH_QUIC_SERVER
-bool is_quic_session (const zlink::pipe_t *pipe_)
-{
-    return pipe_->get_endpoint_pair ().local.compare (0, 6, "udp://") == 0;
-}
-#endif
-
 uint32_t claim_next_routing_id (std::atomic<uint32_t> &next_)
 {
     while (true) {
@@ -274,7 +267,6 @@ void zlink::stream_t::xpipe_terminated (pipe_t *pipe_)
     const uint32_t server_routing_id = pipe_->get_server_socket_routing_id ();
 
     pipe_->close_stream_route ();
-    pipe_->stream_packet_state ().reset ();
     //  The engine may still be tearing down on its io thread; no later
     //  submit may queue a slot for this connection.
     if (pipe_->unreliable_outbox)
@@ -1310,17 +1302,9 @@ bool zlink::stream_t::identify_peer (pipe_t *pipe_, bool locally_initiated_)
     pipe_t *peer = NULL;
     uint32_t routing_id_value = 0;
     bool published = false;
-    bool closed = false;
     {
         scoped_lock_t transport_gate (pipe_->transport_sync ());
-        closed = pipe_->stream_route_closed ();
-        if (closed
-#ifdef ZLINK_WITH_QUIC_SERVER
-            // The QUIC handshake completed before bind was queued. Publish
-            // its identity even if shutdown reached the I/O thread first.
-            && !is_quic_session (pipe_)
-#endif
-        )
+        if (pipe_->stream_route_closed ())
             return false;
         peer = pipe_->retain_peer_snapshot ();
         if (!peer)
@@ -1341,7 +1325,7 @@ bool zlink::stream_t::identify_peer (pipe_t *pipe_, bool locally_initiated_)
             put_uint32 (buf, routing_id_value);
             routing_id.set (buf, sizeof buf);
 
-            published = closed || publish_route_locked (routing_id_value, pipe_);
+            published = publish_route_locked (routing_id_value, pipe_);
             if (published) {
                 pipe_->set_router_socket_routing_id (routing_id);
                 peer->set_router_socket_routing_id (routing_id);
@@ -1354,7 +1338,7 @@ bool zlink::stream_t::identify_peer (pipe_t *pipe_, bool locally_initiated_)
     if (!published)
         return false;
 
-    if (!closed && !has_out_pipe (routing_id))
+    if (!has_out_pipe (routing_id))
         add_out_pipe (ZLINK_MOVE (routing_id), pipe_, locally_initiated_);
     return true;
 }
@@ -1372,11 +1356,9 @@ void zlink::stream_t::maybe_emit_connect_event (pipe_t *pipe_)
 
     unsigned char routing_id_data[4];
     put_uint32 (routing_id_data, resolved_routing_id);
-#ifdef ZLINK_WITH_QUIC_SERVER
-    if (is_quic_session (pipe_))
+    if (pipe_->stream_accept_at_ready)
         event_accepted (pipe_->get_endpoint_pair (), retired_fd, routing_id_data,
                         sizeof routing_id_data);
-#endif
     event_connection_ready_changed (pipe_->get_endpoint_pair (), routing_id_data,
                                     sizeof (routing_id_data));
 }

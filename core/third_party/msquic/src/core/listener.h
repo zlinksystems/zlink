@@ -219,13 +219,6 @@ QuicListenerReference(
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
 void
-QuicListenerIndicateAlpnRejected(
-    _In_ QUIC_LISTENER* Listener,
-    _In_ const QUIC_ADDR* RemoteAddress
-    );
-
-_IRQL_requires_max_(PASSIVE_LEVEL)
-void
 QuicListenerRelease(
     _In_ QUIC_LISTENER* Listener
     );

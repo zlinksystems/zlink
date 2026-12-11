@@ -1262,7 +1262,6 @@ typedef enum QUIC_LISTENER_EVENT_TYPE {
     QUIC_LISTENER_EVENT_NEW_CONNECTION      = 0,
     QUIC_LISTENER_EVENT_STOP_COMPLETE       = 1,
     QUIC_LISTENER_EVENT_DOS_MODE_CHANGED    = 2,
-    QUIC_LISTENER_EVENT_ALPN_REJECTED       = 3,
 } QUIC_LISTENER_EVENT_TYPE;
 
 typedef struct QUIC_LISTENER_EVENT {
@@ -1280,9 +1279,6 @@ typedef struct QUIC_LISTENER_EVENT {
             BOOLEAN DosModeEnabled : 1;
             BOOLEAN RESERVED       : 7;
         } DOS_MODE_CHANGED;
-        struct {
-            const QUIC_ADDR* RemoteAddress;
-        } ALPN_REJECTED;
     };
 } QUIC_LISTENER_EVENT;
 

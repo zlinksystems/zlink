@@ -6,6 +6,7 @@
 #include "core/io_object.hpp"
 #include "core/own.hpp"
 
+#define QUIC_API_ENABLE_PREVIEW_FEATURES 1
 #include <msquic.h>
 
 #include <atomic>
@@ -34,7 +35,6 @@ class quic_listener_t final : public own_t, public io_object_t
         peer_shutdown,
         connection_complete,
         stream_complete,
-        alpn_rejected,
         listener_stopped
     };
 

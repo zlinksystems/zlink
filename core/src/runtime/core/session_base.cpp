@@ -504,7 +504,7 @@ void zlink::session_base_t::process_attach (i_engine *engine_)
     _engine->plug (_io_thread, this);
 }
 
-void zlink::session_base_t::engine_ready ()
+void zlink::session_base_t::engine_ready (bool stream_accept_at_ready_)
 {
     //  Create the pipe if it does not exist yet.
     if (!_pipe && !is_terminating ()) {
@@ -626,6 +626,7 @@ void zlink::session_base_t::engine_ready ()
         _socket_pipe->set_transport_connection_id (
           _engine->get_endpoint ().connection_id);
     if (_pipe && !_socket_pipe_bound && _socket_pipe) {
+        _socket_pipe->stream_accept_at_ready = stream_accept_at_ready_;
         send_bind (_socket, _socket_pipe);
         _socket_pipe_bound = true;
     }
