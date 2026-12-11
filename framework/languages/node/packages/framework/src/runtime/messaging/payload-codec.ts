@@ -185,7 +185,7 @@ export function decodeFrameworkPayloadMessage<T>(
   const channelReply = replySource === 'channel';
   if (channelReply && contentType === ZlinkStreamContentType.Raw) {
     const body = message as Buffer | undefined;
-    return (body?.length ? body : undefined) as T;
+    return ((body?.length ?? 0) === 0 ? undefined : body) as T;
   }
   const codec = receiveCodecFor(
     contentType,
