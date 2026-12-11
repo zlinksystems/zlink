@@ -842,7 +842,7 @@ public final class ZLinkServiceM6AWireCodec {
                     ByteBuffer.wrap(Objects.requireNonNull(payload, "payload").clone()));
         }
 
-        private ApplicationPayload(String packetName, String contentType, ByteBuffer payload) {
+        ApplicationPayload(String packetName, String contentType, ByteBuffer payload) {
             if (packetName == null || packetName.isEmpty()) {
                 throw new IllegalArgumentException("packetName is required");
             }
@@ -868,7 +868,7 @@ public final class ZLinkServiceM6AWireCodec {
             return result;
         }
 
-        private ByteBuffer payloadForCodec() {
+        ByteBuffer payloadForCodec() {
             return payload.asReadOnlyBuffer();
         }
     }

@@ -1,10 +1,15 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import com.google.protobuf.ByteString;
+import com.google.protobuf.InvalidProtocolBufferException;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -963,33 +968,79 @@ public final class ZLinkServiceM6BWireCodec {
     }
 
     public byte[] encodeCreationOperationTerminal(ActorCreationTerminal terminal) {
-        Objects.requireNonNull(terminal, "terminal");
-        requireActorTerminalShape(
-                terminal.terminalResult(),
-                terminal.failureCode(),
-                terminal.creation(),
-                terminal.applicationPayloadFrame());
-        try {
-            return ServiceWireCodec.encodeCreationOperationTerminalV1(
-                    generatedTerminal(terminal), generatedContext());
-        } catch (IOException failure) {
-            throw protocol(
-                    "creation operation terminal could not be encoded: " + failure.getMessage());
+        var value = ServiceWireV1.CreationOperationTerminalV2.newBuilder()
+                .setTerminalResultValue(terminal.terminalResult() + 1);
+        if (terminal.failureCode() != 0) value.setFailureCodeValue(terminal.failureCode() + 1);
+        if (terminal.creation() != null) value.setCreation(protobufCreation(terminal.creation()));
+        if (terminal.applicationPayloadFrame != null) {
+            var payload = new ZLinkServiceM6AWireCodec()
+                    .decodeApplicationPayload(ByteBuffer.wrap(terminal.applicationPayloadFrame));
+            value.setPayloadDescriptor(ServiceWireV1.PayloadDescriptor.newBuilder()
+                    .setPacketName(payload.packetName()).setContentType(payload.contentType()));
+            value.setPayload(ByteString.copyFrom(payload.payloadForCodec()));
         }
+        var built = value.build();
+        validateCreationOperationTerminal(built);
+        return built.toByteArray();
     }
 
     public ActorCreationTerminal decodeCreationOperationTerminal(
             byte[] envelope, String targetMeshName, RoutingId targetNodeRid) {
+        ServiceWireV1.CreationOperationTerminalV2 terminal;
         try {
-            return terminalFromGenerated(
-                    ServiceWireCodec.decodeCreationOperationTerminalV1(
-                            envelope, generatedContext()),
-                    targetMeshName,
-                    targetNodeRid);
-        } catch (IOException failure) {
-            throw protocol(
-                    "creation operation terminal could not be decoded: " + failure.getMessage());
+            terminal = ServiceWireV1.CreationOperationTerminalV2.parseFrom(envelope);
+        } catch (InvalidProtocolBufferException failure) {
+            throw protocol("creation operation terminal could not be decoded: " + failure.getMessage());
         }
+        validateCreationOperationTerminal(terminal);
+        byte[] application = null;
+        if (terminal.hasPayload()) {
+            var descriptor = terminal.getPayloadDescriptor();
+            application = new ZLinkServiceM6AWireCodec().encodeApplicationPayload(
+                    new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                            descriptor.getPacketName(), descriptor.getContentType(),
+                            terminal.getPayload().asReadOnlyByteBuffer()));
+        }
+        return new ActorCreationTerminal(
+                terminal.getTerminalResultValue() - 1,
+                terminal.hasFailureCode() ? terminal.getFailureCodeValue() - 1 : 0,
+                terminal.hasCreation() ? projectCreation(terminal.getCreation(), targetMeshName, targetNodeRid) : null,
+                application);
+    }
+
+    private static void validateCreationOperationTerminal(ServiceWireV1.CreationOperationTerminalV2 value) {
+        var error = ServiceWireValidator.validate(value);
+        if (error != null) {
+            throw protocol("invalid creation operation terminal " + error.rule() + " at " + error.field());
+        }
+    }
+
+    private static ServiceWireV1.ActorCreateTerminal protobufCreation(ActorCreateTerminal terminal) {
+        var value = ServiceWireV1.ActorCreateTerminal.newBuilder();
+        var actor = terminal.actor();
+        return switch (terminal.result()) {
+            case EXISTING -> value.setCase1(ServiceWireV1.ActorCreateTerminal.Case1.newBuilder()
+                    .setActorId(actor.actorId()).setActorObjectGeneration(actor.objectGeneration())).build();
+            case CREATED -> value.setCase2(ServiceWireV1.ActorCreateTerminal.Case2.newBuilder()
+                    .setActorId(actor.actorId()).setActorObjectGeneration(actor.objectGeneration())).build();
+            case REJECTED -> value.setCase3(ServiceWireV1.ActorCreateTerminal.Case3.getDefaultInstance()).build();
+        };
+    }
+
+    private static ActorCreateTerminal projectCreation(
+            ServiceWireV1.ActorCreateTerminal terminal, String meshName, RoutingId nodeRid) {
+        if (terminal.hasCase3()) return new ActorCreateTerminal(ActorCreateResult.REJECTED, null);
+        if (meshName == null || nodeRid == null) {
+            throw protocol("Actor create terminal target route is required");
+        }
+        if (terminal.hasCase1()) {
+            var existing = terminal.getCase1();
+            return new ActorCreateTerminal(ActorCreateResult.EXISTING, new ActorRef(
+                    existing.getActorId(), existing.getActorObjectGeneration(), meshName, nodeRid));
+        }
+        var created = terminal.getCase2();
+        return new ActorCreateTerminal(ActorCreateResult.CREATED, new ActorRef(
+                created.getActorId(), created.getActorObjectGeneration(), meshName, nodeRid));
     }
 
     private static void writeActorCreateTerminal(Writer writer, ActorCreateTerminal terminal) {
@@ -1018,131 +1069,6 @@ public final class ZLinkServiceM6BWireCodec {
         }
         selected.end();
         return new ActorCreateTerminal(result, actor);
-    }
-
-    private static ServiceWireCodec.CreationOperationTerminalV1 generatedTerminal(
-            ActorCreationTerminal terminal) {
-        ServiceWireCodec.ActorCreateTerminal creation = generatedCreation(terminal.creation());
-        ServiceWireCodec.ApplicationPayloadEnvelopeV1 application =
-                generatedApplication(terminal.applicationPayloadFrame());
-        return new ServiceWireCodec.CreationOperationTerminalV1(
-                generatedTerminalResult(terminal.terminalResult()),
-                generatedFailureCode(terminal.failureCode()),
-                creation == null ? ServiceWireCodec.Bool8.FALSE : ServiceWireCodec.Bool8.TRUE,
-                creation,
-                application == null ? ServiceWireCodec.Bool8.FALSE : ServiceWireCodec.Bool8.TRUE,
-                application);
-    }
-
-    private static ServiceWireCodec.ActorCreateTerminal generatedCreation(
-            ActorCreateTerminal terminal) {
-        if (terminal == null) {
-            return null;
-        }
-        if (terminal.result() == ActorCreateResult.REJECTED) {
-            return new ServiceWireCodec.ActorCreateTerminalRejected(
-                    ServiceWireCodec.ActorCreateResult.REJECTED);
-        }
-        ActorRef actor = Objects.requireNonNull(terminal.actor(), "actor");
-        var generatedActor =
-                new ServiceWireCodec.ActorRef(
-                        new ServiceWireCodec.Text8(actor.actorId()),
-                        new ServiceWireCodec.NonzeroU64(actor.objectGeneration()));
-        return terminal.result() == ActorCreateResult.CREATED
-                ? new ServiceWireCodec.ActorCreateTerminalCreated(
-                        ServiceWireCodec.ActorCreateResult.CREATED, generatedActor)
-                : new ServiceWireCodec.ActorCreateTerminalExisting(
-                        ServiceWireCodec.ActorCreateResult.EXISTING, generatedActor);
-    }
-
-    private static ServiceWireCodec.ApplicationPayloadEnvelopeV1 generatedApplication(
-            byte[] frame) {
-        if (frame == null) {
-            return null;
-        }
-        var payload = new ZLinkServiceM6AWireCodec().decodeApplicationPayload(frame);
-        return new ServiceWireCodec.ApplicationPayloadEnvelopeV1(
-                new ServiceWireCodec.PacketName(payload.packetName()),
-                new ServiceWireCodec.ContentType(payload.contentType()),
-                new ServiceWireCodec.ApplicationPayloadBytes(payload.payload()));
-    }
-
-    private static ActorCreationTerminal terminalFromGenerated(
-            ServiceWireCodec.CreationOperationTerminalV1 terminal,
-            String targetMeshName,
-            RoutingId targetNodeRid) {
-        ActorCreateTerminal creation =
-                creationFromGenerated(terminal.creation(), targetMeshName, targetNodeRid);
-        byte[] application = applicationFromGenerated(terminal.applicationPayload());
-        return new ActorCreationTerminal(
-                Math.toIntExact(terminal.terminalResult().wire),
-                Math.toIntExact(terminal.failureCode().wire),
-                creation,
-                application);
-    }
-
-    private static ActorCreateTerminal creationFromGenerated(
-            ServiceWireCodec.ActorCreateTerminal terminal,
-            String targetMeshName,
-            RoutingId targetNodeRid) {
-        if (terminal == null) {
-            return null;
-        }
-        if (terminal instanceof ServiceWireCodec.ActorCreateTerminalRejected) {
-            return new ActorCreateTerminal(ActorCreateResult.REJECTED, null);
-        }
-        ServiceWireCodec.ActorRef actor;
-        ActorCreateResult result;
-        if (terminal instanceof ServiceWireCodec.ActorCreateTerminalCreated created) {
-            actor = created.actor();
-            result = ActorCreateResult.CREATED;
-        } else if (terminal instanceof ServiceWireCodec.ActorCreateTerminalExisting existing) {
-            actor = existing.actor();
-            result = ActorCreateResult.EXISTING;
-        } else {
-            throw protocol("unknown generated Actor create terminal");
-        }
-        if (targetMeshName == null || targetNodeRid == null) {
-            throw protocol("Actor create terminal target route is required");
-        }
-        return new ActorCreateTerminal(
-                result,
-                new ActorRef(
-                        actor.actorId().value(),
-                        actor.objectGeneration().value(),
-                        targetMeshName,
-                        targetNodeRid));
-    }
-
-    private static byte[] applicationFromGenerated(
-            ServiceWireCodec.ApplicationPayloadEnvelopeV1 payload) {
-        if (payload == null) {
-            return null;
-        }
-        return new ZLinkServiceM6AWireCodec()
-                .encodeApplicationPayload(
-                        new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                payload.packetName().value(),
-                                payload.contentType().value(),
-                                payload.payload().value()));
-    }
-
-    private static ServiceWireCodec.RequestTerminalResult generatedTerminalResult(int wire) {
-        for (var value : ServiceWireCodec.RequestTerminalResult.values()) {
-            if (value.wire == Integer.toUnsignedLong(wire)) {
-                return value;
-            }
-        }
-        throw protocol("unknown terminalResult");
-    }
-
-    private static ServiceWireCodec.FrameworkErrorCode generatedFailureCode(int wire) {
-        for (var value : ServiceWireCodec.FrameworkErrorCode.values()) {
-            if (value.wire == Integer.toUnsignedLong(wire)) {
-                return value;
-            }
-        }
-        throw protocol("unknown failureCode");
     }
 
     static ServiceWireCodec.DecoderContext generatedContext() {
