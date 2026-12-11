@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -28,6 +29,9 @@ MULTI_SIZES = [64, 256, 1024, 4096, 16384, 65536]
 MULTI_STREAM_SIZES = [64, 256, 1024, 65536]
 MULTI_TRANSPORTS = ['tcp', 'tls', 'ws', 'wss']
 DEFAULT_LANGS = ['cpp', 'java', 'node', 'dotnet', 'python', 'go', 'rust']
+# Multi runners that read the shared STREAM client from bindings/c/build/perf (doc/perf/PERF_POLICY.md §3);
+# cpp and rust get PERF_STREAM_CLIENT from base_cmd instead.
+STANDARD_STREAM_CLIENT_LANGS = frozenset(('java', 'node', 'dotnet', 'python', 'go'))
 PERF_PATH = re.compile(r'(^|/)bindings/[^/]+/perf/')
 # Compiler/linker/build tools that must not run next to a measurement (doc/perf/PERF_POLICY.md, machine conditions).
 BUILD_COMMANDS = {'cc1plus', 'cc1', 'rustc', 'ninja', 'javac', 'csc', 'tsc', 'collect2', 'ld', 'lld', 'mold'}
@@ -584,6 +588,16 @@ def main():
                 cmd = base_cmd(args, lang, role, pat, tr, size)
                 print(f'CELL {lang} {pat} {tr} {size} role={role} cwd={args.worktree}\n  {" ".join(cmd)}')
         return
+    if (args.suite == 'multi' and 'STREAM' in args.patterns
+            and STANDARD_STREAM_CLIENT_LANGS.intersection(args.langs)):
+        stream_client = args.worktree / 'bindings/c/build/perf/perf_stream_client'
+        if not stream_client.is_file() or not os.access(stream_client, os.X_OK):
+            print(
+                f'{stream_client}: missing or not executable; see doc/perf/PERF_POLICY.md §3 작업 폴더 표준 경로; '
+                'link bindings/c/build to the C build dir',
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
     args.out.mkdir(parents=True, exist_ok=True)
     write_toolchain(args)
     if args.preflight:
