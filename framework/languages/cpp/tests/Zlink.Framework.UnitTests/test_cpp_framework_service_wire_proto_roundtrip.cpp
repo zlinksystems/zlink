@@ -1,11 +1,20 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/authority_aggregate_relocation_case.hpp"
 #include "service_wire_validator.generated.hpp"
+#include "runtime/locations/aggregate_inventory.hpp"
+#include "runtime/stateful/relocation_transfer.hpp"
 
+#include <service_wire_codec_formats.hpp>
+
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -14,7 +23,9 @@
 
 namespace
 {
-namespace wire = zlink::framework::runtime::protocol::service_wire;
+namespace runtime = zlink::framework::runtime;
+namespace wire = runtime::protocol::service_wire;
+namespace stored = runtime::protocol::generated::detail;
 using nlohmann::json;
 
 std::string decode_hex (std::string_view hex)
@@ -67,12 +78,10 @@ void check_message (const json &test, bool canonical, std::string_view head,
 wire::ValidatorContext fixture_context (const json &test)
 {
     wire::ValidatorContext context;
-    if (test.contains ("framesHex")) {
-        const auto &frames = test.at ("framesHex");
-        context.frameCount = frames.size ();
-        if (frames.size () == 2)
-            context.payloadBytes = decode_hex (frames.at (1).get<std::string> ()).size ();
-    }
+    const auto &frames = test.at ("framesHex");
+    context.frameCount = frames.size ();
+    if (frames.size () == 2)
+        context.payloadBytes = decode_hex (frames.at (1).get<std::string> ()).size ();
     if (test.contains ("validation")) {
         const auto &validation = test.at ("validation");
         if (validation.contains ("maxPayloadBytes"))
@@ -161,13 +170,159 @@ void check_stream (const json &test, bool canonical)
         throw std::runtime_error ("incomplete relocation stream after one-byte chunks");
 }
 
-bool check_case (const json &test, bool canonical, wire::pb::ServiceRecord &record)
+void check_authority_phase (const json &value)
+{
+    // The migrated rows retain the stored authority relocation state bytes.
+    const auto bytes = decode_hex (value.at ("payloadHex").get<std::string> ());
+    const auto input =
+      std::span (reinterpret_cast<const std::uint8_t *> (bytes.data ()), bytes.size ());
+    const auto state = stored::decode_authority_relocation_state (input);
+    using state_t = stored::authority_relocation_state_t;
+    if (!state || state.value.tag != state_t::tag_t::case_1)
+        throw std::runtime_error ("stored authority relocation state was rejected");
+    const auto &phase = value.at ("phase");
+    if (phase != "preparing" && phase != "captured")
+        throw std::runtime_error ("unknown authority relocation phase");
+    const auto expected = phase == "preparing" ? stored::relocation_phase_t::preparing
+                                               : stored::relocation_phase_t::captured;
+    const auto &decoded = std::get<state_t::case_1_t> (state.value.value);
+    const auto encoded = stored::encode_authority_relocation_state (state.value);
+    if (decoded.phase != expected || decoded.relocationChecksumCrc32c.value != 4046516766u
+        || !encoded || !std::ranges::equal (encoded.value, input))
+        throw std::runtime_error ("stored authority relocation state differs from golden");
+}
+
+void check_aggregate (const json &value)
+{
+    const auto &input = value.at ("input");
+    const auto bytes = [&] (const char *key) {
+        const auto text = decode_hex (input.at (key).get<std::string> ());
+        const auto span = std::as_bytes (std::span (text));
+        return std::vector<std::byte> (span.begin (), span.end ());
+    };
+    if (input.at ("ownerTransition") != "preserve")
+        throw std::runtime_error ("unexpected aggregate owner transition");
+    const auto tree = runtime::aggregate_inventory::build_tree (
+      {{{input.at ("authorityKey").get<std::string> ()},
+        input.at ("expectedStoreVersion").get<std::string> (),
+        runtime::authority_generation_transition_t::preserve,
+        bytes ("authorityPayloadHex"),
+        bytes ("membershipMutationHex")}});
+    const auto &expected = value.at ("expected");
+    auto root_digest_input = tree.root;
+    root_digest_input.erase ("digestSha256");
+    if (tree.pages.size () != 1
+        || tree.pages.front ().body.dump ()
+             != decode_hex (expected.at ("pageJcsHex").get<std::string> ())
+        || tree.pages.front ().reference.at ("sha256") != expected.at ("pageSha256")
+        || root_digest_input.dump ()
+             != decode_hex (expected.at ("rootDigestInputJcsHex").get<std::string> ())
+        || tree.root.dump () != decode_hex (expected.at ("rootJcsHex").get<std::string> ())
+        || tree.root.at ("digestSha256") != expected.at ("digestSha256")
+        || tree.root.at ("digestSha256") != expected.at ("sourceInventorySha256"))
+        throw std::runtime_error ("aggregate inventory differs from golden");
+}
+
+void check_boundary_checksum (const json &test, bool canonical)
+{
+    const auto bytes = decode_hex (test.at ("inputHex").get<std::string> ());
+    const auto expected = test.at ("expectedCrc32c").get<std::uint32_t> ();
+    const auto fixture_crc = test.at ("crc32c").get<std::uint32_t> ();
+    runtime::stateful::relocation_boundary_checksum_t checksum;
+    const auto update = [&] (std::string_view record) {
+        checksum.add ({reinterpret_cast<const std::uint8_t *> (record.data ()), record.size ()});
+    };
+    if (canonical) {
+        const auto &records = test.at ("frozenRecordHex");
+        if (records.size () != test.at ("boundaryRecordCount").get<std::size_t> ())
+            throw std::runtime_error ("unexpected cutover boundary record count");
+        std::string concatenated;
+        for (const auto &record : records) {
+            const auto frozen = decode_hex (record.get<std::string> ());
+            wire::pb::FrozenRecord parsed;
+            if (!parsed.ParseFromString (frozen) || parsed.SerializeAsString () != frozen)
+                throw std::runtime_error ("invalid cutover frozen record");
+            update (frozen);
+            concatenated += frozen;
+        }
+        if (concatenated != bytes)
+            throw std::runtime_error ("cutover boundary input differs from record bytes");
+    } else {
+        const auto &rule = test.at ("rule");
+        if (test.at ("layer") != "runtime"
+            || (rule != "checksum-order" && rule != "checksum-framing"))
+            throw std::runtime_error ("unexpected cutover boundary rejection rule");
+        update (bytes);
+    }
+    if (checksum.value () != fixture_crc || (checksum.value () == expected) != canonical)
+        throw std::runtime_error ("unexpected cutover boundary checksum");
+}
+
+void check_framework_error_codes (const json &test)
+{
+    const auto &values = test.at ("values");
+    if (test.at ("enum") != "FrameworkErrorCode" || values.size () != 25)
+        throw std::runtime_error ("unexpected FrameworkErrorCode table");
+    std::set<int> codes;
+    for (const auto &value : values) {
+        wire::pb::FrameworkErrorCode code;
+        if (!wire::pb::FrameworkErrorCode_Parse (value.at ("protoName").get<std::string> (), &code)
+            || static_cast<int> (code) != value.at ("number").get<int> ()
+            || value.at ("legacyWireValue") != value.at ("publicValue")
+            || static_cast<int> (code) != value.at ("legacyWireValue").get<int> () + 1
+            || !codes.insert (static_cast<int> (code)).second)
+            throw std::runtime_error ("unexpected FrameworkErrorCode "
+                                      + value.at ("name").get<std::string> ());
+    }
+}
+
+void check_metadata_boundary (const json &test)
+{
+    wire::pb::MetadataFrame metadata;
+    auto &entry = *metadata.add_items ();
+    entry.set_key (test.at ("key").get<std::string> ());
+    const auto unit = test.at ("unit").get<std::string> ();
+    std::string value;
+    for (std::size_t i = 0; i < test.at ("repeat").get<std::size_t> (); ++i)
+        value += unit;
+    entry.set_value (value);
+    const auto error = wire::validate (metadata);
+    const auto &expected = test.at ("error");
+    if (error.has_value () != !expected.is_null ()
+        || (error && error->rule != expected.get<std::string> ()))
+        throw std::runtime_error ("unexpected metadata boundary validation result");
+    // The metadata limit counts an empty value as absent. Presence remains
+    // mandatory in the serialized MetadataEntry.
+    if (value.empty ())
+        entry.clear_value ();
+    if (metadata.ByteSizeLong () != test.at ("encodedBytes").get<std::size_t> ())
+        throw std::runtime_error ("unexpected metadata boundary byte count");
+}
+
+void check_wire_utf8 (const json &test)
+{
+    wire::pb::SortedText8Vector vector;
+    const auto bytes = decode_hex (test.at ("hex").get<std::string> ());
+    const auto &expected = test.at ("value");
+    const bool parsed = vector.ParseFromString (bytes);
+    if (parsed != !expected.is_null ()
+        || (parsed
+            && (wire::validate (vector) || vector.items_size () != 1
+                || vector.items (0) != expected.get<std::string> ()
+                || vector.SerializeAsString () != bytes)))
+        throw std::runtime_error ("unexpected protobuf UTF-8 boundary result");
+}
+
+void check_case (const json &test, bool canonical, wire::pb::ServiceRecord &record)
 {
     const auto type = test.value ("message", "");
-    if (type == "ServiceRecord")
+    if (type == "ServiceRecord") {
         check_message (test, canonical, decode_hex (test.at ("framesHex").at (0).get<std::string> ()),
                        record, fixture_context (test));
-    else if (type == "InstanceActivationRecoveryV2")
+        if (test.at ("name") == "A.relocationPrepareApplicationVersion8"
+            && record.relocation_prepare ().application_version () != 8)
+            throw std::runtime_error ("relocation prepare application version differs from golden");
+    } else if (type == "InstanceActivationRecoveryV2")
         check_durable<wire::pb::InstanceActivationRecoveryV2> (
           test, canonical, wire::DURABLE::InstanceActivationRecoveryV2);
     else if (type == "RelocationManifestV2")
@@ -178,8 +333,23 @@ bool check_case (const json &test, bool canonical, wire::pb::ServiceRecord &reco
           test, canonical, wire::DURABLE::RelocationDataChunkV2);
     else if (type == "CreationOperationTerminalV2")
         check_frame<wire::pb::CreationOperationTerminalV2> (test, canonical);
-    else if (type == "RelocationRecordHeader")
-        check_frame<wire::pb::RelocationRecordHeader> (test, canonical);
+    else if (type == "RelocationRecordHeader") {
+        wire::pb::RelocationRecordHeader header;
+        const auto &frames = test.at ("framesHex");
+        check_message (test, canonical, decode_hex (frames.at (0).get<std::string> ()), header, {});
+        if (!canonical || frames.size () != 2)
+            throw std::runtime_error ("unexpected saved-work attachment fixture");
+        const auto payload = decode_hex (frames.at (1).get<std::string> ());
+        wire::RelocationAttachment attachment;
+        if (wire::validate_relocation_record_payload (header, std::as_bytes (std::span (payload)),
+                                                      attachment)
+            || std::get<wire::pb::JoinRelocationSavedWorkPayload> (attachment).SerializeAsString ()
+                 != payload)
+            throw std::runtime_error ("saved-work attachment differs from golden");
+    } else if (type == "ActorRouteFence")
+        check_frame<wire::pb::ActorRouteFence> (test, canonical);
+    else if (type == "OperationId")
+        check_frame<wire::pb::OperationId> (test, canonical);
     else if (type == "RelocationTimerRegistration")
         check_frame<wire::pb::RelocationTimerRegistration> (test, canonical);
     else if (type == "SortedText8Vector")
@@ -190,62 +360,134 @@ bool check_case (const json &test, bool canonical, wire::pb::ServiceRecord &reco
         check_frame<wire::pb::MetadataFrame> (test, canonical);
     else if (test.contains ("streamHex"))
         check_stream (test, canonical);
+    else if (test.contains ("inputHex"))
+        check_boundary_checksum (test, canonical);
+    else if (canonical && test.at ("name") == "frameworkErrorCodes")
+        check_framework_error_codes (test);
+    else if (canonical && test.at ("name") == "E.aggregateStorage")
+        check_aggregate (test.at ("value"));
+    else if (canonical && test.at ("legacy").get<std::string> ().starts_with ("B.records["))
+        check_authority_phase (test.at ("value"));
     else
-        return false;
-    return true;
+        throw std::runtime_error ("unsupported golden row");
 }
 } // namespace
 
 int main ()
 {
-    std::size_t canonical_count = 0;
-    std::size_t validator_reject_count = 0;
-    std::size_t parse_reject_count = 0;
-    std::size_t envelope_reject_count = 0;
-    std::size_t stream_reject_count = 0;
+    // Canonical, reject and retired rows per pinned fixture.
+    const std::map<std::string, std::array<std::size_t, 3>> expected_files{
+      {"actor-create-v2.json", {1, 3, 0}},
+      {"actor-join-reply-v2.json", {4, 6, 2}},
+      {"actor-join-request-v2.json", {3, 3, 0}},
+      {"bound-session-close-v2.json", {1, 4, 1}},
+      {"bound-session-replaced-v2.json", {1, 4, 0}},
+      {"bound-session-send-v2.json", {3, 3, 4}},
+      {"canonical-wire-regressions-v2.json", {5, 2, 0}},
+      {"creation-operation-terminal-v2.json", {2, 1, 0}},
+      {"instance-activation-recovery-v2.json", {1, 6, 0}},
+      {"protobuf-operation-boundaries-v2.json", {12, 19, 0}},
+      {"relocation-control-v2.json", {10, 6, 0}},
+      {"relocation-data-chunk-v2.json", {1, 6, 0}},
+      {"relocation-envelope-v2.json", {1, 6, 0}},
+      {"relocation-manifest-v2.json", {1, 6, 0}},
+      {"reply-relay-v2.json", {2, 1, 0}},
+      {"service-decoder-fixtures-v2.json", {3, 8, 2}},
+      {"session-relocation-barrier-v2.json", {5, 3, 1}},
+      {"stateful-message-v2.json", {7, 2, 6}},
+      {"user-spot-close-v2.json", {1, 2, 1}},
+      {"user-spot-create-v2.json", {1, 3, 0}},
+      {"zljr-v2.json", {2, 0, 0}}};
+    std::set<std::string> seen_files;
+    std::map<std::string, std::size_t> counts;
+    std::set<std::pair<std::string, std::string>> seen;
     std::size_t failure_count = 0;
     wire::pb::ServiceRecord record;
     for (const auto &file : std::filesystem::directory_iterator (ZLINK_SERVICE_WIRE_GOLDEN_DIR)) {
-        if (!file.path ().filename ().string ().ends_with ("-v2.json"))
+        const auto filename = file.path ().filename ().string ();
+        if (!filename.ends_with ("-v2.json"))
             continue;
+        if (!seen_files.insert (filename).second)
+            throw std::runtime_error ("duplicate golden file " + filename);
+        if (filename == "authority-aggregate-relocation-v2.json") {
+            const auto fixture = nlohmann::ordered_json::parse (std::ifstream (file.path ()));
+            if (fixture.at ("cases").size () != 19)
+                throw std::runtime_error ("unexpected authority aggregate fixture count");
+            for (const auto &item : fixture.at ("cases")) {
+                zlink::framework::test::check_authority_aggregate_relocation_case (item);
+                ++counts["authority-aggregate"];
+            }
+            continue;
+        }
         const auto fixture = json::parse (std::ifstream (file.path ()));
+        if (filename == "protobuf-validator-boundaries-v2.json") {
+            if (fixture.at ("metadata").size () != 6 || fixture.at ("wireUtf8").size () != 4)
+                throw std::runtime_error ("unexpected validator boundary fixture count");
+            for (const auto &test : fixture.at ("metadata")) {
+                check_metadata_boundary (test);
+                ++counts["metadata"];
+            }
+            for (const auto &test : fixture.at ("wireUtf8")) {
+                check_wire_utf8 (test);
+                ++counts["wireUtf8"];
+            }
+            continue;
+        }
+        const auto expected_file = expected_files.find (filename);
+        if (expected_file == expected_files.end ())
+            throw std::runtime_error ("unsupported golden file " + filename);
+        const auto &[canonical_count, reject_count, dropped_count] = expected_file->second;
+        const auto row_count = [&] (const char *group) {
+            if (!fixture.contains (group))
+                return std::size_t{0};
+            const auto &rows = fixture.at (group);
+            if (!rows.is_array ())
+                throw std::runtime_error ("expected golden row array in " + filename);
+            return rows.size ();
+        };
+        if (row_count ("canonical") != canonical_count || row_count ("reject") != reject_count
+            || row_count ("dropped") != dropped_count)
+            throw std::runtime_error ("unexpected golden row count in " + filename);
+        if (dropped_count != 0) {
+            for (const auto &test : fixture.at ("dropped")) {
+                const auto name = test.at ("name").get<std::string> ();
+                if (test.at ("legacy").get<std::string> ().empty ()
+                    || test.at ("reason").get<std::string> ().empty ()
+                    || !seen.emplace (filename, name).second)
+                    throw std::runtime_error ("invalid retired golden row in " + filename);
+                ++counts["dropped"];
+            }
+        }
         for (const auto *group : {"canonical", "reject"}) {
-            if (!fixture.is_object () || !fixture.contains (group)
-                || !fixture.at (group).is_array ())
+            if (!fixture.contains (group))
                 continue;
-            for (const auto &test : fixture.at (group)) {
-                if (!test.is_object ())
-                    continue;
+            const auto &rows = fixture.at (group);
+            if (!rows.is_array ())
+                throw std::runtime_error ("expected golden row array in " + filename);
+            for (const auto &test : rows) {
+                const auto name = test.at ("name").get<std::string> ();
                 const bool canonical = std::string_view (group) == "canonical";
                 try {
-                    if (!check_case (test, canonical, record))
-                        continue;
-                    if (canonical)
-                        ++canonical_count;
-                    else if (test.at ("layer") == "parse")
-                        ++parse_reject_count;
-                    else if (test.at ("layer") == "validator")
-                        ++validator_reject_count;
-                    else if (test.at ("layer") == "durable-envelope")
-                        ++envelope_reject_count;
-                    else if (test.at ("layer") == "relocation-stream")
-                        ++stream_reject_count;
+                    if (!seen.emplace (filename, name).second)
+                        throw std::runtime_error ("duplicate golden row");
+                    check_case (test, canonical, record);
+                    ++counts[canonical ? "canonical" : test.at ("layer").get<std::string> ()];
                 }
                 catch (const std::exception &error) {
-                    std::cerr << file.path ().filename () << ' ' << test.at ("name") << ' '
-                              << error.what () << '\n';
+                    std::cerr << filename << ' ' << name << ' ' << error.what () << '\n';
                     ++failure_count;
                 }
             }
         }
     }
-    std::cout << canonical_count << " canonical, " << validator_reject_count
-              << " validator rejects, " << parse_reject_count << " parse rejects, "
-              << envelope_reject_count << " durable rejects, " << stream_reject_count
-              << " stream rejects, "
-              << failure_count << " failures\n";
-    return failure_count == 0 && canonical_count > 0 && validator_reject_count > 0
-                   && parse_reject_count > 0 && envelope_reject_count > 0 && stream_reject_count > 0
-             ? 0
-             : 1;
+    const std::map<std::string, std::size_t> expected{
+      {"canonical", 67},        {"validator", 46}, {"parse", 22},   {"durable-envelope", 18},
+      {"relocation-stream", 6}, {"runtime", 2},    {"metadata", 6}, {"wireUtf8", 4},
+      {"authority-aggregate", 19}, {"dropped", 17}};
+    for (const auto &[category, count] : counts)
+        std::cout << category << ' ' << count << '\n';
+    if (counts != expected || seen_files.size () != expected_files.size () + 2)
+        std::cerr << "golden coverage differs from the pinned wire catalog\n";
+    return failure_count == 0 && counts == expected
+             && seen_files.size () == expected_files.size () + 2 ? 0 : 1;
 }

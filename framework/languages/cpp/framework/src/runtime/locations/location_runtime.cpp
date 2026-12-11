@@ -9,14 +9,22 @@ namespace zlink::framework::detail
 
 using runtime::protocol::service_wire::runtime_rule_value;
 
-constinit const std::chrono::milliseconds default_owner_lease_renew_interval{
-  runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 1)};
-constinit const std::chrono::milliseconds default_owner_lease_ttl{
-  runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 2)};
-constinit const std::chrono::milliseconds default_owner_lease_renew_timeout{
-  runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 3)};
-constinit const std::chrono::milliseconds default_owner_lease_fencing_margin{
-  runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 4)};
+std::chrono::milliseconds default_owner_lease_renew_interval () noexcept
+{
+    return std::chrono::milliseconds{runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 1)};
+}
+std::chrono::milliseconds default_owner_lease_ttl () noexcept
+{
+    return std::chrono::milliseconds{runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 2)};
+}
+std::chrono::milliseconds default_owner_lease_renew_timeout () noexcept
+{
+    return std::chrono::milliseconds{runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 3)};
+}
+std::chrono::milliseconds default_owner_lease_fencing_margin () noexcept
+{
+    return std::chrono::milliseconds{runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 4)};
+}
 
 } // namespace zlink::framework::detail
 

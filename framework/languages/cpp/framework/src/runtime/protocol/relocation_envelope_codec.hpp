@@ -93,10 +93,9 @@ struct relocation_envelope_t
     friend bool operator== (const relocation_envelope_t &, const relocation_envelope_t &) = default;
 };
 
-/* Both throw service_wire_error_t on any contract violation. Encoding
- * revalidates the same invariants decoding enforces, so an encoded stream
- * is always decodable and byte-identical on re-encode. */
-std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_t &envelope);
+// The source supplies records in stream order. A manifest checksum is accumulated as bytes are written.
+std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_t &envelope,
+                                                      std::uint32_t *checksum = nullptr);
 relocation_envelope_t decode_relocation_envelope (std::span<const std::uint8_t> bytes);
 std::string frozen_service_record_checksum_bytes (const frozen_record_t &record);
 

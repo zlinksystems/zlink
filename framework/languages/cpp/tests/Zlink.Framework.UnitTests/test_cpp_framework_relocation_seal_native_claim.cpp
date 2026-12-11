@@ -21,6 +21,8 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/timer_runtime.hpp"
 #include <gtest/gtest.h>
+#include "runtime/protocol/service_record_codec.hpp"
+
 #include <service_wire_pilot_codec.hpp>
 #include <atomic>
 #include <chrono>
@@ -608,7 +610,7 @@ TEST (FrameworkRelocationSealContract,
         return mesh::service_mailbox_record_t::from_parts (
           {}, mesh::service_mailbox_domain_t::infrastructure,
           detail::backend::materialize_binding_parts (
-            {protocol::encode_reply_relay (value), protocol::encode_application_payload (reply)}),
+            protocol::encode_reply_relay_service_record (value, &reply)),
           target->status ().routing_id ().to_bytes (), std::nullopt,
           target->status ().lifecycle_generation ());
     };
