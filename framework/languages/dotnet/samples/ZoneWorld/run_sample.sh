@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ZoneWorld (dotnet). Brings up the topology in the order §12 fixes, then runs the
+# scenario client against it.
 # D1 injection: ZLINK_SAMPLE_ZW_TEST_SE_OWNER=1 ZLINK_SAMPLE_ZW_TEST_HOLD_D1_SOURCE_LEAVE=1 ./run_sample.sh ZW-D1
 # (holds source leave to reproduce duplicate D1 announcements deterministically).
 # F3 injection: ZLINK_SAMPLE_ZW_TEST_SE_OWNER=1 ./run_sample.sh ZW-F3 (single SE owner).
 umask 077
-# scenario client against it.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
