@@ -47,11 +47,8 @@ import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
-import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -65,7 +62,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.regex.Pattern;
 
 final class ZLinkProviderAuthorityRepositoryTest {
     @ParameterizedTest
@@ -5608,17 +5604,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     static byte[] goldenRoot() {
-        Pattern logicalHex = Pattern.compile("\\\"logicalHex\\\"\\s*:\\s*\\\"([0-9a-f]+)\\\"");
-        Path fixture = ZLinkWireFiles.golden("relocation-envelope-v1.json");
-        try {
-            var match = logicalHex.matcher(Files.readString(fixture));
-            if (match.find()) {
-                return HexFormat.of().parseHex(match.group(1));
-            }
-        } catch (IOException failure) {
-            throw new IllegalStateException(failure);
-        }
-        throw new IllegalStateException("shared relocation fixture was not found");
+        return ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(new UUID(0, 9));
     }
 
     private static final class OwnerLeaseExpiryStore implements ZLinkLocationStore {

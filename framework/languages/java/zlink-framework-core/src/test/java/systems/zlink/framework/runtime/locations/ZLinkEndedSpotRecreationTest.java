@@ -15,7 +15,6 @@ import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.spots.ZLinkSpotKind;
-import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -1674,13 +1673,9 @@ final class ZLinkEndedSpotRecreationTest {
                 fixture.store.read(key, () -> false).toCompletableFuture().join();
     }
 
-    private static byte[] relocationRoot() throws java.io.IOException {
-        var fixtureJson =
-                new com.fasterxml.jackson.databind.ObjectMapper()
-                        .readTree(
-                                java.nio.file.Files.readString(
-                                        ZLinkWireFiles.golden("relocation-envelope-v1.json")));
-        return java.util.HexFormat.of().parseHex(fixtureJson.findValue("logicalHex").asText());
+    private static byte[] relocationRoot() {
+        return ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(
+                new java.util.UUID(0, 9));
     }
 
     private static ZLinkObjectReservation reserveNewSpot(Fixture fixture) {
@@ -1995,13 +1990,7 @@ final class ZLinkEndedSpotRecreationTest {
         var before =
                 (ZLinkAuthoritySnapshot)
                         fixture.store.read(fixture.key, () -> false).toCompletableFuture().join();
-        var fixtureJson =
-                new com.fasterxml.jackson.databind.ObjectMapper()
-                        .readTree(
-                                java.nio.file.Files.readString(
-                                        ZLinkWireFiles.golden("relocation-envelope-v1.json")));
-        byte[] root =
-                java.util.HexFormat.of().parseHex(fixtureJson.findValue("logicalHex").asText());
+        byte[] root = relocationRoot();
         var relocation =
                 new ZLinkAggregateRelocationCoordinator.Request(
                         new java.util.UUID(0, 9),

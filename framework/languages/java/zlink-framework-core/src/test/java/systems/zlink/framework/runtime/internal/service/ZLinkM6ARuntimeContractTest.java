@@ -125,9 +125,9 @@ final class ZLinkM6ARuntimeContractTest {
     }
 
     @Test
-    void descriptorUsesTheGeneratedV13AdmissionCapability() {
+    void descriptorUsesTheGeneratedV2AdmissionCapability() {
         assertEquals(
-                ServiceWireConstants.REQUIRED_CAPABILITY,
+                ServiceWireValidator.CONSTANTS.requiredCapability,
                 ZLinkServiceNodeDescriptor.REQUIRED_CAPABILITY);
         assertEquals("framework-service-v15", ZLinkServiceNodeDescriptor.REQUIRED_CAPABILITY);
     }

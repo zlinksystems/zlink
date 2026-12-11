@@ -12,14 +12,9 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
-import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Instant;
-import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -163,28 +158,13 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                                 ZLinkAuthorityGenerationTransition.NEW_OWNER,
                                 payload,
                                 new byte[] {'[', ']'})),
-                goldenRoot(),
+                ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(new UUID(0, 9)),
                 new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-b")),
                 4,
                 ZLinkPlacementCapacityBundle.spot(
                         ZLinkPlacementObjectKind.USER_SPOT, "RoomSpot", 1),
                 new ZLinkLocationOwnerToken("owner-b", 12),
                 "version-1");
-    }
-
-    private static byte[] goldenRoot() {
-        Path fixture = ZLinkWireFiles.golden("relocation-envelope-v1.json");
-        try {
-            String json = Files.readString(fixture);
-            int start = json.indexOf("\"logicalHex\": \"");
-            if (start >= 0) {
-                start += "\"logicalHex\": \"".length();
-                return HexFormat.of().parseHex(json.substring(start, json.indexOf('"', start)));
-            }
-        } catch (IOException failure) {
-            throw new IllegalStateException(failure);
-        }
-        throw new IllegalStateException("shared relocation fixture was not found");
     }
 
     private static final class FakeAuthorityStore extends ZLinkLocationStoreTestAdapter {

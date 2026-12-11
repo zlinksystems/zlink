@@ -24,7 +24,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.regex.Pattern;
 import java.util.zip.CRC32C;
 
 final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
@@ -127,7 +126,8 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
                         List.of(
                                 participant(
                                         ZLinkAuthorityGenerationTransition.PRESERVE, canonical)),
-                        withRelocationId(goldenRoot(), differentAggregate));
+                        ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(
+                                differentAggregate));
 
         assertThrows(
                 IllegalArgumentException.class,
@@ -341,7 +341,11 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
             UUID aggregateId,
             long generation,
             List<ZLinkAggregateRelocationCoordinator.Participant> participants) {
-        return request(aggregateId, generation, participants, goldenRoot());
+        return request(
+                aggregateId,
+                generation,
+                participants,
+                ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(new UUID(0, 9)));
     }
 
     private static ZLinkAggregateRelocationCoordinator.Request request(
@@ -386,29 +390,6 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
                         "game",
                         RoutingId.from("node-a"),
                         3);
-    }
-
-    private static byte[] goldenRoot() {
-        Path fixture = ZLinkWireFiles.golden("relocation-envelope-v1.json");
-        try {
-            var match =
-                    Pattern.compile("\\\"logicalHex\\\"\\s*:\\s*\\\"([0-9a-f]+)\\\"")
-                            .matcher(Files.readString(fixture));
-            if (match.find()) {
-                return HexFormat.of().parseHex(match.group(1));
-            }
-        } catch (IOException failure) {
-            throw new IllegalStateException(failure);
-        }
-        throw new IllegalStateException("shared relocation fixture was not found");
-    }
-
-    private static byte[] withRelocationId(byte[] root, UUID id) {
-        byte[] copy = root.clone();
-        ByteBuffer buffer = ByteBuffer.wrap(copy).order(ByteOrder.BIG_ENDIAN);
-        buffer.putLong(id.getMostSignificantBits());
-        buffer.putLong(id.getLeastSignificantBits());
-        return copy;
     }
 
     private static int ownerTextOffset(byte[] payload) {
