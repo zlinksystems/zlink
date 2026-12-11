@@ -256,16 +256,18 @@ if [ -n "$DYLIB_FILE" ]; then
         verify_built_macos_rpath "$binary"
     done
 
-    codesign --force --sign - "$PACKAGE_LIB/libcrypto.3.dylib"
-    codesign --force --sign - "$PACKAGE_LIB/libssl.3.dylib"
-    codesign --force --sign - "$DYLIB_FILE"
-
     ln -sfn "lib/libzlink.0.dylib" "$TARGET_DYLIB"
     echo "Packaged relocatable runtime closure in: $PACKAGE_LIB"
 else
     echo "Error: libzlink.dylib not found!"
     exit 1
 fi
+
+# Sign every packaged dylib after all install-name edits and merges. Some
+# architectures link with an ad hoc signature automatically and others do not.
+while IFS= read -r -d '' binary; do
+    codesign --force --sign - "$binary"
+done < <(find "$PACKAGE_LIB" -type f -name '*.dylib' -print0)
 
 # Copy public headers
 echo ""

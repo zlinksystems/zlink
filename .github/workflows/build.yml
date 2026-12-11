@@ -605,32 +605,31 @@ jobs:
 
       # The arm64 package links and bundles OpenSSL, which must be arm64; the
       # Intel Homebrew OpenSSL (/usr/local) is x86_64 and cannot be linked into it.
-      # Take the arm64 Homebrew bottle (a relocatable tarball; brew fetch only
-      # downloads it, nothing is run), unpack it, and point its install names at the
-      # unpacked copy so the linker resolves libssl -> libcrypto. build.sh then
-      # copies both into lib/ and rewrites them to @loader_path, as for x86_64.
-      - name: Fetch arm64 OpenSSL 3
+      # Build the pinned OpenSSL release from source for arm64. build.sh copies
+      # both libraries into lib/ and rewrites their install names to @loader_path.
+      - name: Build arm64 OpenSSL 3
         run: |
           set -euo pipefail
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          brew fetch --force --bottle-tag=arm64_sequoia openssl@3
-          bottle="$(brew --cache --bottle-tag=arm64_sequoia openssl@3)"
           root="$RUNNER_TEMP/openssl-arm64"
           rm -rf "$root"
           mkdir -p "$root"
-          tar -xzf "$bottle" -C "$root"
-          prefix="$(echo "$root"/openssl@3/*)"
-          test -f "$prefix/lib/libssl.3.dylib" && test -f "$prefix/lib/libcrypto.3.dylib"
-          for lib in "$prefix"/lib/libssl.3.dylib "$prefix"/lib/libcrypto.3.dylib; do
-            install_name_tool -id "$lib" "$lib"
-            while IFS= read -r dep; do
-              case "$dep" in
-                @@HOMEBREW_PREFIX@@/*) install_name_tool -change "$dep" "$prefix/lib/$(basename "$dep")" "$lib" ;;
-              esac
-            done < <(otool -L "$lib" | tail -n +2 | sed 's/^[[:space:]]*//' | cut -d' ' -f1)
-            codesign --force --sign - "$lib"
-          done
-          lipo -archs "$prefix/lib/libssl.3.dylib" "$prefix/lib/libcrypto.3.dylib"
+          archive="$root/openssl-3.5.10.tar.gz"
+          checksum="$archive.sha256"
+          source_url="https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz"
+          curl -fsSL "$source_url" -o "$archive"
+          curl -fsSL "$source_url.sha256" -o "$checksum"
+          expected="$(awk '{print $1}' "$checksum")"
+          printf '%s  %s\n' "$expected" "$archive" | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$root"
+          cd "$root/openssl-3.5.10"
+          prefix="$root/install"
+          ./Configure darwin64-arm64-cc shared no-tests no-docs --prefix="$prefix" --libdir=lib
+          make -j"$(sysctl -n hw.ncpu)"
+          make install_sw
+          test -f "$prefix/lib/libssl.3.dylib"
+          test -f "$prefix/lib/libcrypto.3.dylib"
+          test "$(lipo -archs "$prefix/lib/libssl.3.dylib")" = "arm64"
+          test "$(lipo -archs "$prefix/lib/libcrypto.3.dylib")" = "arm64"
           echo "ZLINK_ARM64_OPENSSL_ROOT=$prefix" >> "$GITHUB_ENV"
 
       - name: Cross build libzlink and the UDP client for arm64 (not run)
