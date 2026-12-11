@@ -12,6 +12,7 @@
 #include "transports/ws/ws_batch_policy.hpp"
 #include "core/io_thread.hpp"
 #include "core/session_base.hpp"
+#include "core/wake_trace.hpp"
 #include "protocol/zmp_decoder.hpp"
 #include "sockets/common/socket_base.hpp"
 #include "zlink.h"
@@ -465,8 +466,14 @@ void zlink::asio_engine_t::start_async_read ()
       && _transport_adapter.transport->has_message_boundaries ();
     if (_pipeline.read_pending || _pipeline.io_error || _deferred_terminal_error
         || (_input_stop_reason != input_running
-            && (_options.type != ZLINK_CORE_SOCKET_STREAM || message_transport)))
+            && (_options.type != ZLINK_CORE_SOCKET_STREAM || message_transport))) {
+        ZLINK_WAKE_TRACE (ev_engine_read_submit, this, 0, 0,
+                          _pipeline.read_pending ? 1
+                          : _pipeline.io_error || _deferred_terminal_error ? 2
+                                                                           : 3,
+                          static_cast<int> (_input_stop_reason));
         return;
+    }
 
     ENGINE_DBG ("start_async_read: insize=%zu", _insize);
 
@@ -518,6 +525,8 @@ void zlink::asio_engine_t::start_async_read ()
 
     _pipeline.last_read_request_size = read_size;
 
+    ZLINK_WAKE_TRACE (ev_engine_read_submit, this, 0, 1, read_size,
+                      static_cast<int> (_input_stop_reason));
     ENGINE_DBG ("start_async_read: reading up to %zu bytes", read_size);
     if (_transport_adapter.transport) {
         const std::weak_ptr<connection_facade_t::callback_guard_t> callback_guard =
@@ -947,6 +956,8 @@ void zlink::asio_engine_t::on_read_complete (const boost::system::error_code &ec
                                              std::size_t bytes_transferred)
 {
     _pipeline.read_pending = false;
+    ZLINK_WAKE_TRACE (ev_engine_read_complete, this, 0, bytes_transferred,
+                      ec.value (), 0);
     ENGINE_DBG ("on_read_complete: ec=%s, bytes=%zu, terminating=%d, input_stopped=%d",
                 ec.message ().c_str (), bytes_transferred, _connection_facade.terminating,
                 _input_stop_reason != input_running);
@@ -1698,6 +1709,8 @@ zlink::asio_engine_t::drain_result_t zlink::asio_engine_t::retry_stopped_message
     int rc = 0;
     if (_input_stop_reason == input_decoder_allocation_backpressure) {
         const int admission_rc = retry_decoder_allocation ();
+        ZLINK_WAKE_TRACE (ev_engine_retry_admission, this, 0, admission_rc,
+                          admission_rc == -1 ? errno : 0, 0);
         if (admission_rc == -1)
             return errno == EAGAIN ? drain_stopped : drain_failed;
         _input_stop_reason = input_running;
@@ -1813,7 +1826,13 @@ bool zlink::asio_engine_t::restart_input_internal ()
     ENGINE_DBG ("restart_input: pending_chunks=%zu, insize=%zu",
                 _pipeline.pending_rx_chunks.size (), _insize);
 
+#ifdef ZLINK_BUILD_TESTS
+    const int trace_stop_before = static_cast<int> (_input_stop_reason);
+#endif
     drain_result_t result = retry_stopped_message ();
+    ZLINK_WAKE_TRACE (ev_engine_restart, this, 0, trace_stop_before,
+                      static_cast<int> (_input_stop_reason),
+                      static_cast<int> (result));
     if (result == drain_done)
         result = drain_current_input ();
     if (result == drain_done)

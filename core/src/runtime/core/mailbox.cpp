@@ -5,6 +5,7 @@
 #include "utils/err.hpp"
 #include "core/signaler.hpp"
 #include "utils/clock.hpp"
+#include "core/wake_trace.hpp"
 
 #include <boost/asio.hpp>
 #include <algorithm>
@@ -72,6 +73,14 @@ void zlink::mailbox_t::send (const command_t &cmd_) noexcept
     scoped_lock_t lock (_sync);
     _cpipe.write (cmd_, false);
     const bool ok = _cpipe.flush ();
+    if (cmd_.type == command_t::activate_write)
+        ZLINK_WAKE_TRACE (ev_mailbox_send, cmd_.destination,
+                          cmd_.args.activate_write.generation, ok ? 1 : 0,
+                          _scheduled.load (std::memory_order_relaxed) ? 1 : 0,
+                          _command_pending_hint.load (
+                            std::memory_order_relaxed)
+                            ? 1
+                            : 0);
     //  A command can join an already-active receiver without producing a
     //  primary signal. Preserve that edge only while a slow-path owner is
     //  observing the drain/wait handoff; ordinary commands pay no epoch work.
@@ -378,6 +387,7 @@ void zlink::mailbox_t::schedule_if_needed_unlocked () noexcept
                                                   std::memory_order_acq_rel))
             throw_mailbox_asio_post_failure ();
 #endif
+        ZLINK_WAKE_TRACE (ev_mailbox_post, this, 0, 0, 0, 0);
         boost::asio::post (*io_context, [handler, handler_arg] () { handler (handler_arg); });
     }
 }
@@ -387,6 +397,7 @@ bool zlink::mailbox_t::reschedule_if_needed ()
     _sync.lock ();
     _scheduled.store (false, std::memory_order_release);
     const bool has_data = _cpipe.check_read ();
+    ZLINK_WAKE_TRACE (ev_io_reschedule, this, 0, has_data ? 1 : 0, 0, 0);
     if (!has_data) {
         _sync.unlock ();
         return false;

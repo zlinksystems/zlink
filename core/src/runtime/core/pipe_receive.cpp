@@ -18,6 +18,7 @@
 #include "utils/heap_owner.hpp"
 #include "core/ypipe.hpp"
 #include "core/ypipe_conflate.hpp"
+#include "core/wake_trace.hpp"
 
 using zlink::pipe_detail::consume_if_delimiter;
 using zlink::pipe_detail::head_reclassify_armed;
@@ -807,6 +808,27 @@ void zlink::pipe_t::account_inbound_frame (
     const bool credit_boundary =
       credit_delta > 0
       && (lwm_reached || waiter_lwm_reached || blocked_writer_drained);
+#ifdef ZLINK_BUILD_TESTS
+    //  Wake-chain trace: only when a waiter was seen or a credit boundary was
+    //  reached; ordinary per-message ledger publishes are not recorded.
+    if (credit_boundary || writer_waiting)
+        ZLINK_WAKE_TRACE (
+          ev_reader_credit, this, _in_generation, _bytes_read,
+          _last_credit_bytes_read,
+          (credit_delta > 0 ? ::zlink::wake_trace::cf_delta_positive : 0)
+            | (writer_waiting ? ::zlink::wake_trace::cf_writer_waiting : 0)
+            | (lwm_reached ? ::zlink::wake_trace::cf_lwm_reached : 0)
+            | (waiter_lwm_reached
+                 ? ::zlink::wake_trace::cf_waiter_lwm_reached
+                 : 0)
+            | (blocked_writer_drained
+                 ? ::zlink::wake_trace::cf_blocked_writer_drained
+                 : 0)
+            | (credit_boundary ? ::zlink::wake_trace::cf_credit_boundary : 0)
+            | (credit_boundary && writer_waiting
+                 ? ::zlink::wake_trace::cf_sent
+                 : 0));
+#endif
     if (credit_boundary) {
         _last_credit_bytes_read = _bytes_read;
         // Active writers sample published credit when their cached window

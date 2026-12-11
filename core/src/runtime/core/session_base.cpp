@@ -24,6 +24,7 @@
 #include "transports/ws/asio_ws_connecter.hpp"
 #endif
 #include "core/ctx.hpp"
+#include "core/wake_trace.hpp"
 
 namespace
 {
@@ -457,6 +458,8 @@ void zlink::session_base_t::read_activated (pipe_t *pipe_)
 
 void zlink::session_base_t::write_activated (pipe_t *pipe_)
 {
+    ZLINK_WAKE_TRACE (ev_session_restart_input, pipe_, 0, _pipe == pipe_ ? 1 : 0,
+                      _engine ? 1 : 0, 0);
     // Skip activating if we're detaching this pipe
     if (_pipe != pipe_) {
         zlink_assert (_terminating_pipes.count (pipe_) == 1);

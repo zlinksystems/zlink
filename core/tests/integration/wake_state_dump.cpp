@@ -21,9 +21,11 @@
 #include "core/own.hpp"
 #include "core/pipe.hpp"
 #include "core/session_base.hpp"
+#include "core/wake_trace.hpp"
 #include "engine/asio/asio_engine.hpp"
 #include "sockets/common/socket_base.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
@@ -131,7 +133,11 @@ class session_termination_test_access_t
             peer_port (0),
             io_thread (NULL),
             io_pending_hint (false),
-            io_load (-1)
+            io_load (-1),
+            session_pipe_ptr (NULL),
+            app_pipe_ptr (NULL),
+            engine_ptr (NULL),
+            mailbox_ptr (NULL)
         {
             memset (&eng, 0, sizeof (eng));
         }
@@ -149,6 +155,12 @@ class session_termination_test_access_t
         const void *io_thread;
         bool io_pending_hint;
         int io_load;
+        //  Object identities, to match wake-trace ring records to this
+        //  connection (the ring stores pointers, not ids).
+        const void *session_pipe_ptr;
+        const void *app_pipe_ptr;
+        const void *engine_ptr;
+        const void *mailbox_ptr;
     };
 
     static pipe_view_t view_pipe (pipe_t *p_)
@@ -222,12 +234,16 @@ class session_termination_test_access_t
                 c.io_pending_hint = session->_io_thread->get_mailbox ()
                                       ->has_command_pending_hint ();
                 c.io_load = session->_io_thread->get_load ();
+                c.mailbox_ptr = session->_io_thread->get_mailbox ();
             }
+            c.session_pipe_ptr = session->_pipe;
+            c.app_pipe_ptr = session->_socket_pipe;
             c.session_pipe = view_pipe (session->_pipe);
             c.socket_pipe = view_pipe (session->_socket_pipe);
             asio_engine_t *const engine =
               dynamic_cast<asio_engine_t *> (session->_engine);
             if (engine) {
+                c.engine_ptr = engine;
                 c.has_engine = true;
                 c.eng = engine->test_wake_snapshot ();
                 read_socket (c);
@@ -529,7 +545,13 @@ void wake_followup (const wake_dump_input_t &in_)
             }
             if (c.session_pipe.waiting_byte_credit)
                 ++credit_wait;
-            const bool aw = c.session_pipe.published_bytes_read
+            //  Credit the app reader (socket_pipe) has published but the
+            //  session writer (session_pipe) has not applied yet. The earlier
+            //  form compared session_pipe.published_bytes_read, the opposite
+            //  direction's ledger, which stays 0 here. This is a byte lag only:
+            //  it does not say whether the command is queued or was applied
+            //  through a direct refresh.
+            const bool aw = c.socket_pipe.published_bytes_read
                             > c.session_pipe.peers_bytes_read;
             if (aw)
                 ++aw_pending;
@@ -582,7 +604,11 @@ void wake_followup (const wake_dump_input_t &in_)
         for (std::map<const void *, const cv_t *>::const_iterator it =
                iot.begin ();
              it != iot.end (); ++it, ++ti)
-            append (&out, " iothread%zu={mailbox_pending_hint=%d load=%d}", ti,
+            //  mailbox_pending_hint is a sticky hint (set on the first publish
+            //  to an inactive mailbox, cleared only by the socket-side
+            //  take_command_pending_hint); it does not mean a command is
+            //  queued. Kept for comparison with older dumps only.
+            append (&out, " iothread%zu={mailbox_pending_hint_sticky=%d load=%d}", ti,
                     it->second->io_pending_hint, it->second->io_load);
         out.append ("\n");
         out.append (detail);
@@ -594,6 +620,131 @@ void wake_followup (const wake_dump_input_t &in_)
     reap_child (stack_child[0], 10000);
     reap_child (stack_child[1], 10000);
 #endif
+}
+}
+
+namespace
+{
+std::atomic<bool> dumped_ring (false);
+
+struct ring_rec_t
+{
+    uint64_t seq, ns, obj, gen, a, b, c;
+    uint32_t event, thread;
+};
+
+bool ring_rec_less (const ring_rec_t &x_, const ring_rec_t &y_)
+{
+    return x_.ns != y_.ns ? x_.ns < y_.ns : x_.seq < y_.seq;
+}
+
+const char *ring_event_name (uint32_t e_)
+{
+    using namespace zlink::wake_trace;
+    switch (e_) {
+        case ev_reader_credit: return "reader_credit";
+        case ev_send_activate_write: return "send_activate_write";
+        case ev_mailbox_send: return "mailbox_send";
+        case ev_mailbox_post: return "mailbox_post";
+        case ev_io_callback_begin: return "io_callback_begin";
+        case ev_io_dispatch_begin: return "io_dispatch_begin";
+        case ev_io_dispatch_end: return "io_dispatch_end";
+        case ev_io_reschedule: return "io_reschedule";
+        case ev_pipe_activate_write: return "pipe_activate_write";
+        case ev_session_restart_input: return "session_restart_input";
+        case ev_engine_restart: return "engine_restart";
+        case ev_engine_retry_admission: return "engine_retry_admission";
+        case ev_engine_read_submit: return "engine_read_submit";
+        case ev_engine_read_complete: return "engine_read_complete";
+    }
+    return "unknown";
+}
+
+struct owner_t
+{
+    owner_t () : peer_port (0), role ("") {}
+    owner_t (int peer_port_, const char *role_) :
+        peer_port (peer_port_), role (role_)
+    {
+    }
+    int peer_port;
+    const char *role;
+};
+
+//  Writes the wake-trace ring records of the given connections, in time order.
+//  Only called after the test decided it failed; passing runs never read it.
+//  Field meaning per event: see core/wake_trace.hpp.
+void dump_wake_ring (const std::vector<const access_t::conn_view_t *> &conns_)
+{
+    if (dumped_ring.exchange (true))
+        return;
+    std::map<uint64_t, owner_t> owners;
+    for (size_t i = 0; i < conns_.size (); ++i) {
+        const access_t::conn_view_t &c = *conns_[i];
+        owners[reinterpret_cast<uintptr_t> (c.session_pipe_ptr)] =
+          owner_t (c.peer_port, "sess_pipe");
+        owners[reinterpret_cast<uintptr_t> (c.app_pipe_ptr)] =
+          owner_t (c.peer_port, "app_pipe");
+        owners[reinterpret_cast<uintptr_t> (c.engine_ptr)] =
+          owner_t (c.peer_port, "engine");
+        //  The I/O thread mailbox is shared by every connection on it.
+        if (c.mailbox_ptr)
+            owners[reinterpret_cast<uintptr_t> (c.mailbox_ptr)] =
+              owner_t (0, "io_mailbox");
+    }
+    owners.erase (0);
+
+    std::vector<ring_rec_t> recs;
+    const size_t size = zlink::wake_trace::ring_size;
+    for (size_t i = 0; i < size; ++i) {
+        const zlink::wake_trace::slot_t &s = zlink::wake_trace::g_ring[i];
+        const uint64_t seq1 = s.seq.load (std::memory_order_acquire);
+        if (seq1 == 0)
+            continue;
+        ring_rec_t r;
+        r.seq = seq1;
+        r.ns = s.ns;
+        r.obj = s.obj;
+        r.gen = s.gen;
+        r.a = s.a;
+        r.b = s.b;
+        r.c = s.c;
+        r.event = s.event;
+        r.thread = s.thread;
+        std::atomic_thread_fence (std::memory_order_acquire);
+        if (s.seq.load (std::memory_order_relaxed) != seq1)
+            continue;  //  being overwritten
+        if (owners.find (r.obj) == owners.end ())
+            continue;
+        recs.push_back (r);
+    }
+    std::sort (recs.begin (), recs.end (), ring_rec_less);
+
+    const size_t max_lines = 30000;
+    const size_t first = recs.size () > max_lines ? recs.size () - max_lines : 0;
+    std::string out;
+    append (&out,
+            "WAKE_RING_BEGIN pid=%d records=%zu printed=%zu ring_slots=%zu "
+            "total_recorded=%llu connections=%zu (t_us is relative to the "
+            "first printed record; ns is steady_clock)\n",
+            (int) getpid (), recs.size (), recs.size () - first, size,
+            (unsigned long long) zlink::wake_trace::g_next.load (
+              std::memory_order_relaxed),
+            conns_.size ());
+    const uint64_t base = recs.size () > first ? recs[first].ns : 0;
+    for (size_t i = first; i < recs.size (); ++i) {
+        const ring_rec_t &r = recs[i];
+        const owner_t o = owners[r.obj];
+        append (&out,
+                "WAKE_RING t_us=%.3f ns=%llu peer_port=%d obj=%s ev=%s "
+                "thread=%x gen=%llu a=%llu b=%llu c=%llu\n",
+                (double) (r.ns - base) / 1000.0, (unsigned long long) r.ns,
+                o.peer_port, o.role, ring_event_name (r.event), r.thread,
+                (unsigned long long) r.gen, (unsigned long long) r.a,
+                (unsigned long long) r.b, (unsigned long long) r.c);
+    }
+    out.append ("WAKE_RING_END\n");
+    emit_text (out);
 }
 }
 
@@ -711,6 +862,16 @@ void wake_state_dump (const wake_dump_input_t &in_)
 
     fputs (out.c_str (), stdout);
     fflush (stdout);
+
+    //  Wake-trace ring: the server connections of the abnormal clients, once
+    //  per process, after the failure verdict.
+    {
+        std::vector<const access_t::conn_view_t *> ring_conns;
+        for (size_t i = 0; i < n; ++i)
+            if (is_abnormal[i] && server_of[i] >= 0)
+                ring_conns.push_back (&server_conns[server_of[i]]);
+        dump_wake_ring (ring_conns);
+    }
 
     const char *dir = getenv ("ZLINK_WAKE_DUMP_DIR");
     char path[1024];

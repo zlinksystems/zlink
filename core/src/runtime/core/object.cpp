@@ -10,6 +10,7 @@
 #include "utils/condition_variable.hpp"
 #include "core/pipe.hpp"
 #include "core/io_thread.hpp"
+#include "core/wake_trace.hpp"
 #include "core/session_base.hpp"
 #include "sockets/common/socket_base.hpp"
 
@@ -700,7 +701,15 @@ bool zlink::object_t::send_pipe_command (pipe_t *destination_,
     if (!destination_)
         return false;
 
-    if (!prepare_pipe_command (destination_, cmd_))
+    const bool prepared = prepare_pipe_command (destination_, cmd_);
+    if (cmd_.type == command_t::activate_write)
+        ZLINK_WAKE_TRACE (
+          ev_send_activate_write, destination_,
+          cmd_.args.activate_write.generation,
+          cmd_.args.activate_write.bytes_read,
+          allow_self_dispatch_ && destination_->get_tid () == _tid ? 1 : 0,
+          prepared ? 1 : 0);
+    if (!prepared)
         return false;
     //  Self-dispatch runs the handler synchronously on the caller's stack, not
     //  through the mailbox. A caller that passes the inline flag must therefore

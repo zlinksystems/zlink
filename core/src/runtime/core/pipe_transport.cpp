@@ -14,6 +14,7 @@
 #include "protocol/zmp_protocol.hpp"
 #include "protocol/zmp_peer_weight.hpp"
 #include "utils/err.hpp"
+#include "core/wake_trace.hpp"
 #include "utils/debug_log.hpp"
 #include "utils/heap_owner.hpp"
 #include "core/ypipe.hpp"
@@ -99,8 +100,29 @@ void zlink::pipe_t::process_activate_write (uint64_t generation_,
 {
     bool notify = false;
     bool correlation_released = false;
+#ifdef ZLINK_BUILD_TESTS
+    uint32_t trace_flags = 0;
+#endif
     {
         scoped_lock_t lock (_out_sync);
+#ifdef ZLINK_BUILD_TESTS
+        //  Branch inputs for the wake-chain trace, read under the same lock
+        //  the decision below uses. The decision itself is unchanged.
+        if (generation_ == _out_generation)
+            trace_flags |= ::zlink::wake_trace::af_generation_match;
+        if (_transport_pair_write_held)
+            trace_flags |= ::zlink::wake_trace::af_hold;
+        if (_state == active)
+            trace_flags |= ::zlink::wake_trace::af_state_active;
+        if (check_hwm_unlocked ())
+            trace_flags |= ::zlink::wake_trace::af_hwm_ok;
+        if (_out_active.load (std::memory_order_acquire))
+            trace_flags |= ::zlink::wake_trace::af_out_active_before;
+        if (_request_correlation_activation_pending)
+            trace_flags |= ::zlink::wake_trace::af_correlation_pending;
+        if (remote_flow_blocked_unlocked ())
+            trace_flags |= ::zlink::wake_trace::af_remote_flow_blocked;
+#endif
 
         // Correlation release uses this command only to cross the owner
         // mailbox. Its wake remains valid even if a reconnect advanced the
@@ -135,10 +157,19 @@ void zlink::pipe_t::process_activate_write (uint64_t generation_,
                 //  this pipe PAUSED the send-ready edge stays suppressed; the
                 //  resume transition publishes it once every cause is clear.
                 notify = !remote_flow_blocked_unlocked ();
+#ifdef ZLINK_BUILD_TESTS
+                trace_flags |= ::zlink::wake_trace::af_cas_succeeded;
+#endif
             }
         }
     }
 
+#ifdef ZLINK_BUILD_TESTS
+    if (notify)
+        trace_flags |= ::zlink::wake_trace::af_notify;
+#endif
+    ZLINK_WAKE_TRACE (ev_pipe_activate_write, this, generation_, bytes_read_,
+                      _out_generation, trace_flags);
     if (correlation_released)
         _sink->request_correlation_released (this);
     if (notify)

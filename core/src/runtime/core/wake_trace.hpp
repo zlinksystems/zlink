@@ -1,0 +1,153 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+
+#ifndef ZLINK_WAKE_TRACE_HPP_INCLUDED
+#define ZLINK_WAKE_TRACE_HPP_INCLUDED
+
+//  Test-build-only trace of the byte-credit wake chain (app reader ledger ->
+//  activate_write -> mailbox -> I/O owner -> pipe -> session -> engine -> TCP
+//  read). Used by the wake-invariant failure dump to show, per connection, the
+//  time order in which the chain steps ran.
+//
+//  The whole facility exists only when ZLINK_BUILD_TESTS is defined. In every
+//  other build ZLINK_WAKE_TRACE expands to nothing and no symbol is emitted.
+//
+//  Cost of one record on the pass path: one steady_clock read, one relaxed
+//  fetch_add on a global index, seven plain stores into a 64-byte slot and one
+//  release store of the slot sequence. No lock, no allocation. The ring has a
+//  fixed size; old slots are overwritten. The dump reader only runs after the
+//  test has decided it failed.
+
+#ifdef ZLINK_BUILD_TESTS
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+
+namespace zlink
+{
+namespace wake_trace
+{
+enum event_t
+{
+    //  1. app reader ledger published, waiter observation, activate_write
+    //  sent or not. obj=reader pipe, gen=in_generation,
+    //  a=bytes_read, b=_last_credit_bytes_read before, c=flag bits (see
+    //  credit_flags_t).
+    ev_reader_credit = 1,
+    //  2. send_pipe_command for activate_write. obj=destination pipe, gen,
+    //  a=bytes_read, b=1 if dispatched inline else 0, c=1 if lifetime ref
+    //  taken (command prepared) else 0.
+    ev_send_activate_write = 2,
+    //  mailbox_t::send of an activate_write. obj=destination pipe,
+    //  a=flush() result, b=_scheduled before, c=pending hint
+    //  before.
+    ev_mailbox_send = 3,
+    //  mailbox post of the owner callback (_scheduled false->true).
+    //  obj=mailbox.
+    ev_mailbox_post = 4,
+    //  3. owner callback start. obj=mailbox.
+    ev_io_callback_begin = 5,
+    //  dispatch of an activate_write on the I/O owner. obj=destination pipe.
+    ev_io_dispatch_begin = 6,
+    ev_io_dispatch_end = 7,
+    //  EAGAIN then reschedule_if_needed. obj=mailbox, a=1 if more data found
+    //  (callback continues), 0 if the callback ends.
+    ev_io_reschedule = 8,
+    //  4. pipe_t::process_activate_write result. obj=writer pipe,
+    //  gen=command generation, a=bytes_read from the command, b=local
+    //  _out_generation, c=flag bits (see aw_flags_t).
+    ev_pipe_activate_write = 9,
+    //  5. session_base_t::write_activated. obj=pipe, a=_pipe==pipe,
+    //  b=engine present.
+    ev_session_restart_input = 10,
+    //  engine restart_input_internal: obj=engine, a=stop reason before,
+    //  b=stop reason after retry_stopped_message, c=drain_result.
+    ev_engine_restart = 11,
+    //  decoder admission retry: obj=engine, a=admission rc, b=errno.
+    ev_engine_retry_admission = 12,
+    //  TCP read submitted / not submitted. obj=engine, a=1 submitted,
+    //  b=read size or reason code when not submitted, c=stop reason.
+    ev_engine_read_submit = 13,
+    //  TCP read completion. obj=engine, a=bytes, b=error value (0 = ok).
+    ev_engine_read_complete = 14
+};
+
+enum credit_flags_t
+{
+    cf_delta_positive = 1,
+    cf_writer_waiting = 2,
+    cf_lwm_reached = 4,
+    cf_waiter_lwm_reached = 8,
+    cf_blocked_writer_drained = 16,
+    cf_credit_boundary = 32,
+    cf_sent = 64
+};
+
+enum aw_flags_t
+{
+    af_generation_match = 1,
+    af_hold = 2,
+    af_state_active = 4,
+    af_hwm_ok = 8,
+    af_out_active_before = 16,
+    af_cas_succeeded = 32,
+    af_remote_flow_blocked = 64,
+    af_notify = 128,
+    af_correlation_pending = 256
+};
+
+struct alignas (64) slot_t
+{
+    std::atomic<uint64_t> seq;  //  1-based record number; written last
+    uint64_t ns;                //  steady_clock ticks (ns) since its epoch
+    uint64_t obj;
+    uint64_t gen;
+    uint64_t a;
+    uint64_t b;
+    uint64_t c;
+    uint32_t event;
+    uint32_t thread;  //  address of a thread_local, a per-thread tag
+};
+
+const size_t ring_size = 1u << 16;  //  64 Ki slots * 64 B = 4 MiB, fixed
+
+inline slot_t g_ring[ring_size];
+inline std::atomic<uint64_t> g_next (0);
+
+inline void record (event_t event_, const void *obj_, uint64_t gen_,
+                    uint64_t a_, uint64_t b_, uint64_t c_)
+{
+    static thread_local char thread_tag;
+    const uint64_t ns = static_cast<uint64_t> (
+      std::chrono::duration_cast<std::chrono::nanoseconds> (
+        std::chrono::steady_clock::now ().time_since_epoch ())
+        .count ());
+    const uint64_t n = g_next.fetch_add (1, std::memory_order_relaxed);
+    slot_t &s = g_ring[n & (ring_size - 1)];
+    s.seq.store (0, std::memory_order_relaxed);
+    s.ns = ns;
+    s.obj = reinterpret_cast<uintptr_t> (obj_);
+    s.gen = gen_;
+    s.a = a_;
+    s.b = b_;
+    s.c = c_;
+    s.event = static_cast<uint32_t> (event_);
+    s.thread =
+      static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&thread_tag) >> 4);
+    s.seq.store (n + 1, std::memory_order_release);
+}
+}
+}
+
+#define ZLINK_WAKE_TRACE(event_, obj_, gen_, a_, b_, c_)                      \
+    ::zlink::wake_trace::record (::zlink::wake_trace::event_, (obj_),         \
+                                 static_cast<uint64_t> (gen_),                \
+                                 static_cast<uint64_t> (a_),                  \
+                                 static_cast<uint64_t> (b_),                  \
+                                 static_cast<uint64_t> (c_))
+#else
+#define ZLINK_WAKE_TRACE(event_, obj_, gen_, a_, b_, c_) ((void) 0)
+#endif
+
+#endif

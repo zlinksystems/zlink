@@ -8,6 +8,7 @@
 #include "core/io_thread.hpp"
 #include "utils/err.hpp"
 #include "core/ctx.hpp"
+#include "core/wake_trace.hpp"
 
 zlink::io_thread_t::io_thread_t (ctx_t *ctx_, uint32_t tid_) : object_t (ctx_, tid_)
 {
@@ -56,13 +57,27 @@ void zlink::io_thread_t::process_mailbox ()
     //  Drain all currently queued commands so teardown and ownership handoff
     //  progress cannot be stranded behind an arbitrary per-tick limit.
 
+    ZLINK_WAKE_TRACE (ev_io_callback_begin, &_mailbox, 0, 0, 0, 0);
     do {
         command_t cmd;
         int rc = _mailbox.recv (&cmd, 0);
 
         while (rc == 0 || errno == EINTR) {
-            if (rc == 0)
+            if (rc == 0) {
+#ifdef ZLINK_BUILD_TESTS
+                const bool traced = cmd.type == command_t::activate_write;
+                if (traced)
+                    ZLINK_WAKE_TRACE (ev_io_dispatch_begin, cmd.destination,
+                                      cmd.args.activate_write.generation,
+                                      cmd.args.activate_write.bytes_read, 0, 0);
+#endif
                 cmd.destination->process_command (cmd);
+#ifdef ZLINK_BUILD_TESTS
+                if (traced)
+                    ZLINK_WAKE_TRACE (ev_io_dispatch_end, cmd.destination, 0,
+                                      0, 0, 0);
+#endif
+            }
             rc = _mailbox.recv (&cmd, 0);
         }
 
