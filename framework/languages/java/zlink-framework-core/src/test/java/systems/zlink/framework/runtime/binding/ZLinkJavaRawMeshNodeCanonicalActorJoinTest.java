@@ -181,7 +181,7 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                     reply.receiveChunkLimitBytes(),
                     "receiver owns the canonical admission reply chunk limit");
             assertEquals(
-                    withReply ? ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE : null,
+                    withReply ? "application/x-zlink-multipart" : null,
                     reply.replyContentType());
             if (withReply) {
                 assertEquals("target-reply", reply.applicationReply().getFirst().toUtf8String());

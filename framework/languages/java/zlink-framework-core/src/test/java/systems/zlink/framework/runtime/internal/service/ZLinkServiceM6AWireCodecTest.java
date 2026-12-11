@@ -383,9 +383,9 @@ final class ZLinkServiceM6AWireCodecTest {
                 Message second = Message.from(new byte[] {(byte) 0xaa, (byte) 0xbb, (byte) 0xcc})) {
             var payload = codec.encodeFrameworkMultipart(List.of(first, second));
             assertEquals(
-                    ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME, payload.packetName());
+                    "ZLinkFrameworkMultipart", payload.packetName());
             assertEquals(
-                    ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE, payload.contentType());
+                    "application/x-zlink-multipart", payload.contentType());
             assertArrayEquals(hex("0000000200000002010200000003aabbcc"), payload.payload());
 
             List<Message> decoded =
@@ -435,8 +435,8 @@ final class ZLinkServiceM6AWireCodecTest {
 
     @Test
     void frameworkMultipartRejectsMalformedProfilesBeforeUse() {
-        var profile = ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME;
-        var contentType = ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE;
+        var profile = "ZLinkFrameworkMultipart";
+        var contentType = "application/x-zlink-multipart";
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->

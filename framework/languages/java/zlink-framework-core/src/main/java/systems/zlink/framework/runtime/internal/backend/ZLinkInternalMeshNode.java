@@ -871,8 +871,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         public String replyContentType() {
             return applicationReply.isEmpty()
                     ? null
-                    : systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                            .FRAMEWORK_MULTIPART_CONTENT_TYPE;
+                    : ZLinkServiceM6AWireCodec.multipartDescriptor().getContentType();
         }
     }
 
