@@ -484,8 +484,8 @@ public sealed class ServiceWireSessionRelocationCodecTests
         var bytes = ReadGolden(name);
         var generated = Pb.ServiceRecord.Parser.ParseFrom(bytes);
         Assert.Null(ServiceWireValidator.Validate(generated, new() { FrameCount = 1 }));
-        Assert.Equal(result == "sealed" ? Pb.SessionSealResult.Sealed : Pb.SessionSealResult.BindingAbsent,
-            generated.SessionRelocationSealed.SealResult);
+        var expected = result == "sealed" ? Pb.SessionSealResult.Sealed : Pb.SessionSealResult.BindingAbsent;
+        Assert.Equal(expected, generated.SessionRelocationSealed.SealResult);
         Assert.Equal(bytes, generated.ToByteArray());
         var accepted = ServiceWireIngressTestDecoders.TryDecodeSessionRelocationSealed(
             bytes,
@@ -494,7 +494,7 @@ public sealed class ServiceWireSessionRelocationCodecTests
         );
         Assert.True(accepted);
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
-        Assert.Equal((int)generated.SessionRelocationSealed.SealResult - 1, (int)runtimeRecord.SealResult);
+        Assert.Equal(expected, runtimeRecord.SealResult);
         Assert.Equal(bytes, ZLinkServiceWireCodec.EncodeSessionRelocationSealed(runtimeRecord));
     }
 
