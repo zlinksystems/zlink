@@ -4,6 +4,7 @@
 #include "runtime/stateful/public_host_runtime_authority_shared.hpp"
 
 #include "runtime/backend/raw_binding_adapter.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/session_binding_diagnostics.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
@@ -67,56 +68,6 @@ void append_u32 (std::vector<std::uint8_t> &out, std::uint32_t value)
     out.push_back (static_cast<std::uint8_t> (value & 0xffu));
 }
 
-std::uint32_t read_u32 (const std::vector<std::uint8_t> &bytes, std::size_t &offset)
-{
-    if (offset + 4 > bytes.size ()) {
-        throw protocol::service_wire_error_t ("framework multipart payload is truncated");
-    }
-    const auto value = (static_cast<std::uint32_t> (bytes[offset]) << 24u)
-                       | (static_cast<std::uint32_t> (bytes[offset + 1]) << 16u)
-                       | (static_cast<std::uint32_t> (bytes[offset + 2]) << 8u)
-                       | static_cast<std::uint32_t> (bytes[offset + 3]);
-    offset += 4;
-    return value;
-}
-
-struct canonical_actor_join_decode_t
-{
-    protocol::actor_join_request_t request;
-    std::optional<protocol::application_payload_t> payload;
-};
-
-std::optional<canonical_actor_join_decode_t>
-try_decode_canonical_actor_join (const std::vector<std::vector<std::uint8_t>> &parts)
-{
-    try {
-        const auto decoded = protocol::decode_actor_join_28 (parts);
-        canonical_actor_join_decode_t result{
-          protocol::actor_join_request_t{
-            decoded.correlation,
-            protocol::actor_route_fence_t{decoded.actor.id, decoded.actor.generation,
-                                          decoded.actor.target_node_rid,
-                                          decoded.actor.target_node_generation,
-                                          decoded.actor.expected_authority_owner_generation,
-                                          decoded.actor.expected_owner_lease_generation},
-            decoded.entry,
-            protocol::spot_route_fence_t{decoded.target_spot.id, decoded.target_spot.generation,
-                                         decoded.target_spot.target_node_rid,
-                                         decoded.target_spot.target_node_generation,
-                                         decoded.target_spot.expected_authority_owner_generation,
-                                         decoded.target_spot.expected_owner_lease_generation}},
-          std::nullopt};
-        if (decoded.payload) {
-            result.payload = protocol::application_payload_t{decoded.payload->packet_name,
-                                                             decoded.payload->content_type,
-                                                             decoded.payload->payload};
-        }
-        return result;
-    }
-    catch (const std::exception &) {
-        return std::nullopt;
-    }
-}
 
 std::string user_spot_operation_key (const std::vector<std::uint8_t> &source,
                                      std::uint64_t source_generation,
@@ -318,8 +269,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
             const auto wire = mailbox_record.service_header ();
             if (wire.kind == protocol::command::actorLeft) {
                 if (_actor_left_target) {
-                    auto command = protocol::decode_actor_left (
-                      protocol::message_bytes (mailbox_record.parts ().front ()));
+                    auto command = protocol::read_actor_left (
+                      mailbox_record.service_control->actor_left ());
                     auto pending =
                       _actor_left_target (std::move (command), mailbox_record.source_routing_id,
                                           mailbox_record.source_node_generation);
@@ -332,8 +283,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
             if (wire.kind == protocol::command::actorDestroy) {
                 if (actor_destroy_target) {
-                    auto command = protocol::decode_actor_destroy (
-                      protocol::message_bytes (mailbox_record.parts ().front ()));
+                    auto command = protocol::read_actor_destroy (
+                      mailbox_record.service_control->actor_destroy ());
                     auto pending = actor_destroy_target (std::move (command.actor));
                     detail::observe_task_completion (pending, [] (const result_t<bool> &result) {
                         if (!result && result.error ())
@@ -346,8 +297,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (mailbox_record.parts ().size () != 1
                     || mailbox_record.source_node_generation == 0)
                     continue;
-                const auto notice = protocol::decode_message_follow (
-                  protocol::message_bytes (mailbox_record.parts ().front ()));
+                const auto notice = protocol::read_message_follow (
+                  mailbox_record.service_control->message_follow ());
                 if (message_follow_handler) {
                     try {
                         message_follow_handler (notice);
@@ -458,8 +409,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
             if (wire.kind == protocol::command::boundSessionReplaced) {
-                const auto replacement = protocol::decode_bound_session_replaced (
-                  protocol::message_bytes (mailbox_record.parts ().front ()));
+                const auto replacement = protocol::read_bound_session_replaced (
+                  mailbox_record.service_control->bound_session_replaced ());
                 trace_mesh_host ("bound-session-replacement-received",
                                  "actor=" + replacement.actor_authority.actor_id);
                 if (bound_session_operations.replaced)
@@ -1005,16 +956,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
 
             if (wire.kind == protocol::command::actorJoin) {
-                if (mailbox_record.parts ().empty () || mailbox_record.parts ().size () > 2)
-                    throw protocol::service_wire_error_t ("Actor join has an invalid part count");
-                auto canonical = try_decode_canonical_actor_join (
-                  ::zlink::framework::detail::backend::copy_binding_parts (
-                    mailbox_record.parts ()));
-                if (!canonical)
-                    throw protocol::service_wire_error_t (
-                      "Actor join is not a canonical command-28 record");
-                const auto &request = canonical->request;
-                auto payload = std::move (canonical->payload);
+                if (!mailbox_record.actor_join)
+                    throw protocol::service_wire_error_t ("Actor Join ingress projection is missing");
+                const auto &request = mailbox_record.actor_join->request;
+                auto payload = std::move (mailbox_record.actor_join->payload);
                 if (!actor_join_target) {
                     (void) _transport->reply_actor_join (
                       mailbox_record, protocol::actor_join_result_t::rejected, std::nullopt, 0, 0);

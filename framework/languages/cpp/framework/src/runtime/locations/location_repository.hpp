@@ -3,6 +3,7 @@
 
 #include "runtime/operations/call_id.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/protocol/service_runtime_rule.hpp"
 
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/locations/diagnostics.hpp>
@@ -46,7 +47,9 @@ namespace zlink::framework
 // only the opaque location_store_t and relocation_store_t public SPI.
 
 inline constexpr std::size_t location_page_item_limit = 1000;
-inline constexpr auto creation_terminal_retention = std::chrono::minutes (5);
+inline constexpr auto creation_terminal_retention = std::chrono::milliseconds (
+  runtime::protocol::service_wire::runtime_rule_value<std::int64_t> (
+    "actor-create-terminal-operation-integrity", 3));
 inline constexpr std::size_t location_record_payload_limit = 1024u * 1024u;
 
 struct authority_key_t

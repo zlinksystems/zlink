@@ -687,8 +687,17 @@ claimed_ingress_t claimed_ingress_t::prepare (mesh::service_mailbox_record_t &or
         query.header.emplace (original.parts ().front ().copy ());
         query.body.emplace (original.parts ()[1].copy ());
         try {
-            query.body_bytes = protocol::application_payload_hwm_bytes (
-              protocol::message_bytes (original.parts ()[1]));
+            query.application_route = original.application_route;
+            const auto body = protocol::message_bytes (original.parts ()[1]);
+            if (query.application_route) {
+                const auto &route = *query.application_route;
+                query.body_bytes = route.packet_name == protocol::framework_multipart_packet_name
+                                     && route.content_type == protocol::framework_multipart_content_type
+                                   ? protocol::service_multipart_hwm_bytes (body)
+                                   : body.size ();
+            } else {
+                query.body_bytes = protocol::application_payload_hwm_bytes (body);
+            }
             query.service_header = original.service_header ();
         }
         catch (...) {
@@ -752,7 +761,10 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                 && header.kind != protocol::command::actorRequest) {
                 validation = result_t<stateful_error_t>::success (stateful_error_t::invalid);
             } else {
-                auto actor = protocol::decode_actor_message_header (header_bytes, header.kind);
+                auto actor = prepared->application_route
+                               ? std::get<protocol::actor_message_header_t> (
+                                   prepared->application_route->route)
+                               : protocol::decode_actor_message_header (header_bytes, header.kind);
                 auto [error, authority] = co_await accepted_actor_authority (
                   owner, actor, std::move (prepared->source_routing_id),
                   prepared->source_node_generation, std::move (prepared->source_original),
@@ -769,7 +781,10 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                 && header.kind != protocol::command::spotRequest) {
                 validation = result_t<stateful_error_t>::success (stateful_error_t::invalid);
             } else {
-                auto spot = protocol::decode_spot_message_header (header_bytes, header.kind);
+                auto spot = prepared->application_route
+                              ? std::get<protocol::spot_message_header_t> (
+                                  prepared->application_route->route)
+                              : protocol::decode_spot_message_header (header_bytes, header.kind);
                 auto [error, authority] = co_await accepted_spot_authority (
                   owner, spot, std::move (prepared->source_routing_id),
                   prepared->source_node_generation, std::move (prepared->source_original),
@@ -796,8 +811,14 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
         try {
             /* flow-correlation §4: at Off the wire flow pair is neither validated
              * nor materialized at this ingress (structural skip only). */
-            payload = protocol::decode_application_payload (
-              protocol::message_bytes (*prepared->body), capture_flow ());
+            if (prepared->application_route) {
+                const auto &route = *prepared->application_route;
+                payload = protocol::application_payload_t::from_service_frame (
+                  route.packet_name, route.content_type, std::move (*prepared->body));
+            } else {
+                payload = protocol::decode_application_payload (
+                  protocol::message_bytes (*prepared->body), capture_flow ());
+            }
             if (actor_header) {
                 auto accepted_target = actor_header->target;
                 accepted_target.object_generation = owner.object_generation;

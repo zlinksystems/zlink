@@ -30,6 +30,11 @@ struct location_owner_token_t;
 struct mesh_node_descriptor_t;
 } // namespace zlink::framework
 
+namespace zlink::framework::service::v1
+{
+class ServiceRecord;
+}
+
 namespace zlink::framework::runtime::mesh
 {
 
@@ -177,6 +182,13 @@ class service_mailbox_reply_target_t
     std::uint64_t _route_generation;
 };
 
+struct service_application_route_t
+{
+    std::variant<protocol::spot_message_header_t, protocol::actor_message_header_t> route;
+    std::string packet_name;
+    std::string content_type;
+};
+
 struct service_mailbox_record_t
 {
     std::string owner;
@@ -195,7 +207,11 @@ struct service_mailbox_record_t
     service_mailbox_application_t application;
     std::unique_ptr<const protocol::relocation_control_t> relocation_control;
     std::unique_ptr<protocol::instance_spot_service_record_t> instance_spot;
+    std::unique_ptr<protocol::actor_join_service_record_t> actor_join;
+    std::shared_ptr<const service::v1::ServiceRecord> service_control;
     std::string service_channel;
+    std::string multicast_topic;
+    std::shared_ptr<const service_application_route_t> application_route;
     std::shared_ptr<const std::vector<std::uint8_t>> service_metadata;
     messaging::envelope_header_t envelope_header{.content_type = {}};
     service_mailbox_settlement_t transferred;

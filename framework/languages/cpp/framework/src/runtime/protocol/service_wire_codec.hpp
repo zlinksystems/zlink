@@ -100,27 +100,20 @@ struct application_payload_t
     static application_payload_t from_parts (const multipart_t &parts);
     static application_payload_t from_parts (multipart_t &&parts);
     const multipart_t *parts () const noexcept { return std::get_if<multipart_t> (&_body); }
-    const std::vector<std::uint8_t> &payload_bytes () const
-    {
-        materialize_envelope ();
-        return std::get<byte_payload_t> (_body).bytes;
-    }
-    std::vector<std::uint8_t> &payload_bytes ()
-    {
-        materialize_envelope ();
-        return std::get<byte_payload_t> (_body).bytes;
-    }
+    static application_payload_t from_service_frame (
+      std::string packet, std::string content, zlink::message_t frame);
+    const zlink::message_t *service_frame () const noexcept;
+    std::span<const std::uint8_t> payload_view () const;
+    const std::vector<std::uint8_t> &payload_bytes () const;
+    std::vector<std::uint8_t> &payload_bytes ();
 
     void release_body ()
     {
-        if (envelope_encoder ()) {
+        if (envelope_encoder () || parts ()) {
             _body = multipart_t{};
             return;
         }
-        if (auto *messages = std::get_if<multipart_t> (&_body))
-            multipart_t{}.swap (*messages);
-        else
-            std::vector<std::uint8_t>{}.swap (std::get<byte_payload_t> (_body).bytes);
+        std::get<byte_payload_t> (_body).bytes = std::vector<std::uint8_t>{};
     }
     const std::string &packet_name () const noexcept;
     const std::string &content_type () const noexcept;
@@ -135,7 +128,7 @@ struct application_payload_t
     {
         std::string packet_name;
         std::string content_type;
-        std::vector<std::uint8_t> bytes;
+        std::variant<std::vector<std::uint8_t>, zlink::message_t> bytes;
     };
     void materialize_envelope () const;
     mutable std::variant<byte_payload_t, multipart_t, application_envelope_encoder_t> _body;
@@ -1037,6 +1030,12 @@ struct actor_join_request_t
     friend bool operator== (const actor_join_request_t &, const actor_join_request_t &) = default;
 };
 
+struct actor_join_service_record_t
+{
+    actor_join_request_t request;
+    std::optional<application_payload_t> payload;
+};
+
 struct client_server_client_admission_t
 {
     std::string channel_name;
@@ -1077,7 +1076,8 @@ std::vector<std::uint8_t> encode_route_mesh_reply (
   std::optional<std::size_t> payload_size = std::nullopt);
 reply_header_t decode_route_mesh_reply (command request, std::uint64_t correlation,
                                         std::span<const std::uint8_t> head,
-                                        std::size_t frames, std::optional<std::size_t> payload_size);
+                                        std::size_t frames, std::optional<std::size_t> payload_size,
+  std::pair<std::string, std::string> *descriptor = nullptr);
 reply_header_t decode_instance_spot_service_reply (
   std::uint64_t correlation, std::span<const std::uint8_t> head, std::size_t frames,
   std::optional<std::size_t> payload_size, std::pair<std::string, std::string> &descriptor);
@@ -1236,6 +1236,7 @@ inline std::span<const std::uint8_t> message_bytes (const zlink::message_t &mess
     return {reinterpret_cast<const std::uint8_t *> (message.data ()), message.size ()};
 }
 std::size_t application_payload_hwm_bytes (const application_payload_t &payload);
+std::size_t service_multipart_hwm_bytes (std::span<const std::uint8_t> bytes);
 // Validate an encoded application envelope and calculate its HWM charge
 // without allocating the application payload vector. Ingress uses this
 // before mailbox admission so a full queue does not pay the decode cost.

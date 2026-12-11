@@ -304,13 +304,16 @@ void test_instance_spot_relocation (test_context_t &test)
         fw::service::v1::ServiceRecord header;
         if (!wire::parse_service_record_head (frames.front (), header))
             throw std::runtime_error ("cannot parse Instance Spot relay");
-        const auto payload = std::span<const std::uint8_t> (frames.at (1));
-        wire::validate_service_record (header, frames.size (), payload.size ());
-        auto control = wire::relocation_service_record (header, payload);
+        wire::validate_service_record (header, frames.size (), frames.at (1).size ());
         auto mailbox = mesh::service_mailbox_record_t::from_parts (
           "target", mesh::service_mailbox_domain_t::infrastructure,
           fw::detail::backend::materialize_binding_parts (std::move (frames)), sender,
           std::nullopt, generation);
+        auto control = wire::relocation_service_record (header, &mailbox.parts ().at (1));
+        const auto &data_record = std::get<wire::relocation_data_t> (control);
+        test.require (data_record.record.application->payload_view ().data ()
+                        == wire::message_bytes (mailbox.parts ().at (1)).data (),
+                      "Command 31 must retain the received payload frame");
         mailbox.classify ({wire::command::relocationData, 0});
         mailbox.relocation_control =
           std::make_unique<const wire::relocation_control_t> (std::move (control));
