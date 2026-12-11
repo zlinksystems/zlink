@@ -4019,14 +4019,23 @@ public sealed partial class StatefulServiceRuntimeTests
                 TimeSpan.FromSeconds(3)
             )
         );
+        var coldPayload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
+            new ReadOnlyMemory<byte>[] { new byte[] { 9 } }
+        );
         var cold = await RejectRawReplyThenReceiveNativeTerminalAsync(
             source,
             target,
             monitor,
             coldOperation,
-            ZLinkServiceWireCodec.EncodeReply(coldOperation.Low, (int)RequestResult.Ok, 0),
-            ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
-                new ReadOnlyMemory<byte>[] { new byte[] { 9 } }
+            ZLinkServiceWireCodec.EncodeInstanceSpotReply(
+                coldOperation.Low, RequestResult.Ok, 0, coldPayload.Length
+            ),
+            coldPayload,
+            ZLinkServiceWireCodec.EncodeInstanceSpotReply(
+                coldOperation.Low,
+                RequestResult.ProtocolError,
+                (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                null
             )
         );
         Assert.Equal(MeshOperationKind.InstanceSpotRequest, cold.OperationKind);
@@ -5141,7 +5150,8 @@ public sealed partial class StatefulServiceRuntimeTests
         IMeshNodeMonitor monitor,
         MeshOperationId operationId,
         byte[] nativeTerminal,
-        byte[]? nativeApplicationPayload = null
+        byte[]? nativeApplicationPayload = null,
+        byte[]? rawTerminal = null
     )
     {
         using var request = await ReceiveRouterRequestAsync(target);
@@ -5150,7 +5160,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var protocolErrors = monitor.Status().ProtocolErrors;
         using (
             var rawReply = Message.From(
-                ZLinkServiceWireCodec.EncodeReply(
+                rawTerminal ?? ZLinkServiceWireCodec.EncodeReply(
                     operationId.Low,
                     (int)RequestResult.ProtocolError,
                     (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
