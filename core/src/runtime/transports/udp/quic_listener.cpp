@@ -146,6 +146,7 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
         pipe_t::transport_read_t credit;
         QUIC_BUFFER buffer;
         std::unique_ptr<QUIC_BUFFER[]> extra_buffers;
+        size_t remaining = 1;
         std::list<send_t>::iterator position;
     };
 
@@ -270,6 +271,9 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
     {
         if (canceled_ && !closing)
             fail_stream ();
+        send_.remaining = quic::remaining_after_send_complete (send_.remaining);
+        if (send_.remaining != 0)
+            return;
         sends.erase (send_.position);
         restart_output ();
     }

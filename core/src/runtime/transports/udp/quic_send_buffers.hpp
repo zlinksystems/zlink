@@ -18,6 +18,11 @@ inline size_t send_buffer_count (size_t size_)
     return size_ == 0 ? 1 : 1 + (size_ - 1) / UINT32_MAX;
 }
 
+inline size_t remaining_after_send_complete (size_t)
+{
+    return 0;
+}
+
 inline void make_send_buffers (uint8_t *data_,
                                size_t size_,
                                QUIC_BUFFER *buffers_)
