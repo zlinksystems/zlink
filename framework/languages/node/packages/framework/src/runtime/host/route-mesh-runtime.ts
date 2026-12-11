@@ -149,8 +149,8 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
     if (previous !== undefined && previous.channels.length !== channelCount) return undefined;
 
     const channelNames = previous === undefined ? Object.keys(channelOptions ?? {}) : undefined;
-    // Only numeric counters are needed while reading the borrowed peer rows.
-    const readyMembers = channelCount === 0 ? undefined : new Float64Array(channelCount);
+    // Small-integer counters stay Smi; Float64Array increments allocate HeapNumbers before optimization.
+    const readyMembers = channelCount === 0 ? undefined : new Array<number>(channelCount).fill(0);
     const peers: ZLinkRouteMeshStatus['peers'][number][] | undefined =
       previous === undefined ? [] : undefined;
     let readyPeerCount = 0;
