@@ -4669,11 +4669,13 @@ internal sealed partial class ZLinkFrameworkRuntime
         // The session id stays a RoutingId until a record is written; it is unknown
         // only when the Actor has no binding on this node.
         ZLinkActorBoundSessionCoordinator.RemotePushDelivery delivery;
-        RoutingId? sessionRid;
+        RoutingId? sessionRid = null;
         try
         {
-            (delivery, sessionRid) = await _actorBoundSessionCoordinator
-                .AdmitBoundSessionSendAsync(record, frame)
+            // One closure per push, the price of learning the session without a side
+            // channel; no string is built unless a record is written.
+            delivery = await _actorBoundSessionCoordinator
+                .AdmitBoundSessionSendAsync(record, frame, rid => sessionRid = rid)
                 .ConfigureAwait(false);
         }
         catch (Exception failure)
@@ -4681,7 +4683,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             TraceDroppedSessionPush(
                 actorId,
                 sourceNodeRid,
-                failure.Data[ZLinkSessionActorBindingTable.SessionRidDataKey] as RoutingId?,
+                sessionRid,
                 ZLinkDispatchErrorReporter.ReasonFrom(failure),
                 failure
             );
