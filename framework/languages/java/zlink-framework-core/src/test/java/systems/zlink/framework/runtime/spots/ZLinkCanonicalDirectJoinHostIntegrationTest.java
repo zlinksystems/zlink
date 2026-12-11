@@ -1060,7 +1060,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             assertEquals(
                     systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
                     missing.kind());
-            assertTrue(missing.getMessage().contains("missing ZLJR"));
+            assertTrue(missing.getMessage().contains("missing Join saved work"));
             assertFalse(
                     targetJoin.claimRecovery(
                             new ZLinkSpotRetireControl.StageRequest(
@@ -1542,7 +1542,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             .orElseThrow()
                             .currentSpotId(),
                     recovery.sourceSpotId(),
-                    "ZLJR SourceSpotId must come from the Store authority snapshot");
+                    "Join saved work SourceSpotId must come from the Store authority snapshot");
             assertEquals(operationId, recovery.operationId());
             assertArrayEquals(new byte[] {9, 4}, recovery.reply());
             assertEquals(operationId, ACCEPTED_STAGE.get().get(4, TimeUnit.SECONDS));
