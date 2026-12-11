@@ -96,7 +96,6 @@ final class ZLinkSpotOutboundTurnTest {
                 var next =
                         ((DefaultSpotContext) room.context())
                                 .enqueueDispatch(
-                                        0,
                                         () -> {
                                             nextRan.set(true);
                                             return CompletableFuture.completedFuture(null);

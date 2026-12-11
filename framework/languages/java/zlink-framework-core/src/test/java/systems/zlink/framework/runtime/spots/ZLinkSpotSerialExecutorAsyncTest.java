@@ -175,13 +175,10 @@ final class ZLinkSpotSerialExecutorAsyncTest {
             CompletableFuture<Void> admission = new CompletableFuture<>();
             var terminal =
                     serials.executeSpot(
-                            0,
                             () ->
                                     claimed
-                                            ? serials.executeActor(
-                                                    activation, 0, operation, admission)
-                                            : serials.executeActor(
-                                                    "actor", 0, operation, admission));
+                                            ? serials.executeActor(activation, operation, admission)
+                                            : serials.executeActor("actor", operation, admission));
             if (busyOwner && !claimed) {
                 assertFalse(terminal.toCompletableFuture().isDone());
                 assertEquals(0, calls.get());

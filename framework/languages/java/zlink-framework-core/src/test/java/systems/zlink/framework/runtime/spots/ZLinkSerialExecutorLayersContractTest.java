@@ -46,12 +46,11 @@ final class ZLinkSerialExecutorLayersContractTest {
             var owner =
                     lifecycleOwner
                             ? fixture.serial.executeLifecycle(operation)
-                            : fixture.serial.executeSpot(0, operation);
+                            : fixture.serial.executeSpot(operation);
             try {
                 entered.get(3, TimeUnit.SECONDS);
                 var next =
-                        fixture.serial.executeSpot(
-                                0, () -> CompletableFuture.completedFuture(null));
+                        fixture.serial.executeSpot(() -> CompletableFuture.completedFuture(null));
                 assertThrows(
                         TimeoutException.class,
                         () -> next.toCompletableFuture().get(250, TimeUnit.MILLISECONDS));
@@ -70,11 +69,11 @@ final class ZLinkSerialExecutorLayersContractTest {
             List<String> executed = new CopyOnWriteArrayList<>();
             CompletableFuture.allOf(
                             fixture.serial
-                                    .executeSpot(0, () -> completed(executed, "spot"))
+                                    .executeSpot(() -> completed(executed, "spot"))
                                     .toCompletableFuture(),
                             fixture.serial
                                     .executeActor(
-                                            "actor-a", 0, () -> completed(executed, "actor"), null)
+                                            "actor-a", () -> completed(executed, "actor"), null)
                                     .toCompletableFuture(),
                             fixture.serial
                                     .executeTimer("tick", ignored -> completed(executed, "timer"))
@@ -108,7 +107,6 @@ final class ZLinkSerialExecutorLayersContractTest {
 
             CompletionStage<Void> ownerTurn =
                     owner.serial.executeSpot(
-                            0,
                             () -> {
                                 ownerStarted.complete(null);
                                 return lifecycle.serial.executeLifecycle(
@@ -122,7 +120,6 @@ final class ZLinkSerialExecutorLayersContractTest {
 
             CompletionStage<Void> ownerNext =
                     owner.serial.executeSpot(
-                            0,
                             () -> {
                                 ownerNextStarted.set(true);
                                 return CompletableFuture.completedFuture(null);
@@ -364,15 +361,13 @@ final class ZLinkSerialExecutorLayersContractTest {
     }
 
     @Test
-    void spotWideLargeActorPayloadWaitsAlongsideSmallPayload() throws Exception {
+    void spotWideQueueAcceptsMultipleTurnsForOneActor() throws Exception {
         try (Fixture fixture = fixture(ZLinkUserSpotExecutionMode.SPOT_WIDE)) {
-            long largePayload = 40L * 1024 * 1024;
             CompletableFuture<Void> release = new CompletableFuture<>();
             CompletableFuture<Void> started = new CompletableFuture<>();
             CompletionStage<Void> first =
                     fixture.serial.executeActor(
                             "actor-a",
-                            largePayload,
                             () -> {
                                 started.complete(null);
                                 return release;
@@ -380,48 +375,39 @@ final class ZLinkSerialExecutorLayersContractTest {
                             null);
             started.get(3, TimeUnit.SECONDS);
 
-            CompletionStage<Void> large =
+            CompletionStage<Void> second =
                     fixture.serial.executeActor(
-                            "actor-a",
-                            largePayload,
-                            () -> CompletableFuture.completedFuture(null),
-                            null);
-            CompletionStage<Void> small =
+                            "actor-a", () -> CompletableFuture.completedFuture(null), null);
+            CompletionStage<Void> third =
                     fixture.serial.executeActor(
-                            "actor-a", 1, () -> CompletableFuture.completedFuture(null), null);
-            assertFalse(small.toCompletableFuture().isCompletedExceptionally());
+                            "actor-a", () -> CompletableFuture.completedFuture(null), null);
+            assertFalse(third.toCompletableFuture().isCompletedExceptionally());
 
             release.complete(null);
-            await(first, large, small);
+            await(first, second, third);
         }
     }
 
     @Test
-    void spotWideQueueAcceptsSmallAndLargePayloads() throws Exception {
-        for (long payloadBytes : List.of(1L, 10_000_000L)) {
-            try (Fixture fixture = fixture(ZLinkUserSpotExecutionMode.SPOT_WIDE)) {
-                CompletableFuture<Void> release = new CompletableFuture<>();
-                CompletableFuture<Void> started = new CompletableFuture<>();
-                CompletionStage<Void> first =
-                        fixture.serial.executeActor(
-                                "actor-a",
-                                1,
-                                () -> {
-                                    started.complete(null);
-                                    return release;
-                                },
-                                null);
-                started.get(3, TimeUnit.SECONDS);
+    void spotWideQueueAcceptsAnotherActorWhileFirstIsActive() throws Exception {
+        try (Fixture fixture = fixture(ZLinkUserSpotExecutionMode.SPOT_WIDE)) {
+            CompletableFuture<Void> release = new CompletableFuture<>();
+            CompletableFuture<Void> started = new CompletableFuture<>();
+            CompletionStage<Void> first =
+                    fixture.serial.executeActor(
+                            "actor-a",
+                            () -> {
+                                started.complete(null);
+                                return release;
+                            },
+                            null);
+            started.get(3, TimeUnit.SECONDS);
 
-                CompletionStage<Void> queued =
-                        fixture.serial.executeActor(
-                                "actor-b",
-                                payloadBytes,
-                                () -> CompletableFuture.completedFuture(null),
-                                null);
-                release.complete(null);
-                await(first, queued);
-            }
+            CompletionStage<Void> queued =
+                    fixture.serial.executeActor(
+                            "actor-b", () -> CompletableFuture.completedFuture(null), null);
+            release.complete(null);
+            await(first, queued);
         }
     }
 
@@ -523,7 +509,6 @@ final class ZLinkSerialExecutorLayersContractTest {
                             null);
             CompletionStage<Void> spot =
                     fixture.serial.executeSpot(
-                            0,
                             () -> {
                                 events.add("spot");
                                 spotRan.complete(null);

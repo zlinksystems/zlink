@@ -73,7 +73,6 @@ final class ZLinkSpotAdmissionRejectionTest {
                 queue.enqueueMessage(
                         new Object(),
                         ignored -> instanceIntent,
-                        0,
                         () -> CompletableFuture.completedFuture(null),
                         () -> {},
                         null);
