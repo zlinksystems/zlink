@@ -214,6 +214,10 @@ class stream_runtime_t
                                std::optional<zlink::routing_id_t> routing_id,
                                std::optional<std::string> local_address = std::nullopt,
                                std::optional<std::string> remote_address = std::nullopt) const;
+    void set_session_addresses (stream_t &stream,
+                                std::optional<std::string> local_address,
+                                std::optional<std::string> remote_address) const;
+
     void set_session_codec (stream_t &stream, stream_codec_t codec) const;
     result_t<void> dispatch_connected (packet_stream_session_t &session, stream_t &stream) const;
     result_t<void> dispatch_packet (packet_stream_session_t &session,

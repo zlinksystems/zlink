@@ -2186,6 +2186,13 @@ void stream_runtime_t::set_session_identity (stream_t &stream,
                                              std::optional<std::string> remote_address) const
 {
     stream._state->routing_id = std::move (routing_id);
+    set_session_addresses (stream, std::move (local_address), std::move (remote_address));
+}
+
+void stream_runtime_t::set_session_addresses (stream_t &stream,
+                                              std::optional<std::string> local_address,
+                                              std::optional<std::string> remote_address) const
+{
     stream._state->local_address = std::move (local_address);
     stream._state->remote_address = std::move (remote_address);
 }
