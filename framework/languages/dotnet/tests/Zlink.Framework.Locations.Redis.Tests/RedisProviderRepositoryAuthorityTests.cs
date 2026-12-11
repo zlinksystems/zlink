@@ -141,7 +141,7 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
         Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, pending.RequestEncodedSize);
         Assert.Equal("record-v1", pending.RequestContentReference);
         Assert.Equal(reserved.Reservation.ReservationVersion, pending.ReservationId);
-        var requestKey = new ZLinkStoreKey($"creation-request:{pending.ReservationId}");
+        var requestKey = ZLinkProviderLocationRepository.CreationRequestKey(pending.ReservationId);
         var stored = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(requestKey));
         Assert.Equal(request, stored.Value.Bytes.ToArray());
         Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, stored.Value.Bytes.Length);

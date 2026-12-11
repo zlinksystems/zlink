@@ -34,7 +34,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, pending.RequestEncodedSize);
         Assert.Equal("record-v1", pending.RequestContentReference);
         Assert.Equal(reserved.Reservation.ReservationVersion, pending.ReservationId);
-        var requestKey = new ZLinkStoreKey($"creation-request:{pending.ReservationId}");
+        var requestKey = ZLinkProviderLocationRepository.CreationRequestKey(pending.ReservationId);
         var stored = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(requestKey));
         Assert.Equal(request, stored.Value.Bytes.ToArray());
         Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, stored.Value.Bytes.Length);
@@ -46,6 +46,50 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(requestKey));
+    }
+
+    /// <summary>Location runtime section 3.4 table: key preimage creation-request NUL id.</summary>
+    [Fact]
+    public void CreationRequestKeyIsTheOpaqueRecordPreimage()
+    {
+        Assert.Equal(
+            "creation-request\0reservation-1",
+            ZLinkProviderLocationRepository.CreationRequestKey("reservation-1").Value
+        );
+    }
+
+    /// <summary>
+    /// Location runtime section 4: the whole encoded authority record (base64 payload included)
+    /// must fit the Store value limit; a larger one is a caller error and nothing is written.
+    /// </summary>
+    [Fact]
+    public async Task ReserveRejectsAuthorityPayloadWhoseEncodedRecordExceedsStoreLimit()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var repository = new ZLinkProviderLocationRepository(store);
+        var owner = await ClaimAsync(repository, "oversize-owner");
+        var node = Descriptor("source", owner);
+        _ = await repository.UpdateMeshNodeAsync(node, ZLinkLocationWriteIntent.NewClaim);
+        var template = Reservation("oversize-actor", node, owner);
+
+        Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(
+                template with
+                {
+                    Key = Reservation("fits-actor", node, owner).Key,
+                    CreatingPayload = new byte[700_000],
+                }
+            )
+        );
+        // 800,000 payload bytes are below 1 MiB, but base64 makes the record exceed it.
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await repository.ReserveAsync(template with { CreatingPayload = new byte[800_000] })
+        );
+
+        Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+            await repository.ReadAuthorityAsync(template.Key)
+        );
+        Assert.Single(await ScanKeysAsync(store, "creation-request\0"));
     }
 
     [Theory]
@@ -69,8 +113,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var reservation = Assert
             .IsType<ZLinkObjectReserveResult.Reserved>(await repository.ReserveAsync(request))
             .Reservation;
-        var requestKey = new ZLinkStoreKey($"creation-request:{reservation.ReservationVersion}");
-        Assert.Equal([requestKey.Value], await ScanKeysAsync(store, "creation-request:"));
+        var requestKey = ZLinkProviderLocationRepository.CreationRequestKey(
+            reservation.ReservationVersion
+        );
+        Assert.Equal([requestKey.Value], await ScanKeysAsync(store, "creation-request\0"));
         var writes = new List<ZLinkStoreWriteRequest>();
         provider.Inspect = write =>
         {
@@ -170,6 +216,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             );
         else
             Assert.Contains(new ZLinkStoreMutation.Delete(authorityKey), batch.Mutations);
-        Assert.Empty(await ScanKeysAsync(store, "creation-request:"));
+        Assert.Empty(await ScanKeysAsync(store, "creation-request\0"));
     }
 }

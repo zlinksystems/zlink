@@ -30,6 +30,123 @@ public sealed class InMemoryLocationStoreTests
         Assert.Null(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
     }
 
+    /// <summary>
+    /// Location runtime section 7: every batch that clears pendingCreation also deletes the
+    /// creation request record (Actor and User Spot), whichever way the reservation ends.
+    /// </summary>
+    [Theory]
+    [InlineData("commit")]
+    [InlineData("created")]
+    [InlineData("rejected")]
+    [InlineData("failed")]
+    [InlineData("abort")]
+    [InlineData("reclaim")]
+    [InlineData("owner")]
+    public async Task CreationRequestIsDeletedByEachReservationExit(string exit)
+    {
+        var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA);
+        var reservation = Assert
+            .IsType<ZLinkObjectReserveResult.Reserved>(
+                await ReserveAuthorityAsync(store, OwnerA, "exit-actor")
+            )
+            .Reservation;
+        var owner = Assert
+            .IsType<ZLinkOwnerLeaseReadResult.Found>(await store.ReadOwnerLeaseAsync(OwnerA))
+            .Token;
+        Assert.NotNull(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
+        var ready = new byte[] { 0x22 };
+        var terminal = new ZLinkCreationTerminalPublication(
+            new ZLinkCreationOperationId(RoutingId.From("node-1"), 1, 0, 1),
+            new byte[] { 1 },
+            DateTimeOffset.UtcNow.AddMinutes(5)
+        );
+
+        switch (exit)
+        {
+            case "commit":
+                Assert.IsType<ZLinkObjectCommitResult.Committed>(
+                    await store.CommitAsync(reservation, ready)
+                );
+                break;
+            case "created":
+                Assert.IsType<ZLinkObjectCreationCompleteResult.Created>(
+                    await store.CompleteCreationAsync(
+                        reservation,
+                        new ZLinkObjectCreationCompletion.Created(ready, terminal)
+                    )
+                );
+                break;
+            case "rejected":
+                Assert.IsType<ZLinkObjectCreationCompleteResult.Rejected>(
+                    await store.CompleteCreationAsync(
+                        reservation,
+                        new ZLinkObjectCreationCompletion.Rejected(terminal)
+                    )
+                );
+                break;
+            case "failed":
+                Assert.IsType<ZLinkObjectCreationCompleteResult.Failed>(
+                    await store.CompleteCreationAsync(
+                        reservation,
+                        new ZLinkObjectCreationCompletion.Failed(terminal)
+                    )
+                );
+                break;
+            case "abort":
+                Assert.IsType<ZLinkObjectAbortResult.Aborted>(await store.AbortAsync(reservation));
+                break;
+            case "reclaim":
+                Assert.Equal(
+                    ZLinkLocationWriteStatus.Stored,
+                    await store.RemoveMeshNodeAsync(
+                        new ZLinkMeshNodeDescriptorKey("play", RoutingId.From("node-1")),
+                        owner
+                    )
+                );
+                Assert.True(
+                    await store.ReleaseEndedReservationAsync(
+                        AuthorityKey("exit-actor"),
+                        reservation.StoreVersion
+                    )
+                );
+                break;
+            case "owner":
+                Assert.Equal(1, await store.RemoveAllByOwnerAsync(owner));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(exit));
+        }
+
+        Assert.Null(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
+    }
+
+    /// <summary>
+    /// Location runtime section 4: the whole encoded authority record (base64 payload
+    /// included) must fit the Store value limit; otherwise the request is a caller error and
+    /// nothing is written.
+    /// </summary>
+    [Fact]
+    public async Task ReserveRejectsAuthorityPayloadWhoseEncodedRecordExceedsStoreLimit()
+    {
+        var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA);
+
+        var fits = await ReserveAuthorityAsync(store, OwnerA, "fits", payload: new byte[700_000]);
+        Assert.IsType<ZLinkObjectReserveResult.Reserved>(fits);
+
+        // 800,000 payload bytes are under 1 MiB, but base64 makes the record exceed it.
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await ReserveAuthorityAsync(store, OwnerA, "too-big", payload: new byte[800_000])
+        );
+        Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+            await store.ReadAuthorityAsync(AuthorityKey("too-big"))
+        );
+        // The rejected request consumed no generation: the next reserve is still generation 2.
+        var next = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await ReserveAuthorityAsync(store, OwnerA, "after")
+        );
+        Assert.Equal(2UL, next.Reservation.ObjectGeneration);
+    }
+
     [Fact]
     public async Task Authority_Reserve_Issues_Monotonic_Generations_And_Rejects_Live_Key()
     {
@@ -344,7 +461,8 @@ public sealed class InMemoryLocationStoreTests
         IZLinkLocationRepository store,
         string ownerId,
         string objectId,
-        ReadOnlyMemory<byte>? creationRequest = null
+        ReadOnlyMemory<byte>? creationRequest = null,
+        ReadOnlyMemory<byte>? payload = null
     )
     {
         var owner = Assert
@@ -385,7 +503,7 @@ public sealed class InMemoryLocationStoreTests
                 new ZLinkMeshNodeDescriptorKey("play", nodeRid),
                 descriptor.LifecycleGeneration,
                 owner,
-                new byte[] { 0x11 },
+                payload ?? new byte[] { 0x11 },
                 new ZLinkCapacityVector(1, 0, null)
             )
         );

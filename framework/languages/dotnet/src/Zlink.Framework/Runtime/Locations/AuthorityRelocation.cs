@@ -42,6 +42,40 @@ internal sealed record ZLinkReservedObjectCreation(
 )
 {
     internal const string RecordReference = "record-v1";
+
+    // Single owner of "does this creation keep a creation request record" (Location runtime
+    // section 7): Actor and User Spot reserve a record-v1 record; Instance Spot keeps its
+    // Relocation Store reference and has no record to write, read or delete.
+    internal static bool KindKeepsRecord(ZLinkPlacementObjectKind kind) =>
+        kind != ZLinkPlacementObjectKind.InstanceSpot;
+
+    private bool HasRecord =>
+        string.Equals(RequestContentReference, RecordReference, StringComparison.Ordinal);
+
+    // Reads the creation request record and verifies its length and SHA-256 against this
+    // reservation. Null means the record is missing or corrupt; the caller records that as a
+    // Failed terminal, never as Corrupt.
+    internal async ValueTask<ReadOnlyMemory<byte>?> ReadRecordAsync(
+        IZLinkLocationRepository repository,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!HasRecord)
+            return null;
+        var content = await repository
+            .ReadCreationRequestAsync(ReservationId, cancellationToken)
+            .ConfigureAwait(false);
+        if (
+            content is not { } bytes
+            || bytes.Length != RequestEncodedSize
+            || !CryptographicOperations.FixedTimeEquals(
+                SHA256.HashData(bytes.Span),
+                RequestSha256.Span
+            )
+        )
+            return null;
+        return bytes;
+    }
 }
 
 internal sealed class ZLinkHexBytesJsonConverter : JsonConverter<ReadOnlyMemory<byte>>

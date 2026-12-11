@@ -746,7 +746,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             {
                 new ZLinkStoreMutation.Put(metaKey, Encode(meta), null),
             };
-            if (request.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot)
+            if (ZLinkReservedObjectCreation.KindKeepsRecord(request.ObjectKind))
             {
                 var requestKey = CreationRequestKey(reservationId);
                 conditions.Add(new ZLinkStoreCondition.Missing(requestKey));
@@ -3686,9 +3686,9 @@ internal sealed partial class ZLinkProviderLocationRepository
         conditions.Add(condition);
     }
 
-    // The provider applies the same namespace to this logical key and authority keys.
-    private static ZLinkStoreKey CreationRequestKey(string reservationId) =>
-        Key($"creation-request:{reservationId}");
+    // Opaque record key (Location runtime section 3.4): preimage creation-request\0{reservationId}.
+    internal static ZLinkStoreKey CreationRequestKey(string reservationId) =>
+        OpaqueRecordKey("creation-request", reservationId);
 
     public async ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
         string reservationId,
@@ -3709,7 +3709,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     )
     {
         if (
-            snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot
+            ZLinkReservedObjectCreation.KindKeepsRecord(snapshot.Allocation.ObjectKind)
             && snapshot.ReservedCreation is { } pending
         )
             mutations.Add(new ZLinkStoreMutation.Delete(CreationRequestKey(pending.ReservationId)));
@@ -3720,7 +3720,7 @@ internal sealed partial class ZLinkProviderLocationRepository
 
     private static void ValidateAuthorityPayload(ReadOnlyMemory<byte> payload)
     {
-        if (payload.Length > 1024 * 1024)
+        if (payload.Length > ZLinkLocationStoreLimits.MaximumValueBytes)
             throw new ArgumentOutOfRangeException(nameof(payload));
     }
 
@@ -3730,11 +3730,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         ValidateAuthorityKey(request.Key);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.StableType);
         request.ValidateCreationContent();
-        if (
-            request.CreatingPayload.Length > ZLinkLocationStoreLimits.MaximumValueBytes
-            || request.TargetNodeLifecycleGeneration == 0
-            || request.TargetOwner.LeaseGeneration <= 0
-        )
+        if (request.TargetNodeLifecycleGeneration == 0 || request.TargetOwner.LeaseGeneration <= 0)
             throw new ArgumentOutOfRangeException(nameof(request));
     }
 
@@ -3757,7 +3753,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             request.Participants.Any(participant =>
                 string.IsNullOrWhiteSpace(participant.Key.Value)
                 || string.IsNullOrWhiteSpace(participant.ExpectedStoreVersion)
-                || participant.AuthorityPayload.Length > 1024 * 1024
+                || participant.AuthorityPayload.Length > ZLinkLocationStoreLimits.MaximumValueBytes
                 || participant.OwnerTransition
                     is not (
                         ZLinkAuthorityGenerationTransition.Preserve
@@ -3771,7 +3767,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     private static void ValidateTerminal(ZLinkCreationTerminalPublication publication)
     {
         ValidateCreationOperation(publication.Operation);
-        if (publication.TerminalEnvelope.Length > 1024 * 1024)
+        if (publication.TerminalEnvelope.Length > ZLinkLocationStoreLimits.MaximumValueBytes)
             throw new ArgumentException(
                 "The creation terminal publication is invalid.",
                 nameof(publication)
@@ -3790,6 +3786,41 @@ internal sealed partial class ZLinkProviderLocationRepository
 
     private static byte[] Encode<T>(T value) =>
         JsonSerializer.SerializeToUtf8Bytes(value, ZLinkJsonSerializerOptions.Default);
+
+    // The only place that decides whether an authority record fits the Location Store value
+    // limit (Location runtime section 4; Store spec section 3). It runs on the full encoded
+    // record (canonical JSON including the base64 payload), before anything is written, and
+    // rejects the create or save request as a caller error. There is no separate payload limit.
+    // This overload wins over Encode<T> for every authority record write in this file.
+    private static byte[] Encode(AuthorityMeta meta)
+    {
+        var encoded = Encode<AuthorityMeta>(meta);
+        RequireAuthorityRecordWithinStoreLimit(encoded.Length);
+        return encoded;
+    }
+
+    private static void RequireAuthorityRecordWithinStoreLimit(int encodedBytes)
+    {
+        if (encodedBytes > ZLinkLocationStoreLimits.MaximumValueBytes)
+            throw new ArgumentException(
+                "The encoded authority record exceeds the Location Store value limit.",
+                "request"
+            );
+    }
+
+    // Lets the in-process store apply the same decision to the same encoded form.
+    internal static void RequireAuthorityRecordWithinStoreLimit(ZLinkAuthoritySnapshot snapshot) =>
+        _ = Encode(
+            new AuthorityMeta(
+                snapshot.Payload.ToArray(),
+                snapshot.ObjectGeneration,
+                snapshot.AuthorityOwnerGeneration,
+                snapshot.OwnerId,
+                snapshot.OwnerLeaseGeneration,
+                snapshot.Allocation,
+                snapshot.ReservedCreation
+            )
+        );
 
     private static byte[] EncodeGenerationCounter(ulong value) =>
         Encoding.UTF8.GetBytes(value.ToString(CultureInfo.InvariantCulture));

@@ -443,7 +443,10 @@ internal sealed partial class ZLinkInMemoryLocationStore
 
     private void RemoveCreationRequest(ZLinkAuthoritySnapshot snapshot)
     {
-        if (snapshot.ReservedCreation is { } pending)
+        if (
+            ZLinkReservedObjectCreation.KindKeepsRecord(snapshot.Allocation.ObjectKind)
+            && snapshot.ReservedCreation is { } pending
+        )
             _creationRequests.Remove(pending.ReservationId);
     }
 
@@ -518,11 +521,14 @@ internal sealed partial class ZLinkInMemoryLocationStore
 
             var reservationVersion = Guid.NewGuid().ToString("N");
             var creationRequest = request.CreationRequest.ToArray();
+            var pending = (request with { CreationRequest = creationRequest }).DescribeCreation(
+                reservationVersion
+            );
             var snapshot = new ZLinkAuthoritySnapshot(
-                Next(ref _authorityRevision).ToString(),
+                checked(_authorityRevision + 1).ToString(),
                 request.CreatingPayload.ToArray(),
-                checked((ulong)Next(ref _authorityObjectGeneration)),
-                checked((ulong)Next(ref _authorityOwnerGeneration)),
+                checked((ulong)(_authorityObjectGeneration + 1)),
+                checked((ulong)(_authorityOwnerGeneration + 1)),
                 request.TargetOwner.OwnerId,
                 request.TargetOwner.LeaseGeneration,
                 new ZLinkPlacementAllocation(
@@ -533,12 +539,15 @@ internal sealed partial class ZLinkInMemoryLocationStore
                     request.TargetNodeLifecycleGeneration,
                     request.Capacity
                 ),
-                (request with { CreationRequest = creationRequest }).DescribeCreation(
-                    reservationVersion
-                ),
+                pending,
                 now
             );
-            if (request.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot)
+            // Same decision and encoded form as the provider; nothing is written when it fails.
+            ZLinkProviderLocationRepository.RequireAuthorityRecordWithinStoreLimit(snapshot);
+            Next(ref _authorityRevision);
+            Next(ref _authorityObjectGeneration);
+            Next(ref _authorityOwnerGeneration);
+            if (ZLinkReservedObjectCreation.KindKeepsRecord(request.ObjectKind))
                 _creationRequests.Add(reservationVersion, creationRequest);
             _authorities[request.Key.Value] = snapshot;
             AdjustAllocationCapacity(_pendingPlacementCapacity, snapshot.Allocation, 1);
@@ -1764,7 +1773,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
 
     private static void ValidateAuthorityPayload(ReadOnlyMemory<byte> payload)
     {
-        if (payload.Length > (int)ServiceWireConstants.AuthorityEnvelopeBytes)
+        if (payload.Length > ZLinkLocationStoreLimits.MaximumValueBytes)
             throw new ArgumentOutOfRangeException(nameof(payload));
     }
 
@@ -1775,8 +1784,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
         ArgumentException.ThrowIfNullOrWhiteSpace(request.StableType);
         request.ValidateCreationContent();
         if (
-            request.CreatingPayload.Length > (int)ServiceWireConstants.AuthorityEnvelopeBytes
-            || !IsAllocationCapacityValid(request.ObjectKind, request.StableType, request.Capacity)
+            !IsAllocationCapacityValid(request.ObjectKind, request.StableType, request.Capacity)
             || request.TargetNodeLifecycleGeneration == 0
             || request.TargetOwner.LeaseGeneration <= 0
         )

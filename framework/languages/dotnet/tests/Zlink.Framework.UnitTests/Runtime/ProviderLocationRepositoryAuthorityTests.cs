@@ -3722,7 +3722,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         }
         Assert.Equal(republish ? 2 : 1, writes.Count);
         Assert.Equal(transition == "Reserve" ? (userSpot ? 8 : 7) : 3, writes[0].Conditions.Count);
-        var requestKey = new ZLinkStoreKey($"creation-request:{reservation.ReservationVersion}");
+        var requestKey = ZLinkProviderLocationRepository.CreationRequestKey(
+            reservation.ReservationVersion
+        );
         foreach (var write in writes)
         {
             if (transition == "Reserve")

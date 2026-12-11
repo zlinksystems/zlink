@@ -12,11 +12,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
     ZLinkLocationLifecycle? locationLifecycle = null
 ) : IUserSpotOperationTarget
 {
-    private static readonly UserSpotOperationTerminal InvalidRequestTerminal = new(
-        RequestResult.InternalError,
-        ServiceWireConstants.FrameworkErrorCode.SpotCreateFailed
-    );
-    private static readonly byte[] InvalidRequestEnvelope =
+    private static readonly byte[] FailedEnvelope =
         ServiceWireCodec.EncodeCreationOperationTerminalV1(
             new ServiceWireCodec.CreationOperationTerminalV1(
                 ServiceWireCodec.RequestTerminalResult.InternalError,
@@ -45,7 +41,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
             .ReadCreationTerminalAsync(operationId, cancellationToken)
             .ConfigureAwait(false);
         if (replay is ZLinkCreationTerminalReadResult.Found retained)
-            return ReadInvalidRequestTerminal(operation.SpotId, retained.Record);
+            return ReadFailedTerminal(operation.SpotId, retained.Record);
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(operation.SpotId);
         var read = await authorityStore
             .ReadAuthorityAsync(key, cancellationToken)
@@ -87,38 +83,21 @@ internal sealed class ZLinkUserSpotOperationTarget(
             )
         )
             throw Moving(operation.SpotId);
+        var content = await pending
+            .ReadRecordAsync(authorityStore, cancellationToken)
+            .ConfigureAwait(false);
+        ZLinkApplicationPayloadEnvelope application = default;
         if (
-            await ZLinkApplicationPayloadEnvelopeCodec
-                .ReadCreationRequestAsync(authorityStore, pending, cancellationToken)
-                .ConfigureAwait(false)
-            is not { } application
+            content is not { } recordBytes
+            || !ZLinkApplicationPayloadEnvelopeCodec.TryDecode(recordBytes, out application)
         )
-        {
-            var publication = new ZLinkCreationTerminalPublication(
-                operationId,
-                InvalidRequestEnvelope,
-                DateTimeOffset
-                    .FromUnixTimeMilliseconds(checked((long)operation.DeadlineUnixMs))
-                    .Add(ZLinkCreationTerminalPublication.Retention)
-            );
-            var result = await authorityStore
-                .CompleteCreationAsync(
+            return await FailAsync(
+                    operation,
+                    operationId,
                     Reservation(operation, key, snapshot),
-                    new ZLinkObjectCreationCompletion.Failed(publication),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            return result switch
-            {
-                ZLinkObjectCreationCompleteResult.Failed failed => ReadInvalidRequestTerminal(
-                    operation.SpotId,
-                    failed.Terminal
-                ),
-                ZLinkObjectCreationCompleteResult.AlreadyCompleted completed =>
-                    ReadInvalidRequestTerminal(operation.SpotId, completed.Terminal),
-                _ => throw Moving(operation.SpotId),
-            };
-        }
 
         if (!registration.SpotRelocations.TryGetValue(operation.StableType, out var factory))
             throw new ZLinkFrameworkException(
@@ -148,10 +127,15 @@ internal sealed class ZLinkUserSpotOperationTarget(
         }
         catch
         {
-            await authorityStore
-                .AbortAsync(Reservation(operation, key, snapshot), CancellationToken.None)
+            // Any callback failure records the same typed Failed terminal (Location runtime
+            // section 7, Exception row); the reservation closes with it.
+            return await FailAsync(
+                    operation,
+                    operationId,
+                    Reservation(operation, key, snapshot),
+                    CancellationToken.None
+                )
                 .ConfigureAwait(false);
-            throw;
         }
         if (prepared.Response is { Accepted: false } rejectedResponse)
         {
@@ -250,12 +234,54 @@ internal sealed class ZLinkUserSpotOperationTarget(
         );
     }
 
-    private static UserSpotOperationTerminal ReadInvalidRequestTerminal(
+    // Every User Spot creation failure (missing or corrupt record, callback exception) is
+    // recorded as one Failed terminal with SpotCreateFailed, whatever the cause.
+    private async ValueTask<UserSpotOperationTerminal> FailAsync(
+        UserSpotCreateOperation operation,
+        ZLinkCreationOperationId operationId,
+        ZLinkObjectReservation reservation,
+        CancellationToken cancellationToken
+    )
+    {
+        var publication = new ZLinkCreationTerminalPublication(
+            operationId,
+            FailedEnvelope,
+            DateTimeOffset
+                .FromUnixTimeMilliseconds(checked((long)operation.DeadlineUnixMs))
+                .Add(ZLinkCreationTerminalPublication.Retention)
+        );
+        var result = await authorityStore
+            .CompleteCreationAsync(
+                reservation,
+                new ZLinkObjectCreationCompletion.Failed(publication),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        return result switch
+        {
+            ZLinkObjectCreationCompleteResult.Failed failed => ReadFailedTerminal(
+                operation.SpotId,
+                failed.Terminal
+            ),
+            ZLinkObjectCreationCompleteResult.AlreadyCompleted completed => ReadFailedTerminal(
+                operation.SpotId,
+                completed.Terminal
+            ),
+            _ => throw Moving(operation.SpotId),
+        };
+    }
+
+    private UserSpotOperationTerminal ReadFailedTerminal(
         string spotId,
         ZLinkCreationTerminalRecord terminal
     ) =>
-        terminal.TerminalEnvelope.Span.SequenceEqual(InvalidRequestEnvelope)
-            ? InvalidRequestTerminal
+        ZLinkActorCreationTerminalCodec.TryDecode(
+            terminal.TerminalEnvelope,
+            codecs,
+            out var decoded
+        )
+        && decoded.Result != RequestResult.Ok
+            ? new UserSpotOperationTerminal(decoded.Result, decoded.FailureCode)
             : throw Protocol(spotId, "The retained User Spot creation terminal is invalid.");
 
     private UserSpotOperationTerminal SuccessCreate(

@@ -3298,6 +3298,7 @@ public sealed partial class StatefulServiceRuntimeTests
     [InlineData("size")]
     [InlineData("sha256")]
     [InlineData("reference")]
+    [InlineData("callback")]
     public Task InvalidUserSpotCreationRequestRecordsFailed(string damage) =>
         RunPublicUserSpotCreationAsync(damage);
 
@@ -3463,7 +3464,7 @@ public sealed partial class StatefulServiceRuntimeTests
             Assert.Equal("record-v1", pending.RequestContentReference);
             var requestRecord = Assert.IsType<ZLinkStoreReadResult.Found>(
                 await locationProvider.ReadAsync(
-                    new ZLinkStoreKey($"creation-request:{pending.ReservationId}"),
+                    ZLinkProviderLocationRepository.CreationRequestKey(pending.ReservationId),
                     operationTimeout.Token
                 )
             );
@@ -3560,10 +3561,14 @@ public sealed partial class StatefulServiceRuntimeTests
                 )
             )
             .Reservation;
-        var requestKey = new ZLinkStoreKey($"creation-request:{reserved.ReservationVersion}");
+        var requestKey = ZLinkProviderLocationRepository.CreationRequestKey(
+            reserved.ReservationVersion
+        );
         Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(requestKey));
         var storeVersion = reserved.StoreVersion;
-        if (damage == "reference")
+        if (damage == "callback")
+            ProductionUserSpot.FailNextCreate();
+        else if (damage == "reference")
         {
             var authorityKey = ZLinkProviderLocationRepository.AuthorityMetaKey(key);
             var row = Assert.IsType<ZLinkStoreReadResult.Found>(
@@ -3635,7 +3640,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(RequestResult.InternalError, failed.Result);
         Assert.Equal(ServiceWireConstants.FrameworkErrorCode.SpotCreateFailed, failed.FailureCode);
         Assert.Null(failed.Completion);
-        Assert.Equal(0, ProductionUserSpot.CreateCount);
+        Assert.Equal(damage == "callback" ? 1 : 0, ProductionUserSpot.CreateCount);
         Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
             await repository.ReadCreationTerminalAsync(new(sourceRid, 1, 0, 1))
         );
@@ -3644,7 +3649,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Empty(
             Assert
                 .IsType<ZLinkStoreScanResult.Page>(
-                    await provider.ScanAsync(new("creation-request:", null, 10))
+                    await provider.ScanAsync(new("creation-request\0", null, 10))
                 )
                 .Value.Items
         );
@@ -5886,6 +5891,7 @@ public sealed partial class StatefulServiceRuntimeTests
         private static ZLinkSpotClosingContext? _lastClosingContext;
         private static ulong _objectGenerationObservedDuringCreate;
         private static CreateGate? _nextCreateGate;
+        private static int _failNextCreate;
 
         public IZLinkSpotContext Context { get; } = context;
         internal static int CreateCount => Volatile.Read(ref _createCount);
@@ -5906,7 +5912,10 @@ public sealed partial class StatefulServiceRuntimeTests
             _lastClosingContext = null;
             _objectGenerationObservedDuringCreate = 0;
             Volatile.Write(ref _nextCreateGate, null);
+            Volatile.Write(ref _failNextCreate, 0);
         }
+
+        internal static void FailNextCreate() => Volatile.Write(ref _failNextCreate, 1);
 
         internal static CreateGate BlockNextCreate()
         {
@@ -5925,6 +5934,8 @@ public sealed partial class StatefulServiceRuntimeTests
             Interlocked.Increment(ref _createCount);
             Volatile.Write(ref _lastCreateContentType, request.ContentType);
             _objectGenerationObservedDuringCreate = Context.ObjectGeneration;
+            if (Interlocked.Exchange(ref _failNextCreate, 0) != 0)
+                throw new InvalidOperationException("The User Spot create callback failed.");
             if (Interlocked.Exchange(ref _nextCreateGate, null) is { } gate)
             {
                 gate.Entered.TrySetResult();

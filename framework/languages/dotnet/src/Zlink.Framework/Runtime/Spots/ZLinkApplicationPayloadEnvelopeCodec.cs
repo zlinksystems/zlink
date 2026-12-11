@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -575,30 +574,5 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
 
         parts = new ZLinkMultipartPayloadView(frame, checked((int)count), first, second, ranges);
         return true;
-    }
-
-    internal static async ValueTask<ZLinkApplicationPayloadEnvelope?> ReadCreationRequestAsync(
-        IZLinkLocationRepository authorityStore,
-        ZLinkReservedObjectCreation pending,
-        CancellationToken cancellationToken
-    )
-    {
-        if (pending.RequestContentReference != ZLinkReservedObjectCreation.RecordReference)
-            return null;
-
-        var content = await authorityStore
-            .ReadCreationRequestAsync(pending.ReservationId, cancellationToken)
-            .ConfigureAwait(false);
-        if (
-            content is not { } bytes
-            || bytes.Length != pending.RequestEncodedSize
-            || !CryptographicOperations.FixedTimeEquals(
-                SHA256.HashData(bytes.Span),
-                pending.RequestSha256.Span
-            )
-            || !TryDecode(bytes, out var application)
-        )
-            return null;
-        return application;
     }
 }

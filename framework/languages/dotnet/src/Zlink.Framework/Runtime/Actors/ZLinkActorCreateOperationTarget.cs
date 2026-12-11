@@ -60,11 +60,13 @@ internal sealed class ZLinkActorOperationTarget(
             )
         )
             throw Protocol(operation.ActorId, "The immutable Actor creation content is invalid.");
+        var content = await pending
+            .ReadRecordAsync(authorityStore, cancellationToken)
+            .ConfigureAwait(false);
+        ZLinkApplicationPayloadEnvelope application = default;
         if (
-            await ZLinkApplicationPayloadEnvelopeCodec
-                .ReadCreationRequestAsync(authorityStore, pending, cancellationToken)
-                .ConfigureAwait(false)
-            is not { } application
+            content is not { } recordBytes
+            || !ZLinkApplicationPayloadEnvelopeCodec.TryDecode(recordBytes, out application)
         )
             return await FailAsync(
                     operation,
