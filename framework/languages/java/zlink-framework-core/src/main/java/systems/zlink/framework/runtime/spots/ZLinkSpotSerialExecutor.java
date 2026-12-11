@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.spots;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
 import systems.zlink.framework.runtime.actors.ZLinkActorSerialExecutor;
@@ -462,7 +463,13 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         if (sharedSpotGate) {
             return executeSpot(0, () -> operation.apply(true));
         }
-        return timerQueue(timerName).enqueueWithPayloadBytes(0, () -> operation.apply(false), null);
+        ZLinkSerialExecutionQueue queue;
+        try {
+            queue = timerQueue(timerName);
+        } catch (ZLinkFrameworkException refused) {
+            return CompletableFuture.failedFuture(refused);
+        }
+        return queue.enqueueWithPayloadBytes(0, () -> operation.apply(false), null);
     }
 
     <T> CompletionStage<T> prepareRelocationTarget(Supplier<CompletionStage<T>> operation) {
@@ -785,12 +792,14 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     private ZLinkSerialExecutionQueue timerQueue(String timerName) {
         Objects.requireNonNull(timerName, "timerName");
         return inStateLane(
-                () ->
-                        timerQueues.computeIfAbsent(
-                                timerName,
-                                ignored ->
-                                        ZLinkSerialExecutionQueue.spotTimer(
-                                                serialExecutor, spotQueue)));
+                () -> {
+                    requireChildQueuesOpen();
+                    return timerQueues.computeIfAbsent(
+                            timerName,
+                            ignored ->
+                                    ZLinkSerialExecutionQueue.spotTimer(
+                                            serialExecutor, spotQueue));
+                });
     }
 
     private List<ZLinkActorSerialExecutor> actorSnapshot() {
@@ -817,10 +826,15 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         }
     }
 
-    private ZLinkActorSerialExecutor actorQueueOnLane(String actorId) {
-        if (childQueuesCompleted && !actorQueues.containsKey(actorId)) {
+    // The one decision for lookups after the clearing turn (.NET ZLinkSpotSerialExecutor.cs:1932).
+    private void requireChildQueuesOpen() {
+        if (childQueuesCompleted) {
             throw ZLinkFrameworkErrorOrigin.closingSpot(ZLinkFrameworkErrorKind.SHUTTING_DOWN);
         }
+    }
+
+    private ZLinkActorSerialExecutor actorQueueOnLane(String actorId) {
+        requireChildQueuesOpen();
         return actorQueues.computeIfAbsent(
                 actorId,
                 ignored ->

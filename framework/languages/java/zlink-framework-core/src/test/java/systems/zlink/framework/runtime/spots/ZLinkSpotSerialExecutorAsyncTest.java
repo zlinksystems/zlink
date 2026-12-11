@@ -300,6 +300,38 @@ final class ZLinkSpotSerialExecutorAsyncTest {
                 "late lookup must fail with SHUTTING_DOWN");
     }
 
+    // Same window for the timer-queue map: the clearing turn also clears timerQueues, so a timer
+    // lookup admitted behind it must be refused (.NET completes _timerLanes with _actorLanes,
+    // ZLinkSpotSerialExecutor.cs:1949-1957). The hook releases the clearing turn first and then
+    // submits the lookup from the closing thread, so it is always queued behind that turn and
+    // ahead of the lane close.
+    @Test
+    void closeRefusesTimerQueueLookupBetweenMapClearAndLaneClose() throws Exception {
+        var holder = new AtomicReference<ZLinkSpotSerialExecutor>();
+        var armed = new AtomicBoolean();
+        var lookup = new AtomicReference<CompletionStage<Void>>();
+        Executor laneExecutor =
+                command -> {
+                    ForkJoinPool.commonPool().execute(command);
+                    if (armed.compareAndSet(true, false)) {
+                        lookup.set(
+                                holder.get()
+                                        .executeTimer(
+                                                "late",
+                                                ignored -> CompletableFuture.completedFuture(null)));
+                    }
+                };
+        var serials = externalActorSpot(new ZLinkStateLane(laneExecutor));
+        holder.set(serials);
+        armed.set(true);
+        serials.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertFalse(armed.get(), "delay injection did not fire");
+        assertEquals(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                failureKind(lookup.get().toCompletableFuture()),
+                "late timer lookup must fail with SHUTTING_DOWN");
+    }
+
     // Control: a queue that existed before close leaves the map with the close.
     @Test
     void closeCompletesActorQueueCreatedBeforeClose() throws Exception {
