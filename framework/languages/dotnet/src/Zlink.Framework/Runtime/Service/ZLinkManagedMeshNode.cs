@@ -5989,7 +5989,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         complete ??=
             pending.Kind == MeshOperationKind.ActorJoin
                 ? CompleteNativeActorJoinRequest
-                : CompleteNativeInfrastructureRequest;
+                : (operation, result, reply) => CompleteNativeInfrastructureRequest(
+                    targetRid, operation, result, reply
+                );
         NativeDurableRequestLifetime? lifetime = null;
         var scheduled = false;
         try
@@ -7709,6 +7711,32 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
             }
 
+            if (wire.UserSpotCreate is not null || wire.UserSpotClose is not null || wire.ActorCreate is not null)
+            {
+                if (received.MessageType != ReceivedMessageType.Request || received.ReplyToken is null)
+                {
+                    RejectProtocolRecord(received, sourceRid, ApplicationCorrelation(wire));
+                    return false;
+                }
+                if (wire.ActorCreate is { } actorCreate)
+                    ProcessActorCreateOperation(
+                        sourceRid,
+                        generation,
+                        received.Reply(),
+                        ownership.TakeApplicationOwner(),
+                        ZLinkServiceWireCodec.ProjectActorCreateOperation(actorCreate)
+                    );
+                else
+                    ProcessUserSpotOperation(
+                        sourceRid,
+                        generation,
+                        received.Reply(),
+                        ownership.TakeApplicationOwner(),
+                        ZLinkServiceWireCodec.ProjectUserSpotOperation(wire)
+                    );
+                return true;
+            }
+
             if (wire.ActorJoin is { } join)
             {
                 if (received.MessageType != ReceivedMessageType.Request
@@ -7789,65 +7817,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         switch (recordCommand)
         {
-            case ServiceWireConstants.Command.UserSpotCreate:
-            case ServiceWireConstants.Command.UserSpotClose:
-            {
-                if (
-                    !ZLinkServiceWireCodec.TryDecodeUserSpotOperation(
-                        head,
-                        recordCommand,
-                        recordFlags,
-                        out var userSpotOperation,
-                        out _
-                    )
-                )
-                    break;
-                if (
-                    received.MessageType != ReceivedMessageType.Request
-                    || received.ReplyToken is null
-                )
-                {
-                    RejectProtocolRecord(received, sourceRid);
-                    return false;
-                }
-                ProcessUserSpotOperation(
-                    sourceRid,
-                    sourceGeneration,
-                    received.Reply(),
-                    ownership.TakeApplicationOwner(),
-                    userSpotOperation
-                );
-                return true;
-            }
-            case ServiceWireConstants.Command.ActorCreate:
-            {
-                if (
-                    !ZLinkServiceWireCodec.TryDecodeActorCreateOperation(
-                        head,
-                        recordCommand,
-                        recordFlags,
-                        out var actorCreateOperation,
-                        out _
-                    )
-                )
-                    break;
-                if (
-                    received.MessageType != ReceivedMessageType.Request
-                    || received.ReplyToken is null
-                )
-                {
-                    RejectProtocolRecord(received, sourceRid);
-                    return false;
-                }
-                ProcessActorCreateOperation(
-                    sourceRid,
-                    sourceGeneration,
-                    received.Reply(),
-                    ownership.TakeApplicationOwner(),
-                    actorCreateOperation
-                );
-                return true;
-            }
             case ServiceWireConstants.Command.ActorDestroy:
             {
                 if (
@@ -7923,7 +7892,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private static ulong ApplicationCorrelation(Pb.ServiceRecord wire) =>
         wire.NodeRequest?.Correlation ?? wire.ChannelRequest?.Correlation
         ?? wire.SpotRequest?.Correlation ?? wire.ActorRequest?.Correlation
-        ?? wire.ActorJoin?.Correlation ?? wire.InstanceSpot?.ReplyRoute?.ReplyRouteId ?? 0;
+        ?? wire.ActorJoin?.Correlation ?? wire.UserSpotCreate?.Correlation
+        ?? wire.UserSpotClose?.Correlation ?? wire.ActorCreate?.Correlation
+        ?? wire.InstanceSpot?.ReplyRoute?.ReplyRouteId ?? 0;
 
     private bool ProcessApplication(
         ref RawIngressOwnership ownership,
@@ -10036,28 +10007,24 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         try
         {
             var terminal = await invocation.Task.ConfigureAwait(false);
-            var head =
-                command == ServiceWireConstants.Command.UserSpotCreate
-                    ? ZLinkServiceWireCodec.EncodeUserSpotCreateReply(
-                        correlation,
-                        terminal.Result,
-                        terminal.FailureCode,
-                        terminal.Completion as UserSpotCreateCompletion
-                    )
-                    : ZLinkServiceWireCodec.EncodeUserSpotCloseReply(
-                        correlation,
-                        terminal.Result,
-                        terminal.FailureCode,
-                        terminal.Completion as UserSpotCloseCompletion
-                    );
             var replyParts = ReencodeActorCreateReply(
                 terminal.ReplyParts,
                 correlation,
                 _flow?.CaptureEnabled ?? true
             );
-            var wire = new List<ReadOnlyMemory<byte>>(replyParts.Count == 0 ? 1 : 2) { head };
-            if (replyParts.Count != 0)
-                wire.Add(ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(replyParts));
+            var payload = replyParts.Count == 0
+                ? null
+                : ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(replyParts);
+            var head = command == ServiceWireConstants.Command.UserSpotCreate
+                ? ZLinkServiceWireCodec.EncodeUserSpotCreateReply(
+                    correlation, terminal.Result, terminal.FailureCode,
+                    terminal.Completion as UserSpotCreateCompletion, payload?.Length
+                )
+                : ZLinkServiceWireCodec.EncodeUserSpotCloseReply(
+                    correlation, terminal.Result, terminal.FailureCode,
+                    terminal.Completion as UserSpotCloseCompletion, payload?.Length
+                );
+            ReadOnlyMemory<byte>[] wire = payload is null ? [head] : [head, payload];
             if (SendNativeInfrastructureTerminal(sourceRid, nativeReply, wire) != SubmitResult.Ok)
                 Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
             StartDetached(() => ExpireRemoteUserSpotOperationAsync(key, invocation));
@@ -10503,16 +10470,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         try
         {
             var terminal = await invocation.Task.ConfigureAwait(false);
-            var head = ZLinkServiceWireCodec.EncodeActorCreateReply(
-                correlation,
-                terminal.Result,
-                terminal.FailureCode,
-                terminal.Completion
-            );
             var replyParts = terminal.ReplyParts ?? Array.Empty<ReadOnlyMemory<byte>>();
-            var wire = new List<ReadOnlyMemory<byte>>(replyParts.Count == 0 ? 1 : 2) { head };
-            if (replyParts.Count != 0)
-                wire.Add(ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(replyParts));
+            var payload = replyParts.Count == 0
+                ? null
+                : ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(replyParts);
+            var head = ZLinkServiceWireCodec.EncodeActorCreateReply(
+                correlation, terminal.Result, terminal.FailureCode,
+                terminal.Completion, payload?.Length
+            );
+            ReadOnlyMemory<byte>[] wire = payload is null ? [head] : [head, payload];
             if (SendNativeInfrastructureTerminal(sourceRid, nativeReply, wire) != SubmitResult.Ok)
                 Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
             StartDetached(() => ExpireRemoteActorCreateOperationAsync(key, invocation));
@@ -12886,6 +12852,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         };
 
     private void CompleteNativeInfrastructureRequest(
+        RoutingId targetNodeRid,
         PendingOperation pending,
         RequestResult result,
         IReadOnlyList<Message> replyParts
@@ -12899,14 +12866,19 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 return;
             }
 
+            Message[] applicationParts = [];
             if (
-                replyParts.Count == 0
-                || !ZLinkServiceWireCodec.TryDecodeReply(
-                    replyParts[0].ToArray(),
-                    out var reply,
-                    out _
+                !ZLinkServiceWireCodec.TryDecodeCreationReply(
+                    replyParts, pending.Kind, _meshName, targetNodeRid,
+                    out var reply, out var completion, out _
                 )
                 || reply.Correlation != pending.OperationId.Low
+                || (replyParts.Count == 2 && (
+                    reply.TerminalResult != (int)RequestResult.Ok
+                    || !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(
+                        replyParts[1].AsReadOnlySpan(), out applicationParts
+                    )
+                ))
             )
             {
                 CompleteManagedOperation(
@@ -12918,9 +12890,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 return;
             }
 
-            // Keep the reply grammar and typed completion ownership identical
-            // to the former routed command-20 path; only Core owns delivery.
-            CompleteOperation(pending, reply, replyParts);
+            CompleteManagedOperation(
+                pending, (RequestResult)reply.TerminalResult, checked((int)reply.FailureCode),
+                applicationParts, completion
+            );
         }
         finally
         {

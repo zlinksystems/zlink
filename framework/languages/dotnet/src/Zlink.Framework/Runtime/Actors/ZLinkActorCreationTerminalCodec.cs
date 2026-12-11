@@ -31,29 +31,7 @@ internal static class ZLinkActorCreationTerminalCodec
             record.FailureCode = (Pb.FrameworkErrorCode)((int)terminal.FailureCode + 1);
 
         if (terminal.Completion is { } completion)
-        {
-            record.Creation = completion.Result switch
-            {
-                ActorCreateResult.Existing => new()
-                {
-                    Case1 = new()
-                    {
-                        ActorId = completion.Actor.ActorId,
-                        ActorObjectGeneration = completion.Actor.ObjectGeneration,
-                    },
-                },
-                ActorCreateResult.Created => new()
-                {
-                    Case2 = new()
-                    {
-                        ActorId = completion.Actor.ActorId,
-                        ActorObjectGeneration = completion.Actor.ObjectGeneration,
-                    },
-                },
-                ActorCreateResult.Rejected => new() { Case3 = new() },
-                _ => throw new ArgumentOutOfRangeException(nameof(terminal)),
-            };
-        }
+            record.Creation = ToWireCompletion(completion);
 
         if (terminal.ReplyParts is { Count: > 0 } reply)
         {
@@ -104,22 +82,6 @@ internal static class ZLinkActorCreationTerminalCodec
         if (ServiceWireValidator.Validate(record) is not null)
             return false;
 
-        ZLinkActorCreationCompletion? completion = record.Creation?.SelectedCaseCase switch
-        {
-            Pb.ActorCreateTerminal.SelectedCaseOneofCase.Case1 => new(
-                ActorCreateResult.Existing, record.Creation.Case1.ActorId,
-                record.Creation.Case1.ActorObjectGeneration
-            ),
-            Pb.ActorCreateTerminal.SelectedCaseOneofCase.Case2 => new(
-                ActorCreateResult.Created, record.Creation.Case2.ActorId,
-                record.Creation.Case2.ActorObjectGeneration
-            ),
-            Pb.ActorCreateTerminal.SelectedCaseOneofCase.Case3 => new(
-                ActorCreateResult.Rejected, string.Empty, 0
-            ),
-            _ => null,
-        };
-
         IReadOnlyList<ReadOnlyMemory<byte>>? reply = null;
         if (record.PayloadDescriptor is { } descriptor)
         {
@@ -158,9 +120,45 @@ internal static class ZLinkActorCreationTerminalCodec
             record.HasFailureCode
                 ? (ServiceWireConstants.FrameworkErrorCode)((int)record.FailureCode - 1)
                 : ServiceWireConstants.FrameworkErrorCode.None,
-            completion,
+            ProjectCompletion(record.Creation),
             reply
         );
         return true;
     }
+
+    internal static Pb.ActorCreateTerminal ToWireCompletion(ActorCreateCompletion completion) =>
+        completion.Result switch
+        {
+            ActorCreateResult.Existing => new()
+            {
+                Case1 = new()
+                {
+                    ActorId = completion.Actor.ActorId,
+                    ActorObjectGeneration = completion.Actor.ObjectGeneration,
+                },
+            },
+            ActorCreateResult.Created => new()
+            {
+                Case2 = new()
+                {
+                    ActorId = completion.Actor.ActorId,
+                    ActorObjectGeneration = completion.Actor.ObjectGeneration,
+                },
+            },
+            ActorCreateResult.Rejected => new() { Case3 = new() },
+            _ => throw new ArgumentOutOfRangeException(nameof(completion)),
+        };
+
+    internal static ZLinkActorCreationCompletion? ProjectCompletion(Pb.ActorCreateTerminal? wire) =>
+        wire switch
+        {
+            { Case1: { } existing } => new(
+                ActorCreateResult.Existing, existing.ActorId, existing.ActorObjectGeneration
+            ),
+            { Case2: { } created } => new(
+                ActorCreateResult.Created, created.ActorId, created.ActorObjectGeneration
+            ),
+            { Case3: not null } => new(ActorCreateResult.Rejected, string.Empty, 0),
+            _ => null,
+        };
 }

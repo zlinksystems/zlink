@@ -1685,18 +1685,17 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         var parts = await replay.WaitAsync(TimeSpan.FromSeconds(2));
         try
         {
-            var reply = DecodeReply(parts, correlation);
-            Assert.True(
-                ZLinkServiceWireCodec.TryDecodeActorCreateReply(
-                    reply,
-                    "mesh",
-                    out var completion,
-                    out var error
-                )
-            );
+            Assert.Single(parts);
+            Assert.True(ZLinkServiceWireCodec.TryDecodeCreationReply(
+                parts, MeshOperationKind.ActorCreate, "mesh", runtime.TargetRid,
+                out var reply, out var completion, out var error
+            ));
+            Assert.Equal(correlation, reply.Correlation);
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
-            Assert.Equal(ActorCreateResult.Created, completion!.Result);
-            Assert.Equal("remote-actor", completion.Actor.ActorId);
+            var created = Assert.IsType<ActorCreateCompletion>(completion);
+            Assert.Equal(ActorCreateResult.Created, created.Result);
+            Assert.Equal("remote-actor", created.Actor.ActorId);
+            Assert.Equal(runtime.TargetRid, created.Actor.NodeRid);
         }
         finally
         {
@@ -1887,24 +1886,6 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         Assert.True(ZLinkServiceWireCodec.TryDecodeActorJoinReply(
             parts, out var reply, out completion, out var error
         ));
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
-        Assert.Equal(correlation, reply.Correlation);
-        return reply;
-    }
-
-    private static ZLinkServiceWireCodec.ReplyRecord DecodeReply(
-        IReadOnlyList<Message> parts,
-        ulong correlation
-    )
-    {
-        Assert.Single(parts);
-        Assert.True(
-            ZLinkServiceWireCodec.TryDecodeReply(
-                parts[0].AsReadOnlyMemory().Span,
-                out var reply,
-                out var error
-            )
-        );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
         Assert.Equal(correlation, reply.Correlation);
         return reply;
