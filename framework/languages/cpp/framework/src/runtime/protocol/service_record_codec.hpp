@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "runtime/protocol/operation_reply.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "service-wire-v1.pb.h"
 
@@ -70,9 +71,9 @@ std::vector<std::uint8_t> encode_service_infrastructure_reply (const user_spot_c
 std::vector<std::uint8_t> encode_service_binding_reply (
   const reply_header_t &reply, const std::optional<stream_bind_reply_tail_t> &binding, bool active);
 
-std::vector<std::uint8_t> complete_service_infrastructure_reply (
+operation_reply_t complete_service_infrastructure_reply (
   command request, std::uint64_t correlation,
-  const std::vector<std::vector<std::uint8_t>> &frames,
+  std::vector<zlink::message_t> frames,
   std::span<const std::uint8_t> actor_create_node = {}, bool active_binding = true);
 
 struct service_control_record_t
