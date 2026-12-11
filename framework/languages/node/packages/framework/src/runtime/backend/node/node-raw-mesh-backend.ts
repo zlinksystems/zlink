@@ -1717,29 +1717,22 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   async sendToActor(
     actor: ZLinkBackendActorRef,
     parts: MessageLike | readonly MessageLike[],
-    options?: {
-      readonly flags?: number;
-      readonly routeFence?: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence;
-    }
+    options?: Parameters<ZLinkBackendMeshNode['sendToActor']>[2]
   ): Promise<SubmitResultValue> {
     return this.requireStateful().sendToActor(
       actor,
       encodeMultipart(parts),
       undefined,
-      undefined,
-      options?.routeFence
+      options?.boundSession,
+      options?.routeFence,
+      options?.relay
     ) as Promise<SubmitResultValue>;
   }
 
   requestToActor(
     actor: ZLinkBackendActorRef,
     parts: MessageLike | readonly MessageLike[],
-    options?: {
-      readonly timeoutMs?: number;
-      readonly requestOperation?: PendingOperation<unknown>;
-      readonly onAdmitted?: () => void;
-      readonly routeFence?: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence;
-    },
+    options?: Parameters<ZLinkBackendMeshNode['requestToActor']>[2],
     completion?: import('../mesh-completion-table').ZLinkMeshCompletionHandler
   ): MeshOperationId {
     return this.observeStatefulRequest(
@@ -1751,11 +1744,12 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           encodeMultipart(parts),
           options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
           undefined,
-          undefined,
+          options?.boundSession,
           options?.onAdmitted,
           options?.routeFence,
           options?.requestOperation,
-          receiver
+          receiver,
+          options?.relay
         ),
       completion
     );

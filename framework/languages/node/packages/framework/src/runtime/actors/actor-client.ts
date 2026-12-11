@@ -1,3 +1,4 @@
+import { ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET } from './actor-packet-relay-wire';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
@@ -489,22 +490,9 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
           requestOperation,
           receiver
         ),
-      (raw) => {
-        const completion = raw as import('../backend').ZLinkMeshCompletion;
-        if (completion.terminalResult !== RequestResult.Ok) {
-          closeMeshCompletion(completion);
-          throw mapRequestResult(
-            completion.terminalResult,
-            completion.failureErrno,
-            'Actor request'
-          );
-        }
-        return decodeActorReply<TReply>(
-          completion.parts,
-          this.options.messageSerializers,
-          packetName
-        );
-      },
+      (raw) => decodeActorCompletion<TReply>(
+        raw as import('../backend').ZLinkMeshCompletion, this.options.messageSerializers, packetName
+      ),
       identityRequestReply,
       destination
     );
@@ -740,6 +728,18 @@ function sameSpotRoute(sourceSpotId: unknown, route: ZLinkResolvedActorRoute): b
   return targetSpotId !== undefined && String(sourceSpotId) === String(targetSpotId);
 }
 
+export function decodeActorCompletion<TReply>(
+  completion: import('../backend').ZLinkMeshCompletion,
+  serializers?: ReadonlyMap<string, ZLinkMessageSerializer>,
+  packetName?: string
+): TReply {
+  if (completion.terminalResult !== RequestResult.Ok) {
+    closeMeshCompletion(completion);
+    throw mapRequestResult(completion.terminalResult, completion.failureErrno, 'Actor request');
+  }
+  return decodeActorReply<TReply>(completion.parts, serializers, packetName);
+}
+
 function decodeActorReply<TReply>(
   reply: readonly Message[],
   serializers?: ReadonlyMap<string, ZLinkMessageSerializer>,
@@ -750,6 +750,12 @@ function decodeActorReply<TReply>(
       const frame = tryDecodeStreamFrame(reply[0].data());
       if (frame !== undefined) {
         const header = decodeStreamHeader(frame.header);
+        if (
+          packetName === ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET &&
+          header.kind === ZLinkStreamMessageKind.Response
+        ) {
+          return undefined as TReply;
+        }
         const payload = RuntimeMessage.from(frame.payload) as Message;
         try {
           return decodeActorReplyPayload<TReply>(

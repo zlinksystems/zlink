@@ -40,7 +40,6 @@ import {
   ZLinkFrameworkRuntimeState,
   ZLinkFrameworkTerminationOutcome,
   ZLinkFrameworkTerminationReason,
-  zlinkMessageMetadata,
   ZLinkObjectRole,
   ZLinkPeerState,
   ZLinkSpotCreateState,
@@ -72,7 +71,6 @@ import {
   type ZLinkActorManagerOptions,
   DefaultZLinkActorClient,
   publishInitialActorAuthority,
-  ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
   ZLinkActorHandoffCoordinator,
   ZLinkActorTransferRegistry
 } from '../actors';
@@ -111,12 +109,6 @@ import {
   ZLinkRuntimeRouteTransport,
   type ZLinkDispatchErrorSink
 } from '../channels';
-import {
-  decodeChannelEnvelope,
-  decodeChannelPayload,
-  encodeChannelErrorReplyParts,
-  encodeChannelReplyParts
-} from '../channels/channel-envelope';
 import type { ZLinkFrameworkRegistration } from '../configuration';
 import {
   type ZLinkRuntimeEventPublisher,
@@ -244,7 +236,6 @@ import { ZLinkSpotNodeRuntimeOptionsFactory } from './spot-node-runtime-options-
 import { ZLinkSpotRuntimeOptionsFactory } from './spot-runtime-options-factory';
 import { ZLinkStatefulAuthorityRouteRuntime } from './stateful-authority-route-runtime';
 import { ZLinkUserSpotCreationCoordinator } from './user-spot-creation-coordinator';
-import { decodeRemoteActorPacketRelay } from '../spots/spot-remote-route-codec';
 import { decodeStreamHeader } from '../streams/protocol';
 import {
   admissionQueueSpotType,
@@ -568,8 +559,8 @@ export class ZLinkFrameworkRuntimeHost
               options
             );
       },
-      relay: (actor, header, payload) =>
-        this.boundSessionRelay.actorPackets.relayActorPacket(actor, header, payload),
+      relay: (actor, header, payload, binding) =>
+        this.boundSessionRelay.actorPackets.relayActorPacket(actor, header, payload, binding),
       notifyDisconnected: (actor, signal, binding, authorityFence) =>
         this.boundSessionRelay.actorPackets.notifyBoundActorDisconnected(
           actor,
@@ -580,7 +571,7 @@ export class ZLinkFrameworkRuntimeHost
     });
     this.actorHandoff = new ZLinkActorHandoffCoordinator({
       requests: this.requests,
-      routedTransport: this.routeTransport,
+      relayMessageFollow: (...args) => this.boundSessionRelay.actorPackets.relayMessageFollow(...args),
       messageFollowDurationMs: options.registration.locations.options.messageFollowDurationMs,
       requestTimeoutMs: options.registration.requestTimeoutMs,
       requestSource: (actorId) => {
@@ -768,6 +759,7 @@ export class ZLinkFrameworkRuntimeHost
       factories?.createBoundSessionRelay ??
       ((relayOptions: ZLinkBoundSessionRelayOptions) => new ZLinkBoundSessionRelay(relayOptions));
     this.boundSessionRelay = createBoundSessionRelay({
+      messageSerializers: options.registration.messageSerializers,
       diagnosticLease: this.diagnosticLease,
       currentOwner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
       admission: this.admission,
@@ -803,9 +795,7 @@ export class ZLinkFrameworkRuntimeHost
                 : runtime.meshCompletionTable(meshName)
             );
       },
-      actorLocationResolver: () => this.createActorLocationResolver(),
       authorityStore: () => this.locationOwner.currentStores?.locationStore,
-      flowCreationEnabled: () => this.flowCreationEnabled(),
       destroyedActorRefs: this.destroyedActorRefs,
       errorSink: () => this.errorSink ?? this.preStartErrorSink,
       boundSessionFactory: (actorId) => {
@@ -3449,24 +3439,13 @@ export class ZLinkFrameworkRuntimeHost
     if (record.domain === ReadyDomain.Infrastructure)
       return dispatch.call(receiver as TReceiver, context as TContext);
     if (
+      (record.kind === ReceiveKind.ActorSend || record.kind === ReceiveKind.ActorRequest) &&
       !this.admission.accepts(meshName, record.kind) &&
-      (record.kind === ReceiveKind.NodeSend ||
-        record.kind === ReceiveKind.NodeRequest ||
-        record.kind === ReceiveKind.SpotSend ||
-        record.kind === ReceiveKind.SpotRequest)
+      record.parts.length > 0 &&
+      decodeStreamHeader(record.parts[0].data(), this.flowCreationEnabled()).name ===
+        ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
     ) {
-      const relay = decodeRemoteActorPacketRelay(
-        record.parts,
-        { serializers: this.options.registration.messageSerializers },
-        this.flowCreationEnabled()
-      );
-      if (
-        relay !== undefined &&
-        decodeStreamHeader(Buffer.from(relay.header, 'base64'), this.flowCreationEnabled()).name ===
-          ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
-      ) {
-        return dispatch.call(receiver as TReceiver, context as TContext);
-      }
+      return dispatch.call(receiver as TReceiver, context as TContext);
     }
     return this.admission.run(
       meshName,
@@ -3770,38 +3749,6 @@ export class ZLinkFrameworkRuntimeHost
     record: ReceiveRecord,
     admit?: ZLinkMeshDispatchAdmission
   ): Promise<void> {
-    const envelope = decodeChannelEnvelope(record.parts, undefined, this.flowCreationEnabled());
-    if (envelope.packetName === ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET) {
-      const payload = decodeChannelPayload(envelope, {
-        serializers: this.options.registration.messageSerializers
-      });
-      const context = {
-        meshName,
-        packetName: envelope.packetName,
-        contentType: envelope.header.contentType,
-        sourceNodeRid: String(record.sourceNodeRid ?? '') as RoutingId,
-        metadata: zlinkMessageMetadata(envelope.header.metadata),
-        correlationId: envelope.header.correlationId ?? undefined,
-        receivedAt: record.receivedAt ?? new Date()
-      };
-      try {
-        const dispatch = async () => {
-          const response = await this.boundSessionRelay.actorPackets.receiveRemoteActorPacketRelay(
-            payload,
-            context
-          );
-          if (record.kind === ReceiveKind.SpotRequest)
-            record.reply(encodeChannelReplyParts(envelope.header, response));
-        };
-        await (admit === undefined ? dispatch() : admit(dispatch));
-      } catch (error) {
-        if (record.kind !== ReceiveKind.SpotRequest) {
-          throw error;
-        }
-        record.reply(encodeChannelErrorReplyParts(envelope.header, error));
-      }
-      return;
-    }
     if (
       (await this.spotNodeRuntime?.dispatchEntrySpotRecord(meshName, owner, record, admit)) === true
     ) {

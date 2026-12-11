@@ -1,4 +1,5 @@
-const { prepareZLinkRequestReply, identityRequestReply } = require('../../packages/framework/dist/runtime/messaging/request-result');
+const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
+const protocol = require('../../packages/framework/dist/runtime/streams/protocol');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
@@ -71,20 +72,24 @@ for (const physical of [false, true]) {
       }),
       spotNodeRuntime: () => ({
         primaryMeshNode: {
-          status: () => ({
-            routingId: binding.sessionOwnerNodeRid,
-            lifecycleGeneration: binding.sessionOwnerNodeGeneration
-          })
-        }
-      }),
-      routeTransport: {
-        request(_channel, node) { return prepareZLinkRequestReply((async () => {
-          sent.push(node);
-        })(), identityRequestReply); },
-        requestToSpot(target) { return prepareZLinkRequestReply((async () => {
-          sent.push(String(target.targetNodeRid));
-        })(), identityRequestReply); }
-      }
+          status: () => ({ routingId: binding.sessionOwnerNodeRid })
+        },
+        meshCompletionTable: () => ({ submit: (request) => new Promise(request) }),
+        meshNode: () => ({
+          requestToActor(target, parts, _options, complete) {
+            const header = protocol.decodeStreamHeader(parts[0]);
+            assert.equal(header.kind, protocol.ZLinkStreamMessageKind.Request);
+            assert.equal(header.name, 'zlink.framework.actor.session_disconnected');
+            sent.push(String(target.nodeRid));
+            complete({ terminalResult: 0, failureErrno: 0, parts: [ZLinkBufferMessage.from(
+              protocol.encodeStreamFrame({
+                kind: protocol.ZLinkStreamMessageKind.Response, codec: protocol.ZLinkStreamCodec.Raw,
+                flags: 0, name: '', requestSeq: header.requestSeq, metadata: new Map()
+              }, Buffer.alloc(0))
+            )] });
+          }
+        })
+      })
     });
     const sender = new ZLinkBoundActorRelaySender(
       registry,

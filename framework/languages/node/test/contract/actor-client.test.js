@@ -1,5 +1,5 @@
 const { observeDiagnosticSubmissions, debugArguments } = require('./helpers/diagnostic-submissions.cjs');
-const { prepareZLinkRequestReply, identityRequestReply } = require('../../packages/framework/dist/runtime/messaging/request-result');
+const { identityRequestReply } = require('../../packages/framework/dist/runtime/messaging/request-result');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
@@ -919,13 +919,11 @@ test('actor client deadline ends its pending request while a Message Follow rela
   let entered;
   const admitted = new Promise(resolve => { entered = resolve; });
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: {
-      async sendToSpot() {},
-      requestToSpot(_target, _payload, options, destination) { return forwardFixtureReply((async () => {
-        const reply = new Promise(resolve => { completeRelay = resolve; });
-        entered();
-        return await reply;
-      })(), options, destination); }
+    async relayMessageFollow(_actor, _fence, _parts, wire) {
+      assert.equal(wire.kind, 'actorRequest');
+      const reply = new Promise(resolve => { completeRelay = resolve; });
+      entered();
+      return reply;
     },
     requestSource: () => ({
       meshName: route.meshName, objectGeneration: route.actorRef.objectGeneration,
@@ -974,12 +972,12 @@ test('actor client deadline ends its pending request while a Message Follow rela
     assert.equal(terminal?.error?.kind, framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(relayTerminal, undefined, 'the client timeout does not expire the relay hop');
-    completeRelay({ ok: true, response: 'late' });
+    completeRelay('late');
     await relayObserved;
     assert.deepEqual(relayTerminal, { value: 'late' });
     assert.equal(terminal.error.kind, framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
   } finally {
-    completeRelay?.({ ok: true, response: 'late' });
+    completeRelay?.('late');
     await relayObserved;
     await observed;
   }
@@ -1557,16 +1555,6 @@ function deliverFixtureCompletion(work, operation, receiver) {
     value => receiver.operationCompleted(operation.id, value, undefined),
     error => receiver.operationFailed(operation.id, error, undefined)
   );
-}
-
-function forwardFixtureReply(work, options, destination) {
-  if (destination !== undefined) {
-    void work.then(
-      value => destination.operationCompleted(options.requestOperation.id, value, undefined),
-      error => destination.operationFailed(options.requestOperation.id, error, undefined)
-    );
-  }
-  return prepareZLinkRequestReply(work, identityRequestReply);
 }
 
 for (const terminal of ['cancel', 'deadline', 'shutdown']) {
