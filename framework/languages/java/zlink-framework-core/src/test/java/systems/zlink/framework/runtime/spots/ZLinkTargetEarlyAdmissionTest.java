@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -82,7 +80,7 @@ final class ZLinkTargetEarlyAdmissionTest {
         assertArrayEquals(
                 new int[] {
                     RequestResult.CONFLICT.value(),
-                    ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE)
+                    33
                 },
                 ZLinkRequestFailureMapping.outgoing(rejection));
         fixture.open();
@@ -235,7 +233,7 @@ final class ZLinkTargetEarlyAdmissionTest {
             assertArrayEquals(
                     new int[] {
                         RequestResult.CONFLICT.value(),
-                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE)
+                        33
                     },
                     ZLinkRequestFailureMapping.outgoing(rejection));
             fixture.open();

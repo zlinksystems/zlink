@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.actors;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -185,7 +183,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                 ZLinkRequestFailureMapping.receivedFailure(
                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                         "session owner rejected close",
-                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED),
+                        13,
                         Map.of());
         if (retiresDuringClose) {
             actors.applyRemoteSessionBinding(

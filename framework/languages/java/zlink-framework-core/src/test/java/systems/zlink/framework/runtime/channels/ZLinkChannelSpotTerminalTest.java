@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.channels;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.params.ParameterizedTest;
@@ -97,7 +95,7 @@ final class ZLinkChannelSpotTerminalTest {
                         .receivedFailure(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 "wire application failure",
-                                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED),
+                                13,
                                 java.util.Map.of()));
     }
 

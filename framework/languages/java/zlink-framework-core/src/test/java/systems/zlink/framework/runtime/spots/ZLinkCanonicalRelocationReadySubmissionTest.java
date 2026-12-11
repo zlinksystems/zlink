@@ -1,8 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -330,7 +328,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                         failed.target(),
                                         failed.object(),
                                         ZLinkCanonicalRelocationProtocol.TARGET,
-                                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST))))
+                                        35)))
                 .toCompletableFuture()
                 .join();
         ExecutionException stageFailure =

@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.internal.backend;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 
@@ -45,18 +43,18 @@ final class ZLinkActorCreationFailureMappingTest {
                 ZLinkRequestFailureMapping.receivedFailure(
                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                         "no compatible Entry Spot",
-                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED),
+                        13,
                         Map.of());
 
         int[] terminal = ZLinkRequestFailureMapping.actorCreation(unavailable);
-        assertEquals(ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED), terminal[1]);
+        assertEquals(13, terminal[1]);
     }
 
     @Test
     void untypedCallbackFailureUsesActorCreateFailed() {
         var cause = new IllegalStateException("callback failed");
         int[] terminal = ZLinkRequestFailureMapping.actorCreation(new CompletionException(cause));
-        assertEquals(ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED), terminal[1]);
+        assertEquals(2, terminal[1]);
         assertEquals(
                 ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                 ZLinkBackendRequestResult.fromWireTerminal(terminal[0])
