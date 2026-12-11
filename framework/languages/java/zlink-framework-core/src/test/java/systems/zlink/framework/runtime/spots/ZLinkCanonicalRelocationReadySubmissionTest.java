@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -216,7 +218,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                         "actor-type",
                         false,
                         true,
-                        root,
+                        ZLinkRelocationStreamFixture.receive(root),
                         List.of(
                                 new ZLinkSpotRetireControl.ParticipantFence(
                                         authorityKey,
@@ -428,7 +430,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                         request.stableType(),
                         request.instanceSpot(),
                         request.restoreSpotSnapshot(),
-                        request.relocationPayload(),
+                        ZLinkRelocationStreamFixture.receive(request.relocationPayload()),
                         request.participants(),
                         request.sessionRoutes());
         assertThrows(

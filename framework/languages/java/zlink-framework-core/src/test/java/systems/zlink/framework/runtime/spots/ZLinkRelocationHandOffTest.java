@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -171,7 +173,7 @@ final class ZLinkRelocationHandOffTest {
                 "player",
                 false,
                 true,
-                new byte[] {1},
+                ZLinkRelocationStreamFixture.placeholder(),
                 List.of(
                         new ZLinkSpotRetireControl.ParticipantFence(
                                 "actor", 1, "actor", "player", true, 1, 1)));

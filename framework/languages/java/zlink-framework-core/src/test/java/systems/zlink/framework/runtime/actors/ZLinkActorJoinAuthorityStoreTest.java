@@ -112,7 +112,7 @@ final class ZLinkActorJoinAuthorityStoreTest {
                         Map.<String, Class<? extends ZLinkActorFactory>>of(),
                         Duration.ofSeconds(1),
                         new ZLinkJsonMessageSerializer());
-        runtime.setDirectJoinRelocationStores(store);
+        runtime.setActorJoinAuthorityStore(store);
         return runtime;
     }
 

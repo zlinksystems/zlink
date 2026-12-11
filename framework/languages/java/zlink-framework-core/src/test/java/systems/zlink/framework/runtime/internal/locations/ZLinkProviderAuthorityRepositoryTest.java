@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -42,7 +44,6 @@ import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
@@ -1249,7 +1250,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                             ZLinkAuthorityGenerationTransition.PRESERVE,
                                             canonical,
                                             new byte[0])),
-                            goldenRoot(),
+                            ZLinkRelocationStreamFixture.receive(goldenRoot()),
                             request.targetDescriptor(),
                             1,
                             ZLinkPlacementCapacityBundle.actor(1),
@@ -2739,7 +2740,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                     .value()
                                     .bytes());
             byte[] root = goldenRoot();
-            var envelope = ZLinkServiceRelocationEnvelopeCodec.decode(root);
+            var envelope = ZLinkRelocationStreamFixture.decode(root);
             var request =
                     new ZLinkAggregateRelocationCoordinator.Request(
                             new UUID(envelope.relocationHigh(), envelope.relocationLow()),
@@ -2755,7 +2756,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                             transition,
                                             payload,
                                             new byte[] {'[', ']'})),
-                            root,
+                            ZLinkRelocationStreamFixture.receive(root),
                             reservation.targetDescriptor(),
                             descriptor.lifecycleGeneration(),
                             ZLinkPlacementCapacityBundle.spot(
@@ -4692,7 +4693,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                         ZLinkAuthorityGenerationTransition.PRESERVE,
                                         basePayload,
                                         new byte[0])),
-                        goldenRoot(),
+                        ZLinkRelocationStreamFixture.receive(goldenRoot()),
                         new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-a")),
                         1,
                         ZLinkPlacementCapacityBundle.actor(1),
@@ -5104,7 +5105,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                         ZLinkAuthorityGenerationTransition.PRESERVE,
                                         payload,
                                         new byte[] {'[', ']'})),
-                        goldenRoot(),
+                        ZLinkRelocationStreamFixture.receive(goldenRoot()),
                         reservation.targetDescriptor(),
                         descriptor.lifecycleGeneration(),
                         ZLinkPlacementCapacityBundle.spot(

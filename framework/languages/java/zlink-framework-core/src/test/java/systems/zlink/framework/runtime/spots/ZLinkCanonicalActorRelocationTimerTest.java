@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -38,7 +40,7 @@ final class ZLinkCanonicalActorRelocationTimerTest {
                         List.of(),
                         timerEnvelope);
         var decoded =
-                ZLinkCanonicalActorRelocationEnvelope.decode(root, relocationId, "actor-a", true);
+                ZLinkCanonicalActorRelocationEnvelope.decode(ZLinkRelocationStreamFixture.decode(root), relocationId, "actor-a", true);
 
         assertArrayEquals(timerEnvelope, decoded.timerEnvelope());
         assertEquals(

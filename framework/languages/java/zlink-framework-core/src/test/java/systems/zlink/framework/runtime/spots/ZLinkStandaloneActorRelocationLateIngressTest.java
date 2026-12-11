@@ -1,7 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.decode;
+import static systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture.decode;
 
 import org.junit.jupiter.api.Test;
 

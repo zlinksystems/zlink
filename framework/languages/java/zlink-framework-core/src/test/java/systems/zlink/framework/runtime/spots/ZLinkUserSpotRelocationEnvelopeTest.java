@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -13,7 +15,6 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
@@ -117,7 +118,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
         byte[] encoded =
                 ZLinkCanonicalUserSpotRelocationEnvelope.encode(
                         request, relocationId, 9, 9, participants);
-        var root = ZLinkServiceRelocationEnvelopeCodec.decode(encoded);
+        var root = ZLinkRelocationStreamFixture.decode(encoded);
         var decoded =
                 ZLinkCanonicalUserSpotRelocationEnvelope.decode(
                         root,
@@ -194,7 +195,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                         primary.sourceAuthorityOwnerGeneration(),
                         targetApplicationVersion,
                         List.of(primary));
-        var envelope = ZLinkServiceRelocationEnvelopeCodec.decode(envelopeBytes);
+        var envelope = ZLinkRelocationStreamFixture.decode(envelopeBytes);
         RoutingId sourceNode = RoutingId.from("node-a");
         var prepare =
                 new ZLinkCanonicalRelocationProtocol.Prepare(
@@ -247,7 +248,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                 ZLinkCanonicalUserSpotRelocationEnvelope.encode(
                         request, relocationId, 1, 1, participants);
 
-        var root = ZLinkServiceRelocationEnvelopeCodec.decode(encoded);
+        var root = ZLinkRelocationStreamFixture.decode(encoded);
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
@@ -256,7 +257,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
-                        ZLinkServiceRelocationEnvelopeCodec.decode(
+                        ZLinkRelocationStreamFixture.decode(
                                 Arrays.copyOf(encoded, encoded.length + 1)));
     }
 
@@ -281,7 +282,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                 "room",
                 false,
                 restoreSpotSnapshot,
-                new byte[] {0},
+                ZLinkRelocationStreamFixture.placeholder(),
                 participants,
                 List.of());
     }

@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -352,7 +354,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             ACTOR_TYPE,
                             false,
                             true,
-                            root,
+                            ZLinkRelocationStreamFixture.receive(root),
                             participants);
         }
 
@@ -405,7 +407,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                             ZLinkAuthorityGenerationTransition.NEW_OWNER,
                                             authority.rows.get(actorAuthorityKey).payload(),
                                             new byte[] {'[', ']'})),
-                            request.relocationPayload(),
+                            ZLinkRelocationStreamFixture.receive(request.relocationPayload()),
                             new ZLinkMeshNodeDescriptorKey(MESH, TARGET_RID),
                             TARGET_NODE_GENERATION,
                             new ZLinkPlacementCapacityBundle(1, 0, Optional.empty()),

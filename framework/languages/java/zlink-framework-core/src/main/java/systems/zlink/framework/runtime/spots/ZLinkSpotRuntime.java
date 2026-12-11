@@ -2503,7 +2503,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     public void attachActorRuntime(ZLinkActorRuntime actorRuntime) {
         actorRuntime.setActorDispatchTargetResolver(this::actorDispatchTargetFor);
         actorRuntime.setActorTimerDisposer(this::closeActorTimers);
-        actorRuntime.setDirectJoinRelocationStores(
+        actorRuntime.setActorJoinAuthorityStore(
                 frameworkRegistration.locations().storeInstance() == null
                         ? null
                         : new systems.zlink.framework.runtime.internal.locations

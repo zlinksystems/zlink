@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocolTest.opaqueJournal;
 
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -9,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.decode;
+import static systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture.decode;
 
 import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.*;
 
@@ -112,7 +114,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                             "room",
                             false,
                             false,
-                            new byte[] {1},
+                            ZLinkRelocationStreamFixture.placeholder(),
                             List.of(
                                     new ZLinkSpotRetireControl.ParticipantFence(
                                             "spot:room", 2, "room", "room", false, 1, 1)));
@@ -259,7 +261,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                                         sourceRid,
                                                         11),
                                         new byte[] {'[', ']'})),
-                        root,
+                        ZLinkRelocationStreamFixture.receive(root),
                         new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
                         targetNodeGeneration,
                         new ZLinkPlacementCapacityBundle(1, 0, Optional.empty()),
@@ -319,7 +321,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         "player",
                         false,
                         true,
-                        root,
+                        ZLinkRelocationStreamFixture.receive(root),
                         participants,
                         List.of(
                                 new ZLinkSpotRetireControl.SessionRouteFence(
@@ -730,8 +732,8 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                         ZLinkAuthorityGenerationTransition.NEW_OWNER,
                                         sourceAuthority(spotId, sourceRid),
                                         new byte[] {'[', ']'})),
-                        ZLinkCanonicalUserSpotRelocationEnvelope.encode(
-                                envelope, aggregateId, 5, 1, participants),
+                        ZLinkRelocationStreamFixture.receive(ZLinkCanonicalUserSpotRelocationEnvelope.encode(
+                                envelope, aggregateId, 5, 1, participants)),
                         new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
                         targetNodeGeneration,
                         new ZLinkPlacementCapacityBundle(
@@ -786,7 +788,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         "room",
                         false,
                         true,
-                        prepared.request().root(),
+                        ZLinkRelocationStreamFixture.receive(prepared.request().root()),
                         participants,
                         List.of(
                                 new ZLinkSpotRetireControl.SessionRouteFence(
@@ -1100,8 +1102,8 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         targetAttemptGeneration,
                         targetAttemptGeneration,
                         storeParticipants,
-                        ZLinkCanonicalUserSpotRelocationEnvelope.encode(
-                                finalEnvelope, aggregateId, 5, 1, participants),
+                        ZLinkRelocationStreamFixture.receive(ZLinkCanonicalUserSpotRelocationEnvelope.encode(
+                                finalEnvelope, aggregateId, 5, 1, participants)),
                         new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
                         targetNodeGeneration,
                         new ZLinkPlacementCapacityBundle(
@@ -1168,7 +1170,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         "room",
                         false,
                         true,
-                        storeRequest.root(),
+                        ZLinkRelocationStreamFixture.receive(storeRequest.root()),
                         participants);
 
         endpoint.stage(

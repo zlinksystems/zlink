@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -101,7 +103,7 @@ final class ZLinkTargetRelocationRepliesTest {
                             "room",
                             false,
                             true,
-                            new byte[] {1},
+                            ZLinkRelocationStreamFixture.placeholder(),
                             List.of(participant));
 
             var codec = new ZLinkServiceRelocationWireCodec();
@@ -250,8 +252,8 @@ final class ZLinkTargetRelocationRepliesTest {
                         targetAttemptGeneration,
                         targetAttemptGeneration,
                         storeParticipants,
-                        ZLinkCanonicalUserSpotRelocationEnvelope.encode(
-                                finalEnvelope, aggregateId, 5, 1, participants),
+                        ZLinkRelocationStreamFixture.receive(ZLinkCanonicalUserSpotRelocationEnvelope.encode(
+                                finalEnvelope, aggregateId, 5, 1, participants)),
                         new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
                         targetNodeGeneration,
                         new ZLinkPlacementCapacityBundle(
@@ -330,7 +332,7 @@ final class ZLinkTargetRelocationRepliesTest {
                         "room",
                         false,
                         true,
-                        storeRequest.root(),
+                        ZLinkRelocationStreamFixture.receive(storeRequest.root()),
                         participants);
 
         endpoint.stage(

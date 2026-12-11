@@ -354,7 +354,7 @@ final class ZLinkActorJoinStoreAdmissionTest {
         ZLinkActorRuntime runtime =
                 new ZLinkActorRuntime(
                         node, factories, REQUEST_TIMEOUT, new ZLinkJsonMessageSerializer());
-        runtime.setDirectJoinRelocationStores(store());
+        runtime.setActorJoinAuthorityStore(store());
         runtime.setActorJoinRelocationPort(
                 new ZLinkActorJoinRelocationPort() {
                     @Override

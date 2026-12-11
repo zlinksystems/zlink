@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -103,7 +105,7 @@ final class ZLinkSpotRetireSessionRouteOrderTest {
                 "room",
                 false,
                 true,
-                new byte[] {1},
+                ZLinkRelocationStreamFixture.placeholder(),
                 List.of(
                         new ZLinkSpotRetireControl.ParticipantFence(
                                 ZLinkAuthorityKeyCodec.actor(FIRST_ACTOR_ID),

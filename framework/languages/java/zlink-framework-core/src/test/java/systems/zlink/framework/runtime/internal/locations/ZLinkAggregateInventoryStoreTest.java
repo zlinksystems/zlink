@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -406,7 +408,7 @@ final class ZLinkAggregateInventoryStoreTest {
                                                 ZLinkAuthorityGenerationTransition.NEW_OWNER,
                                                 new byte[0],
                                                 new byte[0])),
-                                new byte[] {1},
+                                ZLinkRelocationStreamFixture.placeholder(),
                                 descriptor,
                                 highBit,
                                 ZLinkPlacementCapacityBundle.actor(1),

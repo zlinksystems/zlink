@@ -1631,22 +1631,6 @@ public final class ZLinkAggregateRelocationCoordinator {
             ZLinkPlacementCapacityBundle capacityBundle,
             ZLinkLocationOwnerToken targetOwner,
             String coordinatorExpectedStoreVersion) {
-        public Request(
-                UUID aggregateId,
-                long aggregateGeneration,
-                long targetAttemptGeneration,
-                List<Participant> participants,
-                byte[] root,
-                ZLinkMeshNodeDescriptorKey targetDescriptor,
-                long targetDescriptorLifecycleGeneration,
-                ZLinkPlacementCapacityBundle capacityBundle,
-                ZLinkLocationOwnerToken targetOwner,
-                String coordinatorExpectedStoreVersion) {
-            this(aggregateId, aggregateGeneration, targetAttemptGeneration, participants,
-                    StreamPayload.encoded(root), targetDescriptor, targetDescriptorLifecycleGeneration,
-                    capacityBundle, targetOwner, coordinatorExpectedStoreVersion);
-        }
-
         public Request {
             Objects.requireNonNull(aggregateId, "aggregateId");
             if (aggregateId.equals(new UUID(0, 0))
@@ -1695,10 +1679,6 @@ public final class ZLinkAggregateRelocationCoordinator {
         /** Framework-issued identity for the immutable canonical root. */
         public String relocationReference() {
             return aggregateId.toString();
-        }
-
-        public long relocationChecksumCrc32c() {
-            return rootPayload.checksumCrc32c();
         }
     }
 

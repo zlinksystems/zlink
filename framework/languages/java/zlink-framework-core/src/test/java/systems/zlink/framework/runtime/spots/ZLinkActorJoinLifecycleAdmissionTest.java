@@ -432,7 +432,7 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
                                     9L,
                                     ZLinkPlacementCapacityBundle.actor(1)),
                             Instant.now());
-            actors.setDirectJoinRelocationStores(
+            actors.setActorJoinAuthorityStore(
                     (ZLinkLocationRepository)
                             Proxy.newProxyInstance(
                                     ZLinkLocationRepository.class.getClassLoader(),

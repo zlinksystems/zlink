@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -69,7 +71,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacity
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -514,7 +515,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         original.aggregateGeneration(),
                         2,
                         List.of(successorParticipant),
-                        original.root(),
+                        ZLinkRelocationStreamFixture.receive(original.root()),
                         original.targetDescriptor(),
                         original.targetDescriptorLifecycleGeneration(),
                         original.capacityBundle(),
@@ -1242,7 +1243,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         "actor-type",
                         false,
                         true,
-                        root,
+                        ZLinkRelocationStreamFixture.receive(root),
                         List.of(
                                 new ZLinkSpotRetireControl.ParticipantFence(
                                         authorityKey,
@@ -2232,7 +2233,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 request.sourceNodeRid(),
                 request.sourceNodeGeneration(),
                 ZLinkRelocationPayloadTransfer.manifest(payload, payload.length),
-                ZLinkServiceRelocationEnvelopeCodec.decode(payload).applicationVersion(),
+                ZLinkRelocationStreamFixture.decode(payload).applicationVersion(),
                 STAGE_DEADLINE.toEpochMilli());
     }
 
@@ -2554,8 +2555,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
 
         ZLinkSpotRetireControl.StageRequest boundRequest(long sessionOwnerGeneration) {
             var base = request(new byte[] {1});
-            byte[] root =
-                    ZLinkCanonicalActorRelocationEnvelope.encode(
+            var root =
+                    ZLinkCanonicalActorRelocationEnvelope.encodePayload(
                             relocationId,
                             actorId,
                             sourceSnapshot.objectGeneration(),
@@ -2630,7 +2631,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                     "actor-type",
                     false,
                     true,
-                    root(applicationState),
+                    ZLinkRelocationStreamFixture.receive(root(applicationState)),
                     List.of(
                             new ZLinkSpotRetireControl.ParticipantFence(
                                     authorityKey,
@@ -2660,7 +2661,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                     "actor-type",
                     false,
                     true,
-                    root(applicationState),
+                    ZLinkRelocationStreamFixture.receive(root(applicationState)),
                     List.of(
                             new ZLinkSpotRetireControl.ParticipantFence(
                                     authorityKey,

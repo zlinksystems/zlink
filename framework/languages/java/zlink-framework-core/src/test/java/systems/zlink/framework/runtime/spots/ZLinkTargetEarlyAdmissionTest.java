@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.*;
@@ -342,7 +344,7 @@ final class ZLinkTargetEarlyAdmissionTest {
                                                                     participant.objectId(), SOURCE),
                                                             "[]".getBytes(StandardCharsets.UTF_8)))
                                     .toList(),
-                            root,
+                            ZLinkRelocationStreamFixture.receive(root),
                             new ZLinkMeshNodeDescriptorKey("mesh", TARGET),
                             17,
                             new ZLinkPlacementCapacityBundle(
@@ -419,7 +421,7 @@ final class ZLinkTargetEarlyAdmissionTest {
                             "room",
                             false,
                             false,
-                            root,
+                            ZLinkRelocationStreamFixture.receive(root),
                             participants);
             var publication =
                     new CompletableFuture<ZLinkAggregateRelocationCoordinator.Published>();

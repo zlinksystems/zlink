@@ -157,85 +157,6 @@ final class ZLinkSpotRetireControl {
                 String stableType,
                 boolean instanceSpot,
                 boolean restoreSpotSnapshot,
-                byte[] relocationPayload,
-                List<ParticipantFence> participants,
-                List<SessionRouteFence> sessionRoutes,
-                long advertisedReceiveChunkLimitBytes) {
-            this(
-                    fence,
-                    sourceNodeRid,
-                    sourceNodeGeneration,
-                    sourceOwnerId,
-                    sourceOwnerLeaseGeneration,
-                    targetNodeRid,
-                    targetNodeGeneration,
-                    targetOwnerId,
-                    targetOwnerLeaseGeneration,
-                    meshName,
-                    spotId,
-                    stableType,
-                    instanceSpot,
-                    restoreSpotSnapshot,
-                    StreamPayload.encoded(relocationPayload),
-                    participants,
-                    sessionRoutes,
-                    advertisedReceiveChunkLimitBytes);
-        }
-
-        StageRequest(
-                Fence fence,
-                RoutingId sourceNodeRid,
-                long sourceNodeGeneration,
-                String sourceOwnerId,
-                long sourceOwnerLeaseGeneration,
-                RoutingId targetNodeRid,
-                long targetNodeGeneration,
-                String targetOwnerId,
-                long targetOwnerLeaseGeneration,
-                String meshName,
-                String spotId,
-                String stableType,
-                boolean instanceSpot,
-                boolean restoreSpotSnapshot,
-                byte[] relocationPayload,
-                List<ParticipantFence> participants,
-                List<SessionRouteFence> sessionRoutes) {
-            this(
-                    fence,
-                    sourceNodeRid,
-                    sourceNodeGeneration,
-                    sourceOwnerId,
-                    sourceOwnerLeaseGeneration,
-                    targetNodeRid,
-                    targetNodeGeneration,
-                    targetOwnerId,
-                    targetOwnerLeaseGeneration,
-                    meshName,
-                    spotId,
-                    stableType,
-                    instanceSpot,
-                    restoreSpotSnapshot,
-                    StreamPayload.encoded(relocationPayload),
-                    participants,
-                    sessionRoutes,
-                    0L);
-        }
-
-        StageRequest(
-                Fence fence,
-                RoutingId sourceNodeRid,
-                long sourceNodeGeneration,
-                String sourceOwnerId,
-                long sourceOwnerLeaseGeneration,
-                RoutingId targetNodeRid,
-                long targetNodeGeneration,
-                String targetOwnerId,
-                long targetOwnerLeaseGeneration,
-                String meshName,
-                String spotId,
-                String stableType,
-                boolean instanceSpot,
-                boolean restoreSpotSnapshot,
                 StreamPayload payload,
                 List<ParticipantFence> participants,
                 List<SessionRouteFence> sessionRoutes) {
@@ -275,7 +196,7 @@ final class ZLinkSpotRetireControl {
                 String stableType,
                 boolean instanceSpot,
                 boolean restoreSpotSnapshot,
-                byte[] relocationPayload,
+                StreamPayload payload,
                 List<ParticipantFence> participants) {
             this(
                     fence,
@@ -292,7 +213,7 @@ final class ZLinkSpotRetireControl {
                     stableType,
                     instanceSpot,
                     restoreSpotSnapshot,
-                    relocationPayload,
+                    payload,
                     participants,
                     List.of());
         }
@@ -366,10 +287,6 @@ final class ZLinkSpotRetireControl {
             return payload.bytes();
         }
 
-        /** CRC-32C of the whole encoded handoff payload (spec 28 §4.2). */
-        long relocationPayloadChecksumCrc32c() {
-            return payload.checksumCrc32c();
-        }
     }
 
     record SessionRouteFence(

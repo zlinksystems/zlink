@@ -178,10 +178,6 @@ public final class ZLinkActorJoinRecoveryCodec {
                 payload.getReply().toByteArray(), join.hasCompletion());
     }
 
-    public static Optional<Recovery> decodeFromEnvelope(byte[] root) {
-        return decodeFromEnvelope(ZLinkServiceRelocationEnvelopeCodec.decode(root));
-    }
-
     public static Optional<Recovery> decodeFromEnvelope(ZLinkServiceRelocationEnvelopeCodec.Envelope root) {
         Recovery found = null;
         for (var work : root.savedWork()) {
