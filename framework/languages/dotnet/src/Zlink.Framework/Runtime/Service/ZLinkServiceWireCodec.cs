@@ -2141,7 +2141,8 @@ internal static partial class ZLinkServiceWireCodec
         ulong correlation,
         RequestResult terminal,
         uint failureCode,
-        long? payloadBytes
+        long? payloadBytes,
+        Pb.MeshOperationKind operationKind = Pb.MeshOperationKind.InstanceSpotRequest
     )
     {
         var reply = new Pb.Reply
@@ -2158,7 +2159,7 @@ internal static partial class ZLinkServiceWireCodec
         {
             FrameCount = payloadBytes.HasValue ? 2 : 1,
             PayloadBytes = payloadBytes,
-            OriginalOperationKind = (int)Pb.MeshOperationKind.InstanceSpotRequest,
+            OriginalOperationKind = (int)operationKind,
         };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
             throw new ArgumentException($"Invalid application reply at {error.Field} ({error.Rule}).");
@@ -2167,14 +2168,15 @@ internal static partial class ZLinkServiceWireCodec
 
     internal static bool TryDecodeInstanceSpotReply(
         IReadOnlyList<Message> parts,
-        out ReplyRecord reply
+        out ReplyRecord reply,
+        Pb.MeshOperationKind operationKind = Pb.MeshOperationKind.InstanceSpotRequest
     )
     {
         reply = default;
         if (parts.Count == 0 || !TryDecodeServiceRecord(
             parts[0].AsReadOnlySpan(), parts.Count, out var wire, out _,
             parts.Count == 2 ? parts[1].Size : null,
-            originalOperationKind: Pb.MeshOperationKind.InstanceSpotRequest)
+            originalOperationKind: operationKind)
             || wire.Reply is not { Tail.OtherwiseCase: not null } body
             || (body.PayloadDescriptor is { } descriptor && !IsFrameworkMultipartDescriptor(descriptor)))
             return false;

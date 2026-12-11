@@ -566,7 +566,7 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
         Assert.True(pair.Server.Recv(received));
         Assert.Equal(2, received.Parts.Count);
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                 received.Parts[1],
                 out var payloadView
             )

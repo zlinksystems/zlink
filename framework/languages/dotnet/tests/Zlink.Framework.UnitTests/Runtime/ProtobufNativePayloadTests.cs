@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using Google.Protobuf;
 using Google.Protobuf.Reflection;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Google.Protobuf.WellKnownTypes;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Codecs.Protobuf;
@@ -171,7 +172,9 @@ public sealed class ProtobufNativePayloadTests
                     RoutingId.From("missing"),
                     [payload],
                     SendFlags.None,
-                    metadata ? new byte[] { 42 } : default,
+                    metadata
+                        ? ZLinkMeshMetadataCodec.Encode(new(new Dictionary<string, string> { ["trace"] = "value" }))
+                        : default,
                     TimeSpan.FromSeconds(5),
                     cancelled.Token
                 )
@@ -179,7 +182,7 @@ public sealed class ProtobufNativePayloadTests
             Assert.Equal(0, counts.GetValueOrDefault("packed-array"));
             Assert.Equal(1, counts.GetValueOrDefault("packed-write"));
             Assert.Equal(1, counts.GetValueOrDefault("wire-list"));
-            Assert.Equal(metadata ? 3 : 2, disposed);
+            Assert.Equal(2, disposed);
         }
         finally
         {
@@ -203,35 +206,41 @@ public sealed class ProtobufNativePayloadTests
             .Range(0, count)
             .Select(i => Message.From(new byte[size + i]))
             .ToArray();
-        var meta = metadata ? new byte[] { 0, 42, 255 } : Array.Empty<byte>();
+        var meta = metadata
+            ? ZLinkMeshMetadataCodec.Encode(new(new Dictionary<string, string> { ["trace"] = "value" }))
+            : Array.Empty<byte>();
         try
         {
-            var expected = new List<byte[]>
+            var head = new Pb.ServiceRecord
             {
-                ZLinkServiceWireCodec.EncodeApplication(
-                    ServiceWireConstants.Command.NodeRequest,
-                    ulong.MaxValue,
-                    null,
-                    metadata
-                ),
+                NodeRequest = new()
+                {
+                    Correlation = long.MaxValue,
+                    PayloadDescriptor = new()
+                    {
+                        PacketName = ServiceWireConstants.FrameworkMultipartPacketName,
+                        ContentType = ServiceWireConstants.FrameworkMultipartContentType,
+                    },
+                    Metadata = metadata ? new() : null,
+                },
             };
             if (metadata)
-                expected.Add(meta);
-            expected.Add(ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(parts));
+                head.NodeRequest.Metadata.Items.Add(new Pb.MetadataEntry { Key = "trace", Value = "value" });
+            byte[][] expected = [head.ToByteArray(), ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts)];
             var actual = ZLinkManagedMeshNode.CreateApplicationWire(
                 ServiceWireConstants.Command.NodeRequest,
-                ulong.MaxValue,
+                long.MaxValue,
                 null,
                 parts,
                 meta
             );
             try
             {
-                Assert.Equal(expected.Count, actual.Count);
+                Assert.Equal(expected.Length, actual.Count);
                 for (var i = 0; i < actual.Count; i++)
                     Assert.Equal(expected[i], actual[i].ToArray());
                 Assert.True(
-                    ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+                    ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                         actual[^1],
                         out var view
                     )

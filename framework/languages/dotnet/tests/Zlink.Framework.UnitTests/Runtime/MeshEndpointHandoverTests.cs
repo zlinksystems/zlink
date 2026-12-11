@@ -138,17 +138,17 @@ public sealed partial class StatefulServiceRuntimeTests
             // authenticates that ingress; no binding internals are used.
             using (
                 var header = Message.From(
-                    ZLinkServiceWireCodec.EncodeApplication(
+                    ZLinkServiceWireCodec.EncodeApplicationRecord(
                         ServiceWireConstants.Command.NodeSend,
                         0,
                         null,
-                        false
+                        default, 4 + 4 + "reverse-before-ready"u8.Length
                     )
                 )
             )
             using (
                 var payload = Message.From(
-                    ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+                    ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                         new ReadOnlyMemory<byte>[] { "reverse-before-ready"u8.ToArray() }
                     )
                 )

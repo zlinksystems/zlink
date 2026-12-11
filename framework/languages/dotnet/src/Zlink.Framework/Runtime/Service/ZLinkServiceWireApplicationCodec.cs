@@ -1,0 +1,180 @@
+using Google.Protobuf;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using Command = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireConstants.Command;
+
+namespace Zlink.Framework.Runtime.Service;
+
+internal static partial class ZLinkServiceWireCodec
+{
+    internal static byte[] EncodeApplicationRecord(
+        Command command, ulong correlation, string? channel, ReadOnlyMemory<byte> metadata, long payloadBytes
+    )
+    {
+        var descriptor = FrameworkMultipartDescriptor();
+        var wire = command switch
+        {
+            Command.NodeSend => new Pb.ServiceRecord
+            {
+                NodeSend = new()
+                {
+                    Metadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata),
+                    PayloadDescriptor = descriptor,
+                },
+            },
+            Command.NodeRequest => new Pb.ServiceRecord
+            {
+                NodeRequest = new()
+                {
+                    Correlation = correlation,
+                    Metadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata),
+                    PayloadDescriptor = descriptor,
+                },
+            },
+            Command.ChannelSend => new Pb.ServiceRecord
+            {
+                ChannelSend = new() { ChannelName = channel!, PayloadDescriptor = descriptor },
+            },
+            Command.ChannelRequest => new Pb.ServiceRecord
+            {
+                ChannelRequest = new()
+                {
+                    Correlation = correlation, ChannelName = channel!, PayloadDescriptor = descriptor,
+                },
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(command)),
+        };
+        return EncodeApplicationRecord(wire, payloadBytes);
+    }
+
+    internal static byte[] EncodeApplicationRecord(Pb.ServiceRecord wire, long payloadBytes)
+    {
+        var context = new ValidatorContext { FrameCount = 2, PayloadBytes = payloadBytes };
+        if (ServiceWireValidator.Validate(wire, context) is { } error)
+            throw new ArgumentException($"Invalid application record at {error.Field} ({error.Rule}).");
+        return wire.ToByteArray();
+    }
+
+    internal static byte[] EncodeLogicalMulticastRecord(
+        string channel, string topic, string sourceSpot, ReadOnlyMemory<byte> metadata, long payloadBytes
+    ) =>
+        EncodeApplicationRecord(
+            new Pb.ServiceRecord
+            {
+                LogicalMulticast = new()
+                {
+                    ChannelName = channel,
+                    Topic = topic,
+                    SourceSpotId = sourceSpot,
+                    Metadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata),
+                    PayloadDescriptor = FrameworkMultipartDescriptor(),
+                },
+            },
+            payloadBytes
+        );
+
+    internal static byte[] EncodeSpotRecord(
+        bool request, ulong correlation, MeshOperationId operation, string sourceSpot,
+        string targetSpot, ulong targetSpotGeneration, RoutingId targetNode, ulong targetGeneration,
+        ulong authorityGeneration, ulong leaseGeneration, byte hop, long payloadBytes
+    )
+    {
+        var fence = new Pb.SpotRouteFence
+        {
+            SpotId = targetSpot,
+            SpotObjectGeneration = targetSpotGeneration,
+            TargetNodeRid = ByteString.CopyFrom(targetNode.ToBytes()),
+            TargetNodeGeneration = targetGeneration,
+            ExpectedAuthorityOwnerGeneration = authorityGeneration,
+            ExpectedOwnerLeaseGeneration = leaseGeneration,
+        };
+        var id = new Pb.OperationId { High = operation.High, Low = operation.Low };
+        var descriptor = FrameworkMultipartDescriptor();
+        var wire = request
+            ? new Pb.ServiceRecord
+            {
+                SpotRequest = new()
+                {
+                    Correlation = correlation, Operation = id, MessageFollowHopCount = hop,
+                    SourceSpotId = sourceSpot, TargetSpot = fence, PayloadDescriptor = descriptor,
+                },
+            }
+            : new Pb.ServiceRecord
+            {
+                SpotSend = new()
+                {
+                    Operation = id, MessageFollowHopCount = hop, SourceSpotId = sourceSpot,
+                    TargetSpot = fence, PayloadDescriptor = descriptor,
+                },
+            };
+        return EncodeApplicationRecord(wire, payloadBytes);
+    }
+
+    internal static byte[] EncodeActorRecord(
+        bool request, ulong correlation, MeshOperationId operation, ActorRef actor,
+        ulong targetGeneration, ulong authorityGeneration, ulong leaseGeneration, long payloadBytes
+    )
+    {
+        var fence = new Pb.ActorRouteFence
+        {
+            ActorId = actor.ActorId,
+            ActorObjectGeneration = actor.ObjectGeneration,
+            TargetNodeRid = ByteString.CopyFrom(actor.NodeRid.ToBytes()),
+            TargetNodeGeneration = targetGeneration,
+            ExpectedAuthorityOwnerGeneration = authorityGeneration,
+            ExpectedOwnerLeaseGeneration = leaseGeneration,
+        };
+        var id = new Pb.OperationId { High = operation.High, Low = operation.Low };
+        var descriptor = FrameworkMultipartDescriptor();
+        var wire = request
+            ? new Pb.ServiceRecord
+            {
+                ActorRequest = new()
+                {
+                    Correlation = correlation, Operation = id, MessageFollowHopCount = 0,
+                    TargetActor = fence, PayloadDescriptor = descriptor,
+                },
+            }
+            : new Pb.ServiceRecord
+            {
+                ActorSend = new()
+                {
+                    Operation = id, MessageFollowHopCount = 0,
+                    TargetActor = fence, PayloadDescriptor = descriptor,
+                },
+            };
+        return EncodeApplicationRecord(wire, payloadBytes);
+    }
+
+    internal static StatefulRecord ProjectStateful(Pb.ServiceRecord wire, string meshName)
+    {
+        var operation = wire.SpotSend?.Operation ?? wire.SpotRequest?.Operation
+            ?? wire.ActorSend?.Operation ?? wire.ActorRequest!.Operation;
+        var hop = wire.SpotSend?.MessageFollowHopCount ?? wire.SpotRequest?.MessageFollowHopCount
+            ?? wire.ActorSend?.MessageFollowHopCount ?? wire.ActorRequest!.MessageFollowHopCount;
+        var id = new MeshOperationId(operation.High, operation.Low);
+        var command = (Command)wire.CommandCase;
+        if ((wire.SpotSend?.TargetSpot ?? wire.SpotRequest?.TargetSpot) is { } spot)
+            return new StatefulRecord(
+                command, wire.SpotRequest?.Correlation ?? 0, id,
+                wire.SpotSend?.SourceSpotId ?? wire.SpotRequest!.SourceSpotId,
+                spot.SpotId, spot.SpotObjectGeneration, default,
+                RoutingId.From(spot.TargetNodeRid.Span), spot.TargetNodeGeneration,
+                spot.ExpectedAuthorityOwnerGeneration, spot.ExpectedOwnerLeaseGeneration,
+                checked((byte)hop), false
+            );
+
+        var actor = wire.ActorSend?.TargetActor ?? wire.ActorRequest!.TargetActor;
+        var node = RoutingId.From(actor.TargetNodeRid.Span);
+        var source = wire.ActorSend?.SourceActor ?? wire.ActorRequest?.SourceActor;
+        return new StatefulRecord(
+            command, wire.ActorRequest?.Correlation ?? 0, id, string.Empty, string.Empty, 0,
+            new ActorRef(actor.ActorId, actor.ActorObjectGeneration, meshName, node),
+            node, actor.TargetNodeGeneration,
+            actor.ExpectedAuthorityOwnerGeneration, actor.ExpectedOwnerLeaseGeneration,
+            checked((byte)hop), wire.ActorSend?.Metadata is not null || wire.ActorRequest?.Metadata is not null,
+            SourceActor: source is null ? null : (source.ActorId, source.Generation)
+        );
+    }
+}
