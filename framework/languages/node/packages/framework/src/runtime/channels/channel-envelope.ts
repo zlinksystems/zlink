@@ -257,13 +257,8 @@ export function encodeChannelPublishEnvelopeParts(
   );
 }
 
-type ZLinkChannelReplyRequest = Pick<
-  ZLinkChannelEnvelopeHeader,
-  'channelName' | 'messageName' | 'correlationId' | 'flowId' | 'flowOrigin'
->;
-
 export function encodeChannelReplyParts(
-  request: ZLinkChannelReplyRequest,
+  request: ZLinkChannelEnvelopeHeader,
   payload: unknown,
   codecs?: ZLinkChannelEnvelopeCodecRegistry,
   forService = false
@@ -544,7 +539,7 @@ function encodePayload(
   createFlow: boolean,
   metadata: ReadonlyMap<string, string>,
   forService = false,
-  request?: ZLinkChannelReplyRequest
+  request?: ZLinkChannelEnvelopeHeader
 ): readonly MessageLike[] {
   let declaredType;
   let contentType: string;

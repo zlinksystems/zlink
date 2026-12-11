@@ -9,6 +9,7 @@ import {
 } from '../../contracts';
 
 import { readZLinkMessageDeclaredType } from '../../contracts/Common/ZLinkMessage';
+import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import type { Message } from '../../contracts/Common/Message';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
 import {
@@ -333,9 +334,14 @@ export class ZLinkSpotRoutePacketDispatch {
               received.reply(),
               encodeChannelReplyParts(
                 {
+                  kind: envelope.kind,
                   channelName: envelope.channelName,
                   messageName: envelope.packetName!,
-                  correlationId: envelope.correlationId
+                  contentType: ZlinkStreamContentType.Json,
+                  correlationId: envelope.correlationId,
+                  deadline: null,
+                  topic: null,
+                  metadata: envelope.metadata
                 },
                 response,
                 codecs
