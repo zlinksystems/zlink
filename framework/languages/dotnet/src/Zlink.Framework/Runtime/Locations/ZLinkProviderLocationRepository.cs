@@ -518,7 +518,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
         foreach (var row in rows)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var meta = DecodeAuthorityMeta(row.Value.Bytes);
+            var meta = ReadAuthorityMeta(row.Key, row.Value.Bytes);
             if (
                 meta.OwnerId != owner.OwnerId
                 || meta.OwnerLeaseGeneration != owner.LeaseGeneration

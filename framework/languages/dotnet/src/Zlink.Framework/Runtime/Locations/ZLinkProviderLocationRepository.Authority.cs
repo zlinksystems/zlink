@@ -2215,7 +2215,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 continue;
             }
             var page = ((ZLinkStoreScanResult.Page)scan).Value;
-            if (page.Items.Any(row => DecodeAuthorityMeta(row.Value.Bytes).AggregateFence == fence))
+            if (page.Items.Any(row => ReadAuthorityMeta(row.Key, row.Value.Bytes).AggregateFence == fence))
                 return true;
             cursor = page.NextCursor;
             if (cursor is null)
@@ -3330,7 +3330,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             if (first is ZLinkStoreReadResult.Missing)
                 return null;
             var found = ((ZLinkStoreReadResult.Found)first).Value;
-            var meta = DecodeAuthorityMeta(found.Bytes);
+            var meta = ReadAuthorityMeta(metaKey, found.Bytes);
             var visibleVersion = found.Version;
             if (projectCommittedAggregate && meta.Participant is { } marker)
             {
@@ -3777,6 +3777,60 @@ internal sealed partial class ZLinkProviderLocationRepository
         }
 
         return value;
+    }
+
+    private static AuthorityMeta ReadAuthorityMeta(ZLinkStoreKey key, ReadOnlyMemory<byte> bytes)
+    {
+        try
+        {
+            var meta = DecodeAuthorityMeta(bytes);
+            if (
+                meta.Payload is null
+                || meta.ObjectGeneration is 0 or > long.MaxValue
+                || meta.AuthorityOwnerGeneration is 0 or > long.MaxValue
+                || string.IsNullOrEmpty(meta.OwnerId)
+                || meta.OwnerLeaseGeneration <= 0
+                || meta.Allocation is not { } allocation
+                || !Enum.IsDefined(allocation.State)
+                || !Enum.IsDefined(allocation.ObjectKind)
+                || string.IsNullOrEmpty(allocation.StableType)
+                || string.IsNullOrEmpty(allocation.Descriptor.MeshName)
+                || allocation.Descriptor.Rid.IsEmpty
+                || allocation.DescriptorLifecycleGeneration == 0
+            )
+                throw new InvalidDataException("The authority record has invalid required fields.");
+
+            // Existing Actors can still have the legacy relocation envelope.
+            if (
+                allocation.ObjectKind == ZLinkPlacementObjectKind.Actor
+                && !meta.Payload.AsSpan().StartsWith(ZLinkCanonicalRelocationAuthorityStateCodec.AuthorityMagic)
+                && ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(meta.Payload, out _)
+            )
+                return meta;
+
+            _ = ServiceWireCodec.DecodeDurableAuthorityPayloadV1(
+                meta.Payload, ServiceWireCodec.DecodeContext.Empty
+            );
+            return meta;
+        }
+        catch (Exception error) when (
+            error is JsonException or InvalidDataException or OverflowException
+        )
+        {
+            var authority = DecodeAuthorityKey(key);
+            var isActor = ZLinkAuthorityKeyCodec.TryDecodeActor(authority, out var id);
+            if (!isActor)
+                id = ZLinkAuthorityKeyCodec.DecodeSpot(authority);
+            var kind = isActor ? "Actor" : "Spot";
+            var message = $"Unreadable {kind} authority '{id}' at Location Store key "
+                + $"'{key.Value.Replace("\0", @"\0", StringComparison.Ordinal)}'.";
+            Trace.TraceError("{0} {1}", message, error.Message);
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DataLost,
+                message,
+                innerException: error
+            );
+        }
     }
 
     // Authority-record reader (spec 21 §420-425: every opaque record reader
