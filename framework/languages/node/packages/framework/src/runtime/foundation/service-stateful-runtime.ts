@@ -2538,6 +2538,14 @@ export class ServiceStatefulRuntime {
           this.replyWire(record, correlation, result.terminalResult, result.failureCode);
           return 'infrastructure';
         }
+        if (
+          decoded.kind === 'actorSend' &&
+          (error instanceof ServiceStaleGenerationError ||
+            (error instanceof ZLinkFrameworkException &&
+              internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.RequestTargetNotFound))
+        ) {
+          this.reportActorIngressRejection(record, decoded, payloadFrame!, error);
+        }
         if (error instanceof ServiceStaleGenerationError) return 'protocolError';
         if (error instanceof ZLinkFrameworkException) {
           const kind = internalFrameworkErrorKind(error);
@@ -5794,6 +5802,17 @@ export class ServiceStatefulRuntime {
       ZLinkFrameworkErrorKind.InvalidOperation,
       `Actor '${fence.actor.actorId}' received authority generation ${fence.authorityOwnerGeneration} with local generation ${localAuthorityOwnerGeneration} and no target temporary queue.`
     );
+    this.reportActorIngressRejection(ingress, record, payloadFrame, error);
+    if (request) throw error;
+  }
+
+  private reportActorIngressRejection(
+    ingress: RawServiceIngressRecord,
+    record: ServiceActorMessage,
+    payloadFrame: Buffer,
+    error: unknown
+  ): void {
+    const request = record.kind === 'actorRequest';
     const reporter = this.dispatchErrors;
     if (reporter?.captureEnabled() === true) {
       const flowEnabled = reporter.flow.flowCreationEnabled();
@@ -5810,7 +5829,7 @@ export class ServiceStatefulRuntime {
         action: request ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
         meshName: this.dispatchErrorMeshName,
         sourceRid: ingress.sourceRoutingId,
-        actorId: fence.actor.actorId,
+        actorId: record.target.actor.actorId,
         packetName: header?.name,
         correlationId: header?.correlationId ?? record.correlation?.toString(),
         flowId: flow?.flowId,
@@ -5818,7 +5837,6 @@ export class ServiceStatefulRuntime {
         error
       });
     }
-    if (request) throw error;
   }
 
   private routeTemporaryActorMessage(

@@ -13,6 +13,12 @@ const framework = require('../../packages/framework/dist');
 const {
   ReceiveKind
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
+const {
+  decodeServiceWireRecord
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  decodeStatefulHeader
+} = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 function deferred() {
   let resolve;
@@ -467,10 +473,16 @@ test(
       assert.equal(String(ref.nodeRid), targetRid);
       // Hold the real transport after public route resolution, without replacing
       // the captured message, fence, operation or reply route.
-      const submit = runtime.routeTransport.sendToSpot.bind(runtime.routeTransport);
-      t.mock.method(runtime.routeTransport, 'sendToSpot', async (...args) => {
-        sendEntered.resolve();
-        await releaseSend.promise;
+      const submit = native.runtime.sendApplication.bind(native.runtime);
+      t.mock.method(native.runtime, 'sendApplication', async (...args) => {
+        const { value } = decodeServiceWireRecord(args[1]);
+        if (value.command === 'actorSend') {
+          const record = decodeStatefulHeader(value);
+          if (record.target.actor.actorId === actorId) {
+            sendEntered.resolve();
+            await releaseSend.promise;
+          }
+        }
         return submit(...args);
       });
       const absent = sourceClient.sendToActor(actorId, new Notice('absent')).submit();
