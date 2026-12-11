@@ -318,20 +318,6 @@ public sealed class ZoneSpot(
         );
 
         var players = ZoneTickUseCase.Humans(_state);
-        if (
-            settings.TestD1SourceLeaveFile is { Length: > 0 }
-            && ZoneId is ZoneIds.NorthEast or ZoneIds.SouthEast
-            && players.FirstOrDefault(IsD1SouthEastPlayer) is { } testPlayer
-        )
-        {
-            logger.LogInformation(
-                "ZW-D1 test announcement candidate. zone={ZoneId}, player={PlayerId}, announcement={AnnouncementId}",
-                ZoneId,
-                testPlayer,
-                announce.AnnouncementId
-            );
-        }
-
         await PushToClientsAsync(
             players,
             new DeliverWorldAnnounceMsg(announce.AnnouncementId, announce.Text, ZoneId),
@@ -342,7 +328,10 @@ public sealed class ZoneSpot(
     }
 
     private static bool IsD1SouthEastPlayer(string playerId) =>
-        playerId.StartsWith($"d1-{ZoneIds.SouthEast}-", StringComparison.Ordinal);
+        playerId.StartsWith(
+            $"{ZoneWorldNames.D1ScenarioPlayerIdPrefix(ZoneIds.SouthEast)}-",
+            StringComparison.Ordinal
+        );
 
     /// <summary>
     /// Sends to each global ActorId. The Actor handler uses that Actor's current

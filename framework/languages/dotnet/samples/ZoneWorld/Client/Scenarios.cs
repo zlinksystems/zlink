@@ -1008,8 +1008,7 @@ public static class Scenarios
                 pair.Target,
                 source,
                 target,
-                bot,
-                static view => view.X
+                bot
             );
         }
         throw new ScenarioFailure("Ops layout has no cross-owner X boundary");
@@ -1020,8 +1019,7 @@ public static class Scenarios
         string TargetZoneId,
         string SourceNodeId,
         string TargetNodeId,
-        string BotId,
-        Func<PlayerView, int> Coordinate
+        string BotId
     )
     {
         public PlayerView? FindBot(ZoneStateNotify state) =>
@@ -1111,7 +1109,11 @@ public static class Scenarios
         {
             foreach (var zoneId in ZoneTopology.Zones)
             {
-                var player = await GameClient.ConnectAsync(options, Unique($"d1-{zoneId}"), ct);
+                var player = await GameClient.ConnectAsync(
+                    options,
+                    Unique(ZoneWorldNames.D1ScenarioPlayerIdPrefix(zoneId)),
+                    ct
+                );
                 players.Add(player);
                 await player.JoinWorldAsync(ct);
                 var center = ZoneCenter(zoneId);
@@ -1120,14 +1122,11 @@ public static class Scenarios
 
             if (options.TestD1SourceLeaveFile is { Length: > 0 } markerFile)
             {
-                for (var attempt = 0; !File.Exists(markerFile); attempt++)
-                {
-                    if (attempt >= 200)
-                        throw new ScenarioFailure(
-                            "ZW-D1 source Spot did not hold the resident removal"
-                        );
-                    await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
-                }
+                await WaitForRunnerFileAsync(
+                    markerFile,
+                    "ZW-D1 source Spot did not hold the resident removal",
+                    ct
+                );
             }
 
             var deliveries = players
@@ -1655,12 +1654,7 @@ public static class Scenarios
             !string.IsNullOrWhiteSpace(armFile),
             "B8 runner arm file is configured"
         );
-        for (var attempt = 0; !File.Exists(armFile); attempt++)
-        {
-            if (attempt >= 200)
-                throw new ScenarioFailure("B8 runner did not arm the command-44 fault");
-            await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
-        }
+        await WaitForRunnerFileAsync(armFile, "B8 runner did not arm the command-44 fault", ct);
         await player.MoveAsync(edge.Target.X, edge.Target.Y);
         var closeReason = await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(45), ct);
         Console.WriteLine($"scenario ZW-B8 disconnected reason={closeReason}");
@@ -2178,11 +2172,23 @@ public static class Scenarios
                 .Where(message =>
                 {
                     var state = message.Payload;
-                    if (state.Tick <= lastObservedTick || boundary.FindBot(state) is not { } bot)
+                    if (state.Tick <= lastObservedTick)
                         return false;
                     lastObservedTick = state.Tick;
 
-                    var position = boundary.Coordinate(bot);
+                    var bot = boundary.FindBot(state);
+                    if (peak is not null && bot is null)
+                        throw new ScenarioFailure(
+                            "ZW-F3 bot disappeared from the source zone instead of reversing"
+                        );
+                    if (peak is not null && bot!.X >= ZoneWorldSpec.ZoneSplit)
+                        throw new ScenarioFailure(
+                            "ZW-F3 bot crossed into the maintenance zone instead of reversing"
+                        );
+                    if (bot is null)
+                        return false;
+
+                    var position = bot.X;
                     if (peak is { } furthest)
                     {
                         peak = Math.Max(furthest, position);
@@ -2225,7 +2231,7 @@ public static class Scenarios
             .Connector.WaitFor<ZoneStateNotify>()
             .Where(message =>
                 boundary.FindBot(message.Payload) is { } bot
-                && boundary.Coordinate(bot) <= ZoneWorldSpec.ZoneSplit / 2
+                && bot.X <= ZoneWorldSpec.ZoneSplit / 2
             )
             .Timeout(BotObservationTimeout)
             .Async(ct);
@@ -2233,4 +2239,18 @@ public static class Scenarios
     }
 
     private static string Unique(string prefix) => $"{prefix}-{Guid.NewGuid().ToString("n")[..6]}";
+
+    private static async ValueTask WaitForRunnerFileAsync(
+        string path,
+        string failure,
+        CancellationToken ct
+    )
+    {
+        for (var attempt = 0; !File.Exists(path); attempt++)
+        {
+            if (attempt >= 200)
+                throw new ScenarioFailure(failure);
+            await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
+        }
+    }
 }
