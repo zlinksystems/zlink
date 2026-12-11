@@ -2734,6 +2734,22 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_link_libraries(test_cpp_framework_actor_gateway PRIVATE
     zlink::framework_codec_protobuf opentelemetry-cpp::metrics)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
+    add_zlink_framework_test(
+      test_cpp_framework_actor_queue_cancel_reply_conversion_failure
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_terminal_metrics.cpp
+      "framework-unit;framework-regression;framework-actor" unit)
+    target_sources(test_cpp_framework_actor_queue_cancel_reply_conversion_failure PRIVATE
+      tests/support/actor_gateway_fixture.cpp)
+    target_include_directories(test_cpp_framework_actor_queue_cancel_reply_conversion_failure PRIVATE
+      ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    target_link_libraries(test_cpp_framework_actor_queue_cancel_reply_conversion_failure PRIVATE
+      opentelemetry-cpp::metrics)
+    target_compile_definitions(test_cpp_framework_actor_queue_cancel_reply_conversion_failure PRIVATE
+      ZLINK_TEST_WRAP_APPLICATION_PAYLOAD_FROM_PARTS)
+    target_link_options(test_cpp_framework_actor_queue_cancel_reply_conversion_failure PRIVATE
+      "-Wl,--wrap=_ZN5zlink9framework7runtime8protocol21application_payload_t10from_partsERKSt6vectorINS_9message_tESaIS5_EE")
+  endif()
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_actor_left_settlement_timing
     COMMAND test_cpp_framework_actor_gateway --actor-left-settlement-timing

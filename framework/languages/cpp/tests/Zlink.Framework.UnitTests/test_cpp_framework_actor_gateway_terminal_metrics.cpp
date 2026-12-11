@@ -28,12 +28,41 @@
 #include <future>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <typeindex>
 #include <utility>
 #include <vector>
+
+namespace
+{
+constexpr std::string_view queue_stop_conversion_failure =
+  "private_queue_stop_reply_conversion_failure";
+#ifdef ZLINK_TEST_WRAP_APPLICATION_PAYLOAD_FROM_PARTS
+using zlink::framework::runtime::protocol::application_payload_t;
+thread_local std::atomic_int *reply_conversion_failures = nullptr;
+#endif
+} // namespace
+
+#ifdef ZLINK_TEST_WRAP_APPLICATION_PAYLOAD_FROM_PARTS
+application_payload_t real_from_parts (const application_payload_t::multipart_t &) asm (
+  "__real__ZN5zlink9framework7runtime8protocol21application_payload_t10from_partsERKSt6vectorINS_"
+  "9message_tESaIS5_EE");
+application_payload_t wrap_from_parts (const application_payload_t::multipart_t &) asm (
+  "__wrap__ZN5zlink9framework7runtime8protocol21application_payload_t10from_partsERKSt6vectorINS_"
+  "9message_tESaIS5_EE");
+
+application_payload_t wrap_from_parts (const application_payload_t::multipart_t &parts)
+{
+    if (auto *failures = std::exchange (reply_conversion_failures, nullptr)) {
+        ++*failures;
+        throw std::bad_alloc ();
+    }
+    return real_from_parts (parts);
+}
+#endif
 
 namespace zlink::framework::test::actor_gateway
 {
@@ -78,7 +107,8 @@ int actor_native_terminal_cause (std::string_view cause,
     const bool stale = cause == "stale_target" || cause == "disconnect_stale_target"
                        || cause == "replay_stale_target" || cause == "replay_invalid_context";
     const bool application_failure = cause == "application_not_found";
-    const bool queue_stop = cause == "private_queue_stop";
+    const bool fail_reply_conversion = cause == queue_stop_conversion_failure;
+    const bool queue_stop = cause == "private_queue_stop" || fail_reply_conversion;
     const bool request = cause == "request_no_handler" || queue_stop;
     const std::string reason = stale ? "stale_target" : "no_handler";
     auto worker = std::make_shared<rt::offload_executor_t> (1, "terminal-cause");
@@ -218,13 +248,15 @@ int actor_native_terminal_cause (std::string_view cause,
     record.before_application_handler = [] {};
     spot_node_runtime_t spots (node);
     std::shared_ptr<rt::serial_execution_queue_t> actor_queue;
-    std::atomic_int shutdown_replies{0};
+    std::atomic_int shutdown_replies{0}, failed_replies{0}, conversion_failures{0};
     if (queue_stop) {
         actor_queue = spots.actor_application_queue (actor.actor_id ().value ()).result ().value ();
         assert (actor_queue);
         record.reply_token.host = runtime->native_node ().weak_from_this ();
-        // Keep a native claim on the record and count every terminal invocation.
-        record.application_record->transferred = [] {};
+        // Exercise a returned claim in the fault case, when dispatch settlement
+        // leaves the reply terminal with the Actor queue.
+        if (!fail_reply_conversion)
+            record.application_record->transferred = [] {};
         record.application_record->native_reply =
           [&] (std::optional<rt::protocol::application_payload_t> reply) {
               const auto count = ++terminals;
@@ -233,7 +265,8 @@ int actor_native_terminal_cause (std::string_view cause,
                     msg::message_parts_t (rt::protocol::decode_application_parts (*reply)));
                   if (!decoded && decoded.error_kind () == framework_error_kind_t::shutting_down)
                       ++shutdown_replies;
-              }
+              } else
+                  ++failed_replies;
               if (count == 1)
                   terminal.set_value ();
               return true;
@@ -308,6 +341,11 @@ int actor_native_terminal_cause (std::string_view cause,
                                                  // callback and before the FIFO admits the item.
                                                  if (queue_stop)
                                                      actor_queue->cancel_pending ();
+#ifdef ZLINK_TEST_WRAP_APPLICATION_PAYLOAD_FROM_PARTS
+                                                 if (fail_reply_conversion)
+                                                     reply_conversion_failures =
+                                                       &conversion_failures;
+#endif
                                                  return true;
                                              })
                      .result ()
@@ -358,10 +396,14 @@ int actor_native_terminal_cause (std::string_view cause,
     if (queue_stop) {
         std::cout << "cause=" << cause << " accepted=" << accepted << " terminal_ready=" << ready
                   << " drained=" << drained << " takes=" << takes << " terminals=" << terminals
-                  << " shutting_down_replies=" << shutdown_replies << " handler=" << handler_calls
+                  << " shutting_down_replies=" << shutdown_replies
+                  << " failed_replies=" << failed_replies
+                  << " conversion_failures=" << conversion_failures << " handler=" << handler_calls
                   << std::endl;
         return accepted && ready && drained && actor_queue->closed () && takes == 1
-                   && terminals == 1 && shutdown_replies == 1 && handler_calls == 0
+                   && terminals == 1 && shutdown_replies == !fail_reply_conversion
+                   && failed_replies == fail_reply_conversion
+                   && conversion_failures == fail_reply_conversion && handler_calls == 0
                  ? 0
                  : 2;
     }
@@ -434,3 +476,11 @@ int actor_native_terminal_cause (std::string_view cause,
              : 1;
 }
 } // namespace zlink::framework::test::actor_gateway
+
+#ifdef ZLINK_TEST_WRAP_APPLICATION_PAYLOAD_FROM_PARTS
+int main ()
+{
+    return zlink::framework::test::actor_gateway::actor_native_terminal_cause (
+      queue_stop_conversion_failure, zlink::framework::message_flow_log_mode_t::normal, true);
+}
+#endif

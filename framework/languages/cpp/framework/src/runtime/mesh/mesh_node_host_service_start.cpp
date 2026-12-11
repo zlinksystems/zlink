@@ -894,8 +894,16 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                   host::reply_token_t reply_token;
                                   reply_token.host = reply_host;
                                   reply_token.local_reply = [&accepted] (const auto &parts) {
-                                      return accepted->complete_native (
-                                        protocol::application_payload_t::from_parts (parts));
+                                      std::optional<protocol::application_payload_t> reply;
+                                      try {
+                                          reply =
+                                            protocol::application_payload_t::from_parts (parts);
+                                      }
+                                      catch (...) {
+                                          (void) accepted->complete_native (std::nullopt);
+                                          throw;
+                                      }
+                                      return accepted->complete_native (std::move (reply));
                                   };
                                   reject_application_request (
                                     kind, reply_token, {}, framework_error_kind_t::shutting_down,
