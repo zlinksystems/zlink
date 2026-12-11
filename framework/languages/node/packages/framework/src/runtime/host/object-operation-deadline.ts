@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -9,7 +10,7 @@ export function createObjectOperationDeadline(
   parent?: AbortSignal
 ): { readonly signal: AbortSignal; close(): void } {
   const deadline = new AbortController();
-  const timer = setTimeout(
+  const timer = scheduleDeadline(
     () =>
       deadline.abort(
         createInternalFrameworkException(
@@ -21,6 +22,6 @@ export function createObjectOperationDeadline(
   );
   return {
     signal: parent === undefined ? deadline.signal : AbortSignal.any([parent, deadline.signal]),
-    close: () => clearTimeout(timer)
+    close: () => timer.cancel()
   };
 }

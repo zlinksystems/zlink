@@ -7,6 +7,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../../protocol/fixtures-v2.json" Link="fixtures-v2.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../protocol/fixtures.json" Link="fixtures.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../Server/Zlink.NetworkSync.Server.csproj" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.0" />

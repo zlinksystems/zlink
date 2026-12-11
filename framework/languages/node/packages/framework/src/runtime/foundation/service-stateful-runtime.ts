@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { ZLinkStateLane, startOutsideStateLane } from '../execution/state-lane';
 import { requestTerminalError } from '../messaging/request-deadline';
 import type { PendingOperation } from './operation-registry';
@@ -144,8 +145,6 @@ import {
   encodeOwnedApplicationPayload,
   type ServiceApplicationPayload
 } from './service-wire-m6a-codec';
-
-const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
 
 const SPOT_MOVING = 34;
 const USER_SPOT_OPERATION_CAPACITY = 65_536;
@@ -6884,13 +6883,10 @@ function operationDeadline(deadlineUnixMs: bigint): {
         'Operation deadline exceeded.'
       )
     );
-  const timeout =
-    delay <= 0
-      ? (expire(), undefined)
-      : setTimeout(expire, Math.min(delay, MAX_NODE_TIMER_DELAY_MS));
+  const timeout = delay <= 0 ? (expire(), undefined) : scheduleDeadline(expire, delay);
   return {
     signal: controller.signal,
-    close: () => clearTimeout(timeout)
+    close: () => timeout?.cancel()
   };
 }
 

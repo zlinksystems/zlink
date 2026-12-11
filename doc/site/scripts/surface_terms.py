@@ -89,6 +89,8 @@ NEUTRAL = {
     "RelocationOut", "Recovered",
     #  너무 흔한 낱말이라 산문에서 표면 이름으로 읽히지 않는다.
     "State", "Name", "Session", "Worker", "Period", "Deadline",
+    #  쿠키 속성 이름이라 언어별로 번역하지 않는다.
+    "Expires",
     #  §10 매핑표가 소유하는 terminal. 표기 차이를 설명하는 것이 산문의 일이다.
     "Async", "Submit", "submit", "Yield", "yield", "await",
 }

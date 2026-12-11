@@ -13187,6 +13187,52 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
+    public async Task RelocationReplyCapability_DeadlineBeyondTimerLimitStaysClaimable()
+    {
+        var (runtime, actor) = await CreateStartedRuntimeAsync(new CapturingSpotNode());
+        try
+        {
+            var attempts = 0;
+            var preserved = runtime.ActorMessageFollower.PreserveDirectReply(
+                actor.NodeRid,
+                actor.ActorId,
+                requestId: 706,
+                deadlineUnixMs: checked(
+                    (ulong)DateTimeOffset.UtcNow.AddDays(60).ToUnixTimeMilliseconds()
+                ),
+                _ =>
+                {
+                    Interlocked.Increment(ref attempts);
+                    return SubmitResult.Backpressured;
+                }
+            );
+
+            // A deadline beyond the timer limit used to fault the expiry task, which expired
+            // the route at once. Give that task the chance to run before claiming the route.
+            for (var i = 0; i < 1000; i++)
+                await Task.Yield();
+
+            Assert.True(
+                await runtime.ActorMessageFollower.TryCompleteDirectReplyAsync(
+                    actor.ActorId,
+                    requestId: 706,
+                    ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
+                    preserved.Capability,
+                    actor.NodeRid,
+                    actor.NodeRid,
+                    [1],
+                    CancellationToken.None
+                )
+            );
+            Assert.Equal(1, Volatile.Read(ref attempts));
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task MessageFollowDirectReply_BackpressureIsOneShotTerminal()
     {
         var (runtime, actor) = await CreateStartedRuntimeAsync(new CapturingSpotNode());
@@ -17275,7 +17321,23 @@ public sealed partial class EntrySpotActorDispatchTests
                 );
         }
 
-        public async ValueTask<TReply> RequestToNodeAsync<TReply>(
+        public ValueTask<ZLinkBackendRouteReceived> RequestToOwnerNodeAsync(
+            RoutingId targetNodeRid,
+            IReadOnlyList<Message> parts,
+            TimeSpan timeout,
+            CancellationToken cancellationToken
+        ) =>
+            RequestToNodeDirectAsync(
+                targetNodeRid,
+                parts,
+                SendFlags.None,
+                timeout,
+                cancellationToken,
+                static reply => reply,
+                static failure => failure
+            );
+
+        public async ValueTask<TReply> RequestToNodeDirectAsync<TReply>(
             RoutingId targetNodeRid,
             IReadOnlyList<Message> parts,
             SendFlags flags,

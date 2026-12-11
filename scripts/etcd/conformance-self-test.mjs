@@ -9,11 +9,15 @@ import {
   checkCoverage,
   checkExecutors,
   hostClockIds,
+  selectEtcdFixture,
 } from "./check-conformance-coverage.mjs";
 import { startProxy } from "./grpc-proxy.mjs";
 import dependencies from "./node-dependencies.cjs";
 const require = createRequire(import.meta.url);
-const { cases, inventory } = require("./conformance-cases.cjs");
+const { cases, inventory: providerInventory } = require(
+  "./conformance-cases.cjs",
+);
+const inventory = selectEtcdFixture(providerInventory);
 const {
   replaceExactly,
   packageProviderDist,

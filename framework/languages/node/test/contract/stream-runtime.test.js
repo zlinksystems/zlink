@@ -1682,6 +1682,7 @@ test('one-way remote actor session bind completes only after its route send is s
   });
   host.routeTransport.sendToSpot = async () => {
     await sendSubmitted;
+    return { status: ZLinkSubmitStatus.Submitted };
   };
   let completed = false;
 
@@ -8155,6 +8156,7 @@ test('runtime host relays bound remote actor send through route channel without 
       packetName: options.packetName,
       request
     });
+    return { status: ZLinkSubmitStatus.Submitted };
   };
 
   const context = host.streamBindingRuntime.createSessionContext(stream);
@@ -9159,6 +9161,73 @@ test('stream session replacement confirmation failure keeps the new binding curr
   assert.equal(await runtime.find(actorRef.actorId), rebound);
   assert.deepEqual(operations, ['bind:session-old', 'bind:session-new']);
 });
+
+for (const [status, kind] of [
+  [ZLinkSubmitStatus.RouteNotConnected, framework.ZLinkFrameworkErrorKind.Unavailable],
+  [ZLinkSubmitStatus.TargetNotFound, framework.ZLinkFrameworkErrorKind.NotFound],
+  [ZLinkSubmitStatus.Shutdown, framework.ZLinkFrameworkErrorKind.ShuttingDown],
+  [ZLinkSubmitStatus.Backpressured, framework.ZLinkFrameworkErrorKind.Unavailable]
+]) {
+  test(`stream session replacement reports remote bind submit failure (${status})`, async () => {
+    const { host, relay: hostRelay } = createRelayHost({
+      registration: framework.createFrameworkRegistration({
+        routeChannels: [{ routerChannelId: 'actor.route' }]
+      })
+    });
+    let acknowledgedRequests = 0;
+    host.routeTransport.request = () => {
+      acknowledgedRequests += 1;
+      return prepareZLinkRequestReply(
+        Promise.resolve({ ok: true, response: { acknowledged: true } }),
+        identityRequestReply
+      );
+    };
+    let oneWaySends = 0;
+    host.routeTransport.sendToSpot = async () => {
+      oneWaySends += 1;
+      return { status };
+    };
+    const failures = [];
+    const runtime = new framework.ZLinkStreamBindingRuntime({
+      confirmRemoteActorSessionBinding: (actor, sessionRid, signal, options) =>
+        hostRelay.actorPackets.confirmRemoteSessionBinding(
+          actor, 'session-node', sessionRid, signal, options
+        ),
+      errorSink: () => ({
+        reportRuntimeTaskException(task, error) {
+          failures.push({ task, error });
+        }
+      })
+    });
+    const socket = new FakeStreamSocket();
+    const previous = runtime.createSessionContext(
+      new framework.ZLinkManagedStream(socket, 'session-old')
+    );
+    const replacement = runtime.createSessionContext(
+      new framework.ZLinkManagedStream(socket, 'session-new')
+    );
+    const actorRef = {
+      nodeRid: 'actor-node',
+      actorId: 'actor-bind-submit-failure',
+      objectGeneration: 3n,
+      meshName: 'actor.route'
+    };
+    await previous.actors.bindOrGet(actorRef);
+
+    const rebound = await replacement.actors.bindOrGet(actorRef);
+
+    assert.equal(rebound.actorId, actorRef.actorId);
+    assert.equal(await previous.actors.find(actorRef.actorId), undefined);
+    assert.equal(await replacement.actors.find(actorRef.actorId), rebound);
+    assert.equal(acknowledgedRequests, 1);
+    assert.equal(oneWaySends, 1);
+    assert.equal(failures.length, 1, 'replacement submit failure must reach the runtime error sink');
+    const [{ task, error }] = failures;
+    assert.equal(task, 'remote session binding confirmation');
+    assert.ok(error instanceof framework.ZLinkFrameworkException);
+    assert.equal(error.kind, kind);
+  });
+}
 
 test('stream session replacement waits for the one-way remote binding submission', async () => {
   const socket = {

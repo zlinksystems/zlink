@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>$(ZLinkFrameworkTargetFrameworks)</TargetFrameworks>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>zlink-location-postgresql-admin</ToolCommandName>
+    <PackageId>zlink-location-postgresql-admin</PackageId>
+    <Description>PostgreSQL Store schema, clock and expiry manager.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <Compile Include="../Zlink.Framework.Locations.Postgresql/PostgresqlStorageFormat.cs" Link="PostgresqlStorageFormat.cs" />
+  </ItemGroup>
+</Project>

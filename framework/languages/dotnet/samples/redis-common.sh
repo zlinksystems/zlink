@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+# Runner setting, not an environment interface (sample-e2e-configuration-policy §5): every
+# docker create/start/rm of a sample Redis container waits at most this many seconds.
+readonly ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS=10
+
 # A role that has to be SIGKILLed to stop is a sample failure, not a teardown
 # detail. `zlink_sample_stop_processes` is the only place that escalates a role from
 # SIGTERM to SIGKILL, so it names the roles it had to force and
@@ -184,7 +188,7 @@ zlink_redis_is_bind_conflict() {
 
 zlink_redis_remove_by_id() {
   local container_id="$1"
-  local docker_timeout_seconds="${ZLINK_REDIS_DOCKER_TIMEOUT_SECONDS:-10}"
+  local docker_timeout_seconds="${ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS}"
 
   [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || return 1
   timeout -k 2s "${docker_timeout_seconds}s" docker rm -fv "${container_id}" \
@@ -207,7 +211,7 @@ zlink_redis_remove_attempt() {
 zlink_redis_start_scoped() {
   local scope="$1"
   local image="${2:-redis:7.2-alpine}"
-  local docker_timeout_seconds=10
+  local docker_timeout_seconds="${ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS}"
   local redis_min_port=22000
   local redis_max_port=22099
   local redis_pool_size=$((redis_max_port - redis_min_port + 1))

@@ -29,15 +29,17 @@ public sealed class RemoteActorJoinStopDeadlineTests
         var releaseAdmission = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var trace = new RelocationBehaviorTrace
+        var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = false };
+        trace.BeforeTargetAdmissionReply = async () =>
         {
-            ActorId = actorId,
-            ExpectedJoinAccepted = false,
-            BeforeTargetAdmissionReply = async () =>
-            {
-                admissionEntered.SetResult();
-                await releaseAdmission.Task;
-            },
+            trace.Record("targetAdmissionEntered");
+            admissionEntered.SetResult();
+            await releaseAdmission.Task;
+        };
+        trace.OnPublicJoinCompleted = _ =>
+        {
+            trace.Record("sourceJoinCompleted");
+            return ValueTask.CompletedTask;
         };
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
         var targetStore = new ActorAuthorityCallCounter(
@@ -98,6 +100,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             .InMesh(RelocationBehaviorHost.MeshName)
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
+        await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
 
         // The Spot can be published before the configured connection admits the peer.
         using (var peerReadyDeadline = new CancellationTokenSource(joinTimeout))
@@ -137,7 +140,8 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()
                 .ShutdownAsync(TimeSpan.FromMilliseconds(400))
                 .AsTask();
-            var stopped = await shutdown.WaitAsync(TimeSpan.FromSeconds(2));
+            var stopped = await shutdown.WaitAsync(TestTimeouts.Hang);
+            trace.Record("sourceShutdownReturned");
             Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
             Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, stopped.Reason);
             Assert.True(Stopwatch.GetElapsedTime(joinStarted) < joinTimeout);
@@ -145,6 +149,15 @@ public sealed class RemoteActorJoinStopDeadlineTests
             Assert.Equal("source", completion.Node);
             var failed = Assert.IsType<ZLinkActorJoinCompletion.Failed>(completion.Completion);
             Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failed.Kind);
+            Assert.Equal(
+                new[] { "targetAdmissionEntered", "sourceJoinCompleted", "sourceShutdownReturned" },
+                trace.Events.Where(name =>
+                    name
+                        is "targetAdmissionEntered"
+                            or "sourceJoinCompleted"
+                            or "sourceShutdownReturned"
+                )
+            );
             Assert.NotEqual(default, failed.OperationId);
             Assert.DoesNotContain("targetAdmissionReplied", trace.Events);
 
@@ -235,6 +248,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             .InMesh(RelocationBehaviorHost.MeshName)
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
+        await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
 
         try
         {
@@ -342,6 +356,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             .InMesh(RelocationBehaviorHost.MeshName)
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
+        await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
 
         Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceActor));
         var handoff = sourceActor.Handoff;
@@ -529,6 +544,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             .InMesh(RelocationBehaviorHost.MeshName)
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
+        await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
 
         var sourceState = await source.Runtime.EnsureStartedStateAsync(CancellationToken.None);
         try

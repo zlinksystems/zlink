@@ -272,11 +272,9 @@ public sealed class RequestSubmissionTurnTests
         await using var pair = await Pair.CreateAsync(connect: false);
         using var payload = Message.From("waiting");
         var request = pair
-            .Source.RequestToNodeDirectAsync(
+            .Source.RequestToOwnerNodeAsync(
                 pair.Target.RoutingId,
                 [payload],
-                SendFlags.None,
-                default,
                 Budget,
                 CancellationToken.None
             )

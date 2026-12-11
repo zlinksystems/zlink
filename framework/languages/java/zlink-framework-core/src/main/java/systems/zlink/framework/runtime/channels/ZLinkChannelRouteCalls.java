@@ -523,29 +523,6 @@ final class RouteRequestCall implements ZLinkRequestCall, Runnable {
         List<Message> requestParts = requestParts(operationId, metadata.values());
         var result = requestResult(replyType, metric, started, operationId, requestParts);
         try {
-            Optional<Integer> classified = node.classifyNodeSendTarget(target);
-            if (classified.isPresent()) {
-                int status = classified.orElseThrow();
-                result.rejectSubmission(
-                        switch (status) {
-                            case ZLinkOneWayCalls.TARGET_NOT_FOUND ->
-                                    new ZLinkFrameworkException(
-                                            ZLinkFrameworkErrorKind.NOT_FOUND,
-                                            "RouteMesh node request target was not found: "
-                                                    + target);
-                            case ZLinkOneWayCalls.ROUTE_NOT_CONNECTED ->
-                                    new ZLinkFrameworkException(
-                                            ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                            "RouteMesh node request route is not connected: "
-                                                    + target);
-                            default ->
-                                    new ZLinkFrameworkException(
-                                            ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
-                                            "RouteMesh node request target classification failed: "
-                                                    + status);
-                        });
-                return result;
-            }
             runtime.requestNode(
                     operationId,
                     node,
