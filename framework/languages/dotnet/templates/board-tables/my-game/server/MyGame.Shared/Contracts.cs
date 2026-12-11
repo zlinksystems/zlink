@@ -46,6 +46,7 @@ public static class Rejection
     public const string NotSeated = "not-seated";
     public const string IntegerOutOfRange = "integer-out-of-range";
     public const string PacketNotAllowed = "packet-not-allowed";
+    public const string ActorUnavailable = "actor-unavailable";
 }
 
 public sealed record SessionInfoRequest;

@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+# Runner setting, not an environment interface (sample-e2e-configuration-policy §5): every
+# docker create/start/rm of a sample Redis container waits at most this many seconds.
+readonly ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS=10
+
 # The samples run what Gradle built, so they must run it on the JDK Gradle
 # compiled with. gradle/zlink-jvm-runtime.sh owns that decision (#517).
 ZLINK_SAMPLES_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -587,7 +591,7 @@ zlink_redis_wait_ready() {
 
 zlink_redis_remove_by_id() {
   local container_id="$1"
-  local docker_timeout_seconds="${ZLINK_REDIS_DOCKER_TIMEOUT_SECONDS:-10}"
+  local docker_timeout_seconds="${ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS}"
 
   [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || return 1
   timeout -k 2s "${docker_timeout_seconds}s" docker rm -fv "${container_id}" \
@@ -609,7 +613,7 @@ zlink_redis_remove_attempt() {
 zlink_redis_start_scoped() {
   local scope="$1"
   local image="${2:-${ZLINK_REDIS_IMAGE:-redis:7.2-alpine}}"
-  local docker_timeout_seconds="${ZLINK_REDIS_DOCKER_TIMEOUT_SECONDS:-10}"
+  local docker_timeout_seconds="${ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS}"
   local run_id="${ZLINK_REDIS_RUN_ID:-$$}"
   zlink_sample_require_port_pool || return 1
 

@@ -47,6 +47,9 @@ public final class ZLinkInstanceActivationStartupRecovery {
     }
 
     public CompletionStage<Void> start() {
+        // Instance activations need an Instance factory, which requires a Relocation Store. A node
+        // without one has no activation to resume or release.
+        if (relocationStore == null) return CompletableFuture.completedFuture(null);
         return scan(Optional.empty(), new HashMap<>()).thenCompose(this::recoverActivations);
     }
 

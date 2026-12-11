@@ -40,6 +40,7 @@ import systems.zlink.framework.locations.ZLinkObjectCapability;
 import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
 import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
@@ -109,6 +110,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var options =
                 new systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions();
         options.addLocationStore(counted);
+        options.addRelocationStore(new InMemoryRelocationStore());
         options.configureLocations().setPollingInterval(Duration.ofMillis(20));
         options.addRouteMesh("idle")
                 .listen("inproc://idle-" + UUID.randomUUID())
