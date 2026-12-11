@@ -263,6 +263,12 @@ public sealed class ServiceWireV1ProtoTests
         }
 
         using var regressions = ReadGolden("canonical-wire-regressions-v2");
+        var canonical = regressions.RootElement.GetProperty("canonical").EnumerateArray()
+            .Single(vector => vector.TryGetProperty("crc32c", out _));
+        Assert.Equal(
+            canonical.GetProperty("expectedCrc32c").GetUInt32(),
+            ServiceWireValidator.Crc32C(Convert.FromHexString(canonical.GetProperty("inputHex").GetString()!))
+        );
         foreach (var vector in regressions.RootElement.GetProperty("reject").EnumerateArray())
         {
             var bytes = Convert.FromHexString(vector.GetProperty("inputHex").GetString()!);
