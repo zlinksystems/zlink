@@ -8,16 +8,17 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
  * The activation admission record of one MeshNode (MeshNode §5.1 "Pending activation").
  *
  * <p>Actor creation, User Spot creation, Instance Spot cold activation and a relocation target's
- * Restore each hold one admission from the moment this MeshNode receives the operation until the
- * operation reaches Ready or its target commit, or ends by rejection, failure or cleanup. Entry
- * Spots and Actor Join never take one. The limit is enforced here, and runtime monitoring reads the
- * current value and the headroom from this record only.
+ * Restore each hold one admission while preparing the local activation and until the operation
+ * reaches Ready or its target commit, or ends by rejection, failure or cleanup. Entry Spots and
+ * Actor Join never take one. The limit is enforced here, and runtime monitoring reads the current
+ * value and the headroom from this record only.
  */
 public final class ZLinkActivationAdmission {
     private final int limit;
@@ -49,14 +50,22 @@ public final class ZLinkActivationAdmission {
         }
     }
 
-    /** Holds one admission while {@code work} runs and returns it when that stage completes. */
+    /** Holds one admission while work runs and releases it when the stage completes. */
     public <T> CompletionStage<T> admit(
             String operation, Supplier<? extends CompletionStage<T>> work) {
+        return admit(operation, work, CompletableFuture::failedFuture);
+    }
+
+    /** Holds admission while creating locally, or gives the target the rejection to settle. */
+    public <T> CompletionStage<T> admit(
+            String operation,
+            Supplier<? extends CompletionStage<T>> work,
+            Function<ZLinkFrameworkException, CompletionStage<T>> rejected) {
         Permit permit;
         try {
             permit = acquire(operation);
         } catch (ZLinkFrameworkException full) {
-            return CompletableFuture.failedFuture(full);
+            return rejected.apply(full);
         }
         CompletionStage<T> stage;
         try {

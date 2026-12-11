@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.actors;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -29,11 +30,13 @@ import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.ActorCreateIntent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.ActorCreateRequest;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.ActorCreateResponse;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -53,6 +56,30 @@ import java.util.concurrent.atomic.AtomicLong;
 final class ZLinkObjectCreationDeadlineTest {
     private static final RoutingId NODE = RoutingId.from("local-node");
     private static final String ACTOR = "late-actor";
+
+    @Test
+    void callbackResultAfterDeadlineIsDiscardedWhenFutureHandoffIsDelayed() throws Exception {
+        var accepted = new Object();
+        var callback =
+                new CompletableFuture<Object>() {
+                    @Override
+                    public CompletableFuture<Object> toCompletableFuture() {
+                        // Delay handing off the future until the application result is available.
+                        join();
+                        return this;
+                    }
+                };
+        long deadline = System.currentTimeMillis() + 250;
+        ZLinkExecutionSubmission.scheduleAfter(
+                () -> callback.complete(accepted), 300, TimeUnit.MILLISECONDS);
+        var result = ZLinkObjectCreationDeadline.runWithinDeadline(deadline, () -> callback);
+
+        var error = assertThrows(ExecutionException.class, () -> await(result));
+        assertEquals(
+                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                assertInstanceOf(ZLinkFrameworkException.class, error.getCause()).kind());
+        assertSame(accepted, await(callback));
+    }
 
     @RepeatedTest(20)
     void lateSuccessfulCreationDoesNotChangeCallerDeadlineResult() throws Exception {
@@ -245,7 +272,12 @@ final class ZLinkObjectCreationDeadlineTest {
                         Duration.ofSeconds(5),
                         serializer);
         actors.setMeshName("mesh");
-        try (var registry = new ZLinkServiceOperationRegistry();
+        var admissions = new ZLinkActivationAdmission(1);
+        try (var held =
+                        failure == TargetFailure.ACTIVATION_ADMISSION
+                                ? admissions.acquire("held activation")
+                                : null;
+                var registry = new ZLinkServiceOperationRegistry();
                 var discovery =
                         new ZLinkStoreLocationResolvers(
                                 ZLinkRegisteredLocationStores.fromUnified(repository),
@@ -259,7 +291,7 @@ final class ZLinkObjectCreationDeadlineTest {
                             discovery,
                             actors,
                             serializer,
-                            new ZLinkActivationAdmission(1),
+                            admissions,
                             stableType -> failure != TargetFailure.ENTRY_SPOT);
             mesh.target = coordinator;
             await(discovery.listPeers(ZLinkAutoConnectType.ROUTE_MESH, "mesh", null));
@@ -284,7 +316,19 @@ final class ZLinkObjectCreationDeadlineTest {
                         ZLinkAuthoritySnapshot.class,
                         await(repository.read(ZLinkAuthorityKeyCodec.actor(ACTOR), () -> false)));
             } else {
-                await(submitted.response());
+                var terminal =
+                        new ZLinkServiceM6BWireCodec()
+                                .decodeCreationOperationTerminal(
+                                        await(submitted.response()).terminalEnvelope(),
+                                        "mesh",
+                                        NODE);
+                var kind =
+                        failure == TargetFailure.DEADLINE
+                                ? ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
+                                : ZLinkFrameworkErrorKind.UNAVAILABLE;
+                int[] expected = ZLinkRequestFailureMapping.outgoing(kind);
+                assertEquals(expected[0], terminal.terminalResult());
+                assertEquals(expected[1], terminal.failureCode());
                 assertInstanceOf(
                         ZLinkAuthorityMissing.class,
                         await(repository.read(ZLinkAuthorityKeyCodec.actor(ACTOR), () -> false)));
@@ -305,6 +349,7 @@ final class ZLinkObjectCreationDeadlineTest {
 
     private enum TargetFailure {
         ENTRY_SPOT,
+        ACTIVATION_ADMISSION,
         DEADLINE,
         RESERVATION_ID
     }

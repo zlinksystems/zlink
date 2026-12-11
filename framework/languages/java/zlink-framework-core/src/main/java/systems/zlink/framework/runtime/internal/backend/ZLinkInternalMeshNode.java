@@ -50,7 +50,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     }
 
     default int[] actorCreateFailure(String actorId, RoutingId sourceRid, Throwable failure) {
-        return ZLinkRequestFailureMapping.actorCreation(failure);
+        return ZLinkRequestFailureMapping.outgoing(failure);
     }
 
     default void setApplicationJobQueue(ZLinkApplicationJobQueue value) {

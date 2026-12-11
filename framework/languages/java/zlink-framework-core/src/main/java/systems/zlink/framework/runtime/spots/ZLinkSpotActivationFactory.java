@@ -143,7 +143,7 @@ final class ZLinkSpotActivationFactory {
                                 if (deadlineUnixMs == Long.MAX_VALUE) {
                                     throw failure;
                                 }
-                                throw new CreateApplicationFailure(failure);
+                                throw new ZLinkObjectCreationDeadline.ApplicationFailure(failure);
                             }
                             if (spot == null) {
                                 return CompletableFuture.completedFuture(
@@ -171,15 +171,20 @@ final class ZLinkSpotActivationFactory {
                                                 ZLinkObjectCreationDeadline.runWithinDeadline(
                                                         deadlineUnixMs,
                                                         () ->
-                                                                invokeCreateCallback(
-                                                                        spot,
-                                                                        effectiveRequest,
-                                                                        deadlineUnixMs));
+                                                                ZLinkObjectCreationDeadline
+                                                                        .invokeApplication(
+                                                                                deadlineUnixMs,
+                                                                                () ->
+                                                                                        spot
+                                                                                                .onCreate(
+                                                                                                        effectiveRequest)));
                                         return ZLinkSerialExecutionQueue.manageCurrent(creating)
                                                 .thenCompose(
                                                         response ->
                                                                 initializeAcceptedSpot(
-                                                                        activation, response));
+                                                                        activation,
+                                                                        response,
+                                                                        deadlineUnixMs));
                                     });
                         })
                 .handle(
@@ -192,28 +197,6 @@ final class ZLinkSpotActivationFactory {
                                     .thenApply(ignored -> (SpotActivationCreateResult) null);
                         })
                 .thenCompose(stage -> stage);
-    }
-
-    private static CompletionStage<ZLinkSpotCreateResponse> invokeCreateCallback(
-            ZLinkSpot<?> spot, ZLinkMessage request, long deadlineUnixMs) {
-        var callback = ZLinkHandlerStages.fromStageSupplier(() -> spot.onCreate(request));
-        if (deadlineUnixMs == Long.MAX_VALUE) {
-            return callback;
-        }
-        return callback.exceptionallyCompose(
-                failure -> {
-                    var cause = SpotActivationBase.unwrapCompletion(failure);
-                    return CompletableFuture.failedFuture(
-                            ZLinkObjectCreationDeadline.isCancellation(cause)
-                                    ? cause
-                                    : new CreateApplicationFailure(cause));
-                });
-    }
-
-    static final class CreateApplicationFailure extends RuntimeException {
-        CreateApplicationFailure(Throwable cause) {
-            super(cause);
-        }
     }
 
     /** Activates a relocated User Spot on the target MeshNode {@code nodeRid}. */
@@ -539,7 +522,7 @@ final class ZLinkSpotActivationFactory {
     }
 
     private CompletionStage<SpotActivationCreateResult> initializeAcceptedSpot(
-            SpotActivation activation, ZLinkSpotCreateResponse response) {
+            SpotActivation activation, ZLinkSpotCreateResponse response, long deadlineUnixMs) {
         var context = activation.context;
         ZLinkSpotCreateResponse effectiveResponse =
                 response == null ? ZLinkSpotCreateResponse.accept() : response;
@@ -552,7 +535,8 @@ final class ZLinkSpotActivationFactory {
                                 host.runWithOutbound(
                                         context.dispatchOutbound(),
                                         () ->
-                                                ZLinkHandlerStages.fromStageSupplier(
+                                                ZLinkObjectCreationDeadline.invokeApplication(
+                                                        deadlineUnixMs,
                                                         activation.spot()::onInitialize)))
                 .thenApply(
                         ignored -> new SpotActivationCreateResult(activation, effectiveResponse));

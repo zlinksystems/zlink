@@ -57,6 +57,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
@@ -1129,8 +1130,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             throw new ZLinkConfigurationException("duplicate actor id: " + actorId);
         }
         DefaultActorContext context = new DefaultActorContext(actorRef);
-        return ZLinkHandlerStages.fromSupplier(() -> createFactory(factoryType).create(context))
-                .thenCompose(stage -> stage)
+        return ZLinkObjectCreationDeadline.invokeApplication(
+                        deadlineUnixMs, () -> createFactory(factoryType).create(context))
                 .thenCompose(
                         actor -> {
                             try {
@@ -1204,6 +1205,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return serializeActorCreation(
                 actorId,
                 () -> {
+                    locations.ensureOwnerAdmissionOpen();
                     ZLinkActor existing = actorRegistry.actor(actorId);
                     if (existing != null) {
                         ActorRef ref = publicRefFor(existing);
@@ -1265,6 +1267,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     CompletionStage<Void> discardReservedActor(String actorId, long objectGeneration) {
+        if (actorRegistry.actor(actorId) == null) {
+            var staged = spotNode.actorLookup(actorId);
+            if (staged != null && staged.generation() == objectGeneration) {
+                return spotNode.destroyActor(staged, defaultRequestTimeout);
+            }
+        }
         return discardLocalActor(actorId, false, objectGeneration);
     }
 

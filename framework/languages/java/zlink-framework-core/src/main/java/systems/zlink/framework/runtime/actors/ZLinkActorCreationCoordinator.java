@@ -12,6 +12,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
@@ -37,6 +38,7 @@ import java.time.Instant;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -505,29 +507,15 @@ public final class ZLinkActorCreationCoordinator
     @Override
     public CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> create(
             ZLinkInternalMeshNode.ActorCreateRequest request) {
-        return serializeTarget(request.intent().actorId(), () -> admitTarget(request));
-    }
-
-    /**
-     * Holds this MeshNode's activation admission from the received create until its terminal
-     * (MeshNode §5.1).
-     */
-    private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> admitTarget(
-            ZLinkInternalMeshNode.ActorCreateRequest request) {
-        ZLinkCreationOperationIdentity operation =
-                new ZLinkCreationOperationIdentity(
-                        request.sourceNodeRid(),
-                        request.sourceNodeGeneration(),
-                        request.operationHigh(),
-                        request.operationLow());
-        return activationAdmission.admit(
-                "Actor '" + request.intent().actorId() + "'",
-                () -> executeTarget(request, operation));
+        return serializeTarget(request.intent().actorId(), () -> executeTarget(request));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> executeTarget(
-            ZLinkInternalMeshNode.ActorCreateRequest request,
-            ZLinkCreationOperationIdentity operation) {
+            ZLinkInternalMeshNode.ActorCreateRequest request) {
+        var operation =
+                new ZLinkCreationOperationIdentity(
+                        request.sourceNodeRid(), request.sourceNodeGeneration(),
+                        request.operationHigh(), request.operationLow());
         return locations
                 .readCreationTerminal(operation, OPEN)
                 .thenCompose(
@@ -535,28 +523,30 @@ public final class ZLinkActorCreationCoordinator
                             if (read instanceof ZLinkCreationTerminalFound found) {
                                 return verifiedResponse(found.terminalEnvelope());
                             }
-                            var intent = request.intent();
-                            if (System.currentTimeMillis() >= intent.deadlineUnixMs()) {
-                                return executeReserved(request, operation, null);
-                            }
-                            return ZLinkObjectCreationDeadline.runWithinDeadline(
-                                            intent.deadlineUnixMs(),
-                                            () ->
-                                                    actors.awaitReservedActorRetirement(
-                                                            intent.actorId(),
-                                                            intent.reservation()
-                                                                    .objectGeneration()))
-                                    .handle((ignored, failure) -> failure)
-                                    .thenCompose(
-                                            failure ->
-                                                    executeReserved(request, operation, failure));
+                            return activationAdmission.admit(
+                                    "Actor '" + request.intent().actorId() + "'",
+                                    () -> awaitRetirement(request, operation),
+                                    full -> executeReserved(request, operation, full));
                         });
+    }
+
+    private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> awaitRetirement(
+            ZLinkInternalMeshNode.ActorCreateRequest request,
+            ZLinkCreationOperationIdentity operation) {
+        var intent = request.intent();
+        return ZLinkObjectCreationDeadline.runWithinDeadline(
+                        intent.deadlineUnixMs(),
+                        () ->
+                                actors.awaitReservedActorRetirement(
+                                        intent.actorId(), intent.reservation().objectGeneration()))
+                .handle((ignored, failure) -> failure)
+                .thenCompose(failure -> executeReserved(request, operation, failure));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> executeReserved(
             ZLinkInternalMeshNode.ActorCreateRequest request,
             ZLinkCreationOperationIdentity operation,
-            Throwable retirementFailure) {
+            Throwable preparationFailure) {
         String key = ZLinkAuthorityKeyCodec.actor(request.intent().actorId());
         return locations
                 .read(key, OPEN)
@@ -579,117 +569,99 @@ public final class ZLinkActorCreationCoordinator
                             if (expired != null) {
                                 return abortReserved(request, reservation, expired);
                             }
-                            if (retirementFailure != null) {
-                                return abortReserved(request, reservation, retirementFailure);
+                            if (preparationFailure != null) {
+                                return abortReserved(request, reservation, preparationFailure);
                             }
-                            if (!acceptsNewActor.test(request.intent().stableType())) {
+                            boolean accepts;
+                            try {
+                                accepts = acceptsNewActor.test(request.intent().stableType());
+                            } catch (RuntimeException failure) {
+                                return abortReserved(request, reservation, failure);
+                            }
+                            if (!accepts) {
                                 return abortReserved(
                                         request,
                                         reservation,
-                                        ZLinkRequestFailureMapping.receivedFailure(
+                                        frameworkFailure(
                                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                "Target has no Entry Spot that accepts this Actor type",
-                                                (int)
-                                                        ServiceWireConstants
-                                                                .FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED,
-                                                Map.of()));
+                                                "Target has no Entry Spot that accepts this Actor type"));
                             }
-                            var pending = snapshot.pendingCreation().orElseThrow();
-                            return ZLinkCreationRequest.read(locations, pending, OPEN)
-                                    .thenCompose(
-                                            stored -> {
-                                                if (System.currentTimeMillis()
-                                                        >= request.intent().deadlineUnixMs()) {
-                                                    return abortReserved(
-                                                            request,
-                                                            reservation,
-                                                            ZLinkObjectCreationDeadline.exceeded(
-                                                                    null));
-                                                }
-                                                ZLinkMessage createRequest;
-                                                try {
-                                                    var application =
-                                                            payloads.decodeApplicationPayload(
-                                                                    stored.orElseThrow(
-                                                                            () ->
-                                                                                    new IllegalArgumentException(
-                                                                                            "Invalid creation request record")));
-                                                    createRequest =
-                                                            ZLinkMessage.fromEncoded(
-                                                                    ZLinkEncodedPayload.from(
-                                                                            application.payload()),
-                                                                    serializer);
-                                                } catch (IllegalArgumentException invalid) {
-                                                    return failReserved(
-                                                            request,
-                                                            operation,
-                                                            reservation,
-                                                            // Location runtime §7 Exception
-                                                            // row: every creation failure is
-                                                            // one typed Failed terminal,
-                                                            // actorCreateFailed (error model §2).
-                                                            ZLinkRequestFailureMapping
-                                                                    .receivedFailure(
-                                                                            ZLinkFrameworkErrorKind
-                                                                                    .INTERNAL_FAILURE,
-                                                                            "Actor create request"
-                                                                                    + " failed"
-                                                                                    + " integrity"
-                                                                                    + " validation",
-                                                                            (int)
-                                                                                    ServiceWireConstants
-                                                                                            .FRAMEWORK_ERROR_ACTOR_CREATE_FAILED,
-                                                                            Map.of(),
-                                                                            invalid));
-                                                }
-                                                return actors.createReservedActor(
-                                                                request.intent().actorId(),
-                                                                request.intent().stableType(),
-                                                                createRequest,
-                                                                snapshot.objectGeneration(),
-                                                                snapshot.authorityOwnerGeneration(),
-                                                                request.intent().deadlineUnixMs())
-                                                        .handle(
-                                                                (result, failure) -> {
-                                                                    if (failure != null) {
-                                                                        var cause = unwrap(failure);
-                                                                        throw new CompletionException(
-                                                                                ZLinkObjectCreationDeadline
-                                                                                                .isCancellation(
-                                                                                                        cause)
-                                                                                        ? cause
-                                                                                        : actorCreateFailed(
-                                                                                                cause));
-                                                                    }
-                                                                    return result;
-                                                                })
-                                                        .thenCompose(
-                                                                result ->
-                                                                        completeTarget(
-                                                                                request,
-                                                                                operation,
-                                                                                snapshot,
-                                                                                reservation,
-                                                                                result))
-                                                        .exceptionallyCompose(
-                                                                failure ->
-                                                                        finishFailure(
-                                                                                request,
-                                                                                operation,
-                                                                                reservation,
-                                                                                unwrap(failure)));
-                                            });
+                            return ZLinkCreationRequest.read(
+                                            locations,
+                                            snapshot.pendingCreation().orElseThrow(),
+                                            OPEN)
+                                    .handle(
+                                            (stored, failure) ->
+                                                    failure == null
+                                                            ? createFromRecord(
+                                                                    request,
+                                                                    operation,
+                                                                    snapshot,
+                                                                    reservation,
+                                                                    stored)
+                                                            : abortReserved(
+                                                                    request, reservation, failure))
+                                    .thenCompose(stage -> stage);
+                        });
+    }
+
+    private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> createFromRecord(
+            ZLinkInternalMeshNode.ActorCreateRequest request,
+            ZLinkCreationOperationIdentity operation,
+            ZLinkAuthoritySnapshot snapshot,
+            ZLinkObjectReservation reservation,
+            Optional<byte[]> stored) {
+        var intent = request.intent();
+        if (System.currentTimeMillis() >= intent.deadlineUnixMs()) {
+            return abortReserved(request, reservation, ZLinkObjectCreationDeadline.exceeded(null));
+        }
+        ZLinkMessage createRequest;
+        try {
+            var application =
+                    payloads.decodeApplicationPayload(
+                            stored.orElseThrow(
+                                    () ->
+                                            new IllegalArgumentException(
+                                                    "Invalid creation request record")));
+            createRequest =
+                    ZLinkMessage.fromEncoded(
+                            ZLinkEncodedPayload.from(application.payload()), serializer);
+        } catch (IllegalArgumentException invalid) {
+            return failReserved(request, operation, reservation, actorCreateFailed(invalid));
+        }
+        return ZLinkHandlerStages.fromStageSupplier(
+                        () ->
+                                actors.createReservedActor(
+                                        intent.actorId(),
+                                        intent.stableType(),
+                                        createRequest,
+                                        snapshot.objectGeneration(),
+                                        snapshot.authorityOwnerGeneration(),
+                                        intent.deadlineUnixMs()))
+                .thenCompose(
+                        result -> completeTarget(request, operation, snapshot, reservation, result))
+                .exceptionallyCompose(
+                        failure -> {
+                            var cause = unwrap(failure);
+                            if (cause
+                                    instanceof ZLinkObjectCreationDeadline.ApplicationFailure app) {
+                                return failReserved(
+                                        request,
+                                        operation,
+                                        reservation,
+                                        actorCreateFailed(app.getCause()));
+                            }
+                            return abortReserved(request, reservation, cause);
                         });
     }
 
     private static Throwable actorCreateFailed(Throwable failure) {
-        Throwable cause = unwrap(failure);
         return ZLinkRequestFailureMapping.receivedFailure(
                 ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                 "Actor creation failed",
                 (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_CREATE_FAILED,
                 Map.of(),
-                cause);
+                failure);
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> completeTarget(
@@ -849,43 +821,38 @@ public final class ZLinkActorCreationCoordinator
                 new ZLinkLocationOwnerToken(snapshot.ownerId(), snapshot.ownerLeaseGeneration()));
     }
 
-    private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> finishFailure(
-            ZLinkInternalMeshNode.ActorCreateRequest request,
-            ZLinkCreationOperationIdentity operation,
-            ZLinkObjectReservation reservation,
-            Throwable cause) {
-        return ZLinkObjectCreationDeadline.isCancellation(cause)
-                ? abortReserved(request, reservation, cause)
-                : failReserved(request, operation, reservation, cause);
-    }
-
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> abortReserved(
             ZLinkInternalMeshNode.ActorCreateRequest request,
             ZLinkObjectReservation reservation,
             Throwable failure) {
-        var cause = unwrap(failure);
-        int[] result =
-                cause instanceof java.util.concurrent.CancellationException
-                        ? ZLinkRequestFailureMapping.outgoing(ZLinkFrameworkErrorKind.SHUTTING_DOWN)
-                        : node.actorCreateFailure(
-                                request.intent().actorId(), request.sourceNodeRid(), cause);
-        return actors.discardReservedActor(
-                        request.intent().actorId(), reservation.objectGeneration())
-                .handle((ignored, cleanupFailure) -> cleanupFailure)
+        return ZLinkHandlerStages.fromStageSupplier(
+                        () ->
+                                actors.discardReservedActor(
+                                        request.intent().actorId(), reservation.objectGeneration()))
+                .handle(
+                        (ignored, cleanupFailure) -> {
+                            var cause = unwrap(failure);
+                            if (cleanupFailure != null && cause != unwrap(cleanupFailure)) {
+                                cause.addSuppressed(unwrap(cleanupFailure));
+                            }
+                            return cause;
+                        })
                 .thenCompose(
-                        cleanupFailure ->
+                        cause ->
                                 locations
                                         .abort(reservation, OPEN)
                                         .thenCompose(
-                                                ignored ->
-                                                        cleanupFailure == null
-                                                                ? response(
-                                                                        terminalEnvelope(
-                                                                                null, null,
-                                                                                result[0],
-                                                                                result[1]))
-                                                                : CompletableFuture.failedFuture(
-                                                                        cleanupFailure)));
+                                                ignored -> {
+                                                    int[] result =
+                                                            node.actorCreateFailure(
+                                                                    request.intent().actorId(),
+                                                                    request.sourceNodeRid(),
+                                                                    cause);
+                                                    return response(
+                                                            terminalEnvelope(
+                                                                    null, null, result[0],
+                                                                    result[1]));
+                                                }));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> failReserved(
@@ -1170,7 +1137,11 @@ public final class ZLinkActorCreationCoordinator
     }
 
     private static ZLinkFrameworkException unavailable(String message) {
-        return frameworkFailure(ZLinkFrameworkErrorKind.UNAVAILABLE, message);
+        return ZLinkRequestFailureMapping.receivedFailure(
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                message,
+                (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                Map.of());
     }
 
     private static ZLinkFrameworkException stale(String message) {

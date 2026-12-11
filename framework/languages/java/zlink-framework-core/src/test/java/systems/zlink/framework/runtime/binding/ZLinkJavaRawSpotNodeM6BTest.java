@@ -334,6 +334,12 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             createCalls.incrementAndGet();
                             assertEquals(sourceRid, request.sourceNodeRid());
                             assertEquals(spotId, request.intent().spotId());
+                            if (targetClock.get() >= request.intent().deadlineUnixMs()) {
+                                return CompletableFuture.failedFuture(
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                                "create deadline expired"));
+                            }
                             return CompletableFuture.completedFuture(
                                     new ZLinkInternalMeshNode.UserSpotCreateResponse(
                                             ZLinkServiceM6BWireCodec.UserSpotCreateResult.CREATED,
@@ -396,13 +402,23 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 replayedAfterDeadline.applicationReply().forEach(Message::close);
             }
 
-            assertThrows(
-                    ExecutionException.class,
-                    () ->
-                            source.requestUserSpotCreate(
-                                            targetRid, intent, Duration.ofSeconds(2), 72, 74)
-                                    .toCompletableFuture()
-                                    .get(2, TimeUnit.SECONDS));
+            var expiredCreate =
+                    assertThrows(
+                            ExecutionException.class,
+                            () ->
+                                    source.requestUserSpotCreate(
+                                                    targetRid,
+                                                    intent,
+                                                    Duration.ofSeconds(2),
+                                                    72,
+                                                    74)
+                                            .toCompletableFuture()
+                                            .get(2, TimeUnit.SECONDS));
+
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    assertInstanceOf(ZLinkFrameworkException.class, expiredCreate.getCause())
+                            .kind());
 
             long closeDeadline = targetClock.get() + 2_000;
             var closed =
@@ -421,7 +437,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
             assertTrue(closed.closed());
-            assertEquals(1, createCalls.get());
+            assertEquals(2, createCalls.get());
             assertEquals(1, closeCalls.get());
         }
     }

@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
+
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Optional;
@@ -19,8 +21,8 @@ public final class ZLinkCreationRequest {
         if (!RECORD_REFERENCE.equals(pending.requestContentReference())) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
-        return repository
-                .readCreationRequest(pending.reservationId(), cancellation)
+        return ZLinkHandlerStages.fromStageSupplier(
+                        () -> repository.readCreationRequest(pending.reservationId(), cancellation))
                 .thenApply(
                         content ->
                                 content.filter(

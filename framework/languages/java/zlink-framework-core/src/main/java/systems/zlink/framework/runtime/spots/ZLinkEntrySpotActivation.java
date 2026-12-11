@@ -67,7 +67,8 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                         ZLinkObjectCreationDeadline.runWithinDeadline(
                                 deadlineUnixMs,
                                 () ->
-                                        ZLinkHandlerStages.fromStageSupplier(
+                                        ZLinkObjectCreationDeadline.invokeApplication(
+                                                deadlineUnixMs,
                                                 () ->
                                                         rawEntrySpot.onCreateActor(
                                                                 actor, createRequest)));

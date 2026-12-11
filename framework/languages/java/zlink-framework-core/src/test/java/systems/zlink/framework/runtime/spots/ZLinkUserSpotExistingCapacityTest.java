@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.spots;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
@@ -19,8 +20,10 @@ import systems.zlink.framework.locations.*;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
@@ -43,6 +46,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 final class ZLinkUserSpotExistingCapacityTest {
     private static final AtomicInteger FACTORY_CALLS = new AtomicInteger();
@@ -89,6 +93,112 @@ final class ZLinkUserSpotExistingCapacityTest {
             assertEquals(ZLinkSpotCreateState.EXISTING, existing.state());
             assertEquals(created.spot(), existing.spot());
             assertEquals(1, FACTORY_CALLS.get());
+        }
+    }
+
+    @Test
+    void readyAuthorityReplaysCreationWithoutLocalActivation() throws Exception {
+        FACTORY_CALLS.set(0);
+        var store = new ZLinkInMemoryLocationStore();
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
+            ZLinkFrameworkRuntimeTestAccess.awaitServing(runtime, Duration.ofSeconds(5));
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+            var target = spots.userSpotOperationHandlers.get("existing-capacity");
+            var repository = target.authorityStore;
+            var descriptor =
+                    repository
+                            .listMeshNodes("existing-capacity", new ZLinkPageRequest(10, null))
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS)
+                            .items()
+                            .getFirst();
+            var owner =
+                    new ZLinkLocationOwnerToken(descriptor.ownerId(), descriptor.leaseGeneration());
+            var codec = new ZLinkServiceAuthorityPayloadCodec();
+            String spotId = "restored-room";
+            String key = ZLinkAuthorityKeyCodec.spot(spotId);
+            Function<ZLinkServiceAuthorityPayloadCodec.State, byte[]> encode =
+                    state ->
+                            codec.encodeUser(
+                                    state,
+                                    "room",
+                                    spotId,
+                                    owner.ownerId(),
+                                    owner.leaseGeneration(),
+                                    descriptor.meshName(),
+                                    descriptor.rid(),
+                                    descriptor.lifecycleGeneration());
+            var reserveRequest =
+                    new ZLinkObjectReservationRequest(
+                            ZLinkPlacementObjectKind.USER_SPOT,
+                            key,
+                            "room",
+                            new byte[0],
+                            new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
+                            descriptor.lifecycleGeneration(),
+                            owner,
+                            encode.apply(ZLinkServiceAuthorityPayloadCodec.State.CREATING),
+                            ZLinkPlacementCapacityBundle.spot(
+                                    ZLinkPlacementObjectKind.USER_SPOT, "room", 1));
+            var reservation =
+                    assertInstanceOf(
+                                    ZLinkObjectReserved.class,
+                                    repository
+                                            .reserve(reserveRequest, () -> false)
+                                            .toCompletableFuture()
+                                            .get(5, TimeUnit.SECONDS))
+                            .reservation();
+            long deadline = System.currentTimeMillis() + 5_000;
+            var fence =
+                    new ZLinkServiceM6BWireCodec.ReservationFence(
+                            reservation.reservationVersion(),
+                            reservation.storeVersion(),
+                            reservation.objectGeneration(),
+                            reservation.authorityOwnerGeneration(),
+                            descriptor.rid(),
+                            descriptor.lifecycleGeneration(),
+                            owner.ownerId(),
+                            owner.leaseGeneration(),
+                            1);
+            var request =
+                    new ZLinkInternalMeshNode.UserSpotCreateRequest(
+                            descriptor.rid(),
+                            descriptor.lifecycleGeneration(),
+                            0,
+                            1,
+                            new ZLinkInternalMeshNode.UserSpotCreateIntent(
+                                    spotId, "room", fence, deadline));
+
+            // Seed the durable outcome of the prior activation before delivering its request again.
+            assertEquals(
+                    ZLinkObjectCommitResult.COMMITTED,
+                    repository
+                            .commit(
+                                    reservation,
+                                    encode.apply(ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                    deadline)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+            var operation =
+                    new ZLinkCreationOperationIdentity(
+                            request.sourceNodeRid(), request.sourceNodeGeneration(),
+                            request.operationHigh(), request.operationLow());
+            assertInstanceOf(
+                    ZLinkCreationTerminalMissing.class,
+                    repository
+                            .readCreationTerminal(operation, () -> false)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+            assertTrue(spots.activeUserSpotIds().isEmpty());
+
+            var response = target.create(request).toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+            assertEquals(ZLinkServiceM6BWireCodec.UserSpotCreateResult.CREATED, response.result());
+            assertEquals(spotId, response.spotId());
+            assertEquals(fence.objectGeneration(), response.objectGeneration());
+            assertTrue(response.applicationReply().isEmpty());
+            assertEquals(0, FACTORY_CALLS.get());
+            assertTrue(spots.activeUserSpotIds().isEmpty());
         }
     }
 
