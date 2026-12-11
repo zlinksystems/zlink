@@ -345,6 +345,12 @@ class authority_relocation_payload_codec_t
               std::move (source), std::move (target), {},      0, {},
               snapshot.owner,     snapshot.payload,   snapshot};
         }
+        return decode_legacy_reference (snapshot);
+    }
+
+    static std::optional<authority_relocation_reference_t>
+    decode_legacy_reference (const authority_snapshot_t &snapshot)
+    {
         reader_t reader (snapshot.payload);
         if (!reader.consume_version ())
             return std::nullopt;
