@@ -3184,7 +3184,8 @@ export function requestFailureResult(error: unknown): RawServiceRequestResult {
         failure.operation === 'request'
           ? failure.result
           : submitToRequestResult(failure.result, failure.phase),
-      failureCode: 0
+      failureCode: 0,
+      cause: failure
     };
   }
   //  requestProtocolError(16): the schema terminal-failure-integrity rule

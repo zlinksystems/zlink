@@ -12,7 +12,8 @@ public record ClientOptions(
         String opsEndpoint,
         String scenarios,
         boolean streamTrace,
-        String faultArmFile) {
+        String faultArmFile,
+        String testD1SourceLeaveFile) {
     public static ClientOptions load(String[] args) throws IOException {
         if (args.length != 2 || !"--config".equals(args[0]) || args[1].isBlank()) {
             throw new IllegalArgumentException("Usage: ZoneWorldClient --config <path>");
@@ -26,7 +27,8 @@ public record ClientOptions(
                 require(properties, "sample.ops-endpoint"),
                 properties.getProperty("sample.scenarios", "all"),
                 Boolean.parseBoolean(properties.getProperty("sample.stream-trace", "false")),
-                properties.getProperty("sample.fault-arm-file", ""));
+                properties.getProperty("sample.fault-arm-file", ""),
+                properties.getProperty("sample.test-d1-source-leave-file", ""));
     }
 
     private static String require(Properties properties, String key) {

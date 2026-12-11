@@ -340,7 +340,7 @@ task_t<void> mesh_node_host_service_t::drain_application_owner (
     const auto deadline = std::chrono::steady_clock::now () + dispatch_limits::owner_time_budget;
     try {
         const mesh::service_mailbox_t::application_dispatch_t dispatch =
-          [&] (const host::ready_record_t &ready, const host::receive_record_t &record,
+          [&] (const host::ready_record_t &ready, host::receive_record_t &record,
                std::vector<zlink::message_t> parts, application_job_queue_t::permit_t permit) {
               dispatch_application (owned_node, owned_registration, ready, record,
                                     std::move (parts), reject_only, services, serializers, filters,

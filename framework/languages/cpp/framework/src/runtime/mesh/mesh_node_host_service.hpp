@@ -155,7 +155,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     dispatch_application (const std::shared_ptr<detail::mesh_node_runtime_t> &node,
                           const std::shared_ptr<detail::mesh_node_builder_state_t> &registration,
                           const host::ready_record_t &owner,
-                          const host::receive_record_t &record,
+                          host::receive_record_t &record,
                           std::vector<zlink::message_t> parts,
                           bool reject_only,
                           service_provider_t *services,
