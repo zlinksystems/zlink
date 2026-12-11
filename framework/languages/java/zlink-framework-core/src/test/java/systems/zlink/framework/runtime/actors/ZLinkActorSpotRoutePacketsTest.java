@@ -53,7 +53,7 @@ final class ZLinkActorSpotRoutePacketsTest {
     }
 
     @Test
-    void malformedJoinAndTransferMetadataReportProtocolError() {
+    void malformedJoinMetadataReportsProtocolError() {
         try (Message malformed = Message.from("malformed metadata")) {
             assertEquals(
                     ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
@@ -69,14 +69,6 @@ final class ZLinkActorSpotRoutePacketsTest {
                                     ZLinkFrameworkException.class,
                                     () ->
                                             ZLinkActorEntrySpotRoutePackets.decodeJoinReply(
-                                                    malformed))
-                            .kind());
-            assertEquals(
-                    ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                    assertThrows(
-                                    ZLinkFrameworkException.class,
-                                    () ->
-                                            ZLinkActorSpotRoutePackets.decodeTransferRequest(
                                                     malformed))
                             .kind());
         }

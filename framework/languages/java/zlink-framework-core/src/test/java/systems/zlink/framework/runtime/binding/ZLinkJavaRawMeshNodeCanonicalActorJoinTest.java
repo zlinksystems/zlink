@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.binding;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -16,7 +17,9 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import zlink.framework.service.v1.ServiceWireV1;
@@ -34,6 +37,18 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
+    @Test
+    void malformedActorJoinTransferReportsProtocolError() {
+        var invalid = ServiceWireV1.ServiceRecord.newBuilder()
+                .setActorJoin(ServiceWireV1.ActorJoin.newBuilder().setCorrelation(42))
+                .build();
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> ZLinkServiceM6AWireCodec.validateRecord(invalid, 2, 0));
+        int[] terminal = ZLinkJavaRawMeshNode.relayedFailurePair(failure);
+        assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                ZLinkBackendRequestResult.fromWireTerminal(terminal[0]).toFrameworkErrorKind(terminal[1]));
+    }
+
     @Test
     void localActorLeftReportsAllCleanupFailuresOnceWithoutResubmission() {
         AtomicReference<Throwable> reportedFailure = new AtomicReference<>();

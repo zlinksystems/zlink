@@ -5368,7 +5368,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 0L,
                 0L,
                 0L,
-                null,
                 new byte[0],
                 actor.getTargetNodeGeneration(),
                 actor.getExpectedAuthorityOwnerGeneration(),
