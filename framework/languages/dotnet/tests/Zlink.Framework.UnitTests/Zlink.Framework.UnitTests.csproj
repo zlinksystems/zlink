@@ -64,6 +64,7 @@
         <Compile Include="Runtime/BoundSessionSendFixture.cs"/>
         <Compile Include="Runtime/BoundSessionSendIngressTests.cs"/>
         <Compile Include="Runtime/BoundSessionSendIngressTests.Sender.cs"/>
+        <Compile Include="Runtime/BoundSessionSendIngressTests.Lease.cs"/>
         <Compile Include="Runtime/SessionActorCoordinatorTests.BoundSessionSend.cs"/>
         <Compile Include="Runtime/BoundSessionCloseOrderTests.cs"/>
         <Compile Include="Runtime/BoundSessionReplacementCloseTests.cs"/>

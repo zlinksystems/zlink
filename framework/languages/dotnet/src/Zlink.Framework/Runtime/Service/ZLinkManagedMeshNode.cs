@@ -1607,7 +1607,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     // 04-session/02-session-actor-binding §6/§8.1: ingress only decodes and
     // orders the record; the Session owner's binding lane decides admission.
-    private bool ProcessBoundSessionSend(RoutingId sourceRid, byte[] head, Received received)
+    private bool ProcessBoundSessionSend(
+        RoutingId sourceRid,
+        byte[] head,
+        Received received,
+        ref RawIngressOwnership ownership
+    )
     {
         ServiceWireCodec.BoundSessionSend36 record;
         try
@@ -1656,18 +1661,26 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (handler is null)
             return false;
         // The routed scheduler is the ordered one-way ingress lane: pushes from
-        // one node reach the Session owner's binding lane in ingress order.
-        RunRoutedOperation(async () =>
-        {
-            try
+        // one node reach the Session owner's binding lane in ingress order. A push
+        // has no application turn on this node, so the ingress admission lease is
+        // held until the routed operation starts (the bound that keeps the routed
+        // queue from growing without limit) and released there.
+        var permit = ownership.TakeAdmission();
+        if (
+            !RunRoutedOperation(async () =>
             {
-                await handler(sourceRid, record, frame).ConfigureAwait(false);
-            }
-            catch (Exception failure) when (_logicalMulticastDispatchErrors is { } reporter)
-            {
-                reporter.ReportRuntimeTaskException(nameof(ProcessBoundSessionSend), failure);
-            }
-        });
+                permit?.Dispose();
+                try
+                {
+                    await handler(sourceRid, record, frame).ConfigureAwait(false);
+                }
+                catch (Exception failure) when (_logicalMulticastDispatchErrors is { } reporter)
+                {
+                    reporter.ReportRuntimeTaskException(nameof(ProcessBoundSessionSend), failure);
+                }
+            })
+        )
+            permit?.Dispose();
         return false;
     }
 
@@ -7749,7 +7762,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 return ProcessStateful(sourceRid, sourceGeneration, stateful, ref ownership);
             }
             case ServiceWireConstants.Command.BoundSessionSend:
-                return ProcessBoundSessionSend(sourceRid, head.ToArray(), received);
+                return ProcessBoundSessionSend(sourceRid, head.ToArray(), received, ref ownership);
             case ServiceWireConstants.Command.ActorJoin:
             {
                 if (

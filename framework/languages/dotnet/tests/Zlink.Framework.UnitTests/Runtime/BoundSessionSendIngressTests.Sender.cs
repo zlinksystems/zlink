@@ -69,7 +69,7 @@ public sealed partial class BoundSessionSendIngressTests
                     for (var index = 0; index < received.Parts.Count; index++)
                     {
                         var frame = received.Parts[index].ToArray();
-                        if (head < 0 && frame is [0x5A, 0x4D, 0x01, 36, ..])
+                        if (head < 0 && frame is [0x5A, 0x4D, 0x01, (byte)ServiceWireConstants.Command.BoundSessionSend, ..])
                             head = frames.Count;
                         frames.Add(frame);
                     }

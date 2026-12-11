@@ -1,3 +1,4 @@
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
@@ -74,15 +75,17 @@ public sealed partial class EntrySpotActorDispatchTests
                 1,
                 7
             );
+            // Through the handler the Spot node runtime registered on the node: the same
+            // path a record 36 takes from the mesh ingress.
+            var handler = Assert.IsType<Func<RoutingId, ServiceWireCodec.BoundSessionSend36, byte[], ValueTask>>(
+                node.BoundSessionSendHandler
+            );
+            var pushFrame = ZLinkStreamFrameCodec.Encode(
+                ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("push-terminal")).Span,
+                [1]
+            );
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await runtime.AdmitBoundSessionSendAsync(
-                    node.RoutingId,
-                    record,
-                    ZLinkStreamFrameCodec.Encode(
-                        ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("push-terminal")).Span,
-                        [1]
-                    )
-                )
+                await handler(node.RoutingId, record, pushFrame)
             );
             Assert.Same(transportFailure, failure.InnerException);
             Assert.Equal(
@@ -90,6 +93,22 @@ public sealed partial class EntrySpotActorDispatchTests
                 ZLinkTraceFormat.DispatchReasonKey(ZLinkDispatchErrorReporter.ReasonFrom(failure))
             );
             Assert.Equal(1, stream.Attempts);
+            // The failed push is recorded once with the flow vocabulary: a drop with the
+            // classified reason, identified as boundSessionSend(36) and the session.
+            var diagnostic = Assert.Single(
+                flow.Events,
+                item => item.PacketName == "boundSessionSend(36)" && item.Action == "drop"
+            );
+            Assert.Equal(reason, diagnostic.Reason);
+            Assert.Equal(stream.SessionId, diagnostic.StreamSessionId);
+            await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await handler(node.RoutingId, record, pushFrame)
+            );
+            Assert.Equal(2, stream.Attempts);
+            Assert.Equal(
+                2,
+                flow.Events.Count(item => item.PacketName == "boundSessionSend(36)" && item.Action == "drop")
+            );
             Assert.Equal(
                 ZLinkDispatchErrorReason.HandlerException,
                 ZLinkDispatchErrorReporter.ReasonFrom(

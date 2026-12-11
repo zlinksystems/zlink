@@ -16306,9 +16306,12 @@ public sealed partial class EntrySpotActorDispatchTests
             byte[] Frame
         )> BoundSessionPushes { get; } = [];
 
+        // The handler the Spot node runtime registers: the production wiring of record 36.
+        public Func<RoutingId, ServiceWireCodec.BoundSessionSend36, byte[], ValueTask>? BoundSessionSendHandler { get; private set; }
+
         public void SetBoundSessionSendHandler(
             Func<RoutingId, ServiceWireCodec.BoundSessionSend36, byte[], ValueTask> handler
-        ) { }
+        ) => BoundSessionSendHandler = handler;
 
         public SubmitResult SendBoundSession(
             RoutingId sessionNodeRid,

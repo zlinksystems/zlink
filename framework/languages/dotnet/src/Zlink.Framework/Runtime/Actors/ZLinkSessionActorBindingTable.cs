@@ -295,7 +295,7 @@ internal readonly record struct ZLinkSessionBindingTombstone(
 internal sealed class ZLinkSessionActorBindingTable
 {
     // docs#92 fixes the wire binding generation at 1 because slots are never reused within a session.
-    private const ushort FixedWireBindingGeneration = 1;
+    internal const ushort FixedWireBindingGeneration = 1;
 
     private static readonly (EventId Id, string Message) LateSessionRouteUpdate = (
         new EventId(28002, "late_session_route_update"),
@@ -638,7 +638,8 @@ internal sealed class ZLinkSessionActorBindingTable
     internal ValueTask<ZLinkSessionOutboundAdmission> AdmitBoundSessionPushAsync(
         ZLinkSessionPushIdentity push,
         byte[] frame,
-        byte? unreliableChannel
+        byte? unreliableChannel,
+        Action<RoutingId>? onSession = null
     ) =>
         AdmitAsync(
             push.ActorId,
@@ -646,14 +647,16 @@ internal sealed class ZLinkSessionActorBindingTable
                 entry.ObjectGeneration == push.ObjectGeneration
                 && entry.BindingGeneration == push.ExpectedBindingGeneration,
             frame,
-            unreliableChannel
+            unreliableChannel,
+            onSession
         );
 
     private async ValueTask<ZLinkSessionOutboundAdmission> AdmitAsync(
         string actorIdText,
         Func<ZLinkSessionBindingEntry, bool> matchesBinding,
         byte[] frame,
-        byte? unreliableChannel
+        byte? unreliableChannel,
+        Action<RoutingId>? onSession = null
     )
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -670,6 +673,9 @@ internal sealed class ZLinkSessionActorBindingTable
                     );
                     return;
                 }
+                // The binding entry is the one place that knows the session's routing id.
+                if (entry.Context.RoutingId is { } sessionRid)
+                    onSession?.Invoke(sessionRid);
                 if (!matchesBinding(entry))
                 {
                     result = new ZLinkSessionOutboundAdmission(

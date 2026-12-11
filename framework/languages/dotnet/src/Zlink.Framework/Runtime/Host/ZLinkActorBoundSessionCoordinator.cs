@@ -104,7 +104,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     // record carries 0x10 and a channel).
     internal async ValueTask<RemotePushDelivery> AdmitBoundSessionSendAsync(
         ServiceWireCodec.BoundSessionSend36 record,
-        byte[] frame
+        byte[] frame,
+        Action<RoutingId>? onSession = null
     )
     {
         var admission = await _sessionBindings
@@ -115,7 +116,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                     record.ExpectedBindingGeneration.Value
                 ),
                 frame,
-                record.Channel?.Value
+                record.Channel?.Value,
+                onSession
             )
             .ConfigureAwait(false);
         return admission.Kind switch
