@@ -184,7 +184,7 @@ public final class ZLinkSendFrameContainerAllocationTest {
         final AtomicReference<Throwable> receiveFailure = new AtomicReference<>();
         final byte[] metadata = ZLinkApplicationMetadata.empty().with("trace", "value").encode();
         volatile CountDownLatch deliveries;
-        volatile java.util.Map<String, String> expectedMetadata;
+        volatile java.util.Map<String, String> expectedMetadata = java.util.Map.of();
 
         Fixture() throws Exception {
             this(null);

@@ -322,14 +322,14 @@ final class ZLinkJavaActorAuthorityFailureTest {
                             null,
                             new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                     new ZLinkBackendActorRef(target, "actor", 1), 1, 1, 1));
-            List<byte[]> frames;
+            List<Message> frames;
             try (var message = Message.from("{}")) {
-                frames = ZLinkRouteMeshApplicationWire.bytes(
+                frames = ZLinkRouteMeshApplicationWire.messages(
                         ZLinkRouteMeshApplicationWire.actor(header, new byte[0]), List.of(message));
             }
-            var received = new Received();
+            var received = systems.zlink.internal.ContractAccess.received(source, frames.toArray(Message[]::new));
             ReceivedTesting.setRouteGeneration(received, 1);
-            var inbound = new ZLinkJavaRawServicePort.Inbound(source, request ? token : null, frames, received);
+            var inbound = new ZLinkJavaRawServicePort.Inbound(source, request ? token : null, received);
             node.dispatch(inbound);
             return inbound;
         }

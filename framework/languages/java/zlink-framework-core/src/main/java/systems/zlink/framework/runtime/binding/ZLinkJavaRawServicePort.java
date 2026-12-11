@@ -846,9 +846,7 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
         }
 
         long payloadFrameSize() {
-            if (frames.size() != 2) return -1;
-            var messages = received.parts();
-            return messages.size() == 2 ? messages.get(1).size() : frames.get(1).length;
+            return frames.size() == 2 ? received.parts().get(1).size() : -1;
         }
 
         java.nio.ByteBuffer payloadBuffer() {
