@@ -8,10 +8,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 
 #include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace
@@ -454,6 +458,108 @@ void test_context_term_with_finite_linger ()
     check_context_term_with_live_connection (100);
 }
 
+void open_server ()
+{
+    context = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (context);
+    server = zlink_socket (context, ZLINK_SOCKET_STREAM);
+    TEST_ASSERT_NOT_NULL (server);
+    const auto mode = ZLINK_STREAM_RECV_MODE_PACKET;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_stream_option (
+      server, ZLINK_STREAM_OPT_RECV_MODE, &mode, sizeof mode));
+}
+
+void test_version_negotiation_after_reopen ()
+{
+    for (int i = 0; i < 2; ++i) {
+        bind_server ();
+        close_server ();
+        terminate_context ();
+        open_server ();
+    }
+    bind_server ();
+
+    relay = socket (AF_INET, SOCK_DGRAM, 0);
+    TEST_ASSERT_TRUE (relay >= 0);
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+    address.sin_port = htons (port);
+    TEST_ASSERT_EQUAL_INT (0, connect (relay, reinterpret_cast<sockaddr *> (&address),
+                                      sizeof address));
+    // A padded QUIC v2 Initial invariant header with eight-byte CIDs.
+    const uint8_t initial[1200] = {
+      0xd0, 0x6b, 0x33, 0x43, 0xcf,
+      8, 1, 2, 3, 4, 5, 6, 7, 8,
+      8, 9, 10, 11, 12, 13, 14, 15, 16};
+    TEST_ASSERT_EQUAL_INT (sizeof initial, send (relay, initial, sizeof initial, 0));
+    pollfd ready = {relay, POLLIN, 0};
+    TEST_ASSERT_EQUAL_INT (1, poll (&ready, 1, wait_ms));
+    uint8_t reply[sizeof initial];
+    constexpr size_t version_size = 4;
+    constexpr size_t cid_field_size = 1 + 8;
+    constexpr size_t first_cid = 1 + version_size;
+    constexpr size_t second_cid = first_cid + cid_field_size;
+    constexpr size_t header_size = second_cid + cid_field_size;
+    TEST_ASSERT_EQUAL_INT (header_size + 2 * version_size,
+                           recv (relay, reply, sizeof reply, 0));
+    TEST_ASSERT_TRUE (reply[0] & 0x80);
+    const uint8_t vn_version[version_size] = {};
+    TEST_ASSERT_EQUAL_MEMORY (vn_version, reply + 1, version_size);
+    TEST_ASSERT_EQUAL_MEMORY (initial + second_cid, reply + first_cid, cid_field_size);
+    TEST_ASSERT_EQUAL_MEMORY (initial + first_cid, reply + second_cid, cid_field_size);
+    // msquic advertises one reserved version followed by its supported list.
+    for (size_t i = 0; i < version_size; ++i)
+        TEST_ASSERT_EQUAL_UINT (0x0a, reply[header_size + i] & 0x0f);
+    const uint8_t v1[] = {0, 0, 0, 1};
+    TEST_ASSERT_EQUAL_MEMORY (v1, reply + header_size + version_size, version_size);
+}
+
+char exit_child_arg[] = "--exit-with-live-quic-connection";
+
+void exit_with_live_quic_connection ()
+{
+    bind_server ();
+    start_client (clients[0]);
+    expect_ready ();
+    cleanup_tls_test_files (tls_files);
+    // Keep both endpoints and the Core context active through static teardown.
+    std::exit (0);
+}
+
+void test_exit_without_context_term ()
+{
+    int handshake_ivl = 0;
+    size_t size = sizeof handshake_ivl;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_option (
+      server, ZLINK_OPT_HANDSHAKE_IVL, &handshake_ivl, &size));
+    char executable[] = "/proc/self/exe";
+    char *args[] = {executable, exit_child_arg, nullptr};
+    pid_t child;
+    TEST_ASSERT_EQUAL_INT (0, posix_spawn (&child, executable, nullptr, nullptr,
+                                         args, environ));
+
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (handshake_ivl);
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid (child, &status, WNOHANG);
+        if (waited == child) {
+            TEST_ASSERT_TRUE_MESSAGE (WIFEXITED (status), "QUIC child terminated by a signal");
+            TEST_ASSERT_EQUAL_INT (0, WEXITSTATUS (status));
+            return;
+        }
+        if (waited == -1 && errno != EINTR)
+            TEST_FAIL_MESSAGE ("waitpid failed for the QUIC child");
+        msleep (1);
+    } while (clock_type::now () < deadline);
+
+    kill (child, SIGKILL);
+    while (waitpid (child, &status, 0) == -1 && errno == EINTR) {
+    }
+    TEST_FAIL_MESSAGE ("QUIC child did not exit within HANDSHAKE_IVL");
+}
+
 void test_receive_window ()
 {
     bind_server ();
@@ -486,13 +592,7 @@ void setUp ()
 {
     port = 0;
     relay = -1;
-    context = zlink_ctx_new ();
-    TEST_ASSERT_NOT_NULL (context);
-    server = zlink_socket (context, ZLINK_SOCKET_STREAM);
-    TEST_ASSERT_NOT_NULL (server);
-    const auto mode = ZLINK_STREAM_RECV_MODE_PACKET;
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_stream_option (
-      server, ZLINK_STREAM_OPT_RECV_MODE, &mode, sizeof mode));
+    open_server ();
     tls_files = make_tls_test_files ();
     TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, MsQuicOpen2 (&quic));
     const QUIC_REGISTRATION_CONFIG config = {"zlink-quic-test", QUIC_EXECUTION_PROFILE_LOW_LATENCY};
@@ -531,10 +631,16 @@ void tearDown ()
     cleanup_tls_test_files (tls_files);
 }
 
-int main ()
+int main (int argc_, char **argv_)
 {
     setup_test_environment ();
     UNITY_BEGIN ();
+    if (argc_ == 2 && strcmp (argv_[1], exit_child_arg) == 0) {
+        RUN_TEST (exit_with_live_quic_connection);
+        return UNITY_END ();
+    }
+    RUN_TEST (test_exit_without_context_term);
+    RUN_TEST (test_version_negotiation_after_reopen);
     RUN_TEST (test_options_and_bind);
     RUN_TEST (test_ready_and_disconnect);
     RUN_TEST (test_alpn_mismatch);

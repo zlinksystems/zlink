@@ -8,6 +8,7 @@
 #include "sockets/common/socket_base.hpp"
 
 #include <cstring>
+#include <mutex>
 #include <new>
 
 namespace
@@ -30,19 +31,42 @@ QUIC_STATUS configure_server_version (const QUIC_API_TABLE &api_)
       nullptr, QUIC_PARAM_GLOBAL_VERSION_SETTINGS, sizeof versions, &versions);
 }
 
-struct msquic_server_api_t
+std::mutex server_api_mutex;
+const QUIC_API_TABLE *server_api = nullptr;
+size_t server_api_refs = 0;
+
+QUIC_STATUS acquire_server_api (const QUIC_API_TABLE *&api_)
 {
-    msquic_server_api_t () : status (MsQuicOpen2 (&api))
-    {
-        if (QUIC_SUCCEEDED (status))
-            status = configure_server_version (*api);
+    const std::lock_guard<std::mutex> lock (server_api_mutex);
+    if (server_api_refs == 0) {
+        const QUIC_API_TABLE *api = nullptr;
+        QUIC_STATUS status = MsQuicOpen2 (&api);
+        if (QUIC_FAILED (status))
+            return status;
+
+        // The last API close clears the settings (library.c:740,868).
+        status = configure_server_version (*api);
+        if (QUIC_FAILED (status)) {
+            MsQuicClose (api);
+            return status;
+        }
+        server_api = api;
     }
 
-    ~msquic_server_api_t () { MsQuicClose (api); }
+    ++server_api_refs;
+    api_ = server_api;
+    return QUIC_STATUS_SUCCESS;
+}
 
-    const QUIC_API_TABLE *api = nullptr;
-    QUIC_STATUS status;
-};
+void release_server_api ()
+{
+    const std::lock_guard<std::mutex> lock (server_api_mutex);
+    zlink_assert (server_api_refs > 0);
+    if (--server_api_refs == 0) {
+        MsQuicClose (server_api);
+        server_api = nullptr;
+    }
+}
 
 std::string udp_uri (const QUIC_ADDR &address_)
 {
@@ -182,6 +206,8 @@ quic_listener_t::~quic_listener_t ()
         _api->ConfigurationClose (_configuration);
     if (_registration)
         _api->RegistrationClose (_registration);
+    if (_api)
+        release_server_api ();
 }
 
 int quic_listener_t::set_local_address (const char *address_)
@@ -239,11 +265,7 @@ int quic_listener_t::set_local_address (const char *address_)
         }
     }
 
-    // The last API close clears the global version settings
-    // (msquic/src/core/library.c:740,868). Keep one API reference for all binds.
-    static const msquic_server_api_t server_api;
-    _api = server_api.api;
-    QUIC_STATUS status = server_api.status;
+    QUIC_STATUS status = acquire_server_api (_api);
     if (QUIC_SUCCEEDED (status))
         status = _api->RegistrationOpen (&registration, &_registration);
     if (QUIC_SUCCEEDED (status))
