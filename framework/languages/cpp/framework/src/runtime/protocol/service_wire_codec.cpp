@@ -3262,6 +3262,8 @@ std::vector<std::uint8_t> encode_raw_application_payload (const application_payl
 
 zlink::message_t encode_service_payload_frame (const application_payload_t &application)
 {
+    if (const auto *encode = application.envelope_encoder ())
+        return encode->encode_service_payload ();
     auto result = native_wire_writer_t (application_body_size (application));
     append_application_body (result, application);
     return std::move (result).take ();
@@ -3316,12 +3318,18 @@ encode_application_envelope_message (std::size_t header_size,
                                      const std::function<void (std::span<std::byte>)> &write_header,
                                      std::span<const std::byte> body,
                                      const std::optional<std::string> &flow_id,
-                                     std::optional<flow_origin_t> flow_origin)
+                                     std::optional<flow_origin_t> flow_origin,
+                                     bool wrapped)
 {
     envelope_parts_t payload{{envelope_part_t{header_size, &write_header, {}},
                               envelope_part_t{body.size (), nullptr, body}},
                              flow_id,
                              flow_origin};
+    if (!wrapped) {
+        auto frame = native_wire_writer_t (application_body_size (payload));
+        append_application_body (frame, payload);
+        return std::move (frame).take ();
+    }
     return encode_application_payload_into<native_wire_writer_t> (payload).take ();
 }
 
