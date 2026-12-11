@@ -254,7 +254,7 @@ class actor_gateway_state_t
                                                 std::string,
                                                 std::chrono::milliseconds)>;
     using join_entry_spot_dispatcher_t = std::function<task_t<actor_join_reply_t> (
-      const actor_ref_t &, const zlink::message_t &, std::chrono::milliseconds)>;
+      const actor_ref_t &, const zlink::message_t &, std::chrono::milliseconds, bool)>;
     using relay_dispatcher_t = std::function<request_task_t<std::optional<zlink::message_t>> (
       const actor_ref_t &,
       actor_context_t,
