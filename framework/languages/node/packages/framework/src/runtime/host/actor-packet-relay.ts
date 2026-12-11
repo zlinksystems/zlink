@@ -247,6 +247,7 @@ export class ZLinkActorPacketRelay {
     const terminal = this.submitActorRequest(ref.meshName, node, target, parts, frameHeader.name, {
       routeFence, boundSession, onAdmitted
     });
+    await Promise.race([admission, terminal]);
     const { name, requestSeq, metadata } = frameHeader;
     const responseMetadata = streamMetadataMap(metadata);
     this.options.detachedTaskRunner.runDetached('remote bound Session Actor request', async () => {
@@ -260,7 +261,6 @@ export class ZLinkActorPacketRelay {
       );
       if (!sent) throw new Error('Bound Session Actor request response route is unavailable.');
     });
-    await Promise.race([admission, terminal.then(() => undefined, () => undefined)]);
     return true;
   }
 

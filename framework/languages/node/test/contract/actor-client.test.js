@@ -9,6 +9,7 @@ const {
 const { Message, RequestResult } = require('@zlink-systems/zlink');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { createHook } = require('node:async_hooks');
+const { actorAuthorityPayload } = require('./helpers/location-aggregate-fixture');
 
 class ActorNotify { constructor(value) { this.value = value; } }
 class ActorAsk { constructor(value) { this.value = value; } }
@@ -79,6 +80,33 @@ function createStoreResolver(authority, remainingLeaseMs, onRead = () => {}) {
       async ownerTokenLeaseDeadlineMs() { return remainingLeaseMs <= 0 ? -Infinity : performance.now() + remainingLeaseMs; }
     }
   });
+}
+
+function actorSnapshot(
+  rid = 'node-a',
+  version = 'v1',
+  { nodeGeneration = 7n, ownerId = 'owner-a', leaseGeneration = 3n, authorityGeneration = 4n } = {}
+) {
+  const meshName = 'play-mesh';
+  const payload = actorAuthorityPayload('actor-1', {
+    meshName,
+    nodeRid: rid,
+    nodeLifecycleGeneration: nodeGeneration,
+    owner: { ownerId, leaseGeneration }
+  }, 'ready', 'Player');
+  return {
+    kind: 'snapshot',
+    allocation: {
+      objectKind: 'actor', state: 'active', stableType: 'Player',
+      descriptor: { meshName, rid }, descriptorLifecycleGeneration: nodeGeneration
+    },
+    payload,
+    objectGeneration: 1n,
+    ownerId,
+    ownerLeaseGeneration: leaseGeneration,
+    authorityOwnerGeneration: authorityGeneration,
+    storeVersion: { value: version }
+  };
 }
 
 const actorReplyFixture = require('../../../../runtime/conformance/actor-reply-framing-v1.json');
@@ -166,6 +194,25 @@ test('Actor reply encoder preserves response schema and uses default JSON for er
   const frame = framework.decodeStreamFrame(error);
   assert.equal(framework.decodeStreamHeader(frame.header).codec, framework.ZLinkStreamCodec.Json);
   assert.deepEqual(JSON.parse(Buffer.from(frame.payload).toString()), { value: 2147483648 });
+  const { decodeActorCompletion } = require('../../packages/framework/dist/runtime/actors/actor-client');
+  const protobuf = Buffer.from([0x08, 0x07]);
+  const protobufSerializers = new Map([['application/x-protobuf', {
+    canSerialize: () => true,
+    serialize: () => framework.ZLinkEncodedPayload.from(protobuf),
+    deserialize(payload) {
+      assert.deepEqual(Buffer.from(payload.view()), protobuf);
+      return { value: 7 };
+    }
+  }]]);
+  const [typedReply] = encodeActorReply(request, framework.ZLinkStreamMessageKind.Response,
+    { value: 7 }, protobufSerializers, false);
+  assert.equal(framework.decodeStreamHeader(framework.decodeStreamFrame(typedReply).header).codec,
+    framework.ZLinkStreamCodec.Protobuf);
+  assert.deepEqual(decodeActorCompletion({
+    terminalResult: RequestResult.Ok,
+    failureErrno: 0,
+    parts: [Message.from(typedReply)]
+  }, protobufSerializers, 'ActorReplyCodecContract'), { value: 7 });
 });
 
 const actorErrorFixture = require('../../../../runtime/conformance/actor-error-payload-v1.json');
@@ -206,13 +253,7 @@ test('cached actor requests share each reserved management visit and idle stops 
   const expire = t.mock.method(OperationRegistry.prototype, 'expire');
   const startedAt = performance.now();
   const scheduled = t.mock.method(globalThis, 'setTimeout');
-  const resolver = createStoreResolver({
-    kind: 'snapshot', allocation: {
-      objectKind: 'actor', state: 'active', stableType: 'Player',
-      descriptor: { meshName: 'play-mesh', rid: 'node-a' }, descriptorLifecycleGeneration: 7n
-    }, payload: Buffer.alloc(0), objectGeneration: 1n, ownerId: 'owner-a',
-    ownerLeaseGeneration: 3n, authorityOwnerGeneration: 4n, storeVersion: { value: 'v1' }
-  }, 10000);
+  const resolver = createStoreResolver(actorSnapshot(), 10000);
   assert.equal((await resolver.resolveDirectActorRoute('actor-1')).kind, 'ready');
   const client = createActorClient({
     nodeProvider: () => ({ requestToActor() { return operationId; } }),
@@ -814,38 +855,23 @@ test('actor client preserves ActorRouteNotFound for a missing actor route', asyn
 
 test('public Find reads the current authority and leaves the request route cache untouched', async () => {
   const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
-  const snapshot = (rid, version) => ({
-    kind: 'snapshot', allocation: {
-      objectKind: 'actor', state: 'active', stableType: 'Player',
-      descriptor: { meshName: 'play-mesh', rid }, descriptorLifecycleGeneration: 7n
-    }, payload: Buffer.alloc(0), objectGeneration: 1n, ownerId: 'owner-a',
-    ownerLeaseGeneration: 3n, authorityOwnerGeneration: 4n, storeVersion: { value: version }
-  });
-  let authority = snapshot('node-a', 'v1');
+  let authority = actorSnapshot('node-a', 'v1');
   const resolver = createStoreResolver(() => authority, 10000);
 
   assert.equal(String((await resolver.resolveActorRef('actor-1')).nodeRid), 'node-a');
   assert.deepEqual(resolver[inspectRuntime]().directActorRouteKeys, [], 'Find must not store a route');
 
-  authority = snapshot('node-b', 'v2');
+  authority = actorSnapshot('node-b', 'v2');
   assert.equal(String((await resolver.resolveDirectActorRoute('actor-1')).route.actorRef.nodeRid), 'node-b',
     'a request after the owner change must resolve the new owner');
 
-  authority = snapshot('node-c', 'v3');
+  authority = actorSnapshot('node-c', 'v3');
   assert.equal(String((await resolver.resolveActorRef('actor-1')).nodeRid), 'node-c',
     'Find must read the Store, not the cached request route');
 });
 
 test('direct actor resolver maps an active authority with an expired owner lease to Unavailable', async () => {
-  const resolver = createStoreResolver({
-    kind: 'snapshot',
-    allocation: { state: 'active' },
-    payload: Buffer.alloc(0),
-    objectGeneration: 1n,
-    ownerId: 'owner-a',
-    ownerLeaseGeneration: 3n,
-    authorityOwnerGeneration: 7n
-  }, 0);
+  const resolver = createStoreResolver(actorSnapshot('node-a', 'v1', { authorityGeneration: 7n }), 0);
 
   const previousDebug = process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION;
 
@@ -1310,13 +1336,7 @@ test('Actor route infrastructure admission cannot complete the user request admi
             ), identityRequestReply, identityRequestReply);
           } finally { infrastructure.close(); }
           await routeGate;
-          return {
-            kind: 'snapshot', allocation: {
-              objectKind: 'actor', state: 'active', stableType: 'Player',
-              descriptor: { meshName: 'play-mesh', rid: 'node-a' }, descriptorLifecycleGeneration: 7n
-            }, payload: Buffer.alloc(0), objectGeneration: 1n, ownerId: 'owner-a',
-            ownerLeaseGeneration: 3n, authorityOwnerGeneration: 4n, storeVersion: { value: 'v1' }
-          };
+          return actorSnapshot();
         }
       },
       locationStore: unusedStore,
@@ -1431,7 +1451,7 @@ test('Actor direct physical receiver decodes late reply after original cancellat
   const { ServiceMailbox } = require('../../packages/framework/dist/runtime/foundation/service-mailbox');
   const runtime = new RequestRuntime();
   const table = new ZLinkMeshCompletionTable();
-  const frame = [Message.from(Buffer.from(framework.encodeStreamFrame({ kind: framework.ZLinkStreamMessageKind.Response, codec: framework.ZLinkStreamCodec.MessagePack, flags: framework.ZLinkStreamHeaderFlags.None, name: '', metadata: new Map() }, Buffer.from([1]))))];
+  const frame = [Message.from(Buffer.from(framework.encodeStreamFrame({ kind: framework.ZLinkStreamMessageKind.Response, codec: framework.ZLinkStreamCodec.Json, flags: framework.ZLinkStreamHeaderFlags.None, name: '', metadata: new Map() }, Buffer.from('1'))))];
   const bytes = Buffer.from(frame[0].data());
   frame[0].close();
   let submits = 0; let deserializeCalls = 0; let deliver; const controller = new AbortController();
@@ -1566,7 +1586,7 @@ test(`Actor real direct late physical/${terminal}/${codec}`, async (t) => {
   const { ServiceMailbox } = require('../../packages/framework/dist/runtime/foundation/service-mailbox');
   const runtime = new RequestRuntime();
   const table = new ZLinkMeshCompletionTable();
-  const frame = [Message.from(Buffer.from(framework.encodeStreamFrame({ kind: framework.ZLinkStreamMessageKind.Response, codec: framework.ZLinkStreamCodec.MessagePack, flags: framework.ZLinkStreamHeaderFlags.None, name: '', metadata: new Map() }, Buffer.from([1]))))];
+  const frame = [Message.from(Buffer.from(framework.encodeStreamFrame({ kind: framework.ZLinkStreamMessageKind.Response, codec: framework.ZLinkStreamCodec.Json, flags: framework.ZLinkStreamHeaderFlags.None, name: '', metadata: new Map() }, Buffer.from('1'))))];
   const bytes = codec === 'malformed' ? Buffer.from('invalid STREAM') : Buffer.from(frame[0].data());
   frame[0].close();
   let submits = 0; let deserializeCalls = 0; let deliver; const controller = new AbortController();
@@ -1689,13 +1709,7 @@ for (const outcome of ['missing Actor', 'changed owner', 'application NotFound']
       const { encodeAuthorityKey } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
       const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
       const { internalFrameworkWireReply } = require('../../packages/framework/dist/runtime/framework-errors-internal');
-      let authority = {
-        kind: 'snapshot', objectGeneration: 1n, authorityOwnerGeneration: 4n,
-        ownerId: 'owner-a', ownerLeaseGeneration: 3n, storeVersion: { value: 'v1' },
-        allocation: { objectKind: 'actor', state: 'active', stableType: 'Player',
-          descriptor: { meshName: 'play-mesh', rid: 'node-a' }, descriptorLifecycleGeneration: 7n },
-        payload: Buffer.alloc(0)
-      };
+      let authority = actorSnapshot();
       let reads = 0;
       const resolver = createStoreResolver(() => authority, 60_000, key => {
         reads++;
@@ -1744,10 +1758,9 @@ for (const outcome of ['missing Actor', 'changed owner', 'application NotFound']
       });
       await submitted;
       if (newer) {
-        authority = { ...authority, ownerId: 'owner-b', ownerLeaseGeneration: 5n,
-          authorityOwnerGeneration: 6n, storeVersion: { value: 'v2' },
-          allocation: { ...authority.allocation, descriptor: { meshName: 'play-mesh', rid: 'node-b' },
-            descriptorLifecycleGeneration: 9n } };
+        authority = actorSnapshot('node-b', 'v2', {
+          nodeGeneration: 9n, ownerId: 'owner-b', leaseGeneration: 5n, authorityGeneration: 6n
+        });
         resolver.observeActorAuthorityVersion('actor-1', 'v2');
         assert.equal((await resolver.resolveDirectActorRoute('actor-1')).route.actorRef.nodeRid, 'node-b');
       }

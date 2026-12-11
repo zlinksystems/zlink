@@ -696,13 +696,17 @@ test('authority Actor route carries every fence and a changed StoreVersion inval
   assert.equal(reads, 2);
 });
 
-test('authority Actor route projects a foreign payload from the canonical outer row', async () => {
+test('Actor routing projects canonical authority fences and reports unreadable payloads', async () => {
+  let payload = Buffer.from('foreign-payload-codec-is-opaque');
+  let reads = 0;
+  const leases = [];
   const authority = {
     async readAuthority() {
+      reads++;
       return {
         kind: 'snapshot',
         storeVersion: { value: 'foreign-v1' },
-        payload: Buffer.from('foreign-payload-codec-is-opaque'),
+        payload,
         objectGeneration: 7n,
         authorityOwnerGeneration: 17n,
         ownerId: 'foreign-owner',
@@ -731,11 +735,38 @@ test('authority Actor route projects a foreign payload from the canonical outer 
       actorStore: { resolveActor: unused },
       routeStore: { resolveRoute: unused }
     },
-    leaseTracker: { ownerTokenLeaseDeadlineMs: async () => performance.now() + 60_000 },
+    leaseTracker: {
+      async ownerTokenLeaseDeadlineMs(owner) {
+        leases.push(owner);
+        return performance.now() + 60_000;
+      }
+    },
     routeCacheMaxAgeMs: 15_000,
     monotonicNowMs: () => 0
   });
 
+  await assert.rejects(resolver.resolveDirectActorRoute('foreign-actor'), {
+    kind: framework.ZLinkFrameworkErrorKind.DataLost,
+    message: /Stored Actor authority payload is invalid/
+  });
+  assert.equal(reads, 1);
+  assert.deepEqual(leases, []);
+
+  payload = internal.encodeActorAuthorityIdentity({
+    actorType: 'ForeignPlayer',
+    actor: {
+      actorId: 'foreign-actor',
+      objectGeneration: 7n,
+      meshName: 'captured-play',
+      nodeRid: 'captured-node'
+    },
+    meshName: 'captured-play',
+    ownerNodeGeneration: 3n,
+    owner: { ownerId: 'captured-owner', leaseGeneration: 2n },
+    spotId: 'captured-entry',
+    spotGeneration: 1n,
+    spotKind: framework.ZLinkSpotKind.Entry
+  });
   const route = await resolveReadyActorRoute(resolver, 'foreign-actor');
   assert.equal(route.actorType, 'ForeignPlayer');
   assert.equal(route.actorRef.actorId, 'foreign-actor');
@@ -745,6 +776,10 @@ test('authority Actor route projects a foreign payload from the canonical outer 
   assert.equal(route.ownerNodeGeneration, 11n);
   assert.equal(route.authorityOwnerGeneration, 17n);
   assert.equal(route.ownerLeaseGeneration, 13n);
+  assert.equal(route.authorityStoreVersion, 'foreign-v1');
+  assert.deepEqual(await resolveReadyActorRoute(resolver, 'foreign-actor'), route);
+  assert.equal(reads, 2);
+  assert.deepEqual(leases, [{ ownerId: 'foreign-owner', leaseGeneration: 13n }]);
 });
 
 test('Message Follow invalidation deletes only the exact cached Actor route fence', async () => {

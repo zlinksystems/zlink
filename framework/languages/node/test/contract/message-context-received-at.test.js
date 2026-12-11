@@ -129,6 +129,8 @@ test('remote channel receipt keeps the injected time while waiting in the dispat
 });
 
 test('mailbox receive time reaches send and request handlers after queued delay', async () => {
+  const { SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE } =
+    require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
   const f = fixture();
   try {
     for (const kind of ['send', 'request']) {
@@ -150,6 +152,10 @@ test('mailbox receive time reaches send and request handlers after queued delay'
       const mailboxRecord = {
         owner: 'channel:orders',
         domain: 'application',
+        payloadDescriptor: {
+          packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+          contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+        },
         parts: [
           kind === 'send'
             ? serviceWire.encodeChannelSendHeader('orders')
