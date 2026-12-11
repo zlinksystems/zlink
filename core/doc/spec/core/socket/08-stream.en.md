@@ -155,7 +155,9 @@ without endpoint side effects. The connect token's format, verification and cons
   that attempt creates no connection, routing ID or event. Existing connections are not affected. The time limit for completing the handshake is `ZLINK_OPT_HANDSHAKE_IVL` ([socket common options](README.en.md)).
 - **Reliable path:** one bidirectional stream opened by the client carries the [§6.1](#61-wire-framing) PACKET frames byte for byte, back to back. The server allows exactly one client bidirectional stream
   and no unidirectional streams. Stream read boundaries are unrelated to frame boundaries. The receive, send, completion and connection-termination contracts, and SNDHWM, RCVHWM and WRITABLE, are the same as for a TCP connection
-  (`zlink_send_rid`, `zlink_stream_recv_packet`).
+  (`zlink_send_rid`, `zlink_stream_recv_packet`). SNDHWM, however, counts the send bytes the QUIC layer holds until the peer acknowledges them
+  (returned at send completion) in addition to the Core queue, so a connection's send memory stays within SNDHWM, and a next send of the same size
+  that a TCP connection accepts can fail with `EAGAIN` on `udp://`.
 - **Events:** when the QUIC handshake (TLS 1.3, ALPN, peer DATAGRAM support check) completes, `ZLINK_EVENT_ACCEPTED` and `ZLINK_EVENT_CONNECTION_READY` are raised (at the same point as for a TLS connection);
   a closed connection raises `ZLINK_EVENT_DISCONNECTED`. If the peer does not advertise DATAGRAM (`max_datagram_frame_size`), the handshake fails
   with `ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL` (errno `EPROTO`) without a routing ID. A connection attempt with a different ALPN is

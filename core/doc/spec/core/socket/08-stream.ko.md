@@ -148,7 +148,8 @@ UDP는 PACKET 수신 모드에서만 쓴다. RAW mode에서 `udp://`를 bind하�
   그 시도에는 연결·routing ID·이벤트가 생기지 않는다. 이미 연결된 연결에는 영향이 없다. 핸드셰이크 완료까지의 시간 상한은 `ZLINK_OPT_HANDSHAKE_IVL`이다([소켓 공통 option](README.ko.md)).
 - **신뢰 경로:** client가 여는 양방향 stream 하나에 [§6.1](#61-wire-framing)의 PACKET frame을 바이트 그대로 이어 싣는다. 서버는 client 양방향 stream 1개만 허용하고
   단방향 stream은 허용하지 않는다. stream의 읽기 경계와 frame 경계는 서로 상관없다. 수신·송신·완료·연결 종료와 SNDHWM·RCVHWM·WRITABLE 계약은 TCP 연결과 같다
-  (`zlink_send_rid`, `zlink_stream_recv_packet`).
+  (`zlink_send_rid`, `zlink_stream_recv_packet`). 다만 SNDHWM은 Core 큐에 더해 QUIC 계층이 상대 ACK 전까지 들고 있는 송신 바이트도 센다(송신 완료 때 반환).
+  그래서 연결 하나가 쓰는 송신 메모리는 SNDHWM 안에 머물고, 같은 크기의 다음 송신이 TCP에서는 들어가도 `udp://`에서는 `EAGAIN`일 수 있다.
 - **이벤트:** QUIC 핸드셰이크(TLS 1.3, ALPN, 상대 DATAGRAM 지원 확인)가 끝나면 `ZLINK_EVENT_ACCEPTED`와 `ZLINK_EVENT_CONNECTION_READY`(TLS 연결과 같은 시점),
   끊기면 `ZLINK_EVENT_DISCONNECTED`이다. 상대가 DATAGRAM(`max_datagram_frame_size`)을 광고하지 않으면 핸드셰이크 실패이고
   routing ID 없는 `ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL`(errno `EPROTO`)이다. ALPN이 다른 접속은 QUIC 계층이 연결을 만들기 전에
