@@ -318,7 +318,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 return reject ();
             received->classify (header);
             received->service_control =
-              std::make_shared<const ::zlink::framework::service::v1::ServiceRecord> (
+              std::make_shared<const protocol::service_control_record_t> (
                 std::move (service_ingress.record));
             return enqueue_received (
               route_received ("bound-session:" + send.actor.actor_id,
@@ -331,7 +331,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             const auto local = _topology.local_descriptor ();
             received->classify (header);
             received->service_control =
-              std::make_shared<const ::zlink::framework::service::v1::ServiceRecord> (
+              std::make_shared<const protocol::service_control_record_t> (
                 std::move (service_ingress.record));
             return admit_control (
               local, admitted->descriptor,
@@ -389,7 +389,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 return reject ();
             }
             received->classify (header);
-            received->service_control = std::make_shared<const ::zlink::framework::service::v1::ServiceRecord> (
+            received->service_control = std::make_shared<const protocol::service_control_record_t> (
               std::move (service_ingress.record));
             return enqueue_received (
               route_received (
