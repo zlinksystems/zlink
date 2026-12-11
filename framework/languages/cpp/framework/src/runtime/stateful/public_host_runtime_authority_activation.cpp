@@ -604,10 +604,16 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     reserve.intent.request_sha256 = request_sha256;
     reserve.intent.request_encoded_size = recovery_public.size ();
     reserve.target = activation_creation_target ();
-    const std::string creating = "zlink:instance-spot:creating:v1";
-    for (const auto value : creating)
-        reserve.creating_payload.push_back (
-          static_cast<std::byte> (static_cast<unsigned char> (value)));
+    reserve.creating_payload = encode_instance_spot_authority_payload (
+      {.state = instance_spot_authority_state_t::cold_activating,
+       .stable_type = request.target.stable_type,
+       .spot_id = request.target.spot_id,
+       .owner_id = reserve.target.owner.owner_id,
+       .owner_lease_generation = static_cast<std::uint64_t> (reserve.target.owner.lease_generation),
+       .mesh_name = reserve.target.mesh_name,
+       .node_rid = reserve.target.node_rid,
+       .node_generation = reserve.target.node_lifecycle_generation,
+       .activation_recovery = std::nullopt});
     reserve.capacity_bundle = {0, 1,
                                spot_type_capacity_delta_t{placement_object_kind_t::instance_spot,
                                                           request.target.stable_type, 1}};

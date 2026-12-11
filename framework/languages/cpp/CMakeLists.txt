@@ -1555,6 +1555,20 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-foundation;protocol"
     TIMEOUT 30)
 
+  add_executable(test_cpp_framework_authority_record_data_lost
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_authority_record_data_lost.cpp)
+  target_include_directories(test_cpp_framework_authority_record_data_lost PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_link_libraries(test_cpp_framework_authority_record_data_lost PRIVATE
+    zlink::framework nlohmann_json::nlohmann_json)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_authority_record_data_lost
+    COMMAND test_cpp_framework_authority_record_data_lost
+    LABELS "framework-unit;framework-foundation;location"
+    TIER unit
+    TIMEOUT 30)
+
   add_executable(test_cpp_framework_actor_authority_payload
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_authority_payload.cpp)
   target_compile_features(test_cpp_framework_actor_authority_payload PRIVATE cxx_std_20)
