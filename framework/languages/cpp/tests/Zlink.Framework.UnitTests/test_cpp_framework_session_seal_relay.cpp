@@ -3,12 +3,14 @@
 #include "../support/telemetry_observation.hpp"
 
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/stream_wire_peer.hpp"
 
 #include <zlink/framework.hpp>
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/host/app_test_access.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
@@ -26,7 +28,6 @@
 #include <condition_variable>
 #include <future>
 #include <limits>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -378,22 +379,44 @@ TEST (FrameworkSessionSealRelay, public_request_timeout_includes_seal_retention)
 }
 
 
-void verify_native_fallback_header (bool forwarded)
+namespace
+{
+
+class seal_wire_session_t final : public packet_stream_session_t
+{
+  public:
+    seal_wire_session_t (session_actor_t bound, std::atomic_uint &handler_calls) :
+        _bound (std::move (bound)), _handler_calls (handler_calls)
+    {
+    }
+
+    task_t<void> on_connected (stream_t &) override { co_return; }
+    task_t<void> on_disconnected (stream_t &) override { co_return; }
+    task_t<void> on_error (stream_t &, const stream_error_t &) override { co_return; }
+
+    task_t<void> on_packet (stream_t &stream,
+                            const session_message_context_t &context,
+                            const message_t &payload) override
+    {
+        ++_handler_calls;
+        EXPECT_EQ (context.metadata.find ("application.key"), "value");
+        EXPECT_EQ (context.metadata.values ().size (), 1u);
+        auto request = _bound.relay_request (payload);
+        request.timeout (2s);
+        const auto response = co_await request.async ();
+        co_await stream.reply_packet (response).async ();
+    }
+
+  private:
+    session_actor_t _bound;
+    std::atomic_uint &_handler_calls;
+};
+
+void verify_native_fallback_header (stream_metadata_t reserved_metadata = {})
 {
     namespace host = zlink::framework::runtime::host;
     namespace mesh = zlink::framework::runtime::mesh;
     namespace messaging = zlink::framework::runtime::messaging;
-    const auto original_source = zlink::routing_id_t::from ("original-requester");
-    const auto original_parking = zlink::routing_id_t::from ("original-parking");
-    constexpr auto original_high = std::numeric_limits<std::uint64_t>::max ();
-    constexpr std::uint64_t original_low = 0;
-    constexpr auto original_reply_route = std::numeric_limits<std::uint64_t>::max ();
-    const std::map<std::string, std::string> original_metadata{
-      {"__zlink.actorHandoffSourceNode", original_source.to_hex ()},
-      {"__zlink.actorHandoffParkingNode", original_parking.to_hex ()},
-      {"__zlink.actorHandoffOperationHigh", std::to_string (original_high)},
-      {"__zlink.actorHandoffOperationLow", std::to_string (original_low)},
-      {"__zlink.actorHandoffReplyRoute", std::to_string (original_reply_route)}};
     const auto target_rid = zlink::routing_id_t::from ("seal-wire-target");
     auto target = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
       mesh::raw_mesh_node_options_t{
@@ -461,8 +484,7 @@ void verify_native_fallback_header (bool forwarded)
         if (peer_ready ())
             std::call_once (admitted_once, [&] { admitted.set_value (); });
     };
-    std::promise<void> received;
-    auto reception = received.get_future ();
+    std::atomic_uint target_receives{0};
     dispatch_loop_t source_loop (
       source.native_node (), [] (const auto &, const auto &, auto, auto) {}, progress);
     dispatch_loop_t target_loop (
@@ -478,24 +500,14 @@ void verify_native_fallback_header (bool forwarded)
           EXPECT_EQ (header.value ().correlation_id, "seal-wire-correlation");
           EXPECT_EQ (header.value ().flow_id, "0199a500-0000-7000-8000-000000000001");
           EXPECT_EQ (header.value ().flow_origin, flow_origin_t::inbound);
-          if (forwarded) {
-              EXPECT_EQ (record.source_node_rid.to_bytes (), source_state->routing_id->to_bytes ());
-              EXPECT_NE (record.source_node_rid.to_bytes (), original_source.to_bytes ());
-              EXPECT_NE (record.operation_id, (host::call_id_t{original_high, original_low}));
-              EXPECT_NE (record.operation_id, host::call_id_t{});
-              EXPECT_NE (record.reply_route_id, original_reply_route);
-              EXPECT_NE (record.reply_route_id, 0u);
-              for (const auto &[key, value] : original_metadata) {
-                  const auto field = header.value ().metadata.find (key);
-                  ASSERT_NE (field, header.value ().metadata.end ());
-                  EXPECT_EQ (field->second, value);
-              }
-          }
+          ++target_receives;
+          EXPECT_EQ (record.source_node_rid.to_bytes (), source_state->routing_id->to_bytes ());
+          EXPECT_NE (record.operation_id, host::call_id_t{});
+          EXPECT_NE (record.reply_route_id, 0u);
           auto response = header.value ();
           response.kind = messaging::message_kind_t::response;
           auto reply = encode_actor_reply (response, zlink::message_t::from ("reply"));
           EXPECT_EQ (host::reply (record.reply_token, reply.items ()), zlink::submit_result_t::ok);
-          received.set_value ();
       },
       progress);
     ASSERT_EQ (admission.wait_for (2s), std::future_status::ready);
@@ -517,37 +529,89 @@ void verify_native_fallback_header (bool forwarded)
     auto manager = gateway.manager ();
     auto result = manager.bind (actor).async ().result ();
     ASSERT_TRUE (result);
-    auto bound = result.value ();
-    auto request = std::async (std::launch::async, [bound, forwarded,
-                                                    original_metadata] () mutable {
-        stream_header_t header (
-          stream_message_kind_t::request, stream_codec_t::json, stream_header_flags_t::none, 23,
-          "SealWireRequest",
-          stream_metadata_t (forwarded ? original_metadata : std::map<std::string, std::string>{}));
+    const auto bound = result.value ();
+
+    std::atomic_uint handler_calls{0};
+    auto app = app_t::create ();
+    app.set_message_flow_mode (message_flow_log_mode_t::normal);
+    app.advanced ().services ().add_factory<seal_wire_session_t> (
+      [bound, &handler_calls] (service_provider_t &) {
+          return std::make_unique<seal_wire_session_t> (bound, handler_calls);
+      },
+      service_lifetime_t::scoped);
+    app.add_zlink_framework ([] (zlink_framework_options_t &options) {
+        options.configure_dispatch ().message_flow (message_flow_log_mode_t::normal);
+        options.add_stream_node ("seal-wire-stream")
+          .bind ("tcp://127.0.0.1:0")
+          .set_heartbeat (10s, 30s)
+          .register_session<seal_wire_session_t> ();
+    });
+    running_app_t running (app);
+    ASSERT_EQ (running.ready.wait_for (2s), std::future_status::ready);
+    const auto endpoint = app_test_access_t::stream_endpoint (app, "seal-wire-stream");
+    ASSERT_TRUE (endpoint);
+    const auto wire = stream_runtime_t::from (app.advanced ().zlink ());
+    zlink::framework::tests::stream_wire::wire_peer_t peer (*endpoint);
+    const auto send = [&] (std::uint64_t sequence, stream_metadata_t metadata) {
+        metadata.with ("application.key", "value");
+        stream_header_t header (stream_message_kind_t::request, stream_codec_t::json,
+                                stream_header_flags_t::has_request_seq, sequence,
+                                "SealWireRequest", std::move (metadata));
         header.with_flow ("0199a500-0000-7000-8000-000000000001", flow_origin_t::inbound);
         header.with_correlation_id ("seal-wire-correlation");
-        const stream_relay_dispatch_scope_t scope (header);
-        return bound.relay_request (zlink::framework::message_t::from (std::string ("payload")))
-          .timeout (2s)
-          .async ()
-          .result ();
-    });
+        peer.send (wire, header, R"("payload")");
+    };
 
-    EXPECT_EQ (reception.wait_for (2s), std::future_status::ready);
-    ASSERT_EQ (request.wait_for (2s), std::future_status::ready);
-    const auto terminal = request.get ();
-    EXPECT_TRUE (terminal) << (terminal.error () ? terminal.error ()->what () : "");
+    send (23, {});
+    const auto reply = peer.read (wire);
+    EXPECT_EQ (reply.header.kind (), stream_message_kind_t::response);
+    EXPECT_EQ (reply.header.request_seq (), 23u);
+    EXPECT_EQ (handler_calls.load (), 1u);
+    EXPECT_EQ (target_receives.load (), 1u);
+    if (reserved_metadata.empty ())
+        return;
+
+    send (24, std::move (reserved_metadata));
+    try {
+        const auto unexpected = peer.read (wire);
+        ADD_FAILURE () << "Reserved client metadata was accepted, reply kind="
+                       << static_cast<int> (unexpected.header.kind ());
+    }
+    catch (const boost::system::system_error &error) {
+        EXPECT_TRUE (error.code () == boost::asio::error::eof
+                     || error.code () == boost::asio::error::connection_reset)
+          << error.what ();
+    }
+    EXPECT_EQ (handler_calls.load (), 1u);
+    EXPECT_EQ (target_receives.load (), 1u);
 }
 
+} // namespace
 
 TEST (FrameworkSessionSealRelay, public_request_preserves_wire_correlation_and_flow)
 {
-    verify_native_fallback_header (false);
+    verify_native_fallback_header ();
 }
 
-TEST (FrameworkSessionSealRelay, native_fallback_keeps_transport_and_original_identity_separate)
+TEST (FrameworkSessionSealRelay, stream_rejects_client_handoff_metadata)
 {
-    verify_native_fallback_header (true);
+    constexpr auto max_id = std::numeric_limits<std::uint64_t>::max ();
+    stream_metadata_t metadata;
+    metadata
+      .with (actor_handoff_source_node_key, zlink::routing_id_t::from ("original-requester").to_hex ())
+      .with (std::string (actor_handoff_parking_node_key),
+             zlink::routing_id_t::from ("original-parking").to_hex ())
+      .with (std::string (actor_handoff_operation_high_key), std::to_string (max_id))
+      .with (std::string (actor_handoff_operation_low_key), "0")
+      .with (std::string (actor_handoff_reply_route_key), std::to_string (max_id));
+    verify_native_fallback_header (std::move (metadata));
+}
+
+TEST (FrameworkSessionSealRelay, stream_rejects_client_protocol_metadata)
+{
+    stream_metadata_t metadata;
+    metadata.with ("$zlink.sealWireProbe", "client-value");
+    verify_native_fallback_header (std::move (metadata));
 }
 
 TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_same_correlation)

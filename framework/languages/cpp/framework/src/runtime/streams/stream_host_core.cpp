@@ -12,6 +12,7 @@
 #include "runtime/stateful/public_host_runtime.hpp"
 #include <zlink/Contracts/Errors/errors.hpp>
 #include <zlink/Contracts/Messaging/operation_contracts.hpp>
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <span>
@@ -1018,7 +1019,11 @@ bool stream_host_service_t::listener_t::process_core_packet (
     auto decoded = _runtime.decode_header (header_bytes);
     const auto udp =
       stream_host_detail::stream_uses_udp (_endpoint) ? packet.udp_message_info () : std::nullopt;
-    if (!decoded) {
+    /* Reserved metadata keys are Framework-only: a client packet carrying one is malformed. */
+    const auto reserved_metadata = [] (const auto &entry) {
+        return zlink::detail::stream_wire::is_reserved_metadata_key (entry.first);
+    };
+    if (!decoded || std::ranges::any_of (decoded.value ().metadata ().values (), reserved_metadata)) {
         if (!udp)
             disconnect_core_peer (rid, "protocol_error");
         return false;

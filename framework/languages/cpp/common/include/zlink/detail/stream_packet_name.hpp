@@ -9,6 +9,14 @@
 namespace zlink::detail::stream_wire
 {
 inline constexpr std::string_view reserved_packet_name_prefix = "$zlink.";
+inline constexpr std::string_view reserved_internal_metadata_prefix = "__zlink.";
+
+/* Metadata keys under these prefixes belong to the Framework; a client never sends them. */
+inline bool is_reserved_metadata_key (std::string_view key)
+{
+    return key.starts_with (reserved_packet_name_prefix)
+           || key.starts_with (reserved_internal_metadata_prefix);
+}
 enum class packet_name_error_t
 {
     none,
