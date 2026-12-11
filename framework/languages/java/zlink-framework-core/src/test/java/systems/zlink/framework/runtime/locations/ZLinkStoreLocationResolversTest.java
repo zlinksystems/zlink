@@ -1377,6 +1377,27 @@ final class ZLinkStoreLocationResolversTest {
     }
 
     @Test
+    void findActorReportsDataLostForUnreadableAuthorityPayload() {
+        var ready = readyActorSnapshot("version", NODE, 11, 13, "owner-a", 7);
+        var corrupt = new ZLinkAuthoritySnapshot(
+                ready.storeVersion(), new byte[] {0x5a, 0x4c, 0x41, 0x55, 1},
+                ready.objectGeneration(), ready.authorityOwnerGeneration(), ready.ownerId(),
+                ready.ownerLeaseGeneration(), ready.allocation(), NOW);
+        var store = repository((method, arguments) -> switch (method) {
+            case "read" -> CompletableFuture.completedFuture(corrupt);
+            case "readOwnerLease" -> CompletableFuture.completedFuture(new ZLinkOwnerLeaseMissing());
+            default -> throw new UnsupportedOperationException(method);
+        });
+        try (var resolver = new ZLinkStoreLocationResolvers(
+                ZLinkRegisteredLocationStores.fromUnified(store), new ZLinkLocationOptions())) {
+            var result = resolver.findActor("actor-a").toCompletableFuture();
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST,
+                    assertInstanceOf(ZLinkFrameworkException.class,
+                            assertThrows(CompletionException.class, result::join).getCause()).kind());
+        }
+    }
+
+    @Test
     void actorABARoundTripRejectsDelayedNoticeFromPreviousTenure() {
         RoutingId nodeB = RoutingId.from("node-b");
         AtomicInteger reads = new AtomicInteger();

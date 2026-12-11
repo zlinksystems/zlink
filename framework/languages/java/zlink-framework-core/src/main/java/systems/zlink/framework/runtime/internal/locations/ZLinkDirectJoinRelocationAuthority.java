@@ -60,14 +60,7 @@ public final class ZLinkDirectJoinRelocationAuthority {
                                                 "Actor authority is missing for direct Join"
                                                         + " relocation"));
                             }
-                            var source =
-                                    new ZLinkActorAuthorityPayloadCodec()
-                                            .decode(actorSnapshot.payload())
-                                            .orElseThrow(
-                                                    () ->
-                                                            new IllegalStateException(
-                                                                    "Actor authority payload is"
-                                                                            + " invalid"));
+                            var source = actorSnapshot.requireActor(actor.actorId());
                             if (!source.actorId().equals(actor.actorId())
                                     || !source.stableType().equals(actorType)
                                     || actorSnapshot.objectGeneration() != actor.generation()) {
@@ -271,13 +264,7 @@ public final class ZLinkDirectJoinRelocationAuthority {
                                                         + " Ready"));
                             }
                             var codec = new ZLinkActorAuthorityPayloadCodec();
-                            var authorityPayload =
-                                    codec.decode(snapshot.payload())
-                                            .orElseThrow(
-                                                    () ->
-                                                            new IllegalStateException(
-                                                                    "deferred Join Actor authority"
-                                                                            + " payload is invalid"));
+                            var authorityPayload = snapshot.requireActor(actor.actorId());
                             if (authorityPayload.state()
                                             == ZLinkActorAuthorityPayloadCodec.State.READY
                                     && authorityPayload.actorId().equals(actor.actorId())

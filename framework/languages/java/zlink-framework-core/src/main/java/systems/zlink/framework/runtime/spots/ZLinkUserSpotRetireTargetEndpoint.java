@@ -36,7 +36,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelayAck;
-import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
@@ -1624,14 +1623,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                 throw new IllegalStateException(
                                         "direct Join source membership fence is stale");
                             }
-                            var authority =
-                                    new ZLinkActorAuthorityPayloadCodec()
-                                            .decode(snapshot.payload())
-                                            .orElseThrow(
-                                                    () ->
-                                                            new IllegalStateException(
-                                                                    "direct Join source Actor"
-                                                                            + " authority is invalid"));
+                            var authority = snapshot.requireActor(participant.objectId());
                             return new ZLinkActorJoinCanonicalAdapter.PreviousMembership(
                                     authority.currentSpotId(), authority.currentSpotGeneration());
                         });

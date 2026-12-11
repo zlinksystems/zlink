@@ -69,6 +69,46 @@ import java.util.regex.Pattern;
 
 final class ZLinkProviderAuthorityRepositoryTest {
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unreadableAuthorityBlocksReadsAndDeletion(boolean corruptPayload) {
+        var provider = new ZLinkInMemoryProviderLocationStore();
+        var repository = new ZLinkProviderAuthorityRepository(provider);
+        String id = "broken-actor";
+        String authorityKey = ZLinkAuthorityKeyCodec.actor(id);
+        var key = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
+        var allocation = new ZLinkPlacementAllocation(
+                ZLinkPlacementAllocationState.ACTIVE, ZLinkPlacementObjectKind.ACTOR, "Player",
+                new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node")), 1,
+                ZLinkPlacementCapacityBundle.actor(1));
+        byte[] original = corruptPayload
+                ? ZLinkProviderAuthorityRepository.encode(new ZLinkProviderAuthorityRepository.AuthorityRecord(
+                        new byte[] {0x5a, 0x4c, 0x41, 0x55, 1}, 1, 1, "owner", 1, allocation, Optional.empty()))
+                : new byte[] {'{'};
+        var open = (ZLinkStoreCancellation) () -> false;
+        provider.write(new ZLinkStoreWriteRequest(List.of(),
+                List.of(new ZLinkStorePut(key, original, null))), open).toCompletableFuture().join();
+        var before = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(key, open).toCompletableFuture().join());
+
+        var reads = repository.read(authorityKey, () -> false).toCompletableFuture();
+        var deletion = repository.compareExchange(authorityKey,
+                new ZLinkAuthorityExpectFound(before.value().version().value()),
+                new ZLinkAuthorityDelete(), () -> false).toCompletableFuture();
+        for (var attempt : List.of(reads, deletion)) {
+            var completion = assertThrows(java.util.concurrent.CompletionException.class, attempt::join);
+            var failure = assertInstanceOf(ZLinkFrameworkException.class, completion.getCause());
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, failure.kind());
+            assertTrue(failure.getMessage().contains(id));
+            assertTrue(failure.getMessage().contains("storeKey="));
+        }
+
+        var after = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(key, open).toCompletableFuture().join());
+        assertEquals(before.value().version(), after.value().version());
+        assertArrayEquals(original, after.value().bytes());
+    }
+
+    @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(ints = {0, 32, 2048})
     void idleAuthorityReadsDoNotScaleAfterStartupRecovery(int count) throws Exception {
         var provider = seedReadyAuthorities(count, "idle-");

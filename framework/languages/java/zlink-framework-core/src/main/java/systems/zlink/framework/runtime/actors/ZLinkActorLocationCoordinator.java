@@ -374,14 +374,7 @@ final class ZLinkActorLocationCoordinator {
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                     "Actor is sealed for relocation: " + actorId);
         }
-        var authority =
-                new ZLinkActorAuthorityPayloadCodec()
-                        .decode(snapshot.payload())
-                        .orElseThrow(
-                                () ->
-                                        new ZLinkFrameworkException(
-                                                ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
-                                                "Actor authority payload is invalid: " + actorId));
+        var authority = snapshot.requireActor(actorId);
         if (authority.state() == ZLinkActorAuthorityPayloadCodec.State.CREATING) {
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.UNAVAILABLE, "Actor is still creating: " + actorId);
