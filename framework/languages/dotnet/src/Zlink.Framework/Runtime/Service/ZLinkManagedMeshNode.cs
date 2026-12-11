@@ -1639,9 +1639,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             RejectProtocolRecord(received, sourceRid);
             return false;
         }
-        // 04-session/02-session-actor-binding.en.md:331-334 (spec d289ff0ad8): the payload of an
-        // unreliable (0x10) push holds exactly one STREAM frame (one datagram), any other
-        // count is a protocol error. A reliable push keeps its parts concatenated.
+        // 04-session/02-session-actor-binding.en.md:331-335 (spec 2d19d784cb): the payload of an
+        // unreliable (0x10) push holds exactly one STREAM frame (one unreliable message, one
+        // datagram on UDP); any other count is a protocol error. A reliable push keeps its
+        // parts concatenated.
         if (
             (record.Flags & (byte)ServiceWireConstants.Flag.Unreliable) != 0
             && payloadParts.Length != 1
