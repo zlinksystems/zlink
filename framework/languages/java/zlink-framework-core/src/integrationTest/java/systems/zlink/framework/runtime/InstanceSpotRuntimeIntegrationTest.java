@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -609,7 +607,7 @@ final class InstanceSpotRuntimeIntegrationTest {
                                                 .getCause();
                                 assertProbeKind(ZLinkFrameworkErrorKind.UNAVAILABLE, refused);
                                 assertEquals(
-                                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_MOVING),
+                                        34,
                                         systems.zlink.framework.runtime.internal.backend
                                                 .ZLinkRequestFailureMapping.causeCode(refused));
                                 boundary.released.get(5, TimeUnit.SECONDS);

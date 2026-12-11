@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -118,7 +116,7 @@ final class ZLinkSourceRequestOwnerUnavailableTest {
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 reply.result().toFrameworkErrorKind(reply.failureCode()));
                         assertEquals(
-                                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED),
+                                13,
                                 reply.failureCode());
                     }
                 }

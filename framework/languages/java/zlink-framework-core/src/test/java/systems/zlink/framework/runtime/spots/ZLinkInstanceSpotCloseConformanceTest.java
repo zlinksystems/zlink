@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -757,7 +755,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                         ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind(), failure.toString());
                 assertEquals("spotMoving", expected.path("messageFailureCode").asText());
                 assertEquals(
-                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_MOVING),
+                        34,
                         systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping
                                 .causeCode(failure));
                 assertEquals(expected.path("messageTerminalCount").asInt(), terminalCount.get());

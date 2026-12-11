@@ -1,8 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -709,7 +707,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                         .toCompletableFuture()
                                         .join());
         assertEquals(
-                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE),
+                21,
                 ZLinkCanonicalRelocationStateMachine.wireFailureCode(failure.getCause()));
         assertNull(fixture.sentPrepare().get());
         assertEquals(sourceWrites, fixture.sourcePhaseWrites());
@@ -876,7 +874,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var classified = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
         assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, classified.kind());
         var failed = ZLinkCanonicalRelocationProtocolTest.decodeFailed(reply.join());
-        assertEquals(ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT), failed.failureCode());
+        assertEquals(19, failed.failureCode());
         assertEquals(0, endpoint.staged.get());
         assertEquals(0, f.prepareInvocations.get());
     }
@@ -903,7 +901,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var classified = assertInstanceOf(ZLinkFrameworkException.class, timeout.getCause());
         assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, classified.kind());
         assertEquals(
-                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT),
+                19,
                 ZLinkRequestFailureMapping.causeCode(classified));
         assertTrue(f.targetCommands.contains(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER));
         assertEquals(1, endpoint.aborted.get());
@@ -1052,7 +1050,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var failed = ZLinkCanonicalRelocationProtocolTest.decodeFailed(reply);
         assertEquals(late.id(), failed.id());
         assertEquals(
-                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED), failed.failureCode());
+                13, failed.failureCode());
         assertEquals(1, fixture.endpoint.staged.get());
 
         ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, null,
@@ -1354,7 +1352,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     @Test
     void wireFailureCodeMapsAChecksumFailureToRelocationDataLost() {
         assertEquals(
-                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST),
+                35,
                 ZLinkCanonicalRelocationStateMachine.wireFailureCode(
                         new systems.zlink.framework.errors.ZLinkFrameworkException(
                                 systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
@@ -1646,7 +1644,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     @Test
     void wireFailureCodeMapsInternalFailureToTheClosestDefinedWireCode() {
         assertEquals(
-                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+                17,
                 ZLinkCanonicalRelocationStateMachine.wireFailureCode(
                         new systems.zlink.framework.errors.ZLinkFrameworkException(
                                 systems.zlink.framework.errors.ZLinkFrameworkErrorKind
@@ -1657,7 +1655,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     @Test
     void wireFailureCodeTreatsAnUnclassifiedThrowableAsOpaqueRequestFailure() {
         assertEquals(
-                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+                17,
                 ZLinkCanonicalRelocationStateMachine.wireFailureCode(
                         new IllegalStateException("opaque failure")));
     }
@@ -1667,7 +1665,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertAll(
                 () ->
                         assertEquals(
-                                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+                                17,
                                 ZLinkCanonicalRelocationStateMachine.wireFailureCode(
                                         new ZLinkAggregateRelocationCoordinator
                                                 .AuthorityConflictException(
@@ -1675,7 +1673,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                                         .locations.ZLinkAggregateConflict()))),
                 () ->
                         assertEquals(
-                                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+                                17,
                                 ZLinkCanonicalRelocationStateMachine.wireFailureCode(
                                         new ZLinkAggregateRelocationCoordinator
                                                 .AuthorityConflictException(
@@ -1688,7 +1686,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertEquals(
                 systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                 ZLinkCanonicalRelocationStateMachine.wireFailureKind(
-                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT)));
+                        19));
     }
 
     @Test
@@ -1696,7 +1694,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertEquals(
                 systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
                 ZLinkCanonicalRelocationStateMachine.wireFailureKind(
-                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL)));
+                        18));
     }
 
     @Test
@@ -1704,7 +1702,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertEquals(
                 systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
                 ZLinkCanonicalRelocationStateMachine.wireFailureKind(
-                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST)));
+                        35));
     }
 
     @Test
@@ -1712,7 +1710,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertEquals(
                 systems.zlink.framework.errors.ZLinkFrameworkErrorKind.REJECTED,
                 ZLinkCanonicalRelocationStateMachine.wireFailureKind(
-                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_REQUEST_REJECTED)));
+                        15));
     }
 
     @Test
@@ -2156,7 +2154,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertEquals(prepare.target(), failed.target());
         assertEquals(prepare.object(), failed.object());
         assertEquals(
-                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST), failed.failureCode());
+                35, failed.failureCode());
         var differentIdentity =
                 new ZLinkCanonicalRelocationProtocol.Prepare(
                         conflicting.id(),

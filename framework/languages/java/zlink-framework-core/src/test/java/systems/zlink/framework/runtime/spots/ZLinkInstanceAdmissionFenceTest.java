@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -65,7 +63,7 @@ final class ZLinkInstanceAdmissionFenceTest {
                                 CURRENT, route("node", Long.MIN_VALUE, 5, "owner", 8, 2)));
         assertEquals(ZLinkFrameworkErrorKind.INVALID_OPERATION, rejection.kind());
         assertEquals(
-                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE),
+                33,
                 ZLinkRequestFailureMapping.causeCode(rejection));
     }
 
@@ -76,7 +74,7 @@ final class ZLinkInstanceAdmissionFenceTest {
                         ZLinkSpotRuntime.instanceApplicationAdmissionFailure(CURRENT, requested));
         assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, rejection.kind());
         assertEquals(
-                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_MOVING),
+                34,
                 ZLinkRequestFailureMapping.causeCode(rejection));
     }
 }

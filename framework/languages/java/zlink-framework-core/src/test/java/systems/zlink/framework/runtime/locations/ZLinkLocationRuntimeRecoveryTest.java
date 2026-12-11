@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.locations;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1440,7 +1438,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
         assertArrayEquals(
                 new int[] {
                     RequestResult.TERMINATED.value(),
-                    ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_UNSPECIFIED)
+                    0
                 },
                 ZLinkRequestFailureMapping.outgoing(new CompletionException(closed)));
     }
