@@ -118,7 +118,7 @@ int actor_terminal_sdk_controlled_counter_projection ();
 int actor_native_terminal_cause (std::string_view cause,
                                  zlink::framework::message_flow_log_mode_t mode,
                                  bool meter);
-int stable_actor_request_skips_handoff_metadata_writes ();
+int stable_actor_dispatch_skips_handoff_metadata_allocations ();
 int native_handoff_terminal_races ();
 int local_relay_failure_returns_without_waiting_for_handoff_deadline ();
 int local_relay_preserves_handoff_request_route (bool has_original_operation,

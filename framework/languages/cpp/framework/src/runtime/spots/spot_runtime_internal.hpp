@@ -122,9 +122,6 @@ task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_sta
                                    std::vector<detail::handoff_packet_t> discarded,
                                    const actor_ref_t *sealed_actor = nullptr);
 
-std::optional<zlink::routing_id_t>
-handoff_routing_id (const std::map<std::string, std::string> &metadata, std::string_view key);
-
 std::optional<runtime::protocol::actor_route_fence_t>
 handoff_actor_route (const std::map<std::string, std::string> &metadata);
 

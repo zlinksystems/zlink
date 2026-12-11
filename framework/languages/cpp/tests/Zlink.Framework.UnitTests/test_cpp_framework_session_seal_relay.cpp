@@ -608,9 +608,10 @@ TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_sam
       [&] (void *, void *, service_provider_t &, serializer_registry_t &,
            const zlink::message_t &payload,
            const spot_inbound_message_t &metadata) -> task_t<zlink::message_t> {
-          EXPECT_FALSE (metadata.contains (actor_handoff_operation_high_key));
-          EXPECT_FALSE (metadata.contains (actor_handoff_operation_low_key));
-          EXPECT_FALSE (metadata.contains (actor_handoff_reply_route_key));
+          const auto context = metadata.to_message_context ("SessionIdentityRequest");
+          EXPECT_FALSE (context.metadata.contains (actor_handoff_operation_high_key));
+          EXPECT_FALSE (context.metadata.contains (actor_handoff_operation_low_key));
+          EXPECT_FALSE (context.metadata.contains (actor_handoff_reply_route_key));
           executions.fetch_add (1, std::memory_order_relaxed);
           co_return payload;
       });
@@ -823,6 +824,9 @@ TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_sam
         header.message_name = "SessionIdentityRequest";
         header.content_type = "application/json";
         header.correlation_id = "same-upstream-correlation";
+        header.metadata.insert_or_assign (std::string (actor_handoff_operation_high_key), "17");
+        header.metadata.insert_or_assign (std::string (actor_handoff_operation_low_key), "19");
+        header.metadata.insert_or_assign (std::string (actor_handoff_reply_route_key), "23");
         auto encoded = detail::encode_actor_packet (header, zlink::message_t::from_json (payload));
         auto parts = std::move (encoded).take_items ();
         // Redeliver the received operation at the Framework ingress boundary.

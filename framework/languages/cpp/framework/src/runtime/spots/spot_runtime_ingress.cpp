@@ -122,6 +122,24 @@ bool valid_handoff_rid (const zlink::routing_id_t &rid) noexcept
     return std::any_of (rid.data (), rid.data () + rid.size (),
                         [] (auto byte) { return byte != 0; });
 }
+
+std::optional<zlink::routing_id_t>
+handoff_routing_id (const std::map<std::string, std::string> &metadata, const std::string &key)
+{
+    const auto found = metadata.find (key);
+    if (found == metadata.end () || found->second.empty ())
+        return std::nullopt;
+    try {
+        auto value = zlink::routing_id_t::from_hex (found->second);
+        if (!valid_handoff_rid (value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    catch (...) {
+        return std::nullopt;
+    }
+}
 } // namespace
 
 const zlink::routing_id_t *handoff_identity_t::requester () const noexcept
@@ -143,10 +161,12 @@ bool handoff_identity_t::can_settle () const noexcept
 
 handoff_identity_t read_handoff_identity (const handoff_metadata_t &metadata)
 {
-    if (metadata.empty ())
-        return {};
-    handoff_identity_t identity{handoff_routing_id (metadata, actor_handoff_source_node_key),
-                                handoff_routing_id (metadata, actor_handoff_parking_node_key)};
+    handoff_identity_t identity;
+    identity.source_owner_node = handoff_routing_id (metadata, actor_handoff_source_node_key);
+    if (!identity.source_owner_node)
+        return identity;
+    identity.parking_node =
+      handoff_routing_id (metadata, std::string (actor_handoff_parking_node_key));
     const auto high = handoff_u64 (metadata, actor_handoff_operation_high_key);
     const auto low = handoff_u64 (metadata, actor_handoff_operation_low_key);
     const auto reply_id = handoff_u64 (metadata, actor_handoff_reply_route_key);
@@ -284,30 +304,12 @@ task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_sta
         co_await terminal;
 }
 
-std::optional<zlink::routing_id_t>
-handoff_routing_id (const std::map<std::string, std::string> &metadata, std::string_view key)
-{
-    const auto found = metadata.find (std::string (key));
-    if (found == metadata.end () || found->second.empty ())
-        return std::nullopt;
-    try {
-        auto value = zlink::routing_id_t::from_hex (found->second);
-        if (!valid_handoff_rid (value)) {
-            return std::nullopt;
-        }
-        return value;
-    }
-    catch (...) {
-        return std::nullopt;
-    }
-}
-
 std::optional<runtime::protocol::actor_route_fence_t>
 handoff_actor_route (const std::map<std::string, std::string> &metadata)
 {
     const auto actor_id = metadata.find (std::string (detail::actor_handoff_route_actor_id_key));
     const auto target_node =
-      handoff_routing_id (metadata, detail::actor_handoff_route_target_node_key);
+      handoff_routing_id (metadata, std::string (detail::actor_handoff_route_target_node_key));
     const auto object_generation =
       handoff_u64 (metadata, detail::actor_handoff_route_object_generation_key);
     const auto target_node_generation =
@@ -441,7 +443,8 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
     if (!accepted_handoff)
         accepted_handoff = read_handoff_identity (metadata.values);
     if (application_record && message_kind == stream_message_kind_t::request)
-        application_record->actor_handoff_identity = *accepted_handoff;
+        application_record->actor_handoff_identity =
+          std::make_shared<const handoff_identity_t> (*accepted_handoff);
     if (::zlink::framework::detail::actor_ref_access_t::empty (actor_ref)) {
         co_return result_t<std::optional<zlink::message_t>>::failure (
           framework_error_kind_t::not_found, "actor ref is empty");

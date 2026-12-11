@@ -235,7 +235,7 @@ int main (int argc, char **argv)
         if (test == "--handoff-races")
             return native_handoff_terminal_races ();
         if (test == "--handoff-alloc")
-            return stable_actor_request_skips_handoff_metadata_writes ();
+            return stable_actor_dispatch_skips_handoff_metadata_allocations ();
         if (test == "--native-relay-route")
             return local_relay_preserves_handoff_request_route (true);
         if (test == "--native-relay-operation")

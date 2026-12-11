@@ -43,7 +43,7 @@ void write_handoff_identity (handoff_metadata_t &metadata, const handoff_identit
 inline std::atomic_uint actor_handoff_metadata_writes{0};
 #endif
 
-inline constexpr std::string_view actor_handoff_source_node_key = "__zlink.actorHandoffSourceNode";
+inline const std::string actor_handoff_source_node_key = "__zlink.actorHandoffSourceNode";
 /* The node that parked the request and holds its pending handoff entry (the
  * original reply token). The handoff terminal must return HERE — the source
  * node key above names the original requester, which only coincides with the

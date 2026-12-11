@@ -2668,19 +2668,23 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_terminal_metrics.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_terminal_sdk.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_wire_contract.cpp
-    tests/support/actor_gateway_fixture.cpp)
+    tests/support/actor_gateway_fixture.cpp
+    tests/support/allocation_counter.cpp)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_actor_handoff_races
     COMMAND test_cpp_framework_actor_gateway --handoff-races
     LABELS "framework-unit;framework-regression;framework-actor"
     TIMEOUT 30)
-  if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
-    zlink_framework_cpp_add_test(
-      NAME test_cpp_framework_actor_handoff_alloc
-      COMMAND test_cpp_framework_actor_gateway --handoff-alloc
-      LABELS "framework-unit;framework-regression;framework-actor"
-      TIMEOUT 30)
-  endif()
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_actor_handoff_alloc
+    COMMAND test_cpp_framework_actor_gateway --handoff-alloc
+    LABELS "framework-unit;framework-regression;framework-actor"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_actor_handoff_bytes
+    COMMAND test_cpp_framework_actor_gateway --handoff-bytes
+    LABELS "framework-contract;framework-regression;framework-actor"
+    TIMEOUT 30)
   add_zlink_framework_test(
     test_cpp_framework_stream_udp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_udp.cpp

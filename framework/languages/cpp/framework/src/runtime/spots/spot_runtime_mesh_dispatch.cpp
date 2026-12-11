@@ -900,9 +900,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
          * terminal, leaving the requester waiting forever. */
         if (stamp_handoff
             && (!record.application_record || !record.application_record->native_reply)
-            && (header.metadata.empty ()
-                || !header.metadata.contains (
-                  std::string (detail::actor_handoff_source_node_key)))) {
+            && !header.metadata.contains (detail::actor_handoff_source_node_key)) {
             const auto now = std::chrono::steady_clock::now ();
             auto handoff_source_fence =
               record.actor_route.value_or (runtime::protocol::actor_route_fence_t{});
