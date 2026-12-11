@@ -805,12 +805,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     const sourceRoutingId = runtime.topology.localDescriptor().nodeRoutingId;
     const parts = frames.map((frame) => Buffer.from(frame));
     const accepted = routingIdsEqual(String(targetRid), sourceRoutingId)
-      ? runtime.mailbox.tryEnqueue({
-          owner: `node:${sourceRoutingId}`,
-          domain: 'infrastructure',
-          parts,
-          sourceRoutingId
-        })
+      ? runtime.receiveLocalInfrastructureControl(parts)
       : await runtime.sendService(String(targetRid), parts);
     return accepted ? SubmitResult.Ok : SubmitResult.NotConnected;
   }

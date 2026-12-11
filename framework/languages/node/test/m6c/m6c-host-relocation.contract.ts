@@ -1,4 +1,4 @@
-import { decodeServiceWireRecord } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
+import { decodeServiceWireRecord, type ServiceWireValue } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { goldenPath } from '../../scripts/wire-paths';
 import {
   ZLinkInMemoryProviderLocationStore,
@@ -78,6 +78,7 @@ import {
 } from '../../packages/framework/src/runtime/host/service-relocation-control';
 import {
   decodeSessionRelocationRoute,
+  decodeMaintenanceRelocationControl,
   decodeSessionRelocationSealed,
   encodeSessionRelocationRoute,
   encodeSessionRelocationSeal,
@@ -91,7 +92,7 @@ import {
   type ServiceSessionRelocationSeal,
   type ServiceSessionRelocationSealed
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
-import { crc32c } from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
+import { computeBoundaryChecksum } from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
 import { encodeAuthorityKey } from '../../packages/framework/src/runtime/locations/authority-key-codec';
 import { ZLinkActorTransferRuntime } from '../../packages/framework/src/runtime/host/actor-transfer-runtime';
 import { ZLinkActorSerialExecutor } from '../../packages/framework/src/runtime/actors/actor-mailbox';
@@ -923,17 +924,23 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
 
   try {
     const stale = [record('stale-0'), record('stale-1')];
-    const boundary = require(goldenPath('canonical-wire-regressions-v1.json')).H;
-    const retransmitted: ServiceMaintenanceRelocationData[] = boundary.frozenRecordHex.map(
-      (hex: string) => record(Buffer.from(hex, 'hex').toString('latin1'))
-    );
+    const fixture = require(goldenPath('relocation-control-v2.json')) as {
+      canonical: { name: string; framesHex: string[] }[];
+    };
+    const retransmitted = fixture.canonical.filter(({ name }) =>
+      name === 'relocationDataPostCaptureIngress' || name === 'relocationDataSecondBoundaryRecord'
+    ).map(({ framesHex }) => {
+      const control = decodeMaintenanceRelocationControl(framesHex.map((hex) => Buffer.from(hex, 'hex')));
+      if (control.kind !== 'data') return assert.fail('Expected Data.');
+      return control;
+    });
     const stage = { boundaryRelay: [...stale, ...retransmitted] };
-    const boundaryChecksumCrc32c = boundary.expected.boundaryChecksumCrc32c;
-    assert.equal(
-      crc32c(Buffer.concat(retransmitted.map((value) => value.frozenRecord.canonicalBytes))),
-      boundaryChecksumCrc32c
+    const boundary = require(goldenPath('canonical-wire-regressions-v2.json')).canonical.find(
+      ({ name }: { name: string }) => name === 'H.boundaryChecksum'
     );
-    assert.notEqual(boundaryChecksumCrc32c, boundary.rejected.framedChecksumCrc32c);
+    const boundaryChecksumCrc32c = boundary.crc32c;
+    assert.equal(computeBoundaryChecksum(retransmitted), boundaryChecksumCrc32c);
+    assert.notEqual(computeBoundaryChecksum([...retransmitted].reverse()), boundaryChecksumCrc32c);
     const cutover: ServiceMaintenanceRelocationCutover = {
       kind: 'cutover',
       relocation: { high: 0n, low: 1n },
@@ -4127,7 +4134,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   let canonicalIngress:
     | ((record: {
         readonly command: number;
-        readonly flags: number;
+        readonly wire: ServiceWireValue;
+        readonly sourceNodeGeneration: bigint;
         readonly sourceRoutingId: string;
         readonly requestSequence: bigint;
         readonly parts: readonly Buffer[];
@@ -4170,7 +4178,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
                       kind: 'actorJoin',
                       joinResult,
                       spot: { spotId: 'entry-target', generation: 6n },
-                      membershipEpoch: 8n
+                      membershipEpoch: 8n,
+                      receiveChunkLimitBytes: 32 * 1024
                     }) === true
                       ? SubmitResult.Ok
                       : SubmitResult.NotConnected
@@ -4231,8 +4240,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         try {
           await canonicalIngress!({
             command: 28,
-            flags: 0,
+            wire: decodeServiceWireRecord(parts).value,
             sourceRoutingId: 'source',
+            sourceNodeGeneration: 2n,
             requestSequence: 1n,
             parts,
             applicationJobOwner

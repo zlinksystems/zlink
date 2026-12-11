@@ -28,6 +28,7 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 const { ZLinkSpotKind } = require('../../packages/framework/dist');
 const {
+  decodeServiceRelocationEnvelope,
   encodeServiceRelocationEnvelope
 } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
 
@@ -263,7 +264,7 @@ for (const damaged of [false, true]) {
       })
     });
     receiver.targetAssemblies.set('attempt', {
-      assembly: { payload: async () => encodeServiceRelocationEnvelope(captured.envelope, 1n) }
+      assembly: { payload: async () => decodeServiceRelocationEnvelope(encodeServiceRelocationEnvelope(captured.envelope, 1n), 1n, 'userSpot') }
     });
     const prepare = {
       kind: 'prepare',

@@ -133,7 +133,7 @@ function rawFixture(mode) {
       else
         assert.equal(
           await runtime.pumpOne(0, observe),
-          mode === 'dispatch' ? 'application' : 'protocolError'
+          mode === 'dispatch' ? 'application' : 'dropped'
         );
     }
   };

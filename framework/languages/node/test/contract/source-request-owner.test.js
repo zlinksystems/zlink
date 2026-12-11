@@ -230,12 +230,9 @@ const {
   ReceiveKind
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 const {
-  encodeActorHeader,
-  M6bServiceWireCommand
+  encodeActorHeader
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const {
-  encodeApplicationPayload
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 
 test('Spot and Actor source preparation adds no per-record dispatch closures', () => {
   const records = [];
@@ -259,6 +256,7 @@ test('Spot and Actor source preparation adds no per-record dispatch closures', (
       {
         sourceRoutingId: 'sender',
         sourceNodeGeneration: 5n,
+        wire: {},
         parts: [Buffer.from('header')],
         applicationJobOwner: { takeInitial: () => ({ close() {} }) }
       },
@@ -323,31 +321,28 @@ test('SourceRequestOwner reports typed Store failure and retains its cause', asy
   runtime.setRequestSourceAcceptance((rid, generation, storageKey, signal) =>
     resolver.accept('mesh', rid, generation, storageKey, signal)
   );
+  const payload = { packetName: 'Probe', contentType: 'application/json', payload: Buffer.from('{}') };
+  const parts = [
+    encodeActorHeader(
+      'actorRequest',
+      {
+        actor: { nodeRid: 'local', actorId: 'actor', generation: 1n },
+        targetNodeGeneration: 7n,
+        authorityOwnerGeneration: 1n,
+        ownerLeaseGeneration: 1n
+      },
+      1n, undefined, undefined, undefined, 0, payload
+    ),
+    payload.payload
+  ];
   assert.equal(
     await receive({
-      command: M6bServiceWireCommand.actorRequest,
-      flags: 0,
+      ...decodeRouteMeshIngress(parts, true),
       sourceRoutingId: 'sender',
       sourceNodeGeneration: 5n,
       requestSequence: 1n,
       applicationJobOwner: { takeInitial: () => ({ close() {} }) },
-      parts: [
-        encodeActorHeader(
-          'actorRequest',
-          {
-            actor: { nodeRid: 'local', actorId: 'actor', generation: 1n },
-            targetNodeGeneration: 7n,
-            authorityOwnerGeneration: 1n,
-            ownerLeaseGeneration: 1n
-          },
-          1n
-        ),
-        encodeApplicationPayload({
-          packetName: 'Probe',
-          contentType: 'application/json',
-          payload: Buffer.from('{}')
-        })
-      ]
+      parts
     }),
     'application'
   );

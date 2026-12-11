@@ -33,7 +33,6 @@ function buildCases(dist, forService = false, canonicalService = false) {
   const env = require(`${dist}/runtime/channels/channel-envelope`);
   const wire = require(`${dist}/runtime/foundation/service-wire-m6a-codec`);
   const { runWithFlow } = require(`${dist}/runtime/diagnostics/flow-context`);
-  const constants = require(`${dist}/runtime/foundation/service-wire-constants.generated`);
   const bytes = (part) =>
     typeof part === 'string' ? Buffer.from(part) : Buffer.isBuffer(part) ? part : Buffer.from(part.data());
   const views = (parts) => parts.map((part) => (typeof part === 'string' ? part : bytes(part)));
@@ -42,18 +41,16 @@ function buildCases(dist, forService = false, canonicalService = false) {
   function add(name, makeParts, packet = ['multipart', 'x']) {
     const parts = makeParts();
     const packed = forService ? wire.borrowPackedMultipartApplicationFrame(parts) : undefined;
-    const names = canonicalService
-      ? [constants.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, constants.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE]
-      : packet;
-    const frame = packed ?? wire.encodeMultipartApplicationPayload(views(parts), names[0], names[1]);
+    const frame = packed ?? (canonicalService
+      ? wire.encodeMultipartPayload(views(parts))
+      : wire.encodeMultipartApplicationPayload(views(parts), packet[0], packet[1]));
     const headerBytes = packed === undefined
       ? bytes(parts[0])
-      : wire.decodeMultipartParts(wire.decodeApplicationPayloadView(packed).payload, (part) => part, () => {})[0];
+      : wire.decodeMultipartParts(packed, (part) => part, () => {})[0];
     const entry = {
       name,
       header: headerBytes.toString('hex'),
       frame: frame.toString('hex'),
-      requestHeader: wire.encodeNodeRequestHeader(0x0102030405060708n).toString('hex'),
       decoded: JSON.stringify(decodeHeader(env, headerBytes))
     };
     cases.push(entry);
@@ -121,7 +118,7 @@ function buildCases(dist, forService = false, canonicalService = false) {
       });
     }
   }
-  return { cases, frames, replyHeader: wire.encodeReplyHeader(0x0102030405060708n, 0, 0).toString('hex') };
+  return { cases, frames };
 }
 
 function decodeHeader(env, headerBytes) {

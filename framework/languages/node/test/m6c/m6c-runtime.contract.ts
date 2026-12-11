@@ -256,7 +256,7 @@ function frozenRecord(
   return encodeFrozenSavedWork({
     source: frozenSources[sourceKind - 1],
     operationKind,
-    operationId: operationKind === undefined && recordKind !== 9 ? undefined : { high: 0n, low: operationLow },
+    operationId: operationKind === undefined && recordKind !== 5 && recordKind !== 9 ? undefined : { high: 0n, low: operationLow },
     replyRoute: replyRouteId === undefined ? undefined : { [`case_${route}`]: { replyRouteId } },
     body: { [`case_${recordKind}`]: body },
     metadata: metadata ? { items: [{ key: 'trace', value: 'abc' }] } : undefined
@@ -273,13 +273,13 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
     frozenRecord(2, 4, 2, 1n, 12n, payload, true),
     frozenRecord(3, 2, undefined, 0n, undefined, channel, true),
     frozenRecord(4, 3, 3, 2n, 13n, channel, true),
-    frozenRecord(5, 1, undefined, 0n, undefined, spot, true),
+    frozenRecord(5, 1, undefined, 3n, undefined, spot, true),
     frozenRecord(6, 4, 4, 4n, 14n, spot, true),
     frozenRecord(7, 2, undefined, 0n, undefined, { ...channel, topic: 'topic' }, true),
     frozenRecord(8, 1, 8, 5n, undefined, { control: { case_1: { current: {
       actorId: 'actor', actorObjectGeneration: 3n, membershipSpotId: 'spot', membershipSpotObjectGeneration: 4n
     } } } }),
-    frozenRecord(9, 3, undefined, 0n, undefined, actor, true),
+    frozenRecord(9, 3, undefined, 6n, undefined, actor, true),
     frozenRecord(10, 4, 5, 7n, 15n, actor, true),
     frozenRecord(11, 1, 5, 8n, 16n, { ...payload, terminalResult: 1 }),
     frozenRecord(12, 1, undefined, 0n, undefined, { destination: { case_1: { targetNodeRid: Buffer.from('node-t') } } }),
@@ -701,7 +701,7 @@ test('relocation envelope rejects malformed root and trailing stream bytes', () 
   );
   assert.throws(
     () => decodeServiceRelocationEnvelope(Buffer.concat([encoded, Buffer.of(0)]), 1n),
-    /relocation-stream-trailing-bytes|relocation-record-header-size/
+    /relocation-record-header/
   );
 });
 

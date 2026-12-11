@@ -104,7 +104,7 @@ function readSavedWork(name, sequence) {
   );
 }
 
-test('replays the stream frame and reply route written by the .NET Actor journal', () => {
+test('replays the stream frame and reply route from the .NET Actor journal migrated to v2', () => {
   const packet = readSavedWork('actor-saved-work-dotnet.hex', 9n);
   assert.equal(packet.index, 8);
   assert.equal(packet.returnResponse, true);
@@ -129,7 +129,7 @@ test('replays the stream frame and reply route written by the .NET Actor journal
   );
 });
 
-test('restores the original routing fences and follow hop from the .NET Actor journal', () => {
+test('restores the original routing fences and follow hop from the .NET Actor journal migrated to v2', () => {
   const packet = readSavedWork('actor-saved-work-dotnet.hex', 9n);
   const origin = packet.messageFollowOrigin;
   const context = packet.messageFollowContext;
@@ -153,7 +153,7 @@ test('restores the original routing fences and follow hop from the .NET Actor jo
   );
 });
 
-test('restores the C++ writer Actor saved work with its original routing fences', () => {
+test('restores the migrated C++ Actor saved work with its original routing fences', () => {
   const packet = readSavedWork('actor-saved-work-cpp.hex', 3n);
   assert.equal(packet.index, 2);
   assert.equal(packet.returnResponse, true);

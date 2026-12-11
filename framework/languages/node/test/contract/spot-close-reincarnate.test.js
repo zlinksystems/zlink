@@ -186,8 +186,11 @@ test('Foundation preserves Missing ingress during Active cold initialization wit
   const operation = { high: 1n, low: 9n };
   const deadline = BigInt(Date.now() + 10_000);
   const applicationJobOwner = ApplicationIngressRecordOwner.create(queue, await queue.acquire(undefined, 'remote'), { close() {} });
-  ingress({ parts: [wire.encodeInstanceSpotActivationHeader(target, 1n, 'node', undefined,
-    'send', operation, deadline), Buffer.from('payload')], sourceRoutingId: 'node', applicationJobOwner });
+  const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+  const payload = { packetName: 'Fixture', contentType: 'application/octet-stream', payload: Buffer.from('payload') };
+  const parts = [wire.encodeInstanceSpotActivationHeader(target, 1n, 'node', undefined,
+    'send', operation, deadline, undefined, undefined, payload), payload.payload];
+  ingress({ ...decodeRouteMeshIngress(parts, false), parts, sourceRoutingId: 'node', applicationJobOwner });
   const record = await admitted.promise;
   assert.equal(record.stateful.activationRecord.activation, 'missing');
   assert.deepEqual(record.stateful.activationRecord.operation, operation);
