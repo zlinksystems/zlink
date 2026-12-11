@@ -176,7 +176,8 @@ class raw_client_server_server_t
     drain_monitor_events_owned (mesh::service_liveness_registry_t::clock_t::time_point now);
     bool record_application_activity_in_owner (const received_application_record_t &received);
     client_server_pump_result_t
-    process_control_received (detail::backend::raw_received_t received,
+    process_control_received (const detail::backend::raw_received_t &received,
+                              const service::v1::ServiceRecord &control,
                               mesh::service_liveness_registry_t::clock_t::time_point now);
     task_t<client_server_pump_result_t> enqueue_application_record (
       detail::backend::raw_received_t received,
@@ -294,8 +295,8 @@ class raw_client_server_client_t
     task_t<bool>
     apply_pending_control_replies (mesh::service_liveness_registry_t::clock_t::time_point now);
     task_t<client_server_pump_result_t>
-    accept_server_admission (const detail::backend::raw_bytes_t &frame,
-                             protocol::command kind,
+    accept_server_admission (protocol::client_server_server_admission_t server,
+                             bool update,
                              mesh::service_liveness_registry_t::clock_t::time_point now);
 
     raw_client_server_client_options_t _options;

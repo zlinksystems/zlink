@@ -380,8 +380,7 @@ TEST (ManualIngressWait, OnlyAdmittedPeerReceivesDescriptorUpdates)
             ASSERT_EQ (static_cast<int> (zlink::recv_result_t::ok), result);
             ASSERT_EQ (1u, received.parts ().size ());
             const auto bytes = fw::runtime::protocol::message_bytes (received.parts ().front ());
-            const auto header = fw::runtime::protocol::decode_header (bytes);
-            if (header.kind == fw::runtime::protocol::command::update) {
+            try {
                 const auto update = fw::runtime::protocol::decode_client_server_server_admission (
                   bytes, fw::runtime::protocol::command::update);
                 EXPECT_EQ (38u, update.weight);
@@ -390,7 +389,10 @@ TEST (ManualIngressWait, OnlyAdmittedPeerReceivesDescriptorUpdates)
                 updated = true;
                 break;
             }
-            EXPECT_EQ (fw::runtime::protocol::command::livenessProbe, header.kind);
+            catch (const fw::runtime::protocol::service_wire_error_t &) {
+                const auto liveness = fw::runtime::protocol::decode_client_server_liveness (bytes);
+                EXPECT_EQ (fw::runtime::protocol::command::livenessProbe, liveness.kind);
+            }
             received.close ();
         }
         EXPECT_TRUE (updated) << "admitted peer did not receive its descriptor update";
