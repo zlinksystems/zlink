@@ -6,6 +6,21 @@ const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/
 const framework = require('../../packages/framework/dist/internal');
 const wire = require('./helpers/route-mesh-wire');
 
+test('admission decoder rejects a different command with the same descriptor', () => {
+  const descriptor = {
+    meshName: 'mesh', nodeRoutingId: 'peer', lifecycleGeneration: 1n,
+    descriptorRevision: 1n, advertisedEndpoint: 'inproc://peer', channels: [],
+    securityIdentity: 'default', state: 'serving', applicationVersion: 1n,
+    protocolCapabilities: [], objectRole: 'none', placementWeight: 1,
+    activeCapacityLimit: 0, pendingCapacityLimit: 0, activeCapacityUsed: 0, pendingCapacityUsed: 0
+  };
+  const head = wire.encodeRouteMeshAdmission(generatedServiceCommand.admit, descriptor);
+  assert.throws(
+    () => wire.decodeRouteMeshAdmission(head, generatedServiceCommand.update, descriptor.nodeRoutingId),
+    { code: 'ERR_ASSERTION' }
+  );
+});
+
 test('discovery sends HELLO while Location Store admission is closed', async (t) => {
   const meshName = `peer-discovery-${process.pid}`;
   const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
