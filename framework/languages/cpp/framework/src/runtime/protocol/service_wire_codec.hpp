@@ -482,7 +482,8 @@ enum class frozen_record_kind_t : std::uint8_t
     completion = 11,
     send_ready = 12,
     relocation_control = 13,
-    instance_spot_activation = 14
+    instance_spot_activation = 14,
+    join_relocation_saved_work = 15
 };
 
 enum class frozen_source_kind_t : std::uint8_t
@@ -544,6 +545,49 @@ struct frozen_metadata_entry_t
                             const frozen_metadata_entry_t &) = default;
 };
 
+struct actor_join_recovery_t
+{
+    std::string actor_id;
+    std::string actor_type;
+    std::string handoff_id;
+    std::string source_spot_id;
+    std::vector<std::uint8_t> source_node_routing_id;
+    std::uint64_t actor_generation = 0;
+    std::uint64_t actor_authority_owner_generation = 0;
+    std::uint64_t actor_node_generation = 0;
+    std::uint64_t expected_owner_lease_generation = 0;
+    relocation_id_t relocation;
+    std::string relocation_content_type;
+    std::string request_content_type;
+    std::vector<std::uint8_t> request;
+    std::string reservation_token;
+    std::uint64_t reserved_payload_bytes = 0;
+    std::string target_spot_id;
+    std::vector<std::uint8_t> target_node_routing_id;
+    std::uint64_t target_node_generation = 0;
+    std::uint64_t target_spot_generation = 0;
+    std::uint64_t target_authority_owner_generation = 0;
+    std::uint64_t target_spot_authority_owner_generation = 0;
+    relocation_coordinator_fence_t coordinator;
+    wire_operation_id_t operation;
+    std::string reply_content_type;
+    std::vector<std::uint8_t> reply;
+
+    friend bool operator== (const actor_join_recovery_t &, const actor_join_recovery_t &) = default;
+};
+
+struct join_relocation_saved_work_t
+{
+    std::shared_ptr<const actor_join_recovery_t> recovery;
+
+    friend bool operator== (const join_relocation_saved_work_t &left,
+                            const join_relocation_saved_work_t &right)
+    {
+        return left.recovery == right.recovery
+               || (left.recovery && right.recovery && *left.recovery == *right.recovery);
+    }
+};
+
 struct frozen_record_t
 {
     frozen_record_kind_t kind = frozen_record_kind_t::node_send;
@@ -564,6 +608,7 @@ struct frozen_record_t
     std::vector<frozen_metadata_entry_t> instance_metadata;
     std::optional<application_payload_t> application;
     std::vector<std::uint8_t> canonical_bytes;
+    join_relocation_saved_work_t join_relocation;
     friend bool operator== (const frozen_record_t &, const frozen_record_t &) = default;
 };
 
