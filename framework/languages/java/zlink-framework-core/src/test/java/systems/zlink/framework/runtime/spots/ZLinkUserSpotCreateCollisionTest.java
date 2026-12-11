@@ -2,6 +2,10 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -22,7 +26,11 @@ import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCod
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 
+import java.io.IOException;
+import java.security.MessageDigest;
 import java.time.*;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.*;
@@ -30,6 +38,38 @@ import java.util.concurrent.atomic.*;
 
 final class ZLinkUserSpotCreateCollisionTest {
     private static final AtomicInteger FACTORIES = new AtomicInteger();
+
+    @Test
+    void unreadableStoredCreationContentLeavesUserSpotReservationAndNoTerminal() throws Exception {
+        FACTORIES.set(0);
+        var store = new UnreadableReservationStore();
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(store);
+        options.addRouteMesh("corrupt-create")
+                .listen("tcp://127.0.0.1:0")
+                .setSpotCapacity(1)
+                .objects()
+                .server()
+                .addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            var creation = runtime.spotManager().create("room").submit().toCompletableFuture();
+            var before = store.reservation.get(5, TimeUnit.SECONDS);
+            var failure = assertThrows(ExecutionException.class,
+                    () -> creation.get(5, TimeUnit.SECONDS));
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            var after = assertInstanceOf(ZLinkStoreReadFound.class,
+                    store.read(before.key(), () -> false).toCompletableFuture().get());
+            assertEquals(before.value().version(), after.value().version());
+            assertEquals("inline-v1:AA", store.json.readTree(after.value().bytes())
+                    .path("pendingCreation").path("requestContentReference").asText());
+            var terminals = assertInstanceOf(ZLinkStoreScanPageResult.class,
+                    store.scan(new ZLinkStoreScanRequest("creation-terminal\0", null, 10),
+                            () -> false).toCompletableFuture().get());
+            assertTrue(terminals.value().items().isEmpty());
+            assertEquals(0, FACTORIES.get());
+        }
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"expired-ready", "closing"})
@@ -194,6 +234,64 @@ final class ZLinkUserSpotCreateCollisionTest {
             } finally {
                 store.release.complete(null);
             }
+        }
+    }
+
+    private static final class UnreadableReservationStore implements ZLinkLocationStore {
+        private final ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        private final ObjectMapper json = new ObjectMapper();
+        private final String digest;
+        private final CompletableFuture<ZLinkStoreScanItem> reservation = new CompletableFuture<>();
+
+        UnreadableReservationStore() throws Exception {
+            // One zero byte has a matching reference and digest but no application header.
+            digest = HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(new byte[] {0}));
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            return store.read(key, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            var mutations = new ArrayList<>(request.mutations());
+            for (int index = 0; index < mutations.size(); index++) {
+                if (!(mutations.get(index) instanceof ZLinkStorePut put)
+                        || !put.key().value().startsWith("authority\0spot\0")) {
+                    continue;
+                }
+                try {
+                    var value = json.readTree(put.bytes());
+                    if (!(value.path("pendingCreation") instanceof ObjectNode pending)) continue;
+                    pending.put("requestContentReference", "inline-v1:AA");
+                    pending.put("requestSha256", digest);
+                    pending.put("requestEncodedSize", 1);
+                    mutations.set(index, new ZLinkStorePut(
+                            put.key(), json.writeValueAsBytes(value), put.retention()));
+                } catch (IOException failure) {
+                    throw new AssertionError(failure);
+                }
+                return store.write(new ZLinkStoreWriteRequest(request.conditions(), mutations),
+                                cancellation)
+                        .thenCompose(result -> store.read(put.key(), cancellation)
+                                .thenApply(read -> {
+                                    var found = assertInstanceOf(ZLinkStoreReadFound.class, read);
+                                    reservation.complete(new ZLinkStoreScanItem(
+                                            put.key(), found.value()));
+                                    return result;
+                                }));
+            }
+            return store.write(request, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+            return store.scan(request, cancellation);
         }
     }
 
