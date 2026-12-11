@@ -73,7 +73,7 @@ set(ZLINK_FRAMEWORK_CPP_RUNTIME_DIR "" CACHE PATH
   "Shared runtime inputs: wire, conformance, protocol (empty: detect from the source layout)")
 # Release staging places the shared runtime inputs next to this CMake project.
 # The layout also sets the Boost default; an explicit runtime directory moves only the runtime inputs.
-if(EXISTS "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/framework/runtime/wire/generated/cpp/service_wire_constants.hpp")
+if(EXISTS "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/framework/wire.lock")
   set(_zlink_default_runtime_dir "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/framework/runtime")
   set(_zlink_use_system_boost OFF)
 else()
@@ -85,7 +85,10 @@ if(NOT ZLINK_FRAMEWORK_CPP_RUNTIME_DIR)
 endif()
 # zlink-wire output (bash scripts/wire/fetch-wire.sh); every wire path below derives from this.
 set(ZLINK_FRAMEWORK_CPP_WIRE_DIR "${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/wire")
-if(NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp/service_wire_constants.hpp"
+if(NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema/service-wire-v1.proto"
+    OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp/service_wire_validator.generated.hpp"
+    OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp/service_wire_validator.generated.cpp"
+    OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp/service_wire_constants.hpp"
     OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp/service_wire_pilot_codec.hpp")
   message(FATAL_ERROR "Missing generated wire headers; run scripts/wire/fetch-wire.sh or build the C++ source archive with scripts/package-source.py")
 endif()
@@ -230,6 +233,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/diagnostics/monitoring_runtime.cpp
   framework/src/runtime/protocol/actor_join_recovery_codec.cpp
   framework/src/runtime/protocol/service_wire_codec.cpp
+  framework/src/runtime/mesh/mesh_metadata_codec.cpp
   framework/src/runtime/protocol/relocation_envelope_codec.cpp
   framework/src/runtime/mesh/raw_mesh_node_receive.cpp
   framework/src/runtime/mesh/raw_mesh_node_peers.cpp
@@ -332,8 +336,11 @@ endfunction()
 add_library(zlink_framework_m6a_objects OBJECT
   ${ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES})
 zlink_framework_cpp_configure_m6_objects(zlink_framework_m6a_objects)
-target_include_directories(zlink_framework_m6a_objects PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-add_dependencies(zlink_framework_m6a_objects zlink_framework_channel_header_proto)
+target_include_directories(zlink_framework_m6a_objects PRIVATE
+  ${CMAKE_CURRENT_BINARY_DIR}
+  ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp)
+add_dependencies(zlink_framework_m6a_objects
+  zlink_framework_channel_header_proto zlink_framework_service_wire_proto)
 target_link_libraries(zlink_framework_m6a_objects PRIVATE protobuf::libprotobuf)
 
 add_library(zlink_framework_m6b_objects OBJECT
@@ -346,7 +353,8 @@ zlink_framework_cpp_configure_m6_objects(zlink_framework_m6c_objects)
 
 add_library(zlink_framework_m6a_runtime STATIC
   $<TARGET_OBJECTS:zlink_framework_m6a_objects>
-  $<TARGET_OBJECTS:zlink_framework_channel_header_proto>)
+  $<TARGET_OBJECTS:zlink_framework_channel_header_proto>
+  $<TARGET_OBJECTS:zlink_framework_service_wire_proto>)
 target_compile_features(zlink_framework_m6a_runtime PUBLIC cxx_std_20)
 target_include_directories(zlink_framework_m6a_runtime PUBLIC
   ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include)
@@ -403,6 +411,7 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/codecs/json_profile_engine.cpp
   $<TARGET_OBJECTS:zlink_framework_m6a_objects>
   $<TARGET_OBJECTS:zlink_framework_channel_header_proto>
+  $<TARGET_OBJECTS:zlink_framework_service_wire_proto>
   $<TARGET_OBJECTS:zlink_framework_m6b_objects>
   $<TARGET_OBJECTS:zlink_framework_m6c_objects>
   framework/src/runtime/channels/channel_packet_dispatcher.cpp
@@ -455,7 +464,6 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/http/http_request_pipeline.cpp
   framework/src/runtime/host/framework_runtime.cpp
   framework/src/runtime/locations/in_memory_location_store.cpp
-  framework/src/runtime/mesh/mesh_metadata_codec.cpp
   framework/src/runtime/mesh/mesh_node_host_service.cpp
   framework/src/runtime/mesh/mesh_node_host_service_start.cpp
   framework/src/runtime/mesh/mesh_node_host_service_start_receive.cpp
@@ -537,7 +545,10 @@ target_include_directories(zlink_framework PUBLIC
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_include_directories(zlink_framework PRIVATE
   ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+  ${CMAKE_CURRENT_BINARY_DIR}
+  ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp
   ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+add_dependencies(zlink_framework zlink_framework_service_wire_proto)
 target_link_libraries(zlink_framework PUBLIC zlink::cpp zlink::framework_provider_abstractions)
 target_link_libraries(zlink_framework PRIVATE yyjson::yyjson)
 target_compile_definitions(zlink_framework
@@ -772,6 +783,25 @@ protobuf_generate(
   APPEND_PATH
   IMPORT_DIRS ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema
   PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR})
+
+set(ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR
+  "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp")
+add_library(zlink_framework_service_wire_proto OBJECT
+  ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema/service-wire-v1.proto
+  ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR}/service_wire_validator.generated.cpp)
+target_compile_features(zlink_framework_service_wire_proto PUBLIC cxx_std_20)
+target_include_directories(zlink_framework_service_wire_proto PUBLIC
+  ${CMAKE_CURRENT_BINARY_DIR}
+  ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
+target_link_libraries(zlink_framework_service_wire_proto PUBLIC protobuf::libprotobuf)
+set_target_properties(zlink_framework_service_wire_proto PROPERTIES
+  POSITION_INDEPENDENT_CODE ON)
+protobuf_generate(
+  TARGET zlink_framework_service_wire_proto
+  APPEND_PATH
+  IMPORT_DIRS ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema
+  PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR})
+
 target_link_libraries(zlink_framework_codec_protobuf INTERFACE protobuf::libprotobuf)
 
 # Generates protobuf sources for a sample/e2e schema and exposes them as a target.
@@ -1407,6 +1437,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ZLINK_SESSION_DISCONNECTED_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/session-disconnected-v1.json"
     ZLINK_BOUND_SESSION_REPLACED_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/bound-session-replaced-v1.json"
     ZLINK_REPLY_RELAY_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/reply-relay-v1.json"
+    ZLINK_INSTANCE_ACTIVATION_RECOVERY_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/instance-activation-recovery-v2.json"
     ZLINK_RELOCATION_CONTROL_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/relocation-control-v1.json"
     ZLINK_SESSION_RELOCATION_BARRIER_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/session-relocation-barrier-v1.json"
     ZLINK_USER_SPOT_CREATE_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/user-spot-create-v1.json"
@@ -1426,6 +1457,19 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_service_wire_codec
     COMMAND test_cpp_framework_service_wire_codec
+    LABELS "framework-unit;framework-foundation;protocol"
+    TIMEOUT 30)
+
+  add_executable(test_cpp_framework_service_wire_proto_roundtrip
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_proto_roundtrip.cpp)
+  target_compile_definitions(test_cpp_framework_service_wire_proto_roundtrip PRIVATE
+    ZLINK_SERVICE_WIRE_GOLDEN_DIR="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden")
+  target_link_libraries(test_cpp_framework_service_wire_proto_roundtrip PRIVATE
+    zlink_framework_service_wire_proto
+    nlohmann_json::nlohmann_json)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_service_wire_proto_roundtrip
+    COMMAND test_cpp_framework_service_wire_proto_roundtrip
     LABELS "framework-unit;framework-foundation;protocol"
     TIMEOUT 30)
 
