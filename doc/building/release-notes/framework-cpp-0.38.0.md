@@ -1,6 +1,6 @@
-[English](./framework-cpp-0.37.0.md) | [한국어](./framework-cpp-0.37.0.ko.md)
+[English](./framework-cpp-0.38.0.md) | [한국어](./framework-cpp-0.38.0.ko.md)
 
-# ZLink C++ Framework 0.37.0 Release Notes
+# ZLink C++ Framework 0.38.0 Release Notes
 
 ## Behavior Changes
 
