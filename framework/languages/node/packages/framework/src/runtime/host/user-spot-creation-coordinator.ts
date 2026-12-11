@@ -3,7 +3,12 @@ import { createObjectOperationDeadline } from './object-operation-deadline';
 import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import { readCreationRequest } from '../locations/creation-request-record';
 import { randomOperationId } from '../locations/creation-operation-id';
-import { encodeCreationOperationTerminalV1 } from '../protocol/service_wire_codec.generated';
+import {
+  decodeCreationOperationTerminalV1,
+  encodeCreationOperationTerminalV1,
+  enumWireFrameworkErrorCode,
+  enumWireRequestTerminalResult
+} from '../protocol/service_wire_codec.generated';
 import { CREATION_TERMINAL_ENVELOPE_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
 import {
   type RoutingId,
@@ -35,6 +40,7 @@ import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-c
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
 import type {
   ZLinkAuthoritySnapshot,
+  ZLinkCreationOperationIdentity,
   ZLinkLocationOwnerToken,
   ZLinkObjectReserveResult
 } from '../locations/internal-location-contracts';
@@ -45,17 +51,20 @@ import type {
 import type { ZLinkLocalSpotCreateResult } from '../spots/spot-manager-internal-contracts';
 const DEFAULT_USER_SPOT_CLEANUP_TIMEOUT_MS = 1_000;
 const DEFAULT_USER_SPOT_POLL_INTERVAL_MS = 10;
-const INVALID_REQUEST_TERMINAL = encodeCreationOperationTerminalV1(
+const CREATION_TERMINAL_CODEC_CONTEXT = {
+  effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: CREATION_TERMINAL_ENVELOPE_MAX_BYTES,
+  effectiveCompleteMessageBytes: CREATION_TERMINAL_ENVELOPE_MAX_BYTES
+};
+// The one typed Failed terminal every User Spot creation failure records
+// (spec 01-location-runtime §7 Exception row; error model SpotCreateFailed).
+const SPOT_CREATE_FAILED_TERMINAL = encodeCreationOperationTerminalV1(
   {
     terminalResult: 'internalError',
     failureCode: 'spotCreateFailed',
     hasCreation: 'false',
     hasApplicationPayload: 'false'
   },
-  {
-    effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: CREATION_TERMINAL_ENVELOPE_MAX_BYTES,
-    effectiveCompleteMessageBytes: CREATION_TERMINAL_ENVELOPE_MAX_BYTES
-  }
+  CREATION_TERMINAL_CODEC_CONTEXT
 );
 
 export interface ZLinkUserSpotCreationCoordinatorOptions {
@@ -451,11 +460,8 @@ export class ZLinkUserSpotCreationCoordinator {
           current.allocation.capacity.spotType.count === record.reservation.pendingCapacityDelta;
     if (!exactIdentity || current.kind !== 'snapshot') {
       const retained = await this.options.store.readCreationTerminal(operation, signal);
-      if (
-        retained.kind === 'found' &&
-        Buffer.from(retained.terminalEnvelope).equals(INVALID_REQUEST_TERMINAL)
-      ) {
-        throw invalidUserSpotCreationRequest();
+      if (retained.kind === 'found') {
+        throw failedCreationException(retained.terminalEnvelope);
       }
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.SpotMoving,
@@ -507,27 +513,8 @@ export class ZLinkUserSpotCreationCoordinator {
     };
     const requestPayload = await readCreationRequest(this.options.store, pending, signal);
     if (requestPayload === undefined) {
-      const completion = await this.options.store.completeCreation(
-        {
-          ...reservation,
-          completion: {
-            kind: 'failed',
-            terminal: {
-              operation,
-              terminalEnvelope: INVALID_REQUEST_TERMINAL,
-              operationDeadline: new Date(Number(record.deadlineUnixMs))
-            }
-          }
-        },
-        signal
-      );
-      if (completion.kind === 'failed' || completion.kind === 'alreadyCompleted') {
-        throw invalidUserSpotCreationRequest();
-      }
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.SpotMoving,
-        'User Spot creation failure lost its reservation.'
-      );
+      await this.recordFailedCreation(reservation, operation, record.deadlineUnixMs, signal);
+      throw failedCreationException(SPOT_CREATE_FAILED_TERMINAL);
     }
     let local: ZLinkLocalSpotCreateResult | undefined;
     try {
@@ -598,7 +585,17 @@ export class ZLinkUserSpotCreationCoordinator {
       );
       const cleanupSignal = cleanupDeadline.signal;
       const cleanup = await Promise.allSettled([
-        waitForAbort(this.options.store.abort(reservation, cleanupSignal), cleanupSignal),
+        waitForAbort(
+          local === undefined
+            ? this.recordFailedCreation(
+                reservation,
+                operation,
+                record.deadlineUnixMs,
+                cleanupSignal
+              )
+            : this.options.store.abort(reservation, cleanupSignal).then(() => undefined),
+          cleanupSignal
+        ),
         waitForAbort(discard?.(cleanupSignal) ?? Promise.resolve(), cleanupSignal)
       ]);
       cleanupDeadline.close();
@@ -612,6 +609,39 @@ export class ZLinkUserSpotCreationCoordinator {
         );
       }
       throw error;
+    }
+  }
+
+  /**
+   * Records the one typed Failed terminal and deletes `Creating` in the same
+   * Store write (spec 01-location-runtime §7 Exception row). A reservation that
+   * is already gone is not a second failure.
+   */
+  private async recordFailedCreation(
+    reservation: Parameters<ZLinkObjectCreationStore['abort']>[0],
+    operation: ZLinkCreationOperationIdentity,
+    deadlineUnixMs: bigint,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const completion = await this.options.store.completeCreation(
+      {
+        ...reservation,
+        completion: {
+          kind: 'failed',
+          terminal: {
+            operation,
+            terminalEnvelope: SPOT_CREATE_FAILED_TERMINAL,
+            operationDeadline: new Date(Number(deadlineUnixMs))
+          }
+        }
+      },
+      signal
+    );
+    if (completion.kind !== 'failed' && completion.kind !== 'alreadyCompleted') {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.SpotMoving,
+        'User Spot creation failure lost its reservation.'
+      );
     }
   }
 
@@ -899,10 +929,15 @@ export class ZLinkUserSpotCreationCoordinator {
   }
 }
 
-function invalidUserSpotCreationRequest(): ZLinkFrameworkException {
-  return createInternalFrameworkException(
-    ZLinkFrameworkInternalErrorKind.SpotCreateFailed,
-    'User Spot creation request failed integrity validation.'
+function failedCreationException(terminalEnvelope: Uint8Array): ZLinkFrameworkException {
+  const terminal = decodeCreationOperationTerminalV1(
+    terminalEnvelope,
+    CREATION_TERMINAL_CODEC_CONTEXT
+  );
+  return wireReplyFailureException(
+    enumWireRequestTerminalResult(terminal.terminalResult),
+    enumWireFrameworkErrorCode(terminal.failureCode),
+    'User Spot creation failed.'
   );
 }
 

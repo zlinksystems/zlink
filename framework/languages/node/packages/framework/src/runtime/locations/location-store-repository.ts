@@ -4536,9 +4536,11 @@ function aggregateParticipantPayloadKey(fence: ZLinkAggregateFence, index: numbe
   );
 }
 
-// Providers apply the same namespace to creation request and authority keys.
+// Opaque record key (spec 01-location-runtime §3.4 preimage `creation-request\0{reservationId}`).
 function creationRequestKey(reservationId: string): ZLinkStoreKey {
-  return storeKey(`creation-request:${reservationId}`);
+  return storeKey(
+    opaqueRecordPreimage('creation-request', requireNoNul(reservationId, 'reservationId'))
+  );
 }
 
 function addCreationRequestDelete(
@@ -4919,7 +4921,15 @@ function encodeAuthorityRecord(record: AuthorityRecord): Uint8Array {
   if (aggregate !== undefined) envelope.aggregate = aggregate;
   if (record.visibleStoreVersion !== undefined)
     envelope.visibleStoreVersion = record.visibleStoreVersion;
-  return Buffer.from(JSON.stringify(envelope), 'utf8');
+  const encoded = Buffer.from(JSON.stringify(envelope), 'utf8');
+  // The one place that decides the full encoded record size, before any write
+  // (spec 01-location-runtime §3.2 "encoded size of the whole authority record", PM 결정 12-11 #19-2).
+  if (encoded.byteLength > ZLINK_PROVIDER_MAX_VALUE_BYTES) {
+    throw new RangeError(
+      `Authority record must not exceed ${ZLINK_PROVIDER_MAX_VALUE_BYTES} bytes encoded.`
+    );
+  }
+  return encoded;
 }
 
 function decodeAuthorityRecord(bytes: Uint8Array): AuthorityRecord {

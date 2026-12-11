@@ -202,11 +202,15 @@ export class ZLinkActorCreationCoordinator {
             toFrameworkActorRef(actorRef, meshName),
             nativeActorNode.status().lifecycleGeneration
           );
+          const requestBytes = createRequest.nativeRequest?.data();
+          if (requestBytes === undefined) {
+            throw new TypeError(`Actor '${actorId}' creation requires its native request bytes.`);
+          }
           await this.options.publishActorAuthority?.(
             actorType,
             toFrameworkActorRef(actorRef, meshName),
             nativeActorNode.status().lifecycleGeneration,
-            createRequest.nativeRequest?.data() ?? Buffer.alloc(0),
+            requestBytes,
             signal
           );
         }

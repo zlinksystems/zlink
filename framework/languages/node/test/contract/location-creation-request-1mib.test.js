@@ -134,7 +134,7 @@ async function reserveMaxRequestActor(store, provider) {
   assert.equal(BigInt(stored.byteLength), snapshot.pendingCreation.requestEncodedSize);
   assert.deepEqual(createHash('sha256').update(stored).digest(), request.sha256);
   if (provider !== undefined) {
-    const row = await provider.read({ value: `creation-request:${reserved.reservationId}` });
+    const row = await provider.read({ value: `creation-request\0${reserved.reservationId}` });
     assert.equal(row.kind, 'found');
     assert.deepEqual(Buffer.from(row.value.bytes), request.bytes);
     assert.equal(row.value.expiresAt, undefined);
@@ -241,7 +241,7 @@ function terminalPublication() {
 async function assertNoCreationRequests(store, reserved, provider) {
   assert.equal(await store.readCreationRequest(reserved.reservationId), undefined);
   if (provider !== undefined) {
-    const scan = await provider.scan({ prefix: 'creation-request:', limit: 100 });
+    const scan = await provider.scan({ prefix: 'creation-request\0', limit: 100 });
     assert.equal(scan.kind, 'page');
     assert.deepEqual(
       scan.value.items.map(({ key }) => key.value),
@@ -307,7 +307,7 @@ for (const kind of ['actor', 'user_spot']) {
           creating: { ...reserved.creating, storeVersion: write.putVersions[0].version }
         };
       } else {
-        const requestKey = { value: `creation-request:${reserved.reservationId}` };
+        const requestKey = { value: `creation-request\0${reserved.reservationId}` };
         const write = await provider.write({
           conditions: [],
           mutations: [
@@ -376,9 +376,28 @@ for (const kind of ['actor', 'user_spot']) {
   }
 }
 
+// The creation request record is deleted in the SAME provider batch that clears pendingCreation
+// (spec 01-location-runtime §7 creation request record paragraph).
+function assertDeletedWithPendingCleared(batches, reserved, authorityRowKey) {
+  const requestKey = `creation-request\0${reserved.reservationId}`;
+  const deleting = batches.filter(({ mutations }) =>
+    mutations.some(({ kind, key }) => kind === 'delete' && key.value === requestKey)
+  );
+  assert.equal(deleting.length, 1);
+  const [batch] = deleting;
+  const authority = batch.mutations.filter(({ key }) => key.value === authorityRowKey);
+  assert.equal(authority.length, 1);
+  if (authority[0].kind === 'put') {
+    const record = JSON.parse(Buffer.from(authority[0].bytes).toString());
+    assert.equal(record.pendingCreation, null);
+  } else {
+    assert.equal(authority[0].kind, 'delete');
+  }
+}
+
 for (const backend of ['authority', 'provider']) {
   for (const action of ['commit', 'reject', 'abort', 'stale reclaim', 'owner removal']) {
-    test(`${backend} removes creation request on ${action}`, async () => {
+    test(`${backend} removes creation request on ${action}`, async (t) => {
       const provider =
         backend === 'provider' ? new ZLinkInMemoryProviderLocationStore() : undefined;
       const store =
@@ -395,6 +414,7 @@ for (const backend of ['authority', 'provider']) {
         request.intent.requestBytes
       );
       const completion = transition(request, reserved);
+      const write = provider === undefined ? undefined : t.mock.method(provider, 'write');
       switch (action) {
         case 'commit':
           assert.equal(
@@ -435,8 +455,96 @@ for (const backend of ['authority', 'provider']) {
           break;
       }
       await assertNoCreationRequests(store, reserved, provider);
+      if (write !== undefined) {
+        assertDeletedWithPendingCleared(
+          write.mock.calls.map(({ arguments: [batch] }) => batch),
+          reserved,
+          `authority\0${request.key.kind === 'actor' ? 'actor' : 'spot'}\0${request.key.globalId}`
+        );
+      }
     });
   }
+}
+
+test('authority record over the Store value limit is a caller error and writes nothing', async (t) => {
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const store = repositoryOver(provider);
+  const target = await creationTarget(store);
+  const request = {
+    ...actorRequest(target, Buffer.from([0x00, 0xff])),
+    // base64 of 800 KiB is about 1.07 MiB, so the whole encoded record exceeds 1 MiB.
+    creatingPayload: Buffer.alloc(800 * 1024, 7)
+  };
+  const write = t.mock.method(provider, 'write');
+  await assert.rejects(store.reserve(request), RangeError);
+  assert.equal(write.mock.callCount(), 0);
+  assert.equal(
+    (await store.readAuthority(encodeAuthorityKey(request.key.kind, request.key.globalId))).kind,
+    'missing'
+  );
+  const scan = await provider.scan({ prefix: 'creation-request\0', limit: 100 });
+  assert.deepEqual(scan.value.items, []);
+});
+
+for (const kind of ['actor', 'user_spot']) {
+  test(`${kind} callback exception records the same typed FAILED terminal`, async () => {
+    const provider = new ZLinkInMemoryProviderLocationStore();
+    const store = repositoryOver(provider);
+    const target = await creationTarget(store);
+    const request =
+      kind === 'actor'
+        ? actorRequest(target, Buffer.from([0x00, 0xff]))
+        : userSpotReserveRequest('creation-request-spot', target);
+    const reserved = await store.reserve(request);
+    assert.equal(reserved.kind, 'reserved');
+    const publication = terminalPublication();
+    const command = creationCommand(request, reserved, publication);
+    const coordinator =
+      kind === 'actor'
+        ? new ZLinkActorPlacementCoordinator({ store })
+        : new ZLinkUserSpotCreationCoordinator({ store });
+    const expectedFailure = kind === 'actor' ? 'actorCreateFailed' : 'spotCreateFailed';
+    const callbackError = new Error('callback failed');
+    const invoke = () =>
+      coordinator.handleRemoteCreate(
+        command,
+        async () => {
+          if (kind === 'actor') return { result: 'failed', error: callbackError };
+          throw callbackError;
+        },
+        ...(kind === 'actor' ? [new AbortController().signal] : [])
+      );
+    await assert.rejects(invoke, (error) =>
+      kind === 'actor'
+        ? error === callbackError
+        : error === callbackError || internalFrameworkErrorKind(error) === expectedFailure
+    );
+    const terminal = await store.readCreationTerminal(publication.operation);
+    assert.equal(terminal.kind, 'found');
+    const decoded = decodeCreationOperationTerminalV1(terminal.terminalEnvelope, {
+      effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: ZLINK_PROVIDER_MAX_VALUE_BYTES,
+      effectiveCompleteMessageBytes: ZLINK_PROVIDER_MAX_VALUE_BYTES
+    });
+    const expectedReply = internalFrameworkWireReply(expectedFailure);
+    assert.equal(
+      enumWireRequestTerminalResult(decoded.terminalResult),
+      expectedReply.terminalResult
+    );
+    assert.equal(enumWireFrameworkErrorCode(decoded.failureCode), expectedReply.failureCode);
+    assert.equal(decoded.hasCreation, 'false');
+    assert.equal(
+      (await store.readAuthority(encodeAuthorityKey(kind, request.key.globalId))).kind,
+      'missing'
+    );
+    await assertNoCreationRequests(store, reserved, provider);
+    if (kind === 'user_spot') {
+      // Replay decodes the recorded terminal instead of comparing fixed bytes.
+      await assert.rejects(
+        invoke,
+        (error) => internalFrameworkErrorKind(error) === expectedFailure
+      );
+    }
+  });
 }
 
 test('reservation batch writes the exact creation request key with Missing and Put', async (t) => {
@@ -449,13 +557,13 @@ test('reservation batch writes the exact creation request key with Missing and P
   assert.equal(reservation.kind, 'reserved');
   assert.equal(write.mock.callCount(), 1);
   const [batch] = write.mock.calls[0].arguments;
-  const requestKey = { value: `creation-request:${reservation.reservationId}` };
+  const requestKey = { value: `creation-request\0${reservation.reservationId}` };
   assert.deepEqual(
-    batch.conditions.filter(({ key }) => key?.value.startsWith('creation-request:')),
+    batch.conditions.filter(({ key }) => key?.value.startsWith('creation-request\0')),
     [{ kind: 'missing', key: requestKey }]
   );
   assert.deepEqual(
-    batch.mutations.filter(({ key }) => key.value.startsWith('creation-request:')),
+    batch.mutations.filter(({ key }) => key.value.startsWith('creation-request\0')),
     [{ kind: 'put', key: requestKey, bytes: request.intent.requestBytes }]
   );
   const [authority] = batch.mutations.filter(({ key }) => key.value.startsWith('authority\0'));
@@ -497,11 +605,11 @@ test('Instance Spot cold activation keeps its Relocation Store reference', async
   for (const call of write.mock.calls) {
     const [batch] = call.arguments;
     assert.deepEqual(
-      batch.conditions.filter(({ key }) => key?.value.startsWith('creation-request:')),
+      batch.conditions.filter(({ key }) => key?.value.startsWith('creation-request\0')),
       []
     );
     assert.deepEqual(
-      batch.mutations.filter(({ key }) => key.value.startsWith('creation-request:')),
+      batch.mutations.filter(({ key }) => key.value.startsWith('creation-request\0')),
       []
     );
   }

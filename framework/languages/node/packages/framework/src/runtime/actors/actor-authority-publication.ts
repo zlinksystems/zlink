@@ -35,7 +35,7 @@ export interface ZLinkActorAuthorityIdentity {
  */
 export async function publishInitialActorAuthority(
   store: ZLinkObjectCreationStore,
-  identity: ZLinkActorAuthorityIdentity & { readonly requestBytes?: Uint8Array },
+  identity: ZLinkActorAuthorityIdentity & { readonly requestBytes: Uint8Array },
   signal?: AbortSignal
 ): Promise<ZLinkAuthoritySnapshot> {
   const creatingPayload = encodeActorAuthorityIdentity({ ...identity, state: 'creating' });
@@ -51,7 +51,7 @@ export async function publishInitialActorAuthority(
       key: { kind: 'actor', globalId: identity.actor.actorId },
       intent: {
         stableType: identity.actorType,
-        requestBytes: identity.requestBytes ?? Buffer.alloc(0)
+        requestBytes: identity.requestBytes
       },
       target,
       creatingPayload,

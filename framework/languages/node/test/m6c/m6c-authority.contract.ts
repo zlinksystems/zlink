@@ -2691,7 +2691,8 @@ test('initial Actor authority publication does not hide abort transport failure'
         owner: owner('owner-a', 1n),
         spotId: 'entry-node-a',
         spotGeneration: 1n,
-        spotKind: ZLinkSpotKind.Entry
+        spotKind: ZLinkSpotKind.Entry,
+        requestBytes: Buffer.from('creation request')
       }),
     abortFailure
   );
