@@ -202,7 +202,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                   || prior.target.deadline_unix_ms != request.target.deadline_unix_ms
                   || prior.has_metadata != request.has_metadata
                   || stored.metadata != owned_command->metadata
-                  || stored.application_payload != owned_command->application_payload))
+                  || !protocol::same_application_body (stored.application_payload,
+                                                       owned_command->application_payload)))
               throw framework_exception_t (framework_error_kind_t::protocol_error,
                                            "Instance route does not match the stored activation");
       };
@@ -522,7 +523,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                     protocol::instance_activation_recovery_t stored;
                     try {
                         stored =
-                          protocol::decode_instance_activation_recovery (*bytes, capture_flow ());
+                          protocol::decode_instance_activation_recovery (*bytes);
                     }
                     catch (const protocol::service_wire_error_t &error) {
                         throw framework_exception_t (framework_error_kind_t::protocol_error,
