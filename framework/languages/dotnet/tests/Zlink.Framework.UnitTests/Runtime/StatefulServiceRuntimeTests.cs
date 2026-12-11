@@ -4456,9 +4456,10 @@ public sealed partial class StatefulServiceRuntimeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task InstanceSpotIngressAcceptsCanonicalApplicationPayload(bool durablePayload)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task InstanceSpotIngressAcceptsCanonicalApplicationPayload(bool durablePayload, bool sendOnRequest)
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         var sourceContext = DispatchProxy.Create<IContext, CapturingRouterContext>();
@@ -4497,6 +4498,25 @@ public sealed partial class StatefulServiceRuntimeTests
         var application = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
             new ReadOnlyMemory<byte>[] { new byte[] { 1, 2, 3 } }
         );
+        if (sendOnRequest)
+        {
+            await using var monitor = target.OpenMonitor();
+            var protocolErrors = monitor.Status().ProtocolErrors;
+            using var head = Message.From(
+                ZLinkServiceWireCodec.EncodeInstanceSpotActivation(operation, default, application.Length)
+            );
+            using var body = Message.From(application);
+            var submitted = socket.Request(target.RoutingId)
+                .Messages([head, body])
+                .Timeout(TimeSpan.FromMilliseconds(500))
+                .Async();
+            await submitted.Admitted;
+            await WaitUntilAsync(() => monitor.Status().ProtocolErrors > protocolErrors);
+            Assert.Equal(0, recorder.Count);
+            var terminal = await Assert.ThrowsAsync<ZlinkRequestException>(() => submitted.Reply);
+            Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, terminal.Result);
+            return;
+        }
         if (durablePayload)
         {
             operation = operation with

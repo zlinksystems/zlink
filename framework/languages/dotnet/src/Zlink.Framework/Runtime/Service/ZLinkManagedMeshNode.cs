@@ -7578,6 +7578,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
             if (wire.InstanceSpot is { } instance)
             {
+                var requiresRequest = instance.OperationKind == Pb.InstanceOperationKind.Request;
+                if (
+                    requiresRequest
+                        ? received.MessageType != ReceivedMessageType.Request || received.ReplyToken is null
+                        : received.MessageType != ReceivedMessageType.Raw
+                )
+                {
+                    RejectProtocolRecord(received, sourceRid, instance.ReplyRoute?.ReplyRouteId ?? 0);
+                    return false;
+                }
+
                 if (!ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(instance.PayloadDescriptor)
                     || !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(received.Parts[1], out var payload))
                 {
@@ -9047,14 +9058,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var received = ownership.Receipt;
 
         var request = operation.IsRequest;
-        if (
-            request
-            && (received.MessageType != ReceivedMessageType.Request || received.ReplyToken is null)
-        )
-        {
-            Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
-            return;
-        }
         var nativeReply = request ? received.Reply() : null;
         SubmitResult Reply(
             RequestResult result,
@@ -9242,7 +9245,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             is ServiceWireConstants.Command.SpotRequest
                 or ServiceWireConstants.Command.ActorRequest;
         if (
-            request
+            rawPayload is null
+            && request
             && (received.MessageType != ReceivedMessageType.Request || received.ReplyToken is null)
         )
         {
