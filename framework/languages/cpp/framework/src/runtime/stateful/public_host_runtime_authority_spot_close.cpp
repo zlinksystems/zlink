@@ -290,7 +290,13 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
           auto application = *snapshot;
           stateful::authority_relocation_payload_codec_t::project_application_payload (application);
           const auto ready = decode_instance_spot_authority_payload (application.payload);
-          if (!ready || ready->state != instance_spot_authority_state_t::ready
+          if (!ready) {
+              complete_close_step (
+                completion, {result_t<bool>::failure (framework_error_kind_t::data_lost,
+                                                       "Unreadable Instance Spot authority"), {}});
+              return;
+          }
+          if (ready->state != instance_spot_authority_state_t::ready
               || ready->stable_type != stable_type || ready->spot_id != spot_id
               || ready->owner_id != instance_owner.owner_id
               || ready->owner_lease_generation
