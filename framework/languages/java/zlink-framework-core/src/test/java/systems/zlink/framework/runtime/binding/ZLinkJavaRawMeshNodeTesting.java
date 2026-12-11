@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.function.BiFunction;
 
-final class ZLinkJavaRawMeshNodeTesting {
+public final class ZLinkJavaRawMeshNodeTesting {
     private ZLinkJavaRawMeshNodeTesting() {}
 
     static ZLinkJavaRawMeshNode create(
@@ -58,7 +58,7 @@ final class ZLinkJavaRawMeshNodeTesting {
                 Map.of(),
                 topologyFactory);
     }
-    static int observedCommand(byte[] head) {
+    public static int observedCommand(byte[] head) {
         if (head.length >= 2 && head[0] == (byte) ServiceWireConstants.MAGIC_0
                 && head[1] == (byte) ServiceWireConstants.MAGIC_1) {
             return new ZLinkServiceM6AWireCodec().decodeHeader(head).command();

@@ -42,7 +42,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReleaseResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTesting;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -275,7 +275,6 @@ final class ZLinkActorDestroyContractTest {
         String ownerRid = "destroy-owner";
         String callerRid = "destroy-caller";
         var key = ZLinkAuthorityKeyCodec.actor(ACTOR_ID);
-        var wire = new ZLinkServiceM6AWireCodec();
         var deadline = new DefaultZLinkFrameworkOptions().defaultRequestTimeout();
         try (var owner =
                         start(locations, ownerRid, null, localMeshDiscovery(repository, ownerRid));
@@ -308,7 +307,7 @@ final class ZLinkActorDestroyContractTest {
                 } while (inbound.parts().getFirst().isEmpty());
                 assertEquals(
                         ServiceWireConstants.COMMAND_HELLO,
-                        wire.decodeHeader(inbound.parts().getFirst().toByteArray()).command());
+                        ZLinkJavaRawMeshNodeTesting.observedCommand(inbound.parts().getFirst().toByteArray()));
                 assertEquals(0, caller.routeMeshRuntime().snapshot(MESH).readyPeerCount());
 
                 long started = System.nanoTime();
@@ -327,7 +326,7 @@ final class ZLinkActorDestroyContractTest {
                     assertTrue(unadmittedPeer.recv(inbound, RecvFlags.DONT_WAIT));
                     var header = inbound.parts().getFirst();
                     if (!header.isEmpty()
-                            && wire.decodeHeader(header.toByteArray()).command()
+                            && ZLinkJavaRawMeshNodeTesting.observedCommand(header.toByteArray())
                                     == ServiceWireConstants.COMMAND_ACTOR_DESTROY) {
                         sent++;
                     }
