@@ -242,13 +242,17 @@ submit은 `zlink_submit_result_t`, receive는 `zlink_recv_result_t`, option은
 
 ROUTER의 `ZLINK_POLLIN`은 application queue에 admission된 DATA·REQUEST 또는 token slot을 예약할
 수 있는 완전한 REQUEST가 있음을 뜻한다. 모든 readable head가 token-blocked REQUEST이면 준비되지
-않는다. Ordinary send와 request에서
+않는다. Ordinary send·request·raw reply에서
 `ZLINK_POLLOUT`은 [backpressure](../glossary.ko.md#backpressure)(수신 측이 따라오지 못해 추가
 제출이 제한되는 상태) 뒤 submit을 다시 시도할 가치가 있음을 나타내지만 다음 submit
 성공을 보장하지 않는다. 읽지 않은 `ZLINK_COMPLETION_WRITABLE` record가 있는 동안
 `ZLINK_POLLOUT`과 `ZLINK_POLLCOMPLETION`은 level로 유지되며, RID별 정확한 신호는 그 record의
 token·`peer_rid`다. Core가 접수한 SEND·REQUEST 결과는 `ZLINK_POLLCOMPLETION`과
 `zlink_completion_recv()`로 받는다. Reply submit은 completion을 만들지 않는다.
+`zlink_reply()`가 `ZLINK_SUBMIT_BACKPRESSURED`(`EAGAIN`)로 끝나면 Core는 그 source RID의 write credit
+회복을 기다리고, 회복되면 `ZLINK_POLLOUT`을 세운다. Reply는 대기 토큰과 completion record를 만들지 않으므로
+RID별 신호는 없다 — 다른 reply route의 회복으로 먼저 설 수 있고, 그때 같은 reply를 다시 제출하면 다시
+`BACKPRESSURED`일 수 있다.
 
 ### 10.1 선택 route 관찰
 
@@ -393,7 +397,7 @@ test 하나로 이어진다.
 **Readiness**
 - `ZLINK_POLLIN`은 완전한 raw record를 수신할 수 있을 때 서고, `ZLINK_POLLOUT`은 backpressure 뒤 재시도 가치를 나타낼 뿐 다음 submit 성공을 보장하지 않는다.
 - 읽지 않은 `ZLINK_COMPLETION_WRITABLE` record가 있는 동안 `ZLINK_POLLOUT`과 `ZLINK_POLLCOMPLETION`이 level로 유지되고, `NO_DATA`까지 drain하면 내려간다.
-- readiness 계약은 raw reply에 적용되지 않는다.
+- raw reply가 backpressure로 거절되면 그 source RID의 write credit이 회복될 때 `ZLINK_POLLOUT`이 선다([§10](#10-result와-readiness)). Reply에는 RID별 WRITABLE record가 없다.
 
 **Receive flow state**
 - 현재 상태를 다시 설정하면 성공하고 아무것도 보내지 않는다.
