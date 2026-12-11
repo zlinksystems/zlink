@@ -20,6 +20,7 @@ import {
 } from '../backend/mesh-completion-table';
 import {
   RequestResult,
+  isZLinkBackendResultError,
   type ZLinkBackendMessageLike as MessageLike
 } from '../backend/runtime-values';
 import type { ZLinkDispatchErrorReporter } from '../channels';
@@ -38,7 +39,8 @@ import {
   createInternalFrameworkException,
   internalFrameworkErrorKind,
   internalFrameworkErrorKindFromWireReply,
-  isCanonicalWireReplyTerminal
+  isCanonicalWireReplyTerminal,
+  requestResultToPublicErrorKind
 } from '../framework-errors-internal';
 import { resolveFrameworkPacketName } from '../messaging/packet-name';
 import {
@@ -831,6 +833,9 @@ function missingInstanceRequestFailure(
   failureCode: number,
   cause?: unknown
 ): ZLinkFrameworkException {
+  if (isZLinkBackendResultError(cause)) {
+    return new ZLinkFrameworkException(requestResultToPublicErrorKind(result), cause.message, cause);
+  }
   const canonical = isCanonicalWireReplyTerminal(result, failureCode);
   const wireKind = canonical
     ? internalFrameworkErrorKindFromWireReply(result, failureCode)
