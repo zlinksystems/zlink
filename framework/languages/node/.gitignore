@@ -2,3 +2,5 @@ packages/*/dist/
 samples/*/dist/
 node_modules/
 .cache/
+
+packages/framework/src/runtime/protocol/generated/
