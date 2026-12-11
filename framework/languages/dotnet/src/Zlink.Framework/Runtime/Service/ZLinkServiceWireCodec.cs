@@ -754,7 +754,7 @@ internal static partial class ZLinkServiceWireCodec
         descriptor.PacketName == ServiceWireConstants.FrameworkMultipartPacketName
         && descriptor.ContentType == ServiceWireConstants.FrameworkMultipartContentType;
 
-    private static readonly MessageParser<Pb.ServiceRecord> ServiceRecordParser =
+    private static readonly MessageParser<Pb.ServiceRecord> DiscardingUnknownFieldsParser =
         Pb.ServiceRecord.Parser.WithDiscardUnknownFields(true);
 
     internal static bool TryDecodeServiceRecord(
@@ -763,12 +763,14 @@ internal static partial class ZLinkServiceWireCodec
         out Pb.ServiceRecord wire,
         out DecodeError error,
         long? payloadBytes = null,
-        Pb.MeshOperationKind? originalOperationKind = null
+        Pb.MeshOperationKind? originalOperationKind = null,
+        bool discardUnknownFields = false
     )
     {
         try
         {
-            wire = ServiceRecordParser.ParseFrom(head);
+            var parser = discardUnknownFields ? DiscardingUnknownFieldsParser : Pb.ServiceRecord.Parser;
+            wire = parser.ParseFrom(head);
         }
         catch (InvalidProtocolBufferException)
         {
