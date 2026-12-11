@@ -198,21 +198,23 @@ void expect_quiet ()
     } while (clock_type::now () < deadline);
 }
 
-zlink_routing_id_t expect_ready (const zlink_monitor_event_t &accepted)
+zlink_routing_id_t check_ready (const zlink_monitor_event_t &accepted,
+                                const zlink_monitor_event_t &ready)
 {
-    const auto ready = expect_event (ZLINK_EVENT_CONNECTION_READY);
+    TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_CONNECTION_READY, ready.event);
     TEST_ASSERT_NOT_EQUAL (0, accepted.connection_id);
     TEST_ASSERT_EQUAL_UINT64 (accepted.connection_id, ready.connection_id);
     TEST_ASSERT_EQUAL_UINT64 (1, ready.value);
     TEST_ASSERT_TRUE (ready.flags & ZLINK_MONITOR_EVENT_FLAG_CONNECTION_READY_EDGE);
     TEST_ASSERT_EQUAL_UINT (4, ready.routing_id.size);
-    TEST_ASSERT_EQUAL_UINT (0, accepted.routing_id.size);
     return ready.routing_id;
 }
 
 zlink_routing_id_t expect_ready ()
 {
-    return expect_ready (expect_event (ZLINK_EVENT_ACCEPTED));
+    const auto accepted = expect_event (ZLINK_EVENT_ACCEPTED);
+    TEST_ASSERT_EQUAL_UINT (0, accepted.routing_id.size);
+    return check_ready (accepted, expect_event (ZLINK_EVENT_CONNECTION_READY));
 }
 
 void expect_ready_count_zero ()
@@ -296,23 +298,32 @@ void test_close_on_connect ()
     wait_until ([] { return clients[0].stopped.load (); });
     TEST_ASSERT_TRUE (clients[0].connected);
 
-    // The ready and disconnect events carry the RID when admission completes.
-    zlink_monitor_event_t event = {};
+    // ACCEPTED precedes socket admission. A close before the socket assigns
+    // a RID has no READY or DISCONNECTED event.
+    zlink_monitor_event_t accepted = {};
     const auto deadline = clock_type::now () + std::chrono::milliseconds (150);
     do {
+        zlink_monitor_event_t event = {};
         const auto result = zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
-        if (result == ZLINK_RECV_OK) {
-            TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_ACCEPTED, event.event);
-            const auto rid = expect_ready (event);
-            const auto disconnected = expect_event (ZLINK_EVENT_DISCONNECTED);
-            TEST_ASSERT_EQUAL_UINT (rid.size, disconnected.routing_id.size);
-            TEST_ASSERT_EQUAL_MEMORY (rid.data, disconnected.routing_id.data, rid.size);
-            expect_ready_count_zero ();
-            expect_quiet ();
-            return;
+        if (result == ZLINK_RECV_NO_DATA) {
+            msleep (1);
+            continue;
         }
-        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA, result);
-        msleep (1);
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, result);
+        if (!accepted.event) {
+            TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_ACCEPTED, event.event);
+            TEST_ASSERT_EQUAL_UINT (0, event.routing_id.size);
+            accepted = event;
+            continue;
+        }
+
+        const auto rid = check_ready (accepted, event);
+        const auto disconnected = expect_event (ZLINK_EVENT_DISCONNECTED);
+        TEST_ASSERT_EQUAL_UINT (rid.size, disconnected.routing_id.size);
+        TEST_ASSERT_EQUAL_MEMORY (rid.data, disconnected.routing_id.data, rid.size);
+        expect_ready_count_zero ();
+        expect_quiet ();
+        return;
     } while (clock_type::now () < deadline);
 }
 
