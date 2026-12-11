@@ -1350,10 +1350,10 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     auto [fenced, unchanged_reservation] = prepare_create ("wrong-reservation", 5);
     fenced.reservation.reservation_id += "-stale";
     ++fenced.reservation.object_generation;
-    const auto stale = send_create_and_wait (fenced);
-    assert (stale.header.terminal_result
+    const auto stale_reply = send_create_and_wait (fenced);
+    assert (stale_reply.header.terminal_result
             == static_cast<std::uint32_t> (protocol::request_terminal_result::conflict));
-    assert (stale.header.failure_code
+    assert (stale_reply.header.failure_code
             == static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
     assert (!read_terminal (fenced));
     assert (std::holds_alternative<authority_snapshot_t> (
