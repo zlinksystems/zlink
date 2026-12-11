@@ -10,6 +10,7 @@ import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.samples.zoneworld.server.configuration.NodeCensus;
 import systems.zlink.samples.zoneworld.server.configuration.NodeMaintenanceState;
+import systems.zlink.samples.zoneworld.server.configuration.SampleTopology;
 import systems.zlink.samples.zoneworld.server.zone.actors.PlayerActor;
 
 import java.lang.reflect.Proxy;
@@ -24,7 +25,21 @@ final class ZoneSpotResidentIdentityTest {
                         new NodeMaintenanceState(),
                         new NodeCensus(),
                         proxy(ZLinkActorClient.class, null, null),
-                        null);
+                        new SampleTopology(
+                                "zone",
+                                "zone-node-1",
+                                "tcp://127.0.0.1:1",
+                                null,
+                                "redis://127.0.0.1:1",
+                                "test:",
+                                false,
+                                false,
+                                false,
+                                "",
+                                "",
+                                1,
+                                null,
+                                null));
         PlayerActor old = new PlayerActor("player-1", proxy(ZLinkActorContext.class, null, null));
         PlayerActor current =
                 new PlayerActor("player-1", proxy(ZLinkActorContext.class, null, null));
