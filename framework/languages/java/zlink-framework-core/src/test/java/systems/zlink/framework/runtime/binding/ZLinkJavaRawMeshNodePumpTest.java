@@ -449,7 +449,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                     "A, B and C must be claimed before the next state-lane turn");
             fixture.assertReply(a, 1);
             fixture.assertReply(c, 3);
-            var terminal = fixture.codec.decodeReplyHeader(b.get(5, TimeUnit.SECONDS).getFirst());
+            var terminal = RotationRequests.decodeReplyStatus(List.of(b.get(5, TimeUnit.SECONDS).getFirst()), 2);
             int[] expected = ZLinkRequestFailureMapping.outgoing(new NumberFormatException());
             assertEquals(2, terminal.correlation());
             assertEquals(expected[0], terminal.terminalResult());
@@ -569,7 +569,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 fixture.assertReply(a, 1);
                 fixture.assertReply(c, 3);
                 var terminal =
-                        fixture.codec.decodeReplyHeader(b.get(5, TimeUnit.SECONDS).getFirst());
+                        RotationRequests.decodeReplyStatus(List.of(b.get(5, TimeUnit.SECONDS).getFirst()), 2);
                 int[] expected = ZLinkRequestFailureMapping.outgoing(failure);
                 assertEquals(2, terminal.correlation());
                 assertEquals(expected[0], terminal.terminalResult());
@@ -1093,21 +1093,30 @@ final class ZLinkJavaRawMeshNodePumpTest {
             }
         }
 
+        private static ZLinkServiceM6AWireCodec.Reply decodeReplyStatus(List<byte[]> frames, long correlation) {
+            var reply = ZLinkServiceM6AWireCodec.readReply(java.nio.ByteBuffer.wrap(frames.getFirst()),
+                    frames.size(), frames.size() == 2 ? frames.get(1).length : -1,
+                    zlink.framework.service.v1.ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
+                    correlation);
+            return ZLinkServiceM6AWireCodec.replyStatus(reply);
+        }
+
         void assertReply(CompletableFuture<List<byte[]>> result, long correlation)
                 throws Exception {
             sourcePort.waitForReadable(source, Duration.ofMillis(100));
             var frames = result.get(5, TimeUnit.SECONDS);
-            var reply = codec.decodeReplyHeader(frames.getFirst());
+            var reply = decodeReplyStatus(frames, correlation);
             assertEquals(correlation, reply.correlation());
             assertEquals(0, reply.terminalResult());
             assertEquals(0, reply.failureCode());
-            var parts =
-                    ZLinkServiceM6AWireCodec.decodeFrameworkMultipartFrame(
-                            java.nio.ByteBuffer.wrap(frames.get(1)));
+            var parts = new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                    ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME,
+                    ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE, frames.get(1));
+            var decodedParts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(parts);
             try {
-                assertEquals("reply-" + correlation, parts.getFirst().toUtf8String());
+                assertEquals("reply-" + correlation, decodedParts.getFirst().toUtf8String());
             } finally {
-                Message.closeAll(parts);
+                Message.closeAll(decodedParts);
             }
         }
 

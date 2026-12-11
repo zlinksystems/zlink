@@ -71,7 +71,6 @@ import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkCanonicalActorJoinReplyCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceAdmissionGuard;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
@@ -2455,49 +2454,34 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                     "canonical actorJoin reply frame count is invalid");
         }
-        // A rejected Store admission is still a command-20 typed terminal.
-        // Preserve its established framework mapping instead of mistaking the
-        // shorter no-tail failure reply for malformed canonical success.
-        if (frames.getFirst().length == 21) {
-            ZLinkServiceM6AWireCodec.Reply terminal = wire.decodeReplyHeader(frames.getFirst());
-            if (terminal.correlation() != correlation
-                    || terminal.terminalResult() == 0
-                    || frames.size() != 1) {
-                throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                        "canonical actorJoin terminal reply is invalid");
-            }
-            ZLinkBackendRequestResult result = backendResult(terminal.terminalResult());
-            throw ZLinkRequestFailureMapping.receivedFailure(
-                    result.toFrameworkErrorKind(terminal.failureCode()),
-                    "canonical actorJoin rejected by target terminal="
-                            + terminal.terminalResult()
-                            + " failureCode="
-                            + terminal.failureCode(),
-                    terminal.failureCode(),
-                    ZLinkFrameworkErrorOrigin.frameworkMetadata());
-        }
-        final ZLinkCanonicalActorJoinReplyCodec.ActorJoinReply reply;
+        ServiceWireV1.Reply reply;
         try {
-            reply = new ZLinkCanonicalActorJoinReplyCodec().decode(frames.getFirst());
-        } catch (RuntimeException invalid) {
+            reply = ZLinkServiceM6AWireCodec.readReply(ByteBuffer.wrap(frames.getFirst()),
+                    frames.size(), frames.size() == 2 ? frames.get(1).length : -1,
+                    ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN_VALUE, correlation);
+        } catch (IllegalArgumentException invalid) {
             throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                    "canonical actorJoin reply is invalid",
-                    invalid);
+                    ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "canonical actorJoin reply is invalid", invalid);
         }
-        if (reply.correlation() != correlation) {
-            throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                    "canonical actorJoin reply correlation does not match");
+        var status = ZLinkServiceM6AWireCodec.replyStatus(reply);
+        if (status.terminalResult() != 0) {
+            ZLinkBackendRequestResult result = backendResult(status.terminalResult());
+            throw ZLinkRequestFailureMapping.receivedFailure(
+                    result.toFrameworkErrorKind(status.failureCode()),
+                    "canonical actorJoin rejected by target terminal=" + status.terminalResult()
+                            + " failureCode=" + status.failureCode(),
+                    status.failureCode(), ZLinkFrameworkErrorOrigin.frameworkMetadata());
         }
-        ZLinkServiceM6AWireCodec.ApplicationPayload application =
-                frames.size() == 2 ? wire.decodeApplicationPayload(frames.get(1)) : null;
-        List<Message> applicationReply =
-                application == null ? List.of() : decodeApplicationMessages(application);
+        var join = reply.getTail().getCase2().getJoin();
+        List<Message> applicationReply = List.of();
+        if (reply.hasPayloadDescriptor()) {
+            var descriptor = reply.getPayloadDescriptor();
+            applicationReply = decodeApplicationMessages(new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                    descriptor.getPacketName(), descriptor.getContentType(), frames.get(1)));
+        }
         return new ZLinkInternalMeshNode.CanonicalActorJoinReply(
-                reply.accepted(),
-                reply.receiveChunkLimitBytes() == null ? 0L : reply.receiveChunkLimitBytes(),
+                join.hasCase1(),
+                join.getCase1().getReceiveChunkLimitBytes(),
                 applicationReply,
                 ZLinkActorJoinRecoveryCodec.canonicalHandoffId(
                         request.actor().nodeRid().toBytes(),
@@ -5685,22 +5669,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             if (frames.isEmpty() || frames.size() > 2) {
                 throw new IllegalArgumentException("invalid Actor reply frame count");
             }
-            //  Generic application request-to-Actor completion path: not one
-            //  of request-specific-tail's tail-bearing originalOperationKind
-            //  cases, so the tail MUST be empty (schema "otherwise" branch).
-            //  See decodeRequestReply() below for the full rationale.
-            if (frames.getFirst().size() != PREFIX_BYTES + Long.BYTES + 2 * Integer.BYTES) {
-                throw new IllegalArgumentException(
-                        "generic Actor reply carries an operation-specific tail");
-            }
-            header = wire.decodeReplyHeader(frames.getFirst().dataBuffer());
-            if (header.correlation() != correlation
-                    || (header.terminalResult() == 0) != (frames.size() == 2)) {
-                throw new IllegalArgumentException("Actor reply terminal mismatch");
-            }
+            var reply = readApplicationReply(correlation, frames,
+                    ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST_VALUE);
+            header = ZLinkServiceM6AWireCodec.replyStatus(reply);
             if (header.terminalResult() == 0) {
-                return ZLinkServiceM6AWireCodec.decodeFrameworkMultipartFrame(
-                        frames.get(1).dataBuffer());
+                return ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(reply, frames.get(1));
             }
         } catch (RuntimeException failure) {
             throw ZLinkRequestFailureMapping.receivedFailure(
@@ -5826,6 +5799,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         }
     }
 
+    private static ServiceWireV1.Reply readApplicationReply(
+            long correlation, List<Message> frames, int operationKind) {
+        var reply = ZLinkServiceM6AWireCodec.readReply(frames.getFirst().dataBuffer(), frames.size(),
+                frames.size() == 2 ? frames.get(1).size() : -1, operationKind, correlation);
+        if ((reply.getTerminalResult() == ServiceWireV1.RequestTerminalResult.REQUEST_TERMINAL_RESULT_OK)
+                != reply.hasPayloadDescriptor()) {
+            throw new IllegalArgumentException("application reply terminal and payload do not match");
+        }
+        return reply;
+    }
+
     private ZLinkBackendReceived decodeRequestReply(
             RoutingId target, long correlation, RequestResult result, List<Message> frames) {
         if (result != RequestResult.OK) {
@@ -5840,33 +5824,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             if (frames.isEmpty() || frames.size() > 2) {
                 throw new IllegalArgumentException("invalid service reply frame count");
             }
-            //  This is the generic requestToNode/requestToChannel completion
-            //  path: its originalOperationKind is not one of
-            //  request-specific-tail's tail-bearing cases
-            //  (service-wire-v1.schema.json), so the schema's "otherwise"
-            //  branch applies and the tail MUST be empty.
-            //  decodeReplyHeader itself now permissively accepts
-            //  tail-bearing frames (fix for the residual-convergence tail
-            //  rejection bug), so this generic caller enforces the
-            //  empty-tail contract explicitly, matching Node's
-            //  raw-service-mesh-runtime.ts generic reply guard ("Generic
-            //  node/channel reply carries an operation-specific tail.").
-            if (frames.getFirst().size() != 21) {
-                throw new IllegalArgumentException(
-                        "generic service reply carries an operation-specific tail");
-            }
-            ZLinkServiceM6AWireCodec.Reply header =
-                    wire.decodeReplyHeader(frames.getFirst().dataBuffer());
-            if (header.correlation() != correlation
-                    || (header.terminalResult() == 0) != (frames.size() == 2)) {
-                throw new IllegalArgumentException("service reply terminal mismatch");
-            }
+            var reply = readApplicationReply(correlation, frames,
+                    ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE);
+            var header = ZLinkServiceM6AWireCodec.replyStatus(reply);
             List<Message> parts = List.of();
             if (header.terminalResult() == 0) {
                 // The reply keeps the received frame; its parts are read from it in place.
                 Message frame = new Message();
                 frames.get(1).move(frame);
-                parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipartFrameView(frame);
+                parts = ZLinkServiceM6AWireCodec.decodeReplyPayload(reply, frame, true);
             }
             ZLinkBackendRequestResult terminal =
                     header.terminalResult() == 0
@@ -6818,11 +6784,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                             requireStarted(),
                                             inbound.source(),
                                             inbound.requestSequence(),
-                                            encodeApplicationFrames(
-                                                    wire.encodeReplyMessage(
-                                                            requestCorrelation, 0, 0),
-                                                    null,
-                                                    replyParts));
+                                            ZLinkServiceM6AWireCodec.encodeGenericReply(requestCorrelation, replyParts));
                                 } finally {
                                     ZLinkFrameworkMultipartView.closeAll(replyParts);
                                 }
@@ -6912,7 +6874,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     requireStarted(),
                     inbound.source(),
                     inbound.requestSequence(),
-                    List.of(wire.encodeReplyHeader(correlation, terminal[0], terminal[1])));
+                    List.of(ZLinkServiceM6AWireCodec.encodeGenericReply(correlation, terminal[0], terminal[1])));
         }
     }
 
@@ -7064,18 +7026,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         };
         observeProtocolError(inbound, surface);
         if (inbound.requestSequence() != null && correlation > 0) {
-            var reply = ServiceWireV1.Reply.newBuilder()
-                    .setCorrelation(correlation)
-                    .setTerminalResult(ServiceWireV1.RequestTerminalResult.REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR)
-                    .setFailureCode(ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)
-                    .setTail(ServiceWireV1.RequestSpecificTail.newBuilder()
-                            .setOtherwiseCase(ServiceWireV1.RequestSpecificTail.OtherwiseCase.getDefaultInstance()));
-            var terminal = ServiceWireV1.ServiceRecord.newBuilder().setReply(reply).build();
-            // Every request uses the otherwise tail for a ProtocolError terminal.
-            ZLinkServiceM6AWireCodec.validateRecord(terminal, 1, -1,
-                    ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE);
             port.reply(requireStarted(), inbound.source(), inbound.requestSequence(),
-                    List.of(terminal.toByteArray()));
+                    List.of(ZLinkServiceM6AWireCodec.encodeGenericReply(correlation,
+                            RequestResult.PROTOCOL_ERROR.value(),
+                            (int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR)));
         }
     }
 
@@ -7101,17 +7055,22 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             messageMetrics.dropped(surface, "decode_error");
             return;
         }
-        port.reply(
-                requireStarted(),
-                inbound.source(),
-                inbound.requestSequence(),
-                List.of(
-                        wire.encodeReplyHeader(
-                                correlation,
-                                RequestResult.PROTOCOL_ERROR.value(),
-                                (int)
-                                        ServiceWireConstants
-                                                .FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR)));
+        int terminal = RequestResult.PROTOCOL_ERROR.value();
+        int failure = (int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR;
+        int command = inbound.commandByte();
+        byte[] reply;
+        if (command == ServiceWireConstants.COMMAND_NODE_REQUEST
+                || command == ServiceWireConstants.COMMAND_CHANNEL_REQUEST
+                || command == ServiceWireConstants.COMMAND_ACTOR_REQUEST) {
+            if (correlation <= 0) {
+                messageMetrics.dropped(surface, "decode_error");
+                return;
+            }
+            reply = ZLinkServiceM6AWireCodec.encodeGenericReply(correlation, terminal, failure);
+        } else {
+            reply = wire.encodeReplyHeader(correlation, terminal, failure);
+        }
+        port.reply(requireStarted(), inbound.source(), inbound.requestSequence(), List.of(reply));
     }
 
     private void dispatchRelocationControl(
@@ -7122,7 +7081,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     requireStarted(),
                     inbound.source(),
                     inbound.requestSequence(),
-                    List.of(wire.encodeReplyHeader(correlation, 105, 2)));
+                    List.of(ZLinkServiceM6AWireCodec.encodeGenericReply(correlation, 105, 2)));
             return;
         }
         CompletionStage<byte[]> completion;
@@ -7145,7 +7104,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 requireStarted(),
                                 inbound.source(),
                                 inbound.requestSequence(),
-                                List.of(wire.encodeReplyHeader(correlation, 105, 2)));
+                                List.of(ZLinkServiceM6AWireCodec.encodeGenericReply(correlation, 105, 2)));
                         return;
                     }
                     List<Message> replyParts = List.of(Message.from(reply));
@@ -7154,10 +7113,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 requireStarted(),
                                 inbound.source(),
                                 inbound.requestSequence(),
-                                encodeApplicationFrames(
-                                        wire.encodeReplyMessage(correlation, 0, 0),
-                                        null,
-                                        replyParts));
+                                ZLinkServiceM6AWireCodec.encodeGenericReply(correlation, replyParts));
                     } finally {
                         replyParts.forEach(Message::close);
                     }
@@ -8653,47 +8609,23 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 }
                                 List<Message> applicationReply = response.applicationReply();
                                 try {
-                                    ZLinkCanonicalActorJoinReplyCodec.Tail tail =
-                                            response.accepted()
-                                                    ? new ZLinkCanonicalActorJoinReplyCodec.Tail(
-                                                            ZLinkCanonicalActorJoinReplyCodec
-                                                                    .JOIN_RESULT_ACCEPTED,
-                                                            new ZLinkCanonicalActorJoinReplyCodec
-                                                                    .SpotRef(
-                                                                    join.targetSpot().id(),
-                                                                    join.targetSpot().generation()),
-                                                            response.membershipEpoch(),
-                                                            32_768L)
-                                                    : new ZLinkCanonicalActorJoinReplyCodec.Tail(
-                                                            ZLinkCanonicalActorJoinReplyCodec
-                                                                    .JOIN_RESULT_REJECTED,
-                                                            null,
-                                                            null,
-                                                            null);
-                                    List<byte[]> reply = new ArrayList<>();
-                                    reply.add(
-                                            new ZLinkCanonicalActorJoinReplyCodec()
-                                                    .encode(
-                                                            new ZLinkCanonicalActorJoinReplyCodec
-                                                                    .ActorJoinReply(
-                                                                    join.correlation(),
-                                                                    0,
-                                                                    0,
-                                                                    tail.joinResult(),
-                                                                    tail.spot(),
-                                                                    tail.membershipEpoch(),
-                                                                    tail
-                                                                            .receiveChunkLimitBytes())));
-                                    if (!applicationReply.isEmpty()) {
-                                        reply.add(
-                                                wire.encodeFrameworkMultipartFrame(
-                                                        applicationReply));
+                                    var tail = ServiceWireV1.ActorJoinReplyTail.newBuilder();
+                                    if (response.accepted()) {
+                                        tail.setCase1(ServiceWireV1.ActorJoinReplyTail.Case1.newBuilder()
+                                                .setSpotId(join.targetSpot().id())
+                                                .setSpotObjectGeneration(join.targetSpot().generation())
+                                                .setMembershipEpoch(response.membershipEpoch())
+                                                .setReceiveChunkLimitBytes(32_768));
+                                    } else {
+                                        tail.setCase2(ServiceWireV1.ActorJoinReplyTail.Case2.getDefaultInstance());
                                     }
-                                    port.reply(
-                                            requireStarted(),
-                                            inbound.source(),
-                                            inbound.requestSequence(),
-                                            reply);
+                                    var requestTail = ServiceWireV1.RequestSpecificTail.newBuilder()
+                                            .setCase2(ServiceWireV1.RequestSpecificTail.Case2.newBuilder().setJoin(tail))
+                                            .build();
+                                    port.replyMessages(requireStarted(), inbound.source(), inbound.requestSequence(),
+                                            ZLinkServiceM6AWireCodec.encodeReplyParts(join.correlation(), requestTail,
+                                                    ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN_VALUE,
+                                                    applicationReply.isEmpty() ? null : applicationReply));
                                 } catch (RuntimeException invalidReply) {
                                     replyCanonicalActorJoinFailure(
                                             inbound, join.correlation(), 105, 2);
@@ -8720,7 +8652,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 requireStarted(),
                 inbound.source(),
                 inbound.requestSequence(),
-                List.of(wire.encodeReplyHeader(correlation, terminalResult, failureCode)));
+                List.of(ZLinkServiceM6AWireCodec.encodeGenericReply(correlation, terminalResult, failureCode)));
     }
 
     private boolean dispatchActor(
@@ -8885,15 +8817,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                                             inbound.source(),
                                                                             inbound
                                                                                     .requestSequence(),
-                                                                            encodeApplicationFrames(
-                                                                                    wire
-                                                                                            .encodeReplyMessage(
-                                                                                                    header
-                                                                                                            .correlation(),
-                                                                                                    0,
-                                                                                                    0),
-                                                                                    null,
-                                                                                    replyParts));
+                                                                            ZLinkServiceM6AWireCodec.encodeGenericReply(header.correlation(), replyParts));
                                                                 } finally {
                                                                     replyParts.forEach(
                                                                             Message::close);
@@ -9180,7 +9104,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 requireStarted(),
                 inbound.source(),
                 inbound.requestSequence(),
-                List.of(wire.encodeReplyHeader(header.correlation(), terminalResult, failureCode)));
+                List.of(ZLinkServiceM6AWireCodec.encodeGenericReply(header.correlation(), terminalResult, failureCode)));
     }
 
     private Runnable dispatchAdmission(
