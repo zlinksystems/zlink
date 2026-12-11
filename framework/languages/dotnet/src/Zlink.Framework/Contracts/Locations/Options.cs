@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Service;
+
 namespace Zlink.Framework.Contracts.Locations;
 
 /// <summary>
@@ -12,11 +14,13 @@ public sealed class ZLinkLocationOptions
 
     /// <summary>Owner lease renewal period. One write per runtime instance
     /// per interval; location rows are never written by heartbeat.</summary>
-    public TimeSpan OwnerLeaseRenewInterval { get; set; } = TimeSpan.FromSeconds(5);
+    public TimeSpan OwnerLeaseRenewInterval { get; set; } =
+        ZLinkServiceRuntimeRules.OwnerLeaseRenewInterval;
 
     /// <summary>Owner lease lifetime. Rows of an expired owner are treated
     /// as stale everywhere.</summary>
-    public TimeSpan OwnerLeaseTtl { get; set; } = TimeSpan.FromSeconds(30);
+    public TimeSpan OwnerLeaseTtl { get; set; } =
+        ZLinkServiceRuntimeRules.OwnerLeaseTtl;
 
     private bool _storeOutageRetention;
     private bool _storeOutageRetentionFrozen;
@@ -49,12 +53,14 @@ public sealed class ZLinkLocationOptions
     /// Time reserved for local authority fencing before the owner lease
     /// expires.
     /// </summary>
-    public TimeSpan OwnerLeaseFencingMargin { get; set; } = TimeSpan.FromSeconds(5);
+    public TimeSpan OwnerLeaseFencingMargin { get; set; } =
+        ZLinkServiceRuntimeRules.OwnerLeaseFencingMargin;
 
     /// <summary>
     /// Maximum time allowed for one owner-lease renewal attempt.
     /// </summary>
-    public TimeSpan OwnerLeaseRenewTimeout { get; set; } = TimeSpan.FromSeconds(3);
+    public TimeSpan OwnerLeaseRenewTimeout { get; set; } =
+        ZLinkServiceRuntimeRules.OwnerLeaseRenewTimeout;
 
     /// <summary>
     /// Maximum age of a positive Ready object route retained by this runtime.

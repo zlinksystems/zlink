@@ -16,6 +16,24 @@ internal static class ZLinkServiceRuntimeRules
         ReadNumber("actor-create-terminal-operation-integrity", 3)
     );
 
+    private const string OwnerLeaseTimingRule = "owner-lease-timing-integrity";
+
+    internal static readonly TimeSpan OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(
+        ReadNumber(OwnerLeaseTimingRule, 1)
+    );
+
+    internal static readonly TimeSpan OwnerLeaseTtl = TimeSpan.FromMilliseconds(
+        ReadNumber(OwnerLeaseTimingRule, 2)
+    );
+
+    internal static readonly TimeSpan OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(
+        ReadNumber(OwnerLeaseTimingRule, 3)
+    );
+
+    internal static readonly TimeSpan OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(
+        ReadNumber(OwnerLeaseTimingRule, 4)
+    );
+
     private static long ReadNumber(string name, int index)
     {
         foreach (var rule in ServiceWireValidator.RUNTIME_RULES)
