@@ -35,6 +35,26 @@ const relocationReadyCommand = serviceWireCase(COMMANDS.relocation_ready);
 const relocationFailedCommand = serviceWireCase(COMMANDS.relocation_failed);
 const relocationDataCommand = serviceWireCase(COMMANDS.relocation_data);
 const sessionRelocationSealCommand = serviceWireCase(COMMANDS.session_relocation_seal);
+const instanceSpotFollowCommand = serviceWireCase(COMMANDS.instance_spot_follow);
+const logicalMulticastCommand = serviceWireCase(COMMANDS.logical_multicast);
+const actorLookupCommand = serviceWireCase(COMMANDS.actor_lookup);
+const actorDestroyCommand = serviceWireCase(COMMANDS.actor_destroy);
+const actorJoinCommand = serviceWireCase(COMMANDS.actor_join);
+const boundSessionSendCommand = serviceWireCase(COMMANDS.bound_session_send);
+const boundSessionBindCommand = serviceWireCase(COMMANDS.bound_session_bind);
+const boundSessionCloseCommand = serviceWireCase(COMMANDS.bound_session_close);
+const sessionRelocationSealedCommand = serviceWireCase(COMMANDS.session_relocation_sealed);
+const sessionRelocationRouteCommand = serviceWireCase(COMMANDS.session_relocation_route);
+const instanceSpotCommand = serviceWireCase(COMMANDS.instance_spot);
+const userSpotCreateCommand = serviceWireCase(COMMANDS.user_spot_create);
+const actorCreateCommand = serviceWireCase(COMMANDS.actor_create);
+const userSpotCloseCommand = serviceWireCase(COMMANDS.user_spot_close);
+const messageFollowCommand = serviceWireCase(COMMANDS.message_follow);
+const replyCommand = serviceWireCase(COMMANDS.reply);
+const relocationCutoverCommand = serviceWireCase(COMMANDS.relocation_cutover);
+const relocationStateCommand = serviceWireCase(COMMANDS.relocation_state);
+const replyRelayCommand = serviceWireCase(COMMANDS.reply_relay);
+const replyRelayAckCommand = serviceWireCase(COMMANDS.reply_relay_ack);
 
 export interface ServiceWireOperationId {
   readonly high: bigint;
@@ -889,7 +909,7 @@ export function encodeInstanceSpotFollow(
   metadataFrame?: ServiceMetadataWire
 ): readonly Buffer[] {
   return [
-    encodeServiceRecord('instanceSpotFollow', {
+    encodeServiceRecord(instanceSpotFollowCommand, {
       sourceNodeGeneration: source.sourceNodeGeneration,
       sourceNodeRid: toGeneratedRoutingId(source.sourceNodeRid),
       sourceSpotId: source.sourceSpotId,
@@ -965,7 +985,7 @@ export function encodeLogicalMulticastHeader(
   sourceSpotId: string,
   payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>
 ): Buffer {
-  return encodeServiceRecord('logicalMulticast', {
+  return encodeServiceRecord(logicalMulticastCommand, {
     channelName, topic, sourceSpotId,
     payloadDescriptor: payload === undefined
       ? undefined
@@ -974,11 +994,11 @@ export function encodeLogicalMulticastHeader(
 }
 
 export function encodeActorLookupHeader(correlation: bigint, actorId: string): Buffer {
-  return encodeServiceRecord('actorLookup', { correlation, actorId });
+  return encodeServiceRecord(actorLookupCommand, { correlation, actorId });
 }
 
 export function encodeActorDestroyHeader(correlation: bigint, actor: ServiceActorRouteFence): Buffer {
-  return encodeServiceRecord('actorDestroy', { correlation, actor: generatedActorFence(actor) });
+  return encodeServiceRecord(actorDestroyCommand, { correlation, actor: generatedActorFence(actor) });
 }
 
 export function encodeActorJoin(
@@ -988,7 +1008,7 @@ export function encodeActorJoin(
   target: ServiceSpotRouteFence,
   payload?: ServiceApplicationPayload
 ): readonly Buffer[] {
-  const head = encodeServiceRecord('actorJoin', {
+  const head = encodeServiceRecord(actorJoinCommand, {
     correlation, actor: generatedActorFence(actor), entry, targetSpot: generatedSpotFence(target),
     payloadDescriptor: payload === undefined
       ? undefined
@@ -1003,7 +1023,7 @@ export function encodeBoundSessionSendHeader(
   payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>,
   channel?: number
 ): Buffer {
-  return encodeServiceRecord('boundSessionSend', {
+  return encodeServiceRecord(boundSessionSendCommand, {
     actor: generatedActorFence(actor), expectedBindingGeneration, channel,
     payloadDescriptor: payload === undefined
       ? undefined
@@ -1017,7 +1037,7 @@ export function encodeBoundSessionBindHeader(
   sessionRid: string,
   binding: ServiceBoundSessionTransition
 ): Buffer {
-  return encodeServiceRecord('boundSessionBind', {
+  return encodeServiceRecord(boundSessionBindCommand, {
     correlation,
     actor: generatedActorFence(actor),
     sessionRid: toGeneratedRoutingId(sessionRid),
@@ -1050,7 +1070,7 @@ export function encodeBoundSessionCloseHeader(
   actor: ServiceActorRef,
   session: ServiceRetiredBoundSessionRouteFence
 ): Buffer {
-  return encodeServiceRecord('boundSessionClose', {
+  return encodeServiceRecord(boundSessionCloseCommand, {
     correlation,
     actorId: actor.actorId,
     actorObjectGeneration: actor.generation,
@@ -1096,7 +1116,7 @@ export function projectSessionRelocationSeal(wire: ServiceWireValue): ServiceSes
 }
 
 export function encodeSessionRelocationSealed(value: ServiceSessionRelocationSealed): Buffer {
-  return encodeCheckedRelocationHead('sessionRelocationSealed', {
+  return encodeCheckedRelocationHead(sessionRelocationSealedCommand, {
     relocation: value.relocation,
     coordinator: toGeneratedCoordinatorFence(value.coordinator),
     actor: toGeneratedRouteFence(value.actor),
@@ -1108,8 +1128,8 @@ export function encodeSessionRelocationSealed(value: ServiceSessionRelocationSea
 }
 
 export function projectSessionRelocationSealed(wire: ServiceWireValue): ServiceSessionRelocationSealed {
-  if (wire.command !== 'sessionRelocationSealed') fail('Expected a session relocation sealed response.');
-  const value = wire.sessionRelocationSealed as ServiceWireValue;
+  if (wire.command !== sessionRelocationSealedCommand) fail('Expected a session relocation sealed response.');
+  const value = wire[sessionRelocationSealedCommand] as ServiceWireValue;
   return {
     sealResult: value.sealResult === SessionSealResult.SESSION_SEAL_RESULT_SEALED ? 'sealed' : 'bindingAbsent',
     relocation: value.relocation as ServiceWireOperationId,
@@ -1121,7 +1141,7 @@ export function projectSessionRelocationSealed(wire: ServiceWireValue): ServiceS
 
 export function encodeSessionRelocationRoute(value: ServiceSessionRelocationRoute): Buffer {
   const { route } = value;
-  return encodeCheckedRelocationHead('sessionRelocationRoute', {
+  return encodeCheckedRelocationHead(sessionRelocationRouteCommand, {
     relocation: value.relocation,
     coordinator: toGeneratedCoordinatorFence(value.coordinator),
     senderRole: relocationRoleCodes[value.senderRole],
@@ -1135,8 +1155,8 @@ export function encodeSessionRelocationRoute(value: ServiceSessionRelocationRout
 }
 
 export function projectSessionRelocationRoute(wire: ServiceWireValue): ServiceSessionRelocationRoute {
-  if (wire.command !== 'sessionRelocationRoute') fail('Expected a session relocation route update.');
-  const value = wire.sessionRelocationRoute as ServiceWireValue;
+  if (wire.command !== sessionRelocationRouteCommand) fail('Expected a session relocation route update.');
+  const value = wire[sessionRelocationRouteCommand] as ServiceWireValue;
   const route = value.route as ServiceWireValue;
   const common = {
     relocation: value.relocation as ServiceWireOperationId,
@@ -1205,7 +1225,7 @@ export function encodeInstanceSpotHeader(
   payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>
 ): Buffer {
   const { targetNodeRid, targetNodeGeneration, targetSpotId, ...authority } = route;
-  return encodeServiceRecord('instanceSpot', {
+  return encodeServiceRecord(instanceSpotCommand, {
     route: {
       case_1: {
         targetNodeRid: toGeneratedRoutingId(targetNodeRid),
@@ -1232,7 +1252,7 @@ export function encodeInstanceSpotActivationHeader(
   payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>
 ): Buffer {
   const { targetNodeRid, descriptorVersion, ...route } = target;
-  return encodeServiceRecord('instanceSpot', {
+  return encodeServiceRecord(instanceSpotCommand, {
     route: {
       case_2: {
         ...route,
@@ -1249,15 +1269,15 @@ export function encodeInstanceSpotActivationHeader(
 }
 
 export function encodeUserSpotCreateHeader(record: Omit<ServiceUserSpotCreateRecord, 'kind'>): Buffer {
-  return encodeServiceRecord('userSpotCreate', { ...toGeneratedUserSpotCreate(record) });
+  return encodeServiceRecord(userSpotCreateCommand, { ...toGeneratedUserSpotCreate(record) });
 }
 
 export function encodeActorCreateHeader(record: Omit<ServiceActorCreateRecord, 'kind'>): Buffer {
-  return encodeServiceRecord('actorCreate', { ...toGeneratedActorCreate(record) });
+  return encodeServiceRecord(actorCreateCommand, { ...toGeneratedActorCreate(record) });
 }
 
 export function encodeUserSpotCloseHeader(record: Omit<ServiceUserSpotCloseRecord, 'kind'>): Buffer {
-  return encodeServiceRecord('userSpotClose', toGeneratedUserSpotClose(record));
+  return encodeServiceRecord(userSpotCloseCommand, toGeneratedUserSpotClose(record));
 }
 
 function generatedMessageFollowRoute(value: ServiceMessageFollowRoute) {
@@ -1279,7 +1299,7 @@ function fromGeneratedMessageFollowRoute(
 }
 
 export function encodeMessageFollowHeader(record: Omit<ServiceMessageFollowRecord, 'kind'>): Buffer {
-  return encodeServiceRecord('messageFollow', {
+  return encodeServiceRecord(messageFollowCommand, {
     route: {
       ...record,
       source: generatedMessageFollowRoute(record.source),
@@ -1488,7 +1508,7 @@ export function encodeStatefulReply(
   tail?: ServiceStatefulReplyTail,
   payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>
 ): Buffer {
-  return encodeServiceRecord('reply', {
+  return encodeServiceRecord(replyCommand, {
     correlation,
     terminalResult: toWireTerminalResult(terminalResult),
     failureCode: toWireFailureCode(failureCode),
@@ -1610,14 +1630,14 @@ export function encodeMaintenanceRelocationControl(
         failureCode: value.kind === 'failed' ? toWireFailureCode(value.failureCode) : undefined
       });
     case 'cutover':
-      return encodeCheckedRelocationHead('relocationCutover', {
+      return encodeCheckedRelocationHead(relocationCutoverCommand, {
         ...base,
         senderRole: relocationRoleCodes[value.senderRole],
         boundaryRecordCount: value.boundaryRecordCount,
         boundaryChecksumCrc32c: value.boundaryChecksumCrc32c
       });
     case 'state':
-      return encodeCheckedRelocationHead('relocationState', {
+      return encodeCheckedRelocationHead(relocationStateCommand, {
         ...base,
         senderRole: relocationRoleCodes[value.senderRole],
         chunkOrdinal: value.chunkOrdinal,
@@ -1652,7 +1672,7 @@ export function projectMaintenanceRelocationControl(
 ): ServiceMaintenanceRelocationControl | undefined {
   const command = wire.command;
   if (command !== relocationPrepareCommand && command !== relocationReadyCommand && command !== relocationFailedCommand &&
-      command !== 'relocationCutover' && command !== 'relocationState' && command !== relocationDataCommand) return undefined;
+      command !== relocationCutoverCommand && command !== relocationStateCommand && command !== relocationDataCommand) return undefined;
   const value = wire[command] as ServiceWireValue;
   const base = {
     relocation: value.relocation as ServiceWireOperationId,
@@ -1687,7 +1707,7 @@ export function projectMaintenanceRelocationControl(
     return { kind: 'data', ...base, senderRole,
       frozenRecord: projectFrozenRecord(record, payload, receivedServiceWireBytes(record)!) };
   }
-  if (command === 'relocationCutover') {
+  if (command === relocationCutoverCommand) {
     return {
       kind: 'cutover', ...base, senderRole,
       boundaryRecordCount: value.boundaryRecordCount as bigint,
@@ -1702,7 +1722,7 @@ export function projectMaintenanceRelocationControl(
 
 export function encodeMaintenanceReplyRelay(value: ServiceMaintenanceReplyRelay): readonly Uint8Array[] {
   const { payload } = value;
-  const head = encodeCheckedRelocationHead('replyRelay', {
+  const head = encodeCheckedRelocationHead(replyRelayCommand, {
     operation: value.operation,
     replyRouteId: value.replyRouteId,
     context: { case_2: {
@@ -1727,8 +1747,8 @@ export function projectMaintenanceReplyRelay(
   wire: ServiceWireValue,
   payload: Uint8Array | undefined
 ): ServiceMaintenanceReplyRelay {
-  if (wire.command !== 'replyRelay') fail('Expected a maintenance reply relay.');
-  const value = wire.replyRelay as ServiceWireValue;
+  if (wire.command !== replyRelayCommand) fail('Expected a maintenance reply relay.');
+  const value = wire[replyRelayCommand] as ServiceWireValue;
   const context = (value.context as ServiceWireValue).case_2;
   if (context === undefined) fail('replyRelay context must be maintenanceRelocation.');
   const maintenance = context as ServiceWireValue;
@@ -1748,7 +1768,7 @@ export function projectMaintenanceReplyRelay(
 }
 
 export function encodeMaintenanceReplyRelayAck(value: ServiceMaintenanceReplyRelayAck): Buffer {
-  return encodeCheckedRelocationHead('replyRelayAck', {
+  return encodeCheckedRelocationHead(replyRelayAckCommand, {
     ...value,
     coordinator: toGeneratedCoordinatorFence(value.coordinator),
     requestSource: toGeneratedRequestSourceFence(value.requestSource),
@@ -1757,8 +1777,8 @@ export function encodeMaintenanceReplyRelayAck(value: ServiceMaintenanceReplyRel
 }
 
 export function projectMaintenanceReplyRelayAck(wire: ServiceWireValue): ServiceMaintenanceReplyRelayAck {
-  if (wire.command !== 'replyRelayAck') fail('Expected a maintenance reply relay acknowledgement.');
-  const value = wire.replyRelayAck as ServiceWireValue;
+  if (wire.command !== replyRelayAckCommand) fail('Expected a maintenance reply relay acknowledgement.');
+  const value = wire[replyRelayAckCommand] as ServiceWireValue;
   return {
     relocation: value.relocation as ServiceWireOperationId,
     coordinator: fromGeneratedCoordinatorFence(value.coordinator as GeneratedCoordinatorFence),
@@ -1796,8 +1816,8 @@ export function decodeStatefulReply(
   const { value, payload } = decodeServiceWireRecord(parts, {
     contexts: { originalOperationKind: replyOperationKinds[operationKind] }
   });
-  if (value.command !== 'reply') fail('Invalid stateful reply command.');
-  const body = value.reply as ServiceWireValue;
+  if (value.command !== replyCommand) fail('Invalid stateful reply command.');
+  const body = value[replyCommand] as ServiceWireValue;
   if (body.correlation !== expectedCorrelation) fail('Stateful reply correlation mismatch.');
   const tail = decodeReplyTail(body.tail as ServiceWireValue, targetNodeRid);
   return {
