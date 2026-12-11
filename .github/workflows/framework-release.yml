@@ -670,6 +670,10 @@ jobs:
           echo "::error::@zlink-systems/zlink@${version} tarball is not available on npm after 45 minutes" >&2
           exit 1
 
+      # The Node workspace build below generates code from zlink-wire, so fetch it first.
+      - name: Fetch zlink-wire
+        run: bash scripts/wire/fetch-wire.sh
+
       - name: Build the Node workspace for the Java/Node interop tests
         shell: bash
         run: |
@@ -695,9 +699,6 @@ jobs:
       # assertions) and each run on the shared 4-vCPU runner failed a different
       # test that passes on the local framework gate (D-BP51). The release job
       # therefore builds what the local gate validated; tests run in the gate.
-      - name: Fetch zlink-wire
-        run: bash scripts/wire/fetch-wire.sh
-
       - name: Build
         working-directory: framework/languages/java
         run: ./gradlew --no-daemon --max-workers=1 assemble -Pzlink.includeSamples=false
