@@ -10,25 +10,22 @@ import { ZLinkBufferMessage } from '../backend/runtime-message';
 import { ZLinkConfigurationException } from '../configuration';
 import {
   decodeServiceWireRecord,
-  encodeServiceWireMessage,
-  validateServiceWireMessage,
+  encodeValidatedServiceWireMessage,
   type ServiceWireValue
 } from '../foundation/service-wire-protobuf';
 import { zlink } from '../protocol/generated/service-wire-v1';
-import { COMMANDS, CONSTANTS, RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
+import { BOUNDS, COMMANDS, CONSTANTS } from '../protocol/generated/service_wire_validator.generated';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 import { closeMessages } from './channel-envelope';
 
 const { ClientServerDirection, RejectReason, RuntimeState } = zlink.framework.service.v1;
-const [, completeMessageMinimum, completeMessageMaximum] =
-  RUNTIME_RULES['complete-message-bound-integrity'];
 const descriptorUpdateCommand = serviceWireCase(COMMANDS.update);
 
 export const DEFAULT_CLIENT_SERVER_MESSAGE_LIMIT = 0x7fff_ffff;
 
 export function normalizeClientServerMessageLimit(value: number): number {
-  return Number.isSafeInteger(value) && value > completeMessageMinimum
-    ? Math.min(value, completeMessageMaximum)
+  return Number.isSafeInteger(value) && value > 0
+    ? Math.min(value, BOUNDS.uint32Max)
     : DEFAULT_CLIENT_SERVER_MESSAGE_LIMIT;
 }
 
@@ -288,7 +285,5 @@ function encodeServerAdmission(
 }
 
 function encodeControl(value: ServiceWireValue): Buffer {
-  validateServiceWireMessage('ServiceRecord', value, { frameCount: 1 });
-  const bytes = encodeServiceWireMessage('ServiceRecord', value);
-  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return encodeValidatedServiceWireMessage('ServiceRecord', value, { frameCount: 1 });
 }

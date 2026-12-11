@@ -8,7 +8,7 @@ const {
   decodeServiceWireRecord,
   encodeServiceWireMessage,
   parseServiceWireMessage,
-  serviceWireEncodedSize,
+  receivedServiceWireBytes,
   validateServiceWireMessage,
   ServiceWireParseError,
   ServiceWireValidationError
@@ -27,13 +27,7 @@ const { goldenPath } = require('../../scripts/wire-paths');
 const {
   ServiceRelocationAuthorityPayloadCodec
 } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
-const {
-  decodeAuthorityPayloadV1DurableFormat,
-  decodeAuthorityRelocationState,
-  encodeAuthorityPayloadV1DurableFormat,
-  encodeAuthorityRelocationState,
-  enumWireRelocationPhase
-} = require('../../packages/framework/dist/runtime/protocol/service_wire_codec.generated');
+const { envelopes: storedRelocationEnvelopes } = require('./fixtures/zlau-relocation-state-golden.json');
 const {
   decodeAuthorityAggregate,
   encodeAuthorityAggregate
@@ -60,7 +54,7 @@ const relocationAttachmentParsers = {
   JoinRelocationSavedWorkPayload(bytes) {
     const message = parseServiceWireMessage('JoinRelocationSavedWorkPayload', bytes);
     const metadataEncodedBytes = message.metadata === undefined
-      ? 0 : serviceWireEncodedSize('JoinRelocationSavedWorkMetadata', message.metadata);
+      ? 0 : receivedServiceWireBytes(message.metadata).byteLength;
     return { message, metadataEncodedBytes };
   }
 };
@@ -130,7 +124,7 @@ function checkV2Protobuf(entry) {
     const value = parseServiceWireMessage(entry.message, head);
     if (entry.message === 'RelocationRecordHeader' && payload !== undefined) {
       const result = validateRelocationRecordPayload(value, payload, relocationAttachmentParsers, {
-        serializedSize: serviceWireEncodedSize,
+        serializedSize: (_message, value) => receivedServiceWireBytes(value)?.byteLength ?? Number.NaN,
         ...validation
       });
       if ('rule' in result) throw new ServiceWireValidationError(result);
@@ -206,7 +200,7 @@ function checkV2RelocationStream(entry) {
         return parseServiceWireMessage('RelocationRecordHeader', head);
       },
       attachmentParsers: relocationAttachmentParsers,
-      validation: { serializedSize: serviceWireEncodedSize },
+      validation: { serializedSize: (_message, value) => receivedServiceWireBytes(value)?.byteLength ?? Number.NaN },
       onRecord: (header, payload) => records.push({ header, payload })
     });
     for (const chunk of chunks) {
@@ -268,24 +262,36 @@ const canonicalRegressions = JSON.parse(
 );
 
 function checkStoredRelocationState({ phase, payloadHex }) {
-  const payload = Buffer.from(payloadHex, 'hex');
-  const relocation = decodeAuthorityRelocationState(payload, {});
-  assert.equal(relocation.hasRelocation, 'true');
-  assert.equal(relocation.phase, phase);
-  assert.equal(relocation.relocationChecksumCrc32c, canonicalRegressions.B.expected.relocationChecksumCrc32c);
-  assert.deepEqual(Buffer.from(encodeAuthorityRelocationState(relocation, {})), payload);
-
   const base = Buffer.from(require(goldenPath('durable-authority-v1.json')).encodedHex, 'hex');
-  const authority = decodeAuthorityPayloadV1DurableFormat(base, {});
-  const wrapped = encodeAuthorityPayloadV1DurableFormat({
-    ...authority, relocationState: relocation
-  }, {});
-  assert.notEqual(Buffer.from(wrapped).indexOf(payload), -1);
+  const wrapped = Buffer.from(storedRelocationEnvelopes[phase], 'hex');
+  const slot = Buffer.from(payloadHex, 'hex');
+  assert.notEqual(wrapped.indexOf(slot), -1);
+
   const codec = new ServiceRelocationAuthorityPayloadCodec();
-  const stored = codec.read(wrapped);
-  assert.equal(stored.phase, enumWireRelocationPhase(phase));
-  assert.equal(stored.checksumCrc32c, canonicalRegressions.B.expected.relocationChecksumCrc32c);
-  assert.deepEqual(codec.clear(wrapped, stored.reference), base);
+  assert.deepEqual(codec.read(wrapped), {
+    aggregateId: '00000000-0000-0001-0000-000000000002',
+    aggregateGeneration: 2n,
+    targetAttemptGeneration: 0n,
+    reference: 'root/1',
+    checksumCrc32c: canonicalRegressions.B.expected.relocationChecksumCrc32c,
+    sourceNodeRid: 's',
+    sourceNodeGeneration: 3n,
+    sourceOwnerId: 'o',
+    sourceOwnerLeaseGeneration: 4n,
+    targetNodeRid: '',
+    targetNodeGeneration: 0n,
+    targetOwnerId: '',
+    targetOwnerLeaseGeneration: 0n,
+    coordinatorOwnerId: 'c',
+    coordinatorLeaseGeneration: 7n,
+    coordinatorNodeRid: 'q',
+    coordinatorNodeGeneration: 8n,
+    coordinatorExpectedStoreVersion: '',
+    phase: { preparing: 1, captured: 2 }[phase],
+    applicationVersion: 9n,
+    sourceCleanupState: 0
+  });
+  assert.deepEqual(codec.clear(wrapped, 'root/1'), base);
 }
 
 async function checkAggregateInventory({ input, expected }) {

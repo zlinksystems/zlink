@@ -22,12 +22,19 @@ import {
 import {
   decodeServiceWireRecord,
   encodeServiceWireMessage,
-  parseServiceWireMessage
+  parseServiceWireMessage,
+  ServiceWireParseError,
+  ServiceWireValidationError
 } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 
 interface GoldenFixture {
   readonly canonical: readonly { name: string; framesHex: readonly string[] }[];
-  readonly reject?: readonly { name: string; framesHex: readonly string[] }[];
+  readonly reject?: readonly {
+    name: string;
+    framesHex: readonly string[];
+    layer: 'parse' | 'validator';
+    rule?: string;
+  }[];
 }
 
 function golden(name: string): GoldenFixture {
@@ -47,6 +54,12 @@ function handCommandRoundTrip(decoded: ServiceStatefulWireRecord): Buffer {
   }
 }
 
+const rejectedCreationFields: Readonly<Record<string, string>> = {
+  zeroCorrelation: 'userSpotCreate.correlation',
+  zeroTargetNodeGeneration: 'userSpotClose.target.targetNodeGeneration',
+  zeroOperationId: 'actorCreate.operation'
+};
+
 for (const name of ['user-spot-create', 'user-spot-close', 'actor-create']) {
   const fixture = golden(name);
   for (const entry of fixture.canonical) {
@@ -64,7 +77,15 @@ for (const name of ['user-spot-create', 'user-spot-close', 'actor-create']) {
   }
   for (const entry of fixture.reject ?? []) {
     test(`Creation wire rejects ${entry.name}`, () => {
-      assert.throws(() => decodeServiceWireRecord(entry.framesHex.map((hex) => Buffer.from(hex, 'hex'))));
+      assert.throws(
+        () => decodeServiceWireRecord(entry.framesHex.map((hex) => Buffer.from(hex, 'hex'))),
+        (error: unknown) => {
+          if (entry.layer === 'parse') return error instanceof ServiceWireParseError;
+          const field = rejectedCreationFields[entry.name];
+          assert.ok(field);
+          return error instanceof ServiceWireValidationError && error.rule === entry.rule && error.field === field;
+        }
+      );
     });
   }
 }

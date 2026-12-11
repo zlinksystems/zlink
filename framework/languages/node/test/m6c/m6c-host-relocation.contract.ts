@@ -122,6 +122,7 @@ import {
 } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import type { CanonicalActorJoinRecovery } from '../../packages/framework/src/runtime/foundation/actor-join-recovery-codec';
 import { DefaultZLinkSpotManager } from '../../packages/framework/src/internal';
+import { serviceRecordCommand } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
 import { ZLinkActivationAdmission } from '../../packages/framework/src/runtime/activation-admission';
 import {
   ZLinkRuntimeTaskErrorSink,
@@ -140,7 +141,7 @@ const readSessionRoute = (bytes: Uint8Array) => projectSessionRelocationRoute(de
 function readRelocationControl(frame: Uint8Array | readonly Uint8Array[]) {
   const frames = frame instanceof Uint8Array ? [frame] : frame;
   const { value, payload } = decodeServiceWireRecord(frames);
-  return projectMaintenanceRelocationControl(value, frames[0]!, payload);
+  return projectMaintenanceRelocationControl(value, payload);
 }
 
 const fixtureRequests = new Set<RequestRuntime>();
@@ -5899,10 +5900,12 @@ function deliverControl(
 ) {
   const parts = record.parts.map((part) => part.data());
   const { value: wire } = decodeServiceWireRecord(parts);
+  const command = serviceRecordCommand(wire);
+  assert.ok(command !== undefined);
   return runtime.tryHandleControl(meshName, {
     ...record,
     serviceIngress: {
-      command: record.commandId ?? 0,
+      command,
       sourceRoutingId: record.sourceNodeRid ?? '',
       sourceNodeGeneration: record.sourceNodeGeneration,
       wire,

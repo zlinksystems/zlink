@@ -13,7 +13,7 @@ import {
   type ServiceApplicationPayload
 } from './service-wire-m6a-codec';
 import {
-  encodeServiceWireMessage,
+  encodeValidatedServiceWireMessage,
   parseServiceWireMessage,
   ServiceWireParseError,
   ServiceWireValidationError,
@@ -64,8 +64,7 @@ export function encodeInstanceActivationRecoveryEnvelope(
     payloadDescriptor: { packetName, contentType },
     payload
   };
-  validateServiceWireMessage(message, wire, {});
-  const bytes = sealDurable(message, encodeServiceWireMessage(message, wire));
+  const bytes = sealDurable(message, encodeValidatedServiceWireMessage(message, wire));
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 

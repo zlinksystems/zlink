@@ -18,18 +18,34 @@ test('location queries default to a page of 100', () => {
   assert.equal(zlinkRuntimeDefaultLocationOptions.listPageSize, 100);
 });
 
-test('generated channel weight codec accepts glossary bounds and rejects values outside them', () => {
-  const { encodeChannelEntry, decodeChannelEntry } = require('../../packages/framework/dist/runtime/protocol/service_wire_codec.generated');
-  for (const weight of [0, 10_000]) {
+test('v2 channel weights accept the glossary bounds and reject values outside them', () => {
+  const {
+    encodeServiceWireMessage,
+    parseServiceWireMessage,
+    validateServiceWireMessage
+  } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+  const {
+    requirePublicWeight
+  } = require('../../packages/framework/dist/contracts/Configuration/RegistrationBuilderPolicy');
+  // protoc --encode=zlink.framework.service.v1.ChannelEntry, channel_name: "orders".
+  for (const [weight, hex] of [[0, '0a066f72646572731000'], [10_000, '0a066f726465727310904e']]) {
+    const bytes = Buffer.from(hex, 'hex');
     const entry = { channelName: 'orders', weight };
-    assert.deepEqual(decodeChannelEntry(encodeChannelEntry(entry, {}), {}), entry);
+    const decoded = parseServiceWireMessage('ChannelEntry', bytes);
+    validateServiceWireMessage('ChannelEntry', decoded, {});
+    assert.deepEqual(decoded, entry);
+    validateServiceWireMessage('ChannelEntry', entry, {});
+    assert.deepEqual(Buffer.from(encodeServiceWireMessage('ChannelEntry', entry)), bytes);
   }
   for (const weight of [-1, 10_001]) {
-    assert.throws(() => encodeChannelEntry({ channelName: 'orders', weight }, {}), /weight constraint/u);
+    assert.throws(() => requirePublicWeight(weight, 'Channel weight'), /Channel weight.*0.*10000/u);
   }
-  const encoded = Buffer.from(encodeChannelEntry({ channelName: 'orders', weight: 0 }, {}));
-  encoded.writeUInt32BE(10_001, encoded.length - 4);
-  assert.throws(() => decodeChannelEntry(encoded, {}), /weight constraint/u);
+  const invalid = { channelName: 'orders', weight: 10_001 };
+  const rejection = { name: 'ServiceWireValidationError', field: 'weight', rule: 'weight' };
+  assert.throws(() => validateServiceWireMessage('ChannelEntry', invalid, {}), rejection);
+  const decoded = parseServiceWireMessage('ChannelEntry', Buffer.from('0a066f726465727310914e', 'hex'));
+  assert.deepEqual(decoded, invalid);
+  assert.throws(() => validateServiceWireMessage('ChannelEntry', decoded, {}), rejection);
 });
 
 test('one-way NOT_ADMITTED completes with Rejected', () => {

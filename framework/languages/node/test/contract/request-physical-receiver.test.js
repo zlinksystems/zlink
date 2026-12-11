@@ -3154,7 +3154,7 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
       const control = require('../../packages/framework/dist/runtime/host/service-relocation-control');
       const { projectMaintenanceRelocationControl } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
       const readRelocationControl = (head) => projectMaintenanceRelocationControl(
-        decodeServiceWireRecord([head]).value, head
+        decodeServiceWireRecord([head]).value
       );
       const {
         encodeActorAuthorityIdentity

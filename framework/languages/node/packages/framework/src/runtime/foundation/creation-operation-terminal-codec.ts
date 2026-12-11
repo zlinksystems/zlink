@@ -6,7 +6,7 @@ import {
 } from './service-wire-constants';
 import type { ServiceApplicationPayload } from './service-wire-m6a-codec';
 import {
-  encodeServiceWireMessage,
+  encodeValidatedServiceWireMessage,
   parseServiceWireMessage,
   validateServiceWireMessage
 } from './service-wire-protobuf';
@@ -51,9 +51,7 @@ export function encodeCreationOperationTerminal(value: CreationOperationTerminal
           },
     payload: applicationPayload?.payload
   };
-  validateServiceWireMessage(message, wireValue, {});
-  const bytes = encodeServiceWireMessage(message, wireValue);
-  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return encodeValidatedServiceWireMessage(message, wireValue);
 }
 
 export function decodeCreationOperationTerminal(bytes: Uint8Array): CreationOperationTerminal {

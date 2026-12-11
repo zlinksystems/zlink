@@ -1,6 +1,6 @@
 import type { ServiceWireCommand } from './service-wire-constants';
 import { ServiceWireProtocolError, type ServiceApplicationPayload } from './service-wire-m6a-codec';
-import { Reader, type IConversionOptions, type Writer } from 'protobufjs/minimal';
+import { Reader, type IConversionOptions, Writer } from 'protobufjs/minimal';
 import type Long from 'long';
 import { zlink } from '../protocol/generated/service-wire-v1';
 import {
@@ -24,8 +24,8 @@ export type RequiredServiceWireFields<T> = {
 };
 
 interface MessageCodec {
-  decode(reader: Reader): unknown;
-  encode(message: unknown): Writer;
+  decode(reader: Reader | Uint8Array, length?: number, ...context: unknown[]): unknown;
+  encode(message: unknown, writer?: Writer, depth?: number): Writer;
   fromObject(value: ServiceWireValue): unknown;
   toObject(message: unknown, options: IConversionOptions): ServiceWireValue;
 }
@@ -36,6 +36,129 @@ function messageCodec(name: string): MessageCodec {
     codec = (codec as Record<string, unknown>)[part];
   }
   return codec as MessageCodec;
+}
+
+const receivedMessages = new WeakMap<object, Uint8Array>();
+
+// The generated decoder supplies the body position and length after reading the
+// field tag and delimiter. Keep that view through its generated projection.
+for (const name of [
+  'FrozenRecord',
+  'MetadataFrame',
+  'JoinRelocationSavedWorkMetadata',
+  'CreationOperationTerminalV2',
+  'InstanceActivationRecoveryV2',
+  'MessageFollowRouteV1',
+  'DescriptorExtension',
+  'ServiceAdmission'
+] as const) {
+  const codec = messageCodec(name);
+  const { decode, toObject } = codec;
+  const decodedBytes = new WeakMap<object, Uint8Array>();
+  codec.decode = (input, length, ...context) => {
+    const reader = input instanceof Reader ? input : Reader.create(input);
+    const start = reader.pos;
+    const message = decode(reader, length, ...context) as object;
+    decodedBytes.set(message, reader.buf.subarray(start, reader.pos));
+    return message;
+  };
+  codec.toObject = (message, options) => {
+    const value = toObject(message, options);
+    const bytes = decodedBytes.get(message as object);
+    if (bytes !== undefined) receivedMessages.set(value, bytes);
+    return value;
+  };
+}
+
+export function receivedServiceWireBytes(message: object): Uint8Array | undefined {
+  return receivedMessages.get(message);
+}
+
+// A generated ldelim can shift its body when the length prefix grows.
+class ServiceWireFieldWriter extends Writer {
+  private readonly forks: number[] = [];
+  private readonly fields = new Map<string, { start: number; length: number }>();
+
+  constructor(readonly fieldTypes: readonly ServiceWireMessage[]) { super(); }
+
+  capture(name: ServiceWireMessage, encode: () => void): void {
+    const start = this.pos;
+    encode();
+    this.fields.set(name, { start, length: this.pos - start });
+  }
+
+  override fork(): this {
+    super.fork();
+    this.forks.push(this.pos);
+    return this;
+  }
+
+  override ldelim(): this {
+    const previous = this.pos;
+    const body = this.forks.pop()!;
+    super.ldelim();
+    const shift = this.pos - previous;
+    if (shift !== 0) {
+      for (const field of this.fields.values()) {
+        if (body <= field.start) field.start += shift;
+      }
+    }
+    return this;
+  }
+
+  fieldBytes(name: ServiceWireMessage, head: Uint8Array): Uint8Array {
+    const field = this.fields.get(name);
+    return field === undefined ? head.subarray(0, 0)
+      : head.subarray(field.start, field.start + field.length);
+  }
+
+  fieldLength(name: string): number | undefined {
+    return this.fields.get(name)?.length;
+  }
+}
+
+const encodedSizeFields = ['ServiceAdmission', 'DescriptorExtension'] as const;
+
+for (const name of ['FrozenRecord', 'JoinRelocationSavedWorkMetadata', ...encodedSizeFields] as const) {
+  const codec = messageCodec(name);
+  const { encode } = codec;
+  codec.encode = (message, writer, depth) => {
+    if (!(writer instanceof ServiceWireFieldWriter) || !writer.fieldTypes.includes(name)) {
+      return encode(message, writer, depth);
+    }
+    writer.capture(name, () => encode(message, writer, depth));
+    return writer;
+  };
+}
+
+function finishServiceWireWriter(writer: Writer): Buffer {
+  const buffer = writer.finish(true);
+  return Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+}
+
+export function encodeServiceWireMessageWithFieldBytes(
+  name: ServiceWireMessage,
+  value: ServiceWireValue,
+  fieldType: 'FrozenRecord' | 'JoinRelocationSavedWorkMetadata'
+): { bytes: Buffer; fieldBytes: Uint8Array } {
+  const writer = new ServiceWireFieldWriter([fieldType]);
+  serviceWireWriter(name, value, writer);
+  const bytes = finishServiceWireWriter(writer);
+  return { bytes, fieldBytes: writer.fieldBytes(fieldType, bytes) };
+}
+
+export function encodeValidatedServiceWireMessage(
+  name: ServiceWireMessage,
+  value: ServiceWireValue,
+  context: ValidatorContext = {}
+): Buffer {
+  const writer = new ServiceWireFieldWriter(encodedSizeFields);
+  serviceWireWriter(name, value, writer);
+  validateServiceWireMessage(name, value, {
+    ...context,
+    serializedSize: (type) => type === name ? writer.pos : writer.fieldLength(type) ?? Number.NaN
+  });
+  return finishServiceWireWriter(writer);
 }
 
 export class ServiceWireParseError extends ServiceWireProtocolError {
@@ -76,34 +199,9 @@ export function parseServiceWireMessage(
   return codec.toObject(message, { longs: BigInt, oneofs: true });
 }
 
-/** Returns the last length-delimited field body as a view of the protobuf input. */
-export function serviceWireFieldBytes(
-  name: ServiceWireMessage,
-  bytes: Uint8Array,
-  ...fieldNumbers: number[]
-): Uint8Array {
-  try {
-    let body = bytes;
-    for (const fieldNumber of fieldNumbers) {
-      const reader = Reader.create(body);
-      let field: Uint8Array | undefined;
-      while (reader.pos < reader.len) {
-        const tag = reader.uint32();
-        if (tag === (fieldNumber << 3 | 2)) field = reader.bytes();
-        else reader.skipType(tag & 7);
-      }
-      if (field === undefined) throw new Error(`Missing protobuf field ${fieldNumber}.`);
-      body = field;
-    }
-    return body;
-  } catch (cause) {
-    throw new ServiceWireParseError(name, cause);
-  }
-}
-
-function serviceWireWriter(name: string, value: ServiceWireValue): Writer {
+function serviceWireWriter(name: string, value: ServiceWireValue, writer?: Writer): Writer {
   const codec = messageCodec(name);
-  return codec.encode(codec.fromObject(value));
+  return codec.encode(codec.fromObject(value), writer);
 }
 
 export function encodeServiceWireMessage(
@@ -120,10 +218,6 @@ export function encodeDelimitedServiceWireMessage(
   return serviceWireWriter(name, value).ldelim().finish();
 }
 
-export function serviceWireEncodedSize(name: string, value: ServiceWireValue): number {
-  return serviceWireWriter(name, value).len;
-}
-
 export function validateServiceWireMessage(
   name: ServiceWireMessage,
   value: ServiceWireValue,
@@ -136,7 +230,10 @@ export function validateServiceWireMessage(
     value: ServiceWireValue,
     context: ValidatorContext
   ) => ValidationError | null;
-  const error = validate(value, { serializedSize: serviceWireEncodedSize, ...context });
+  const error = validate(value, {
+    serializedSize: (_type, message) => receivedServiceWireBytes(message)?.byteLength ?? Number.NaN,
+    ...context
+  });
   if (error !== null) throw new ServiceWireValidationError(error, record);
 }
 
