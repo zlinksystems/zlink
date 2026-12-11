@@ -335,7 +335,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                     "ZLinkSpotLocation-resolver-read",
                     cancellationToken,
                     storeToken =>
-                        _store.ReadAuthorityAsync(
+                        _store.ReadTypedAuthorityAsync(
                             ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(key.SpotId),
                             storeToken
                         )
@@ -494,7 +494,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                 "ZLinkActorLocation-resolver-read",
                 cancellationToken,
                 storeToken =>
-                    _store.ReadAuthorityAsync(
+                    _store.ReadTypedAuthorityAsync(
                         ZLinkActorAuthorityPayloadCodec.AuthorityKey(key.ActorId),
                         storeToken
                     )
