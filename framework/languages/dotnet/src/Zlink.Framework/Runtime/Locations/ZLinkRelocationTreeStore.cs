@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using Google.Protobuf;
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -31,7 +32,7 @@ internal static partial class ZLinkRelocationTreeStore
     private const int StreamBufferBytes = 1024 * 1024;
     internal const int ChunkBytes = (int)ZLinkServiceWireCodec.RelocationChunkBytesBound;
     internal const int MaxChunks = (int)ZLinkServiceWireCodec.RelocationChunkCountBound;
-    internal const ulong MaxLogicalBytes = ZLinkServiceWireCodec.RelocationLogicalBytesBound;
+    internal const ulong MaxLogicalBytes = ServiceWireConstants.RelocationLogicalBytes;
 
     // Component concurrency and its encoded byte budget stay private so
     // applications and providers do not need to coordinate I/O scheduling.
