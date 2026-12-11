@@ -108,6 +108,42 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertArrayEquals(original, after.value().bytes());
     }
 
+    @Test
+    void authorityWithoutOwnerIsDataLostAndCannotBeDeleted() throws Exception {
+        String id = "missing-owner-0";
+        var provider = seedReadyAuthorities(1, "missing-owner-");
+        var repository = new ZLinkProviderAuthorityRepository(provider);
+        String authorityKey = ZLinkAuthorityKeyCodec.actor(id);
+        var key = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
+        var open = (ZLinkStoreCancellation) () -> false;
+        var valid = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(key, open).toCompletableFuture().join());
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var row = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(valid.value().bytes());
+        row.remove("ownerId");
+        byte[] original = json.writeValueAsBytes(row);
+        provider.write(new ZLinkStoreWriteRequest(List.of(),
+                List.of(new ZLinkStorePut(key, original, null))), open).toCompletableFuture().join();
+        var damaged = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(key, open).toCompletableFuture().join());
+
+        var readFailure = assertThrows(java.util.concurrent.CompletionException.class,
+                () -> repository.read(authorityKey, () -> false).toCompletableFuture().join());
+        var deletionFailure = assertThrows(java.util.concurrent.CompletionException.class,
+                () -> repository.compareExchange(authorityKey,
+                        new ZLinkAuthorityExpectFound(damaged.value().version().value()),
+                        new ZLinkAuthorityDelete(), () -> false).toCompletableFuture().join());
+        for (var result : List.of(readFailure, deletionFailure)) {
+            var failure = assertInstanceOf(ZLinkFrameworkException.class, result.getCause());
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, failure.kind());
+            assertTrue(failure.getMessage().contains(id));
+        }
+        var after = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(key, open).toCompletableFuture().join());
+        assertEquals(damaged.value().version(), after.value().version());
+        assertArrayEquals(original, after.value().bytes());
+    }
+
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(ints = {0, 32, 2048})
     void idleAuthorityReadsDoNotScaleAfterStartupRecovery(int count) throws Exception {

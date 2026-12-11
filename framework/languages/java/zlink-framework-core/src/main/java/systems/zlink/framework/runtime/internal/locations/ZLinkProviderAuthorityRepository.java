@@ -4923,7 +4923,11 @@ final class ZLinkProviderAuthorityRepository {
             long objectGeneration = Long.parseUnsignedLong(root.path("objectGeneration").asText());
             long ownerGeneration =
                     Long.parseUnsignedLong(root.path("authorityOwnerGeneration").asText());
-            String ownerId = root.path("ownerId").asText();
+            JsonNode owner = root.path("ownerId");
+            if (!owner.isTextual() || owner.textValue().isEmpty()) {
+                throw new IllegalStateException("Location Store authority record has invalid ownerId");
+            }
+            String ownerId = owner.textValue();
             long ownerLeaseGeneration =
                     Long.parseUnsignedLong(root.path("ownerLeaseGeneration").asText());
             ZLinkPlacementAllocation allocation = decodeAllocation(root.path("allocation"));
