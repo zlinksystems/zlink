@@ -247,22 +247,6 @@ internal static partial class ZLinkServiceWireCodec
             value.SourceNodeGeneration
         );
 
-    private static ServiceWirePilotCodec.TargetFence ToGenerated(RelocationTargetRecord value) =>
-        new(
-            value.NodeRid.ToBytes().ToArray(),
-            value.NodeGeneration,
-            value.OwnerId,
-            value.OwnerLeaseGeneration
-        );
-
-    private static RelocationTargetRecord FromGenerated(ServiceWirePilotCodec.TargetFence value) =>
-        new(
-            RoutingId.From(value.TargetNodeRid),
-            value.TargetNodeGeneration,
-            value.TargetOwnerId,
-            value.TargetOwnerLeaseGeneration
-        );
-
     private static ServiceWirePilotCodec.RelocationObjectIdentity ToGenerated(
         RelocationObjectRecord value
     )
@@ -338,15 +322,6 @@ internal static partial class ZLinkServiceWireCodec
             _ => throw new ArgumentOutOfRangeException(nameof(value)),
         };
 
-    private static byte FromGeneratedRole(ServiceWirePilotCodec.RelocationRole value) =>
-        value switch
-        {
-            ServiceWirePilotCodec.RelocationRole.Source => 1,
-            ServiceWirePilotCodec.RelocationRole.Target => 2,
-            ServiceWirePilotCodec.RelocationRole.Coordinator => 3,
-            _ => throw new InvalidDataException("Unknown relocation role."),
-        };
-
     private static void ValidateOperation(MeshOperationId operation)
     {
         if (operation.High == 0 && operation.Low == 0)
@@ -357,14 +332,6 @@ internal static partial class ZLinkServiceWireCodec
         uint terminalResult,
         ServiceWireConstants.FrameworkErrorCode failureCode
     ) => ServiceWireConstants.ValidTerminalFailure(terminalResult, (uint)failureCode);
-
-    private static void ValidateCoordinator(RelocationCoordinatorFence fence)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(fence.OwnerId);
-        ArgumentException.ThrowIfNullOrEmpty(fence.ExpectedAuthorityStoreVersion);
-        if (fence.LeaseGeneration == 0 || fence.NodeRid.IsEmpty || fence.NodeGeneration == 0)
-            throw new ArgumentOutOfRangeException(nameof(fence));
-    }
 
     private static void ValidateRequestSource(RequestSourceFence fence)
     {

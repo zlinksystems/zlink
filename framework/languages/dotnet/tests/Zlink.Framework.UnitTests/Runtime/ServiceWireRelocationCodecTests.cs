@@ -278,15 +278,17 @@ public sealed class ServiceWireRelocationCodecTests
         );
 
         var encoded = ZLinkServiceWireCodec.EncodeRelocationFailed(record);
-        Assert.Equal((byte)53, encoded[3]);
+        Assert.Equal(ReadRelocationControlV2("canonical", "relocationFailed")[0], encoded);
+        Assert.Equal(Pb.ServiceRecord.CommandOneofCase.RelocationFailed, Pb.ServiceRecord.Parser.ParseFrom(encoded).CommandCase);
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeRelocationFailed(encoded, out var decoded, out var error)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
         Assert.Equal(record, decoded);
-        encoded[^1] = 0;
+        var invalidFailure = Pb.ServiceRecord.Parser.ParseFrom(encoded);
+        invalidFailure.RelocationFailed.FailureCode = (Pb.FrameworkErrorCode)0;
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeRelocationFailed(encoded, out _, out var invalid)
+            ZLinkServiceWireCodec.TryDecodeRelocationFailed(invalidFailure.ToByteArray(), out _, out var invalid)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, invalid);
     }
@@ -381,12 +383,19 @@ public sealed class ServiceWireRelocationCodecTests
     [Fact]
     public void Reserved_command_ids_are_not_accepted_as_relocation_ready()
     {
-        foreach (var reserved in new byte[] { 32, 35, 41 })
+        var ready = Pb.ServiceRecord.Parser.ParseFrom(
+            ReadRelocationControlV2("canonical", "relocationReady")[0]
+        ).RelocationReady;
+        foreach (var reserved in new[] { 32, 35, 41 })
         {
-            var encoded = ReadRelocationControlGolden("relocationReady");
-            encoded[3] = reserved;
+            using var frame = new MemoryStream();
+            using (var output = new CodedOutputStream(frame, leaveOpen: true))
+            {
+                output.WriteTag(reserved, WireFormat.WireType.LengthDelimited);
+                output.WriteMessage(ready);
+            }
             Assert.False(
-                ZLinkServiceWireCodec.TryDecodeRelocationReady(encoded, out _, out var error)
+                ZLinkServiceWireCodec.TryDecodeRelocationReady(frame.ToArray(), out _, out var error)
             );
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.UnknownCommand, error);
         }
@@ -555,7 +564,7 @@ public sealed class ServiceWireRelocationCodecTests
     )
     {
         var encoded = encode(value);
-        Assert.Equal(ReadRelocationControlGolden(name), encoded);
+        Assert.Equal(ReadRelocationControlV2("canonical", name)[0], encoded);
         Assert.True(decode(encoded, out var decoded, out var error));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
         Assert.Equal(value, decoded);
@@ -563,12 +572,15 @@ public sealed class ServiceWireRelocationCodecTests
         Assert.False(decode(encoded[..^1], out _, out var truncated));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, truncated);
         Assert.False(decode([.. encoded, 0], out _, out var trailing));
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.TrailingByte, trailing);
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailing);
 
-        var forbiddenFlag = encoded.ToArray();
-        forbiddenFlag[4] = 1;
-        Assert.False(decode(forbiddenFlag, out _, out var flagError));
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.ForbiddenFlag, flagError);
+        var invalidSender = Pb.ServiceRecord.Parser.ParseFrom(encoded);
+        invalidSender.RelocationReady.SenderRole = Pb.RelocationRole.Source;
+        Assert.False(decode(invalidSender.ToByteArray(), out _, out var senderError));
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, senderError);
+        using var head = Message.From(encoded);
+        using var unexpected = Message.From(new byte[] { 1 });
+        Assert.False(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([head, unexpected], out _));
     }
 
     private static ZLinkServiceWireCodec.RelocationDataRecord AssertRelocationDataGolden(string name)
@@ -624,9 +636,6 @@ public sealed class ServiceWireRelocationCodecTests
 
     private static byte[] ReadRelocationControlGolden(string name) =>
         ReadGolden("relocation-control-v1.json", "canonical", name);
-
-    private static byte[] ReadGolden(string file, string name) =>
-        ReadGolden(file, "canonical", name);
 
     private static byte[] ReadGolden(string file, string section, string name)
     {

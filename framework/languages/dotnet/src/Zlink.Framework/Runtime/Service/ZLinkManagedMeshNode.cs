@@ -1730,7 +1730,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             prepare.Coordinator
         );
         var prepareWire = ZLinkServiceWireCodec.CreateRelocationPrepare(prepare);
-        var created = new PendingRelocationPrepare(prepare, prepareWire);
+        var created = new PendingRelocationPrepare(prepareWire);
         PendingRelocationPrepare pending;
         while (true)
         {
@@ -7070,8 +7070,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 or ServiceWireConstants.Command.LivenessAck
                 or ServiceWireConstants.Command.Reply
                 or ServiceWireConstants.Command.ActorLeft
-                or ServiceWireConstants.Command.RelocationReady
-                or ServiceWireConstants.Command.RelocationFailed
                 or ServiceWireConstants.Command.MessageFollow
                 or ServiceWireConstants.Command.BoundSessionReplaced
                 or ServiceWireConstants.Command.BoundSessionClose
@@ -7440,26 +7438,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 CompleteOperation(pending, violatedReply, Array.Empty<Message>());
             return true;
         }
-        if (
-            ZLinkServiceWireCodec.TryDecodeRelocationReady(
-                head,
-                out var relocationReady,
-                out var relocationReadyError
-            )
-        )
-        {
-            ProcessRelocationReady(sourceRid, relocationReady);
-            return true;
-        }
-        if (ZLinkServiceWireCodec.TryDecodeRelocationFailed(head, out var relocationFailed, out _))
-        {
-            ProcessRelocationFailed(sourceRid, relocationFailed);
-            return true;
-        }
-        if (!_pendingRelocationPrepares.IsEmpty)
-            ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"canonical_ready_decode_skipped source={sourceRid} error={relocationReadyError}"
-            );
         if (
             ZLinkServiceWireCodec.TryDecodeSessionRelocationSeal(
                 head,
@@ -8510,7 +8488,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
                 // The command-40 terminal submission failed.  That does not
                 // invalidate the verified target stage: a same-identity
-                // Prepare retries its reply leg (or the legacy notification),
+                // Prepare retries its native reply leg,
                 // while stage retention and the source deadline own eventual
                 // expiry. In contrast, a restore/prepare failure below remains
                 // an explicit terminal.
@@ -8653,62 +8631,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             message?.Dispose();
         }
         return ValueTask.CompletedTask;
-    }
-
-    private void ProcessRelocationReady(
-        RoutingId sourceNodeRid,
-        ZLinkServiceWireCodec.RelocationReadyRecord ready
-    )
-    {
-        ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"canonical_ready_received relocation={ready.RelocationId.High:x16}{ready.RelocationId.Low:x16} attempt={ready.TargetAttemptGeneration} role={ready.SenderRole} kind={ready.Object.Kind}"
-        );
-        var key = new PendingRelocationPrepareKey(
-            sourceNodeRid,
-            ready.RelocationId,
-            ready.TargetAttemptGeneration,
-            ready.Coordinator
-        );
-        if (
-            ready.SenderRole == 2
-            && _pendingRelocationPrepares.TryGetValue(key, out var pending)
-            && pending.Matches(ready)
-        )
-            pending.Ready.TrySetResult(ready);
-        else
-            Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceNodeRid);
-    }
-
-    private void ProcessRelocationFailed(
-        RoutingId sourceNodeRid,
-        ZLinkServiceWireCodec.RelocationFailedRecord failure
-    )
-    {
-        var key = new PendingRelocationPrepareKey(
-            sourceNodeRid,
-            failure.RelocationId,
-            failure.TargetAttemptGeneration,
-            failure.Coordinator
-        );
-        if (
-            failure.SenderRole == 2
-            && _pendingRelocationPrepares.TryGetValue(key, out var pending)
-            && pending.Matches(failure)
-        )
-        {
-            pending.Ready.TrySetException(
-                new ZLinkFrameworkException(
-                    ZLinkRequestFailureMapper.RelocationFailureKind(failure.FailureCode),
-                    $"The target rejected canonical relocation ({failure.FailureCode}).",
-                    ZLinkRetryAdvice.DoNotRetry
-                )
-                {
-                    FrameworkFailureCode = (int)failure.FailureCode,
-                }
-            );
-        }
-        else
-            Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceNodeRid);
     }
 
     private void ProcessRelocationData(
@@ -12189,12 +12111,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     ZLinkRetryAdvice.DoNotRetry
                 );
 
-            var head = replyParts[0].ToArray();
-            if (ZLinkServiceWireCodec.TryDecodeRelocationReady(head, out var ready, out _))
+            var decoded = ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                replyParts[0].AsReadOnlySpan(), 1, out var wire, out _
+            );
+
+            if (decoded && wire.RelocationReady is { } readyBody)
             {
+                var ready = ZLinkServiceWireCodec.ProjectRelocationReady(readyBody);
                 if (
-                    ready.SenderRole != 2
-                    || ready.RelocationId != prepare.RelocationId
+                    ready.RelocationId != prepare.RelocationId
                     || ready.TargetAttemptGeneration != prepare.TargetAttemptGeneration
                     || ready.Coordinator != prepare.Coordinator
                     || ready.Target != prepare.Target
@@ -12207,24 +12132,25 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     );
                 return ready;
             }
-            if (
-                ZLinkServiceWireCodec.TryDecodeRelocationFailed(head, out var failure, out _)
-                && failure.SenderRole == 2
-                && failure.RelocationId == prepare.RelocationId
-                && failure.TargetAttemptGeneration == prepare.TargetAttemptGeneration
-                && failure.Coordinator == prepare.Coordinator
-                && failure.Target == prepare.Target
-                && failure.Object == prepare.Object
-                && failure.FailureCode != ServiceWireConstants.FrameworkErrorCode.None
-            )
-                throw new ZLinkFrameworkException(
-                    ZLinkRequestFailureMapper.RelocationFailureKind(failure.FailureCode),
-                    $"The target rejected canonical relocation ({failure.FailureCode}).",
-                    ZLinkRetryAdvice.DoNotRetry
+            if (decoded && wire.RelocationFailed is { } failedBody)
+            {
+                var failure = ZLinkServiceWireCodec.ProjectRelocationFailed(failedBody);
+                if (
+                    failure.RelocationId == prepare.RelocationId
+                    && failure.TargetAttemptGeneration == prepare.TargetAttemptGeneration
+                    && failure.Coordinator == prepare.Coordinator
+                    && failure.Target == prepare.Target
+                    && failure.Object == prepare.Object
                 )
-                {
-                    FrameworkFailureCode = (int)failure.FailureCode,
-                };
+                    throw new ZLinkFrameworkException(
+                        ZLinkRequestFailureMapper.RelocationFailureKind(failure.FailureCode),
+                        $"The target rejected canonical relocation ({failure.FailureCode}).",
+                        ZLinkRetryAdvice.DoNotRetry
+                    )
+                    {
+                        FrameworkFailureCode = (int)failure.FailureCode,
+                    };
+            }
 
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ProtocolError,
@@ -15305,33 +15231,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             && Prepare.Object == @object;
     }
 
-    private sealed class PendingRelocationPrepare(
-        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
-        Pb.ServiceRecord wire
-    )
+    private sealed class PendingRelocationPrepare(Pb.ServiceRecord wire)
     {
         private int _waiters = 1;
         private int _closing;
         internal Pb.ServiceRecord Wire { get; } = wire;
         internal TaskCompletionSource<ZLinkServiceWireCodec.RelocationReadyRecord> Ready { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        internal bool Matches(ZLinkServiceWireCodec.RelocationReadyRecord value) =>
-            value.SenderRole == 2
-            && value.RelocationId == prepare.RelocationId
-            && value.TargetAttemptGeneration == prepare.TargetAttemptGeneration
-            && value.Coordinator == prepare.Coordinator
-            && value.Target == prepare.Target
-            && value.Object == prepare.Object;
-
-        internal bool Matches(ZLinkServiceWireCodec.RelocationFailedRecord value) =>
-            value.SenderRole == 2
-            && value.RelocationId == prepare.RelocationId
-            && value.TargetAttemptGeneration == prepare.TargetAttemptGeneration
-            && value.Coordinator == prepare.Coordinator
-            && value.Target == prepare.Target
-            && value.Object == prepare.Object
-            && value.FailureCode != ServiceWireConstants.FrameworkErrorCode.None;
 
         internal bool TryAcquireWaiter()
         {
