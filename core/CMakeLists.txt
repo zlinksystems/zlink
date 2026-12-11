@@ -296,6 +296,20 @@ if(WITH_TLS)
   endif()
 endif()
 
+# Client-only QUIC transport module (ngtcp2 + OpenSSL 3.5). It adds the zlink_quic_client library
+# and nothing to libzlink or libzlink-static.
+option(ZLINK_WITH_QUIC_CLIENT "Build the client-only QUIC transport module" OFF)
+if(ZLINK_WITH_QUIC_CLIENT)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "ZLINK_WITH_QUIC_CLIENT currently supports Linux only")
+  endif()
+  find_package(OpenSSL 3.5 REQUIRED COMPONENTS SSL Crypto)
+  if(CMAKE_C_BYTE_ORDER STREQUAL "BIG_ENDIAN")
+    message(FATAL_ERROR "The vendored ngtcp2 configuration requires a little-endian target")
+  endif()
+  add_subdirectory(quic/client)
+endif()
+
 # WebSocket support using Boost.Beast (always enabled in zlink)
 set(BUNDLED_BEAST_HEADER "${BUNDLED_BOOST_INCLUDE_DIR}/boost/beast.hpp")
 if(EXISTS "${BUNDLED_BEAST_HEADER}")
@@ -1755,6 +1769,9 @@ if(ZLINK_BUILD_TESTS)
   target_link_libraries(test-core PUBLIC
     $<TARGET_PROPERTY:libzlink-static,INTERFACE_LINK_LIBRARIES>)
   enable_testing() # Enable testing only works in root scope
+  if(ZLINK_WITH_QUIC_CLIENT)
+    add_subdirectory(quic/client/tests)
+  endif()
   if(WITH_UDP)
     target_sources(test-core PRIVATE $<TARGET_OBJECTS:zlink-udp-objects>)
   endif()

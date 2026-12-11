@@ -1,0 +1,2 @@
+# the repository-wide ignore rule "lib/" would hide the vendored ngtcp2 sources
+!lib/

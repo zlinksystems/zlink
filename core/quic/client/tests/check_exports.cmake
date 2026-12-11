@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MPL-2.0
+# Fails unless the shared library's dynamic symbol table defines only zlink_quic_* functions and
+# leaks no ngtcp2, TLS or msquic symbol.
+execute_process(COMMAND "${NM}" -D --defined-only "${LIBRARY}"
+    OUTPUT_VARIABLE defined RESULT_VARIABLE status)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "nm failed on ${LIBRARY}")
+endif()
+string(REPLACE "\n" ";" lines "${defined}")
+set(exported "")
+foreach(line IN LISTS lines)
+    if(line STREQUAL "")
+        continue()
+    endif()
+    string(REGEX REPLACE "^[0-9a-fA-F]* +[A-Za-z] +" "" name "${line}")
+    list(APPEND exported "${name}")
+endforeach()
+message(STATUS "exported: ${exported}")
+foreach(name IN LISTS exported)
+    if(NOT name MATCHES "^zlink_quic_[a-z_]+$")
+        message(FATAL_ERROR "unexpected exported symbol: ${name}")
+    endif()
+endforeach()
+foreach(required zlink_quic_client_create zlink_quic_client_connect zlink_quic_client_send
+        zlink_quic_client_send_unreliable zlink_quic_client_poll zlink_quic_client_get_stats
+        zlink_quic_client_close zlink_quic_client_destroy zlink_quic_event_release)
+    list(FIND exported "${required}" index)
+    if(index EQUAL -1)
+        message(FATAL_ERROR "missing export: ${required}")
+    endif()
+endforeach()
+list(LENGTH exported count)
+if(NOT count EQUAL 9)
+    message(FATAL_ERROR "expected 9 exports, found ${count}")
+endif()
