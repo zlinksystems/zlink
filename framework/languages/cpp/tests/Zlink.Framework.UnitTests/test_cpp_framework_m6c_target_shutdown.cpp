@@ -201,15 +201,16 @@ void test_relocation_target_shutdown (test_context_t &test, int mode)
         return protocol::relocation_data_t{
           relocation,  target_descriptor.lifecycle_generation,
           coordinator, protocol::relocation_role_t::source,
-          object,      protocol::encode_frozen_application_record (accepted)};
+          object,      protocol::summarize_frozen_application_record (accepted)};
     };
     const auto cutover = [&] (const protocol::relocation_object_t &object,
                               protocol::relocation_id_t relocation,
                               const std::vector<protocol::relocation_data_t> &batch) {
         std::string frozen_records;
-        for (const auto &data : batch)
-            frozen_records += zlink::framework::tests::saved_turn_header (
-              data.record.canonical_bytes).SerializeAsString ();
+        for (const auto &data : batch) {
+            const auto frames = protocol::encode_relocation_service_frames (data);
+            frozen_records += zlink::framework::tests::received_frozen_record (frames.front ());
+        }
         protocol::relocation_cutover_t value{relocation, target_descriptor.lifecycle_generation,
                                              coordinator, protocol::relocation_role_t::source,
                                              object};

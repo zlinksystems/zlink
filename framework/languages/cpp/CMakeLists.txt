@@ -1925,10 +1925,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_include_directories(test_cpp_framework_reply_submit_claim PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  add_dependencies(test_cpp_framework_reply_submit_claim zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_reply_submit_claim PRIVATE
     zlink_framework_m6b_runtime
     zlink_framework
+    protobuf::libprotobuf
     Threads::Threads)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_reply_submit_claim

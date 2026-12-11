@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/frozen_record_fixture.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/scope_exit.hpp"
@@ -112,7 +113,7 @@ TEST (FrameworkRelocationSealContract, relocated_stage_returns_before_owner_lane
     auto release = stateful::stateful_object_runtime_test_access_t::hold_lane (objects);
     auto returned = std::async (std::launch::async, [&] {
         return as_task (dispatch.stage_relocated (
-          spot, {0, protocol::encode_frozen_application_record (accepted).canonical_bytes},
+          spot, {0, ::zlink::framework::tests::make_saved_application_fixture (accepted).canonical_bytes},
           [] (const auto &) { return true; }));
     });
     EXPECT_EQ (returned.wait_for (100ms), std::future_status::ready);

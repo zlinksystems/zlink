@@ -2024,14 +2024,14 @@ TEST (RoutePayloadOwnership, ServiceWirePartsRetainTheTransferredFrame)
     std::vector<zlink::message_t> source;
     source.push_back (zlink::message_t::from (std::string ("header")));
     source.push_back (zlink::message_t::from (std::string (1024, 'x')));
-    auto frame = protocol::encode_application_payload (
+    auto frame = protocol::encode_raw_application_payload (
       protocol::application_payload_t::from_parts (std::move (source)));
     const auto start = reinterpret_cast<std::uintptr_t> (frame.data ());
     const auto end = start + frame.size ();
     detail::backend::raw_message_t input;
     input.push_back (std::move (frame));
     auto native = detail::backend::materialize_binding_parts (std::move (input));
-    auto parts = protocol::decode_application_parts (std::move (native[0]), false);
+    auto parts = protocol::decode_service_multipart (std::move (native[0]));
     ASSERT_EQ (parts.size (), 2u);
     EXPECT_EQ (parts[0].to_string (), "header");
     EXPECT_EQ (parts[1].to_string (), std::string (1024, 'x'));
@@ -2045,13 +2045,13 @@ TEST (RoutePayloadOwnership, ServiceWirePartsRetainTheTransferredFrame)
 TEST (RoutePayloadOwnership, ServiceWireRejectsTruncatedTransferredFrame)
 {
     namespace protocol = runtime::protocol;
-    auto frame = protocol::encode_application_payload (protocol::application_payload_t::from_parts (
+    auto frame = protocol::encode_raw_application_payload (protocol::application_payload_t::from_parts (
       std::vector<zlink::message_t>{zlink::message_t::from (std::string ("payload"))}));
     frame.pop_back ();
     detail::backend::raw_message_t input;
     input.push_back (std::move (frame));
     auto native = detail::backend::materialize_binding_parts (std::move (input));
-    EXPECT_THROW (protocol::decode_application_parts (std::move (native[0]), false),
+    EXPECT_THROW (protocol::decode_service_multipart (std::move (native[0])),
                   protocol::service_wire_error_t);
 }
 }

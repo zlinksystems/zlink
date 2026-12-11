@@ -726,7 +726,7 @@ void verify_relocation_data_duplicates_are_distinct_arrivals ()
       {wire_object.object_id, wire_object.object_generation, target_descriptor.node_routing_id,
        target_descriptor.lifecycle_generation, wire_object.expected_authority_owner_generation, 29},
       {"ActorPacket", "application/json", bytes ("duplicate")}};
-    const auto frozen = protocol::encode_frozen_application_record (accepted);
+    const auto frozen = protocol::summarize_frozen_application_record (accepted);
     const protocol::relocation_data_t data{
       relocation, 31, coordinator, protocol::relocation_role_t::source, wire_object, frozen};
     const auto encoded_data = protocol::encode_relocation_service_frames (data);

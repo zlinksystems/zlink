@@ -63,7 +63,7 @@ void verify_payload_accounting_cost ()
     using namespace zlink::framework;
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from (std::string (1024, 'x')));
-    const auto payload = wire::encode_application_payload (
+    const auto payload = wire::encode_raw_application_payload (
       wire::application_payload_t::from_parts (std::move (parts)));
     std::size_t bytes = 0;
     const auto actual =
@@ -97,7 +97,7 @@ void verify_borrowed_decode_cost ()
     const auto budget = vector_cost.count + owner_cost.count;
     std::vector<zlink::message_t> decoded;
     const auto actual = tests::measure_allocations (
-      [&] { decoded = wire::decode_application_parts (std::move (source), false); });
+      [&] { decoded = wire::decode_service_multipart (std::move (source)); });
     require (decoded.size () == 1 && decoded.front ().size () == body_size,
              "borrowed decode changed multipart contents");
     const auto address = reinterpret_cast<std::uintptr_t> (decoded.front ().bytes ().data ());
@@ -111,7 +111,7 @@ void verify_borrowed_decode_cost ()
     source = zlink::message_t::from (payload);
     std::vector<std::uint8_t> copied;
     const auto injected = tests::measure_allocations ([&] {
-        decoded = wire::decode_application_parts (std::move (source), false);
+        decoded = wire::decode_service_multipart (std::move (source));
         copied = decoded.front ().to_bytes ();
     });
     require (copied.size () == body_size && injected.count > budget,

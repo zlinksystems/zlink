@@ -438,10 +438,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                               return state_t{prepare_state_t::conflict, nullptr, false};
                           return state_t{prepare_state_t::duplicate, assembly->second.ready, false};
                       }
-                      if (prepare->payload_total_length == 0
-                          || prepare->payload_total_length > protocol::relocationLogicalBytes
-                          || prepare->payload_chunk_count == 0
-                          || prepare->payload_chunk_count > protocol::relocationChunkCount)
+                      // The generated Prepare validator owns the wire upper bounds.
+                      if (prepare->payload_total_length == 0 || prepare->payload_chunk_count == 0)
                           return state_t{prepare_state_t::conflict, nullptr, false};
                       if (_options.mesh.shutdown_admission_seal->load (std::memory_order_acquire)
                           || local.state == node_status_t::state_t::draining
@@ -632,8 +630,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                           batch.end () - static_cast<std::ptrdiff_t> (count), batch.end ());
                         matches = stateful::compute_relocation_boundary_checksum (
                                     records,
-                                    [] (const auto &entry) -> const protocol::relocation_data_t & {
-                                        return std::get<1> (entry);
+                                    [] (const auto &entry) {
+                                        return std::span<const std::uint8_t> (
+                                          std::get<1> (entry).received_frozen_bytes);
                                     })
                                   == cutover->boundary_checksum_crc32c;
                     }
@@ -661,7 +660,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (verified) {
                     bool staged = true;
                     try {
-                        for (const auto &[target, data, participant_id] : *verified) {
+                        for (auto &[target, data, participant_id] : *verified) {
                             if (!co_await stage_relocation_record (target, data, participant_id,
                                                                    writer, *replies)) {
                                 staged = false;

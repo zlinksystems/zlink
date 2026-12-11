@@ -10,6 +10,7 @@
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/timers/async_delay.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -172,11 +173,13 @@ void test_cutover_replays_over_selected_network_route (test_context_t &test)
                       const auto &control = *entry.relocation_control;
                       if (std::holds_alternative<protocol::relocation_data_t> (control)) {
                           const auto head = protocol::message_bytes (entry.parts ().front ());
-                          framework::service::v1::ServiceRecord wire_record;
-                          assert (wire_record.ParseFromArray (head.data (),
-                                                              static_cast<int> (head.size ())));
-                          assert (wire_record.relocation_data ().has_record ());
-                          received_batch += wire_record.relocation_data ().record ().SerializeAsString ();
+                          const auto frozen = framework::tests::received_frozen_record (head);
+                          assert (!frozen.empty ());
+                          assert (std::ranges::equal (
+                            std::as_bytes (std::span (frozen)),
+                            std::as_bytes (std::span (
+                              std::get<protocol::relocation_data_t> (control).received_frozen_bytes))));
+                          received_batch += frozen;
                           ++records;
                       } else {
                           const auto &boundary = std::get<protocol::relocation_cutover_t> (control);

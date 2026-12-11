@@ -52,6 +52,8 @@ session_relocation_seal_t read_session_relocation_seal (const service::v1::Sessi
 session_relocation_sealed_t read_session_relocation_sealed (const service::v1::SessionRelocationSealed &record);
 session_relocation_route_t read_session_relocation_route (const service::v1::SessionRelocationRoute &record);
 
+std::size_t reply_relay_wire_size (const reply_relay_t &value,
+                                  const application_payload_t *payload);
 std::vector<std::vector<std::uint8_t>> encode_reply_relay_service_record (
   const reply_relay_t &relay, const application_payload_t *payload);
 reply_relay_t read_reply_relay (const service::v1::ReplyRelay &record);
@@ -94,7 +96,8 @@ void read_route_mesh_ingress (std::span<const std::uint8_t> head,
                               route_mesh_ingress_t &ingress);
 
 relocation_control_t relocation_service_record (
-  const service::v1::ServiceRecord &record, const zlink::message_t *payload = nullptr);
+  const service::v1::ServiceRecord &record, std::span<const std::uint8_t> received_head,
+  const zlink::message_t *payload = nullptr);
 mesh::service_node_descriptor_t
 route_mesh_descriptor (const service::v1::ServiceRecord &record,
                        std::vector<std::uint8_t> source_routing_id);

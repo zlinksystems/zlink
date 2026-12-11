@@ -198,7 +198,7 @@ void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t
     const p::relocation_data_t relay_data{
       relocation,  target_node.lifecycle_generation,
       coordinator, p::relocation_role_t::source,
-      object,      p::encode_frozen_application_record (accepted)};
+      object,      p::summarize_frozen_application_record (accepted)};
     std::vector<zlink::message_t> relay_parts;
     for (const auto &frame : p::encode_relocation_service_frames (relay_data))
         relay_parts.push_back (zlink::message_t::from (frame));
