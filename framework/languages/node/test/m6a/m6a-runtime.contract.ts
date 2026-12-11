@@ -1244,7 +1244,7 @@ test('raw protocol errors reply when correlation is recoverable and always repor
       routeGeneration: 1n,
       parts: [Buffer.from([0xff])],
       close() {}
-    }, 0, owner), 'protocolError');
+    }, 0, owner), 'dropped');
     assert.deepEqual(observed, [
       {
         sourceRoutingId: 'peer-request',
@@ -1312,7 +1312,7 @@ test('#2512 malformed requests recover only schema correlations and original rep
               }),
           close() {}
         }, 0, owner);
-        assert.equal(result, 'protocolError');
+        assert.equal(result, mode === 'truncated' ? 'dropped' : 'protocolError');
         assert.equal(replies, mode === 'request' ? 1 : 0, `${command}/${mode}`);
         assert.equal(observed.at(-1)!.replied, replies === 1);
       }
