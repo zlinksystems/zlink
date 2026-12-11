@@ -2322,32 +2322,14 @@ void test_decoder_admission_wake (bool drain_first_, bool shrink_)
     const bool b_read = read_decoder_wake_frame (reader, 'B');
     const bool extra = reader->check_read ();
     const uint64_t bytes_read = reader->get_bytes_read ();
-    // Probe available credit only after recording the unassisted result.
-    const int diagnostic_retry = stopped ? writer.decoder.retry_frame_admission () : 0;
-    const int diagnostic_errno = diagnostic_retry < 0 ? errno : 0;
-    printf ("order=%s shrink=%d planned_hwm=%llu applied_before=%llu applied_after=%llu "
-            "read_ledger=%llu waiter_at_ledger=%d initial_b_rc=%d initial_b_errno=%d "
-            "initial_b_stopped=%d activate_sent=%d activate_processed=%d "
-            "out_generation=%llu command_generation=%llu command_messages=%llu command_bytes=%llu "
-            "activated=%d mailbox_empty=%d b_rc=%d b_errno=%d stopped=%d out_active=%d waiter=%d "
-            "cached_in_flight=%llu bytes_written=%llu a_read=%d b_read=%d extra=%d "
-            "diagnostic_retry=%d diagnostic_errno=%d\n",
-            drain_first_ ? "a" : "b", shrink_,
-            static_cast<unsigned long long> (planned_before),
-            static_cast<unsigned long long> (applied_before),
-            static_cast<unsigned long long> (applied_after),
-            static_cast<unsigned long long> (turns.ledger_bytes), turns.waiter_at_ledger,
-            initial_b_result, initial_b_errno, initial_b_stopped, turns.send_count,
-            processed_wakes, static_cast<unsigned long long> (out_generation),
-            static_cast<unsigned long long> (wake_generation),
-            static_cast<unsigned long long> (wake_messages),
-            static_cast<unsigned long long> (wake_bytes),
-            writer.write_activated_count, mailbox_empty, writer.result, writer.error,
-            stopped, out_active, waiter,
-            static_cast<unsigned long long> (cached_in_flight),
-            static_cast<unsigned long long> (written_before_read_b), a_read, b_read, extra,
-            diagnostic_retry, diagnostic_errno);
-    fflush (stdout);
+    char diagnostics[320];
+    snprintf (diagnostics, sizeof diagnostics,
+              "decoder remains stopped after credit and mailbox drain: order=%s shrink=%d out_active=%d waiter=%d cached_in_flight=%llu "
+              "bytes_written=%llu b_rc=%d b_errno=%d",
+              drain_first_ ? "a" : "b", shrink_, out_active, waiter,
+              static_cast<unsigned long long> (cached_in_flight),
+              static_cast<unsigned long long> (written_before_read_b),
+              writer.result, writer.error);
 
     writer.decoder.detach_frame_admission ();
     writer.pipe->terminate (false);
@@ -2380,7 +2362,7 @@ void test_decoder_admission_wake (bool drain_first_, bool shrink_)
         TEST_ASSERT_EQUAL_UINT64 (1, wake_messages);
         TEST_ASSERT_EQUAL_UINT64 (decoder_wake_charge, wake_bytes);
     }
-    TEST_ASSERT_FALSE_MESSAGE (stopped, "decoder remains stopped after credit and mailbox drain");
+    TEST_ASSERT_FALSE_MESSAGE (stopped, diagnostics);
     TEST_ASSERT_EQUAL_INT (0, writer.result);
     TEST_ASSERT_TRUE (b_read);
     TEST_ASSERT_FALSE (extra);
