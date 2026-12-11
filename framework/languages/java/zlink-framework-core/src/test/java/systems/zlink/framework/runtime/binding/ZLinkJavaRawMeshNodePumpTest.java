@@ -171,8 +171,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                     peerRid,
                                     pending.getFirst().routeGeneration(),
                                     CompletableFuture.completedFuture(null),
-                                    codec.encodeAdmission(
-                                            ServiceWireConstants.COMMAND_HELLO, localHello)));
+                                    localHello));
                     installClaims(
                             node,
                             () -> {
@@ -449,7 +448,10 @@ final class ZLinkJavaRawMeshNodePumpTest {
                     "A, B and C must be claimed before the next state-lane turn");
             fixture.assertReply(a, 1);
             fixture.assertReply(c, 3);
-            var terminal = RotationRequests.decodeReplyStatus(List.of(b.get(5, TimeUnit.SECONDS).getFirst()), 2);
+            var frames = b.get(5, TimeUnit.SECONDS);
+            var terminal = command == ServiceWireConstants.COMMAND_SPOT_REQUEST
+                    ? fixture.codec.decodeReplyHeader(frames.getFirst())
+                    : RotationRequests.decodeReplyStatus(frames, 2);
             int[] expected = ZLinkRequestFailureMapping.outgoing(new NumberFormatException());
             assertEquals(2, terminal.correlation());
             assertEquals(expected[0], terminal.terminalResult());
