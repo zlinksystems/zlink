@@ -46,8 +46,6 @@ test('a same-node Session binding is installed once and carried by the relocatio
   // The Session owner's registry snapshot of the same-node bind.
   await relay.confirmRemoteSessionBinding(
     { actorId, objectGeneration: 9n, meshName: 'play', nodeRid: localNode },
-    localNode,
-    rid('session-7'),
     undefined,
     {
       binding: {

@@ -171,8 +171,6 @@ export class ZLinkActorPacketRelay {
 
   async confirmRemoteSessionBinding(
     actor: ActorRef,
-    _sessionNodeRid: RoutingId,
-    _sessionRid: RoutingId,
     signal?: AbortSignal,
     options?: ZLinkSessionBindingConfirmationOptions
   ): Promise<void> {

@@ -1774,7 +1774,7 @@ test('remote actor session binding confirmation leaves the command 38 binding un
   const binding = actorRelayBinding(actorRef, 'session-rid', 'session-node', 5n);
   assert.equal(
     await relay.actorPackets.confirmRemoteSessionBinding(
-      actorRef, 'session-node', 'session-rid', undefined, { binding }
+      actorRef, undefined, { binding }
     ),
     undefined
   );
