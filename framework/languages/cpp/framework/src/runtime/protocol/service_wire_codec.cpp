@@ -3808,139 +3808,180 @@ decode_route_mesh_admission (std::span<const std::uint8_t> bytes,
     return result;
 }
 
+bool parse_service_record_head (std::span<const std::uint8_t> head,
+                                service::v1::ServiceRecord &record)
+{
+    return head.size () <= std::numeric_limits<int>::max ()
+           && record.ParseFromArray (head.data (), static_cast<int> (head.size ()))
+           && record.command_case () != service::v1::ServiceRecord::COMMAND_NOT_SET;
+}
+
+void validate_service_record (const service::v1::ServiceRecord &record, std::size_t frame_count,
+                              std::optional<std::size_t> payload_bytes)
+{
+    service_wire::ValidatorContext context;
+    context.frameCount = frame_count;
+    context.payloadBytes = payload_bytes;
+    if (const auto error = service_wire::validate (record, context))
+        throw service_wire_validation_error_t (error->rule, error->field.view ());
+}
+
+namespace
+{
+namespace pb = service::v1;
+
+constexpr std::array protobuf_runtime_states{
+  pb::RUNTIME_STATE_PREPARING, pb::RUNTIME_STATE_SERVING, pb::RUNTIME_STATE_DRAINING,
+  pb::RUNTIME_STATE_STOPPED, pb::RUNTIME_STATE_ERROR};
+
+std::vector<std::uint8_t> serialize_control (const pb::ServiceRecord &record)
+{
+    validate_service_record (record, 1);
+    std::vector<std::uint8_t> head (record.ByteSizeLong ());
+    if (!record.SerializeToArray (head.data (), static_cast<int> (head.size ())))
+        throw service_wire_error_t ("cannot serialize ClientServer control");
+    return head;
+}
+
+pb::ServiceRecord read_client_server_control (std::span<const std::uint8_t> head, command expected)
+{
+    pb::ServiceRecord record;
+    if (!parse_service_record_head (head, record)
+        || static_cast<int> (record.command_case ()) != static_cast<int> (expected))
+        throw service_wire_error_t ("unexpected ClientServer control command");
+    validate_service_record (record, 1);
+    return record;
+}
+
+const pb::ClientServerAdmission &client_server_admission (const pb::ServiceAdmission &value)
+{
+    if (!value.has_case_2 ())
+        throw service_wire_error_t ("expected ClientServer admission");
+    return value.case_2 ().client_server ();
+}
+} // namespace
+
 std::vector<std::uint8_t>
 encode_client_server_client_admission (command kind,
                                        const client_server_client_admission_t &admission)
 {
-    validate_admission_kind (kind);
-    if (admission.effective_max_message_bytes == 0) {
-        throw service_wire_error_t ("client effective max message bytes must be nonzero");
-    }
-    std::vector<std::uint8_t> body;
-    append_text8 (body, admission.channel_name, "channel name");
-    body.push_back (1);
-    append_text8 (body, admission.security_identity, "security identity");
-    append_u32 (body, admission.effective_max_message_bytes);
-    std::vector<std::uint8_t> client_server{1};
-    append_u16 (client_server, static_cast<std::uint16_t> (body.size ()));
-    client_server.insert (client_server.end (), body.begin (), body.end ());
-    std::vector<std::uint8_t> result{
-      magic[0], magic[1], wire_major, static_cast<std::uint8_t> (kind), 0, 2};
-    append_u32 (result, static_cast<std::uint32_t> (client_server.size ()));
-    result.insert (result.end (), client_server.begin (), client_server.end ());
-    return result;
+    if (kind != command::hello)
+        throw service_wire_error_t ("expected ClientServer HELLO");
+    pb::ServiceRecord record;
+    auto &hello = *record.mutable_hello ();
+    hello.set_wire_major (service_wire::CONSTANTS.wireMajor);
+    auto &client = *hello.mutable_admission ()->mutable_case_2 ()->mutable_client_server ()
+                      ->mutable_case_1 ();
+    client.set_channel_name (admission.channel_name);
+    client.set_direction (pb::CLIENT_SERVER_DIRECTION_CLIENT_TO_SERVER);
+    client.set_security_identity (admission.security_identity);
+    client.set_normalized_effective_max_message_bytes (admission.effective_max_message_bytes);
+    return serialize_control (record);
+}
+
+client_server_client_admission_t client_server_hello (const pb::ServiceRecord &record)
+{
+    const auto &admission = client_server_admission (record.hello ().admission ());
+    if (!admission.has_case_1 ())
+        throw service_wire_error_t ("expected ClientServer client descriptor");
+    const auto &client = admission.case_1 ();
+    return {client.channel_name (), client.security_identity (),
+            client.normalized_effective_max_message_bytes ()};
 }
 
 client_server_client_admission_t
 decode_client_server_client_admission (std::span<const std::uint8_t> bytes, command expected_kind)
 {
-    validate_admission_kind (expected_kind);
-    const auto header = decode_header (bytes);
-    if (header.kind != expected_kind || header.flags != 0) {
-        throw service_wire_error_t ("unexpected client admission command");
-    }
-    std::size_t offset = prefix_size;
-    if (bytes.size () - offset < 1 || bytes[offset++] != 2) {
-        throw service_wire_error_t ("admission is not ClientServer");
-    }
-    const auto outer_length = read_u32 (bytes, offset);
-    if (outer_length != bytes.size () - offset || bytes.size () - offset < 3
-        || bytes[offset++] != 1) {
-        throw service_wire_error_t ("invalid ClientServer client envelope");
-    }
-    const auto body_length = read_u16 (bytes, offset);
-    if (body_length != bytes.size () - offset) {
-        throw service_wire_error_t ("ClientServer client length mismatch");
-    }
-    client_server_client_admission_t result;
-    result.channel_name = read_text8 (bytes, offset, "channel name");
-    if (offset >= bytes.size () || bytes[offset++] != 1) {
-        throw service_wire_error_t ("invalid ClientServer direction");
-    }
-    result.security_identity = read_text8 (bytes, offset, "security identity");
-    result.effective_max_message_bytes = read_u32 (bytes, offset);
-    if (result.effective_max_message_bytes == 0 || offset != bytes.size ()) {
-        throw service_wire_error_t ("invalid ClientServer client admission");
-    }
-    return result;
+    return client_server_hello (read_client_server_control (bytes, expected_kind));
 }
 
 std::vector<std::uint8_t>
 encode_client_server_server_admission (command kind,
                                        const client_server_server_admission_t &admission)
 {
-    validate_admission_kind (kind);
-    if (admission.lifecycle_generation == 0 || admission.descriptor_revision == 0
-        || admission.weight > 10000 || admission.effective_max_message_bytes == 0) {
-        throw service_wire_error_t ("invalid ClientServer server descriptor");
-    }
-    std::vector<std::uint8_t> body;
-    append_text8 (body, admission.channel_name, "channel name");
-    body.push_back (1);
-    append_bytes8 (body, admission.server_routing_id, "server routing id");
-    append_u64 (body, admission.lifecycle_generation);
-    append_u64 (body, admission.descriptor_revision);
-    append_u32 (body, admission.weight);
-    body.push_back (runtime_state_wire (admission.state));
-    append_text8 (body, admission.security_identity, "security identity");
-    append_u32 (body, admission.effective_max_message_bytes);
-    append_text16 (body, admission.advertised_endpoint, "advertised endpoint", endpointBytes);
-    if (body.size () > std::numeric_limits<std::uint16_t>::max ()) {
-        throw service_wire_error_t ("ClientServer server descriptor exceeds u16");
-    }
-    std::vector<std::uint8_t> client_server{2};
-    append_u16 (client_server, static_cast<std::uint16_t> (body.size ()));
-    client_server.insert (client_server.end (), body.begin (), body.end ());
-    std::vector<std::uint8_t> result{
-      magic[0], magic[1], wire_major, static_cast<std::uint8_t> (kind), 0, 2};
-    append_u32 (result, static_cast<std::uint32_t> (client_server.size ()));
-    result.insert (result.end (), client_server.begin (), client_server.end ());
-    return result;
+    pb::ServiceRecord record;
+    pb::ServiceAdmission *body;
+    if (kind == command::admit)
+        body = record.mutable_admit ()->mutable_admission ();
+    else if (kind == command::update)
+        body = record.mutable_update ()->mutable_admission ();
+    else
+        throw service_wire_error_t ("expected ClientServer ADMIT or UPDATE");
+    auto &server = *body->mutable_case_2 ()->mutable_client_server ()->mutable_case_2 ();
+    server.set_channel_name (admission.channel_name);
+    server.set_direction (pb::CLIENT_SERVER_DIRECTION_CLIENT_TO_SERVER);
+    server.set_server_rid (admission.server_routing_id.data (), admission.server_routing_id.size ());
+    server.set_lifecycle_generation (admission.lifecycle_generation);
+    server.set_descriptor_revision (admission.descriptor_revision);
+    server.set_weight (admission.weight);
+    server.set_runtime_state (protobuf_runtime_states[runtime_state_wire (admission.state)]);
+    server.set_security_identity (admission.security_identity);
+    server.set_normalized_effective_max_message_bytes (admission.effective_max_message_bytes);
+    server.set_advertised_endpoint (admission.advertised_endpoint);
+    return serialize_control (record);
+}
+
+client_server_server_admission_t client_server_descriptor (const pb::ServiceRecord &record)
+{
+    const auto &body = record.has_admit () ? record.admit ().admission ()
+                                          : record.update ().admission ();
+    const auto &admission = client_server_admission (body);
+    if (!admission.has_case_2 ())
+        throw service_wire_error_t ("expected ClientServer server descriptor");
+    const auto &server = admission.case_2 ();
+    return {server.channel_name (),
+            {server.server_rid ().begin (), server.server_rid ().end ()},
+            server.lifecycle_generation (),
+            server.descriptor_revision (),
+            server.weight (),
+            descriptor_runtime_states[std::ranges::find (protobuf_runtime_states, server.runtime_state ())
+                                      - protobuf_runtime_states.begin ()],
+            server.security_identity (),
+            server.normalized_effective_max_message_bytes (),
+            transport::normalize_endpoint (server.advertised_endpoint ())};
 }
 
 client_server_server_admission_t
 decode_client_server_server_admission (std::span<const std::uint8_t> bytes, command expected_kind)
 {
-    validate_admission_kind (expected_kind);
-    const auto header = decode_header (bytes);
-    if (header.kind != expected_kind || header.flags != 0) {
-        throw service_wire_error_t ("unexpected server admission command");
-    }
-    std::size_t offset = prefix_size;
-    if (bytes.size () - offset < 1 || bytes[offset++] != 2) {
-        throw service_wire_error_t ("admission is not ClientServer");
-    }
-    const auto outer_length = read_u32 (bytes, offset);
-    if (outer_length != bytes.size () - offset || bytes.size () - offset < 3
-        || bytes[offset++] != 2) {
-        throw service_wire_error_t ("invalid ClientServer server envelope");
-    }
-    const auto body_length = read_u16 (bytes, offset);
-    if (body_length != bytes.size () - offset) {
-        throw service_wire_error_t ("ClientServer server length mismatch");
-    }
-    client_server_server_admission_t result;
-    result.channel_name = read_text8 (bytes, offset, "channel name");
-    if (offset >= bytes.size () || bytes[offset++] != 1) {
-        throw service_wire_error_t ("invalid ClientServer direction");
-    }
-    result.server_routing_id = read_bytes8 (bytes, offset, "server routing id");
-    result.lifecycle_generation = read_u64 (bytes, offset);
-    result.descriptor_revision = read_u64 (bytes, offset);
-    result.weight = read_u32 (bytes, offset);
-    if (offset >= bytes.size ()) {
-        throw service_wire_error_t ("truncated ClientServer state");
-    }
-    result.state = runtime_state_from_wire (bytes[offset++]);
-    result.security_identity = read_text8 (bytes, offset, "security identity");
-    result.effective_max_message_bytes = read_u32 (bytes, offset);
-    result.advertised_endpoint = transport::normalize_endpoint (
-      read_text16 (bytes, offset, "advertised endpoint", endpointBytes));
-    if (result.lifecycle_generation == 0 || result.descriptor_revision == 0 || result.weight > 10000
-        || result.effective_max_message_bytes == 0 || offset != bytes.size ()) {
-        throw service_wire_error_t ("invalid ClientServer server admission");
-    }
-    return result;
+    return client_server_descriptor (read_client_server_control (bytes, expected_kind));
+}
+
+std::vector<std::uint8_t> encode_client_server_reject (std::uint32_t reason)
+{
+    pb::ServiceRecord record;
+    record.mutable_reject ()->set_reason (static_cast<pb::RejectReason> (reason));
+    return serialize_control (record);
+}
+
+std::vector<std::uint8_t> encode_client_server_liveness (command kind, std::uint64_t probe_id)
+{
+    pb::ServiceRecord record;
+    if (kind == command::livenessProbe)
+        record.mutable_liveness_probe ()->set_probe_id (probe_id);
+    else if (kind == command::livenessAck)
+        record.mutable_liveness_ack ()->set_probe_id (probe_id);
+    else
+        throw service_wire_error_t ("expected ClientServer liveness command");
+    return serialize_control (record);
+}
+
+liveness_record_t client_server_liveness (const pb::ServiceRecord &record)
+{
+    if (record.has_liveness_probe ())
+        return {command::livenessProbe, record.liveness_probe ().probe_id ()};
+    if (record.has_liveness_ack ())
+        return {command::livenessAck, record.liveness_ack ().probe_id ()};
+    throw service_wire_error_t ("expected ClientServer liveness command");
+}
+
+liveness_record_t decode_client_server_liveness (std::span<const std::uint8_t> head)
+{
+    pb::ServiceRecord record;
+    if (!parse_service_record_head (head, record))
+        throw service_wire_error_t ("invalid ClientServer liveness command");
+    validate_service_record (record, 1);
+    return client_server_liveness (record);
 }
 
 std::vector<std::uint8_t> encode_reject (std::uint32_t reason)

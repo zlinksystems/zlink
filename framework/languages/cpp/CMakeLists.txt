@@ -1460,6 +1460,25 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-foundation;protocol"
     TIMEOUT 30)
 
+  add_executable(test_cpp_framework_client_server_wire
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_wire.cpp)
+  target_include_directories(test_cpp_framework_client_server_wire PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR}
+    ${CMAKE_CURRENT_BINARY_DIR})
+  target_compile_definitions(test_cpp_framework_client_server_wire PRIVATE
+    ZLINK_SERVICE_WIRE_GOLDEN_DIR="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden")
+  target_link_libraries(test_cpp_framework_client_server_wire PRIVATE
+    zlink::framework protobuf::libprotobuf nlohmann_json::nlohmann_json)
+  add_dependencies(test_cpp_framework_client_server_wire zlink_framework_service_wire_proto)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_wire
+    COMMAND test_cpp_framework_client_server_wire
+    LABELS "framework-unit;framework-client-server;protocol"
+    TIER unit
+    TIMEOUT 30)
+
   add_executable(test_cpp_framework_service_wire_proto_roundtrip
     tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_proto_roundtrip.cpp)
   target_compile_definitions(test_cpp_framework_service_wire_proto_roundtrip PRIVATE

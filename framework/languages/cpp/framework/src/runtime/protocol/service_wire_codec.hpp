@@ -26,6 +26,11 @@
 #include <variant>
 #include <vector>
 
+namespace zlink::framework::service::v1
+{
+class ServiceRecord;
+}
+
 namespace zlink::framework::runtime::protocol
 {
 
@@ -38,6 +43,17 @@ class service_wire_error_t : public std::runtime_error
 {
   public:
     using std::runtime_error::runtime_error;
+};
+
+class service_wire_validation_error_t : public service_wire_error_t
+{
+  public:
+    service_wire_validation_error_t (std::string_view rule, std::string_view field) :
+        service_wire_error_t (std::string (rule) + ": " + std::string (field)), rule (rule)
+    {
+    }
+
+    const std::string_view rule;
 };
 
 // Internal operation completion payload; the service wire frames are preserved.
@@ -1163,6 +1179,19 @@ mesh::service_node_descriptor_t
 decode_route_mesh_admission (std::span<const std::uint8_t> bytes,
                              command expected_kind,
                              std::vector<std::uint8_t> source_routing_id);
+bool parse_service_record_head (std::span<const std::uint8_t> head,
+                                service::v1::ServiceRecord &record);
+void validate_service_record (const service::v1::ServiceRecord &record, std::size_t frame_count,
+                              std::optional<std::size_t> payload_bytes = std::nullopt);
+client_server_client_admission_t
+client_server_hello (const service::v1::ServiceRecord &record);
+client_server_server_admission_t
+client_server_descriptor (const service::v1::ServiceRecord &record);
+std::vector<std::uint8_t> encode_client_server_reject (std::uint32_t reason);
+std::vector<std::uint8_t> encode_client_server_liveness (command kind, std::uint64_t probe_id);
+liveness_record_t client_server_liveness (const service::v1::ServiceRecord &record);
+liveness_record_t decode_client_server_liveness (std::span<const std::uint8_t> head);
+
 std::vector<std::uint8_t>
 encode_client_server_client_admission (command kind,
                                        const client_server_client_admission_t &admission);
