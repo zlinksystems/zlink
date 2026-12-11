@@ -1,0 +1,406 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+
+#include "testutil.hpp"
+#include "testutil_unity.hpp"
+
+#include <msquic.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <functional>
+
+#include <poll.h>
+#include <unistd.h>
+
+namespace
+{
+using clock_type = std::chrono::steady_clock;
+const char alpn[] = "zlink-stream/1";
+const char bind_address[] = "udp://127.0.0.1:*";
+constexpr int wait_ms = 3000;
+
+QUIC_BUFFER protocol (const char *name_)
+{
+    return {static_cast<uint32_t> (strlen (name_)),
+            reinterpret_cast<uint8_t *> (const_cast<char *> (name_))};
+}
+
+void wait_until (const std::function<bool ()> &ready_)
+{
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+    while (!ready_ () && clock_type::now () < deadline)
+        msleep (1);
+    TEST_ASSERT_TRUE (ready_ ());
+}
+
+struct client_t
+{
+    HQUIC configuration = nullptr;
+    HQUIC connection = nullptr;
+    HQUIC stream = nullptr;
+    std::atomic<bool> connected{false};
+    std::atomic<bool> stopped{false};
+    std::atomic<unsigned> acknowledged{0};
+
+    static QUIC_STATUS QUIC_API on_connection (
+      HQUIC, void *context_, QUIC_CONNECTION_EVENT *event_)
+    {
+        auto &self = *static_cast<client_t *> (context_);
+        if (event_->Type == QUIC_CONNECTION_EVENT_CONNECTED)
+            self.connected = true;
+        if (event_->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE)
+            self.stopped = true;
+        return QUIC_STATUS_SUCCESS;
+    }
+
+    static QUIC_STATUS QUIC_API on_stream (
+      HQUIC, void *context_, QUIC_STREAM_EVENT *event_)
+    {
+        auto &self = *static_cast<client_t *> (context_);
+        if (event_->Type == QUIC_STREAM_EVENT_SEND_COMPLETE
+            && !event_->SEND_COMPLETE.Canceled)
+            ++self.acknowledged;
+        return QUIC_STATUS_SUCCESS;
+    }
+};
+
+void *context;
+void *server;
+void *monitor;
+const QUIC_API_TABLE *quic;
+HQUIC registration;
+client_t clients[2];
+tls_test_files_t tls_files;
+uint16_t port;
+int relay;
+
+void close_server ()
+{
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (server));
+    server = nullptr;
+}
+
+void terminate_context ()
+{
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (context));
+    context = nullptr;
+}
+
+void start_client (client_t &client_, const char *alpn_ = alpn,
+                   bool datagrams_ = true, uint16_t port_ = 0)
+{
+    auto name = protocol (alpn_);
+    QUIC_SETTINGS settings = {};
+    settings.IsSet.DatagramReceiveEnabled = TRUE;
+    settings.DatagramReceiveEnabled = datagrams_;
+    settings.IsSet.SendBufferingEnabled = TRUE;
+    settings.SendBufferingEnabled = FALSE;
+    TEST_ASSERT_EQUAL_UINT (
+      QUIC_STATUS_SUCCESS,
+      quic->ConfigurationOpen (registration, &name, 1, &settings, sizeof settings,
+                               nullptr, &client_.configuration));
+    QUIC_CREDENTIAL_CONFIG credentials = {};
+    credentials.Flags = QUIC_CREDENTIAL_FLAG_CLIENT
+                        | QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION;
+    TEST_ASSERT_EQUAL_UINT (
+      QUIC_STATUS_SUCCESS,
+      quic->ConfigurationLoadCredential (client_.configuration, &credentials));
+    TEST_ASSERT_EQUAL_UINT (
+      QUIC_STATUS_SUCCESS,
+      quic->ConnectionOpen (registration, client_t::on_connection, &client_,
+                            &client_.connection));
+    TEST_ASSERT_EQUAL_UINT (
+      QUIC_STATUS_SUCCESS,
+      quic->ConnectionStart (client_.connection, client_.configuration,
+                             QUIC_ADDRESS_FAMILY_INET, "127.0.0.1",
+                             port_ ? port_ : port));
+}
+
+void bind_server (int linger_ = 0, int cap_ = 0)
+{
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (server, ZLINK_OPT_LINGER, &linger_, sizeof linger_));
+    if (cap_)
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_set_stream_option (
+          server, ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS, &cap_, sizeof cap_));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      server, ZLINK_OPT_TLS_CERT, tls_files.server_cert.data (), tls_files.server_cert.size ()));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      server, ZLINK_OPT_TLS_KEY, tls_files.server_key.data (), tls_files.server_key.size ()));
+
+    zlink_socket_monitor_open_options_t options = {};
+    options.events = ZLINK_EVENT_ACCEPTED | ZLINK_EVENT_CONNECTION_READY
+                     | ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL | ZLINK_EVENT_DISCONNECTED;
+    monitor = zlink_socket_monitor_open (server, &options);
+    TEST_ASSERT_NOT_NULL (monitor);
+    char endpoint[MAX_SOCKET_STRING];
+    test_bind (server, bind_address, endpoint, sizeof endpoint);
+    port = static_cast<uint16_t> (atoi (strrchr (endpoint, ':') + 1));
+    TEST_ASSERT_NOT_EQUAL (0, port);
+}
+
+zlink_monitor_event_t expect_event (uint32_t type_)
+{
+    zlink_monitor_event_t event = {};
+    wait_until ([&] {
+        const auto rc = zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
+        if (rc == ZLINK_RECV_NO_DATA)
+            return false;
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+        return true;
+    });
+    TEST_ASSERT_EQUAL_UINT (type_, event.event);
+    return event;
+}
+
+void expect_quiet ()
+{
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (150);
+    do {
+        zlink_monitor_event_t event = {};
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_NO_DATA,
+          zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT));
+        msleep (1);
+    } while (clock_type::now () < deadline);
+}
+
+zlink_routing_id_t expect_ready ()
+{
+    const auto accepted = expect_event (ZLINK_EVENT_ACCEPTED);
+    const auto ready = expect_event (ZLINK_EVENT_CONNECTION_READY);
+    TEST_ASSERT_NOT_EQUAL (0, accepted.connection_id);
+    TEST_ASSERT_EQUAL_UINT64 (accepted.connection_id, ready.connection_id);
+    TEST_ASSERT_EQUAL_UINT (4, ready.routing_id.size);
+    return ready.routing_id;
+}
+
+void expect_failure ()
+{
+    const auto failed = expect_event (ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL);
+    TEST_ASSERT_EQUAL_UINT (EPROTO, failed.value);
+    TEST_ASSERT_EQUAL_UINT (0, failed.routing_id.size);
+    expect_quiet ();
+}
+
+void test_ready_and_disconnect ()
+{
+    bind_server ();
+    start_client (clients[0]);
+    const auto rid = expect_ready ();
+    quic->ConnectionShutdown (clients[0].connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+    const auto disconnected = expect_event (ZLINK_EVENT_DISCONNECTED);
+    TEST_ASSERT_EQUAL_UINT (rid.size, disconnected.routing_id.size);
+    TEST_ASSERT_EQUAL_MEMORY (rid.data, disconnected.routing_id.data, rid.size);
+    expect_quiet ();
+}
+
+void test_alpn_mismatch ()
+{
+    bind_server ();
+    start_client (clients[0], "other/1");
+    wait_until ([] { return clients[0].stopped.load (); });
+    TEST_ASSERT_FALSE (clients[0].connected);
+    expect_failure ();
+}
+
+void test_datagram_required ()
+{
+    bind_server ();
+    start_client (clients[0], alpn, false);
+    wait_until ([] { return clients[0].stopped.load (); });
+    expect_failure ();
+}
+
+void test_connection_limit ()
+{
+    bind_server (0, 1);
+    start_client (clients[0]);
+    const auto first = expect_ready ();
+    start_client (clients[1]);
+    wait_until ([] { return clients[1].stopped.load (); });
+    TEST_ASSERT_FALSE (clients[1].connected);
+    TEST_ASSERT_FALSE (clients[0].stopped);
+    expect_quiet ();
+    quic->ConnectionShutdown (clients[0].connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+    const auto disconnected = expect_event (ZLINK_EVENT_DISCONNECTED);
+    TEST_ASSERT_EQUAL_MEMORY (first.data, disconnected.routing_id.data, first.size);
+}
+
+void test_options_and_bind ()
+{
+    int cap = 0;
+    size_t size = sizeof cap;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_stream_option (
+      server, ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS, &cap, &size));
+    TEST_ASSERT_EQUAL_INT (10000, cap);
+    const int invalid[] = {0, -1};
+    for (int value : invalid) {
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_INVALID_ARGUMENT, zlink_set_stream_option (
+          server, ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS, &value, sizeof value));
+        TEST_ASSERT_EQUAL_INT (EINVAL, zlink_errno ());
+    }
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_INVALID_ARGUMENT, zlink_bind (server, bind_address));
+    TEST_ASSERT_EQUAL_INT (EINVAL, zlink_errno ());
+    auto mode = ZLINK_STREAM_RECV_MODE_RAW;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_stream_option (
+      server, ZLINK_STREAM_OPT_RECV_MODE, &mode, sizeof mode));
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_NOT_SUPPORTED, zlink_bind (server, bind_address));
+    TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
+    mode = ZLINK_STREAM_RECV_MODE_PACKET;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_stream_option (
+      server, ZLINK_STREAM_OPT_RECV_MODE, &mode, sizeof mode));
+    bind_server (0, 2);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_stream_option (
+      server, ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS, &cap, &size));
+    TEST_ASSERT_EQUAL_INT (2, cap);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_INVALID_STATE, zlink_set_stream_option (
+      server, ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS, &cap, sizeof cap));
+    TEST_ASSERT_EQUAL_INT (EBUSY, zlink_errno ());
+}
+
+void test_close_during_handshake ()
+{
+    bind_server (100);
+    // Forward the client's Initial and withhold the server's answer.
+    relay = socket (AF_INET, SOCK_DGRAM, 0);
+    TEST_ASSERT_TRUE (relay >= 0);
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+    TEST_ASSERT_EQUAL_INT (0, bind (relay, reinterpret_cast<sockaddr *> (&address),
+                                  sizeof address));
+    socklen_t size = sizeof address;
+    TEST_ASSERT_EQUAL_INT (
+      0, getsockname (relay, reinterpret_cast<sockaddr *> (&address), &size));
+    start_client (clients[0], alpn, true, ntohs (address.sin_port));
+    const auto receive = [] (char *buffer_, size_t capacity_, sockaddr_in *source_) {
+        pollfd ready = {relay, POLLIN, 0};
+        TEST_ASSERT_EQUAL_INT (1, poll (&ready, 1, wait_ms));
+        socklen_t length = sizeof *source_;
+        return recvfrom (relay, buffer_, capacity_, 0,
+                         reinterpret_cast<sockaddr *> (source_), &length);
+    };
+    char buffer[2048];
+    sockaddr_in source = {};
+    const auto initial_size = receive (buffer, sizeof buffer, &source);
+    TEST_ASSERT_TRUE (initial_size > 0);
+    address.sin_port = htons (port);
+    TEST_ASSERT_EQUAL_INT (initial_size, sendto (
+      relay, buffer, initial_size, 0, reinterpret_cast<sockaddr *> (&address), sizeof address));
+    do {
+        TEST_ASSERT_TRUE (receive (buffer, sizeof buffer, &source) > 0);
+    } while (source.sin_port != address.sin_port);
+
+    close_server ();
+    terminate_context ();
+    TEST_ASSERT_FALSE (clients[0].connected);
+}
+
+void check_context_term_with_live_connection (int linger_)
+{
+    bind_server (linger_);
+    start_client (clients[0]);
+    expect_ready ();
+    const auto start = clock_type::now ();
+    close_server ();
+    TEST_ASSERT_TRUE (clock_type::now () - start < std::chrono::milliseconds (wait_ms));
+    terminate_context ();
+    TEST_ASSERT_TRUE (clock_type::now () - start < std::chrono::milliseconds (wait_ms));
+}
+
+void test_context_term_with_zero_linger ()
+{
+    check_context_term_with_live_connection (0);
+}
+
+void test_context_term_with_finite_linger ()
+{
+    check_context_term_with_live_connection (100);
+}
+
+void test_receive_window ()
+{
+    bind_server ();
+    auto &client = clients[0];
+    start_client (client);
+    expect_ready ();
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, quic->StreamOpen (
+      client.connection, QUIC_STREAM_OPEN_FLAG_NONE, client_t::on_stream, &client, &client.stream));
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS,
+                            quic->StreamStart (client.stream, QUIC_STREAM_START_FLAG_NONE));
+    uint8_t first[33] = {};
+    uint8_t second[65536] = {};
+    QUIC_BUFFER buffers[] = {{sizeof first, first}, {sizeof second, second}};
+    for (unsigned i = 0; i != 2; ++i) {
+        TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, quic->StreamSend (
+          client.stream, &buffers[i], 1, QUIC_SEND_FLAG_NONE, nullptr));
+        wait_until ([&] { return client.acknowledged == i + 1; });
+    }
+    expect_quiet ();
+}
+}
+
+void setUp ()
+{
+    port = 0;
+    relay = -1;
+    context = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (context);
+    server = zlink_socket (context, ZLINK_SOCKET_STREAM);
+    TEST_ASSERT_NOT_NULL (server);
+    const auto mode = ZLINK_STREAM_RECV_MODE_PACKET;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_stream_option (
+      server, ZLINK_STREAM_OPT_RECV_MODE, &mode, sizeof mode));
+    tls_files = make_tls_test_files ();
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, MsQuicOpen2 (&quic));
+    const QUIC_REGISTRATION_CONFIG config = {"zlink-quic-test", QUIC_EXECUTION_PROFILE_LOW_LATENCY};
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, quic->RegistrationOpen (&config, &registration));
+}
+
+void tearDown ()
+{
+    if (monitor)
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (&monitor));
+    if (server)
+        close_server ();
+    if (context)
+        terminate_context ();
+    for (auto &client : clients) {
+        if (client.stream)
+            quic->StreamClose (client.stream);
+        if (client.connection)
+            quic->ConnectionClose (client.connection);
+        if (client.configuration)
+            quic->ConfigurationClose (client.configuration);
+        client.stream = client.connection = client.configuration = nullptr;
+        client.connected = client.stopped = false;
+        client.acknowledged = 0;
+    }
+    if (registration)
+        quic->RegistrationClose (registration);
+    registration = nullptr;
+    if (quic)
+        MsQuicClose (quic);
+    quic = nullptr;
+    if (relay >= 0)
+        close (relay);
+    cleanup_tls_test_files (tls_files);
+}
+
+int main ()
+{
+    setup_test_environment ();
+    UNITY_BEGIN ();
+    RUN_TEST (test_options_and_bind);
+    RUN_TEST (test_ready_and_disconnect);
+    RUN_TEST (test_alpn_mismatch);
+    RUN_TEST (test_datagram_required);
+    RUN_TEST (test_connection_limit);
+    RUN_TEST (test_close_during_handshake);
+    RUN_TEST (test_context_term_with_zero_linger);
+    RUN_TEST (test_context_term_with_finite_linger);
+    RUN_TEST (test_receive_window);
+    return UNITY_END ();
+}

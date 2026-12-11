@@ -1368,5 +1368,16 @@ if(WITH_UDP)
   set_tests_properties(test_stream_udp test_stream_udp_faults PROPERTIES TIMEOUT 45)
 endif()
 
+if(ZLINK_WITH_QUIC_SERVER)
+  add_executable(test_stream_quic_lifetime integration/test_stream_quic_lifetime.cpp)
+  target_include_directories(test_stream_quic_lifetime SYSTEM PRIVATE
+    "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
+  target_sources(test_stream_quic_lifetime PRIVATE
+    $<TARGET_OBJECTS:msquic_core> $<TARGET_OBJECTS:msquic_platform>)
+  target_link_libraries(test_stream_quic_lifetime PRIVATE testutil-common libzlink-static)
+  add_test(NAME test_stream_quic_lifetime COMMAND test_stream_quic_lifetime)
+  set_tests_properties(test_stream_quic_lifetime PROPERTIES TIMEOUT 45)
+endif()
+
 # Applied last so that every deadline set above is scaled.
 include("${CMAKE_CURRENT_LIST_DIR}/scale_test_timeouts.cmake")

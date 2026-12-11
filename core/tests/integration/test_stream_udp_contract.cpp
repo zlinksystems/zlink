@@ -155,6 +155,7 @@ void test_udp_keys_are_write_only ()
 }
 #endif
 
+#ifndef ZLINK_WITH_QUIC_SERVER
 void test_udp_max_connections_unavailable ()
 {
     void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
@@ -173,6 +174,8 @@ void test_udp_max_connections_unavailable ()
     test_context_socket_close_zero_linger (stream);
 }
 
+#endif
+
 #ifndef ZLINK_HAVE_UDP
 const zlink_stream_option_t udp_options[] = {
   ZLINK_STREAM_OPT_UDP_PRIVATE_KEY,
@@ -182,6 +185,7 @@ const zlink_stream_option_t udp_options[] = {
   ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS,
 };
 
+#ifndef ZLINK_WITH_QUIC_SERVER
 void test_disabled_udp_bind ()
 {
     void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
@@ -189,6 +193,8 @@ void test_disabled_udp_bind ()
     TEST_ASSERT_EQUAL_INT (EPROTONOSUPPORT, zlink_errno ());
     test_context_socket_close_zero_linger (stream);
 }
+
+#endif
 
 //  #6860: without UDP the call still serves tcp/tls/ws/wss/ipc STREAM routes,
 //  so an absent or NULL route reports NOT_CONNECTED as it does with UDP.
@@ -233,14 +239,18 @@ int main ()
     RUN_TEST (test_wrong_socket_type);
     RUN_TEST (test_closed_stream);
     RUN_TEST (test_udp_message_info_size);
+#ifndef ZLINK_WITH_QUIC_SERVER
     RUN_TEST (test_udp_max_connections_unavailable);
+#endif
 #ifdef ZLINK_HAVE_UDP
     RUN_TEST (test_missing_routing_id);
     RUN_TEST (test_terminated_context);
     RUN_TEST (test_raw_and_incomplete_udp_bind);
     RUN_TEST (test_udp_keys_are_write_only);
 #else
+#ifndef ZLINK_WITH_QUIC_SERVER
     RUN_TEST (test_disabled_udp_bind);
+#endif
     RUN_TEST (test_disabled_udp_send);
     RUN_TEST (test_disabled_udp_option_set);
     RUN_TEST (test_disabled_udp_option_get);
