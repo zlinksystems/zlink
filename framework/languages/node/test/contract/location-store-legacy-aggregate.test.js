@@ -6,6 +6,7 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const { createMeshHost } = require('./fixtures/mesh-host');
+const { actorAuthorityPayload } = require('./helpers/location-aggregate-fixture');
 
 const root = (id) => 'zlink:v11:aggregate:' + id + ':1';
 const capacity = 'zlink:v11:capacity:mesh:target';
@@ -25,20 +26,35 @@ function aggregate(state, actors = 0, ownerId = 'target-owner') {
   };
 }
 
-function actorAuthority(payload) {
+const sourceTarget = {
+  meshName: 'mesh',
+  nodeRid: 'source',
+  nodeLifecycleGeneration: 1n,
+  owner: { ownerId: 'source', leaseGeneration: 1n }
+};
+const committedTarget = {
+  ...sourceTarget,
+  nodeRid: 'target',
+  owner: { ownerId: 'target-owner', leaseGeneration: 1n }
+};
+
+function actorAuthority(actorId, target = sourceTarget) {
   return {
     recordVersion: 1,
-    payload: Buffer.from(payload).toString('base64'),
+    payload: actorAuthorityPayload(actorId, target, 'ready', 'Player').toString('base64'),
     objectGeneration: '3',
     authorityOwnerGeneration: '4',
-    ownerId: 'source',
-    ownerLeaseGeneration: '1',
+    ownerId: target.owner.ownerId,
+    ownerLeaseGeneration: String(target.owner.leaseGeneration),
     allocation: {
       state: 'active',
       objectKind: 'actor',
       stableType: 'Player',
-      descriptor: { meshName: 'mesh', routingIdHex: '736f75726365' },
-      descriptorLifecycleGeneration: '1',
+      descriptor: {
+        meshName: target.meshName,
+        routingIdHex: Buffer.from(target.nodeRid).toString('hex')
+      },
+      descriptorLifecycleGeneration: String(target.nodeLifecycleGeneration),
       capacity: { actors: 1, spots: 0, spotType: null }
     },
     pendingCreation: null
@@ -284,8 +300,8 @@ test('startup rolls back a partially published C++ aggregate before deleting its
   const logical = encodeAuthorityKey('actor', 'rollback').value;
   const authority = 'authority\0actor\0rollback';
   const lock = 'zlink:v11:aggregate-lock:' + createHash('sha256').update(logical).digest('hex');
-  const before = Buffer.from(JSON.stringify(actorAuthority('source authority')));
-  const after = Buffer.from(JSON.stringify(actorAuthority('partly published target authority')));
+  const before = Buffer.from(JSON.stringify(actorAuthority('rollback')));
+  const after = Buffer.from(JSON.stringify(actorAuthority('rollback', committedTarget)));
   await seed(store, [
     [
       cppRoot,
@@ -350,7 +366,11 @@ test('startup publishes a previously committed .NET participant before deleting 
   const authority = 'authority\0actor\0dotnet';
   const meta = dotnetRoot + ':participant:0:meta';
   const payload = dotnetRoot + ':participant:0:payload';
-  const committed = Buffer.from('committed target payload');
+  const committed = actorAuthorityPayload('dotnet', {
+    ...committedTarget,
+    nodeLifecycleGeneration: 3n,
+    owner: { ...committedTarget.owner, leaseGeneration: 2n }
+  }, 'ready', 'Player');
   await seed(store, [
     [
       dotnetRoot,
@@ -381,7 +401,7 @@ test('startup publishes a previously committed .NET participant before deleting 
     [
       authority,
       {
-        ...actorAuthority('source payload'),
+        ...actorAuthority('dotnet'),
         aggregateFence: { aggregateId: uuid, aggregateGeneration },
         aggregateParticipantIndex: 0
       }
@@ -405,7 +425,7 @@ for (const layout of ['legacy Node', 'common']) {
     const repository = new framework.ZLinkLocationStoreRepository(store);
     const uuid = '21020304-0506-0708-090a-0b0c0d0e0f10';
     const authority = 'authority\0actor\0node';
-    const authorityPayload = Buffer.from('committed target payload');
+    const authorityPayload = actorAuthorityPayload('node', committedTarget, 'ready', 'Player');
     const membershipMutation = Buffer.from('[]');
     const participant = {
       authorityKey: encodeAuthorityKey('actor', 'node'),
@@ -438,7 +458,7 @@ for (const layout of ['legacy Node', 'common']) {
       [
         authority,
         {
-          ...actorAuthority('source payload'),
+          ...actorAuthority('node'),
           visibleStoreVersion: participant.expectedStoreVersion.value,
           aggregate: {
             aggregateId: uuid,

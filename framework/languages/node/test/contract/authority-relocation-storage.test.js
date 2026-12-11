@@ -2,6 +2,12 @@ const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const internal = require('../../packages/framework/dist/internal');
+const { actorAuthorityPayload } = require('./helpers/location-aggregate-fixture');
+const { decodeRoutingId } = require('../../packages/framework/dist/runtime/routing-id');
+const {
+  ServiceRelocationAuthorityPayloadCodec,
+  serviceRelocationAuthorityApplicationPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
 const {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkException
@@ -13,6 +19,7 @@ const {
   storeKey
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const {
+  decodeAuthorityKey,
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
@@ -35,14 +42,21 @@ const canonical = {
   applicationVersion: '9007199254740995'
 };
 
-async function fixture(relocation) {
+const sourcePayload = actorAuthorityPayload('relocation-record', {
+  owner: { ownerId: source.ownerId, leaseGeneration: BigInt(source.ownerLeaseGeneration) },
+  meshName: 'mesh',
+  nodeRid: decodeRoutingId('', source.nodeRid),
+  nodeLifecycleGeneration: BigInt(source.nodeGeneration)
+}, 'ready');
+
+async function fixture(relocation, payload = sourcePayload) {
   const provider = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(100));
   const store = new internal.ZLinkLocationStoreRepository(provider, () => new Date(100));
   await store.claimOwnerLease('source-owner', 60000);
   const key = storeKey(opaqueRecordPreimage('authority', 'actor', 'relocation-record'));
   const envelope = {
     recordVersion: 1,
-    payload: Buffer.from('opaque application state').toString('base64'),
+    payload: payload.toString('base64'),
     objectGeneration: '1',
     authorityOwnerGeneration: '1',
     ownerId: 'source-owner',
@@ -77,7 +91,7 @@ test('repository reads a cross-language relocation-only authority without treati
   assert.equal(current.relocation.phase, 'captured');
   assert.equal(current.relocation.source.nodeGeneration, 9007199254740993n);
   assert.equal(current.relocation.coordinator.expectedStoreVersion, 'opaque:baseline/v1');
-  assert.equal(Buffer.from(current.payload).toString(), 'opaque application state');
+  assert.deepEqual(Buffer.from(current.payload), sourcePayload);
 });
 
 test('repository reports DataLost for an authority with a legacy relocation completion field', async () => {
@@ -155,13 +169,11 @@ test('legacy authority without aggregate remains readable without backfilling re
   assert.deepEqual((await provider.read(key)).value.bytes, before);
 });
 
+const legacyAuthority = require('./fixtures/legacy-relocation-authority.json');
+
 test('fixed previous Node ZLAR and canonical ZLAU slot records are compatibility reader inputs', async () => {
-  const {
-    ServiceRelocationAuthorityPayloadCodec,
-    serviceRelocationAuthorityApplicationPayload
-  } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
   const codec = new ServiceRelocationAuthorityPayloadCodec();
-  for (const vector of require('./fixtures/legacy-relocation-authority.json')) {
+  for (const vector of legacyAuthority) {
     const payload = Buffer.from(vector.payload, 'base64');
     assert.equal(codec.read(payload).aggregateId, '11111111-1111-4111-8111-111111111111');
     assert.equal(codec.read(payload).aggregateGeneration, 2n);
@@ -169,18 +181,24 @@ test('fixed previous Node ZLAR and canonical ZLAU slot records are compatibility
       serviceRelocationAuthorityApplicationPayload(payload),
       Buffer.from(vector.application, 'base64')
     );
-    const { store, provider, key, envelope, authorityKey } = await fixture();
-    const current = await provider.read(key);
-    await provider.write({
-      conditions: [{ kind: 'version', key, expected: current.value.version }],
-      mutations: [
-        {
-          kind: 'put',
-          key,
-          bytes: Buffer.from(JSON.stringify({ ...envelope, payload: vector.payload }))
-        }
-      ]
-    });
+  }
+});
+
+test('authority reads preserve canonical slots and legacy wrappers with valid nested ZLAU', async () => {
+  const [canonicalSlot, previousWrapper] = legacyAuthority;
+  const canonicalPayload = Buffer.from(canonicalSlot.payload, 'base64');
+  const previousBytes = Buffer.from(previousWrapper.payload, 'base64');
+  const previousApplication = Buffer.from(previousWrapper.application, 'base64');
+  const lengthOffset = previousBytes.length - previousApplication.length - 4;
+  assert.equal(previousBytes.readUInt32LE(lengthOffset), previousApplication.length);
+  const header = Buffer.from(previousBytes.subarray(0, lengthOffset + 4));
+  const authority = Buffer.from(canonicalSlot.application, 'base64');
+  header.writeUInt32LE(authority.length, lengthOffset);
+  const legacyPayload = Buffer.concat([header, authority]);
+  assert.deepEqual(serviceRelocationAuthorityApplicationPayload(legacyPayload), authority);
+
+  for (const payload of [canonicalPayload, legacyPayload]) {
+    const { store, provider, key, authorityKey } = await fixture(undefined, payload);
     const read = await store.readAuthority(authorityKey);
     assert.deepEqual(Buffer.from(read.payload), payload);
     assert.equal(read.relocation, undefined);
@@ -189,6 +207,12 @@ test('fixed previous Node ZLAR and canonical ZLAU slot records are compatibility
       undefined
     );
   }
+
+  const { store, authorityKey } = await fixture(undefined, previousBytes);
+  await assert.rejects(() => store.readAuthority(authorityKey), {
+    name: ZLinkFrameworkException.name,
+    kind: ZLinkFrameworkErrorKind.DataLost
+  });
 });
 
 const {
@@ -236,13 +260,23 @@ for (const vector of storageGolden.authorityReadCases) {
     const key = storeKey(vector.participantRow.originalKey);
     const aggregateKey = storeKey(vector.aggregateRow.key);
     const payloadKey = storeKey(vector.participantPayloadRow.key);
+    const { record } = vector.participantRow;
+    assert.equal(Buffer.from(record.payload, 'base64').toString('hex'), 'deadbeefcafef00d');
+    const { globalId } = decodeAuthorityKey({ value: vector.authorityKey });
+    const sourcePayload = actorAuthorityPayload(globalId, {
+      owner: { ownerId: record.ownerId, leaseGeneration: BigInt(record.ownerLeaseGeneration) },
+      meshName: record.allocation.descriptor.meshName,
+      nodeRid: decodeRoutingId('', record.allocation.descriptor.routingIdHex),
+      nodeLifecycleGeneration: BigInt(record.allocation.descriptorLifecycleGeneration)
+    }, 'ready', record.allocation.stableType);
+    const participant = { ...record, payload: sourcePayload.toString('base64') };
     await provider.write({
       conditions: [key, aggregateKey, payloadKey].map((item) => ({
         kind: 'missing',
         key: item
       })),
       mutations: [
-        { kind: 'put', key, bytes: Buffer.from(JSON.stringify(vector.participantRow.record)) },
+        { kind: 'put', key, bytes: Buffer.from(JSON.stringify(participant)) },
         { kind: 'put', key: aggregateKey, bytes: Buffer.from(vector.aggregateRow.jcsHex, 'hex') },
         {
           kind: 'put',

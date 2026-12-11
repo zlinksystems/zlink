@@ -92,15 +92,15 @@ function userSpotReserveRequest(spotId, target) {
   };
 }
 
-function userSpotAuthorityPayload(spotId, target, state) {
+function userSpotAuthorityPayload(spotId, target, state, stableType = 'lobby') {
   return encodeServiceUserSpotAuthorityPayload({
     state,
-    stableType: 'lobby',
+    stableType,
     spotId,
     ownerId: target.owner.ownerId,
     ownerLeaseGeneration: target.owner.leaseGeneration,
     ownerMeshName: target.meshName,
-    ownerNodeRid: target.nodeRid,
+    ownerNodeRid: String(target.nodeRid),
     ownerNodeGeneration: target.nodeLifecycleGeneration
   });
 }

@@ -4441,7 +4441,7 @@ function fixtureAuthorityPayload(request, state) {
         ownerId: target.owner.ownerId,
         ownerLeaseGeneration: target.owner.leaseGeneration,
         ownerMeshName: target.meshName,
-        ownerNodeRid: target.nodeRid,
+        ownerNodeRid: String(target.nodeRid),
         ownerNodeGeneration: target.nodeLifecycleGeneration
       });
 }
