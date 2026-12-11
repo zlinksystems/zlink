@@ -154,7 +154,6 @@ export interface ZLinkStreamBindingRuntimeOptions {
     | undefined;
   readonly confirmRemoteActorSessionBinding?: (
     actor: ActorRef,
-    sessionRid: ActorRef['nodeRid'],
     signal?: AbortSignal,
     options?: ZLinkSessionBindingConfirmationOptions
   ) => Promise<void>;

@@ -1,13 +1,15 @@
 import type { ZLinkLocationOptionValues } from '../RouteMesh';
-import { RUNTIME_RULES } from '../../runtime/protocol/generated/service_wire_validator.generated';
+import {
+  ZLINK_OWNER_LEASE_FENCING_MARGIN_MS,
+  ZLINK_OWNER_LEASE_RENEW_INTERVAL_MS,
+  ZLINK_OWNER_LEASE_RENEW_TIMEOUT_MS,
+  ZLINK_OWNER_LEASE_TTL_MS
+} from '../../runtime/foundation/service-wire-constants';
 
-const [
-  ,
-  ownerLeaseRenewIntervalMs,
-  ownerLeaseTtlMs,
-  ownerLeaseRenewTimeoutMs,
-  ownerLeaseFencingMarginMs
-] = RUNTIME_RULES['owner-lease-timing-integrity'];
+const ownerLeaseRenewIntervalMs = ZLINK_OWNER_LEASE_RENEW_INTERVAL_MS;
+const ownerLeaseTtlMs = ZLINK_OWNER_LEASE_TTL_MS;
+const ownerLeaseRenewTimeoutMs = ZLINK_OWNER_LEASE_RENEW_TIMEOUT_MS;
+const ownerLeaseFencingMarginMs = ZLINK_OWNER_LEASE_FENCING_MARGIN_MS;
 
 export interface ZLinkLocationOptions {
   ownerLeaseRenewIntervalMs(value: number): this;
