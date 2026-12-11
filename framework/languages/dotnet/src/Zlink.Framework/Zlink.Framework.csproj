@@ -46,6 +46,8 @@
         <Protobuf Include="$(ZLinkWireDir)/schema/channel-header-v1.proto"
                   GrpcServices="None"
                   Access="Internal" />
+        <Compile Include="$(ZLinkWireDir)/generated/validators/cs/ServiceWireValidator.g.cs"
+                 Link="Runtime/Protocol/ServiceWireValidator.g.cs"/>
         <Protobuf Include="$(ZLinkWireDir)/schema/service-wire-v1.proto"
                   ProtoRoot="$(ZLinkWireDir)/schema"
                   GrpcServices="None"

@@ -1,3 +1,6 @@
+using Google.Protobuf;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -346,21 +349,36 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public async Task RelocationTreeReader_DecodesCanonicalGoldenManifestAndChunk()
+    public async Task RelocationTreeReader_DecodesProtobufManifestAndChunk()
     {
-        static byte[] ReadHex(string path)
-        {
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
-            return Convert.FromHexString(
-                document.RootElement.GetProperty("encodedHex").GetString()!
-            );
-        }
-
-        var manifest = ReadHex(
-            Common.FrameworkTestEnvironment.GetWirePath("golden/relocation-manifest-v1.json")
+        var stream = ReadCanonicalRelocationGolden();
+        var inventory = Enumerable.Range(0, 32).Select(static value => (byte)value).ToArray();
+        var chunk = ZLinkServiceDurableEnvelope.Encode(
+            ServiceWireValidator.DURABLE.RelocationDataChunkV2,
+            new Pb.RelocationDataChunkV2 { Order = 0, Data = ByteString.CopyFrom(stream) }
         );
-        var chunk = ReadHex(
-            Common.FrameworkTestEnvironment.GetWirePath("golden/relocation-data-chunk-v1.json")
+        var checksum = ZLinkCrc32C.Compute(stream);
+        var manifest = ZLinkServiceDurableEnvelope.Encode(
+            ServiceWireValidator.DURABLE.RelocationManifestV2,
+            new Pb.RelocationManifestV2
+            {
+                TotalLength = (ulong)stream.Length,
+                TotalChecksumCrc32C = checksum,
+                InventoryDigestSha256 = ByteString.CopyFrom(inventory),
+                Chunks = new()
+                {
+                    Items =
+                    {
+                        new Pb.RelocationChunkEntryV1
+                        {
+                            Order = 0,
+                            Reference = "chunk-0",
+                            Length = (ulong)stream.Length,
+                            ChecksumCrc32C = checksum,
+                        },
+                    },
+                },
+            }
         );
         var store = new RecordingRelocationStore();
         store.Seed("chunk-0", chunk);

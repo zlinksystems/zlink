@@ -911,6 +911,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                 ),
                 targetAttemptGeneration: ZLinkStandaloneActorRelocationRuntime.InitialTargetAttemptGeneration
             );
+            var recoveryOperation = operationId ?? ZLinkDeferredActorJoin.CreateOperationId();
             var recovery = new ZLinkActorRelocationRecoveryRecord(
                 requestTemplate,
                 targetSpotId,
@@ -918,12 +919,13 @@ internal sealed class ZLinkActorRemoteJoiner(
                 targetReservation.TargetNodeGeneration,
                 targetReservation.TargetSpotGeneration,
                 targetReservation.TargetAuthorityOwnerGeneration,
-                operationId?.High ?? 0,
-                operationId?.Low ?? 0,
+                recoveryOperation.High,
+                recoveryOperation.Low,
                 operationId is null
                     ? null
                     : admissionReply.RecoveryReplyContentType ?? admissionReply.ReplyContentType,
-                operationId is null ? [] : admissionReply.Reply
+                operationId is null ? [] : admissionReply.Reply,
+                CompletionRequested: operationId.HasValue
             );
             var targetDescriptor = (
                 await authorityStore

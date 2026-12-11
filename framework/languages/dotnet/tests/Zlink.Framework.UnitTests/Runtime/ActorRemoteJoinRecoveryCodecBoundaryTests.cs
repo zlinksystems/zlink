@@ -34,6 +34,7 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
             ZLinkActorRemoteJoinRecoveryCodec.Encode(expected)
         );
         Assert.Null(restored.ReplyContentType);
+        Assert.True(restored.CompletionRequested);
         Assert.Equal(expected.OperationIdHigh, restored.OperationIdHigh);
         Assert.Equal(expected.OperationIdLow, restored.OperationIdLow);
         Assert.Empty(restored.Reply);
@@ -246,7 +247,8 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
             19,
             47,
             "application/json",
-            replyPayload
+            replyPayload,
+            CompletionRequested: true
         );
     }
 }

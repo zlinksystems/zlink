@@ -302,7 +302,8 @@ public sealed partial class EntrySpotActorDispatchTests
                     1,
                     2,
                     null,
-                    []
+                    [],
+                    CompletionRequested: true
                 );
                 identity = identity with
                 {

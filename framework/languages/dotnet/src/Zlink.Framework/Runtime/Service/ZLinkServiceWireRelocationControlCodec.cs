@@ -24,8 +24,8 @@ internal static partial class ZLinkServiceWireCodec
     //  relocationChunkBytes (service-wire-v1.schema.json) — the payload
     //  manifest and state-chunk fields must stay within these limits.
     internal const ulong RelocationLogicalBytesBound = ServiceWireConstants.RelocationLogicalBytes;
-    internal const uint RelocationChunkCountBound = (uint)ServiceWireConstants.RelocationChunkCount;
-    internal const uint RelocationChunkBytesBound = (uint)ServiceWireConstants.RelocationChunkBytes;
+    internal const uint RelocationChunkCountBound = Protocol.ServiceWire.ServiceWireValidator.BOUNDS.relocationChunkCount;
+    internal const uint RelocationChunkBytesBound = Protocol.ServiceWire.ServiceWireValidator.BOUNDS.relocationChunkBytes;
 
     internal sealed record RelocationPrepareRecord(
         RelocationWireId RelocationId,

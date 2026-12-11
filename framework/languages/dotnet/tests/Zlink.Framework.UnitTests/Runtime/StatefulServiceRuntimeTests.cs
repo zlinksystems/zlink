@@ -89,7 +89,7 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         try
         {
-            var encodedTerminal = ZLinkActorCreationTerminalCodec.Encode(terminal, codecs);
+            var encodedTerminal = ZLinkActorCreationTerminalCodec.Encode(terminal);
             Assert.True(
                 ZLinkActorCreationTerminalCodec.TryDecode(
                     encodedTerminal,
@@ -4495,7 +4495,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 IsRequest = true,
                 ReplyRouteId = operation.OperationId.Low,
             };
-            application = ZLinkServiceWireCodec.EncodeInstanceSpotActivationRecovery(
+            application = ZLinkInstanceActivationRecoveryCodec.Encode(
                 operation,
                 null,
                 new ReadOnlyMemory<byte>[] { new byte[] { 1, 2, 3 } }

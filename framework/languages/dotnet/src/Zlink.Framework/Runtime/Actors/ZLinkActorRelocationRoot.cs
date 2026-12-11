@@ -12,7 +12,8 @@ internal sealed record ZLinkActorRelocationRecoveryRecord(
     ulong OperationIdHigh,
     ulong OperationIdLow,
     string? ReplyContentType,
-    byte[] Reply
+    byte[] Reply,
+    bool CompletionRequested
 );
 
 internal sealed record ZLinkLoadedActorRelocation(

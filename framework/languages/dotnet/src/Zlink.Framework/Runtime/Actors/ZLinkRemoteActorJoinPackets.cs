@@ -1,5 +1,6 @@
 ﻿using System.Buffers.Binary;
 using System.Security.Cryptography;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 
 namespace Zlink.Framework.Runtime.Actors;
 
@@ -14,10 +15,10 @@ internal static class ZLinkRemoteActorJoinPackets
     public const string SessionDisconnectedPacketName =
         "zlink.framework.actor.session_disconnected";
     public const string RecreateRelocationContentType =
-        "application/vnd.zlink.actor-relocation.recreate";
+        ServiceWireValidator.CONSTANTS.joinRelocationRecreateContentType;
     public const string SnapshotRelocationContentType =
-        "application/vnd.zlink.actor-relocation.snapshot";
-    internal const long SnapshotApplicationStateReservationBytes = 64L * 1024 * 1024;
+        ServiceWireValidator.CONSTANTS.joinRelocationSnapshotContentType;
+    internal const long SnapshotApplicationStateReservationBytes = ServiceWireValidator.BOUNDS.relocationParticipantStateBytes;
     private const long FrameworkMetadataUpperBound = 64L * 1024;
     private const long AcceptedJournalUpperBound = 16L * 1024 * 1024;
 
@@ -327,6 +328,7 @@ internal static class ZLinkRemoteActorJoinPackets
         ZLinkSessionRelocationContext sessionRelocationContext = default
     )
     {
+        var operation = operationId ?? ZLinkDeferredActorJoin.CreateOperationId();
         return ZLinkEnvelopeCodec.EncodeParts(
             header,
             new ZLinkRemoteActorHandoffCompletionRequest(
@@ -336,8 +338,8 @@ internal static class ZLinkRemoteActorJoinPackets
                 sourceNodeRid.ToBytes().ToArray(),
                 ZLinkSpotId.Require(targetSpotId, nameof(targetSpotId)),
                 frames,
-                operationId?.High ?? 0,
-                operationId?.Low ?? 0,
+                operation.High,
+                operation.Low,
                 operationId is null ? null : admissionReply.ReplyContentType,
                 operationId is null ? null : admissionReply.Reply,
                 boundSession?.SessionNodeRid?.ToBytes().ToArray(),
@@ -359,7 +361,8 @@ internal static class ZLinkRemoteActorJoinPackets
                     ? null
                     : sessionRelocationContext.Coordinator.NodeRid.ToBytes().ToArray(),
                 sessionRelocationContext.Coordinator.NodeGeneration,
-                sessionRelocationContext.Coordinator.ExpectedAuthorityStoreVersion
+                sessionRelocationContext.Coordinator.ExpectedAuthorityStoreVersion,
+                CompletionRequested: operationId.HasValue
             ),
             typeof(ZLinkRemoteActorHandoffCompletionRequest),
             null
@@ -827,5 +830,6 @@ internal sealed record ZLinkRemoteActorHandoffCompletionRequest(
     ulong RelocationCoordinatorLeaseGeneration = 0,
     byte[]? RelocationCoordinatorNodeRid = null,
     ulong RelocationCoordinatorNodeGeneration = 0,
-    string? RelocationCoordinatorExpectedAuthorityStoreVersion = ""
+    string? RelocationCoordinatorExpectedAuthorityStoreVersion = "",
+    bool CompletionRequested = false
 );

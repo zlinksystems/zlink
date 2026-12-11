@@ -314,6 +314,23 @@ internal static class ZLinkActorAuthorityPayloadCodec
         && TryDecode(encoded, out var value)
         && value.State == ZLinkActorAuthorityState.Ready;
 
+    internal static bool TryReadSteady(
+        ZLinkAuthorityKey key,
+        ReadOnlySpan<byte> encoded,
+        out ZLinkActorAuthorityPayload value
+    )
+    {
+        if (TryDecode(encoded, out value))
+            return true;
+        if (TryDecodeRelocating(encoded, out _))
+            return false;
+        throw ZLinkLocationStoreFailure.UnreadableAuthority(
+            key,
+            ZLinkProviderLocationRepository.AuthorityMetaKey(key),
+            new InvalidDataException("The Actor authority payload is invalid.")
+        );
+    }
+
     internal static bool TryDecode(ReadOnlySpan<byte> encoded, out ZLinkActorAuthorityPayload value)
     {
         if (ZLinkRelocationAuthorityPayloadCodec.TryDecode(encoded, out var relocation))
