@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.io.ByteArrayOutputStream;
@@ -19,8 +20,8 @@ final class ZLinkCanonicalRelocationProtocol {
     //  Schema bounds relocationLogicalBytes / relocationChunkCount /
     //  relocationChunkBytes (service-wire-v1.schema.json).
     static final long PAYLOAD_TOTAL_LENGTH_BOUND = 274_877_906_944L;
-    static final int PAYLOAD_CHUNK_COUNT_BOUND = 4_096;
-    static final int CHUNK_DATA_BYTES_BOUND = 67_108_864;
+    static final int PAYLOAD_CHUNK_COUNT_BOUND = (int) ServiceWireValidator.BOUNDS.relocationChunkCount;
+    static final int CHUNK_DATA_BYTES_BOUND = (int) ServiceWireValidator.BOUNDS.relocationChunkBytes;
 
     private ZLinkCanonicalRelocationProtocol() {}
 

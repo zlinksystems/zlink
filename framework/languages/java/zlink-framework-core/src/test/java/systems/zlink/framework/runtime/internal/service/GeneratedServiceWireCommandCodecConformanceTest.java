@@ -2,19 +2,32 @@ package systems.zlink.framework.runtime.internal.service;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.CodedOutputStream;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.Message;
+import com.google.protobuf.Parser;
 
+import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestFactory;
 
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.io.ByteArrayOutputStream;
+import zlink.framework.service.v1.ServiceWireV1;
+
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -23,13 +36,184 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 final class GeneratedServiceWireCommandCodecConformanceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final ServiceWireCodec.DecoderContext CONTEXT =
             new ServiceWireCodec.DecoderContext(null, null, null, 0xffff_ffffL, 4_294_966_774L);
+
+    @TestFactory
+    Stream<DynamicTest> protobufV2Golden() throws IOException {
+        var tests = new ArrayList<DynamicTest>();
+        try (var files = Files.list(ZLinkWireFiles.golden("actor-join-reply-v2.json").getParent())) {
+            for (var file : files.filter(path -> path.toString().endsWith("-v2.json")).sorted().toList()) {
+                var fixture = JSON.readTree(file.toFile());
+                if (!"gen/golden-v2/generate.mjs".equals(fixture.path("generator").asText())) {
+                    continue;
+                }
+                for (String group : List.of("canonical", "reject")) {
+                    for (var row : fixture.path(group)) {
+                        tests.add(dynamicTest(file.getFileName() + ": " + row.required("name").asText(),
+                                () -> checkV2Golden(row)));
+                    }
+                }
+            }
+        }
+        return tests.stream();
+    }
+
+    private static void checkV2Golden(JsonNode row) throws Exception {
+        if (row.has("framesHex")) {
+            checkV2Protobuf(row);
+        } else if (row.has("hex")) {
+            checkV2Durable(row);
+        } else if (row.has("streamHex")) {
+            checkV2Stream(row);
+        } else if (row.has("inputHex")) {
+            byte[] bytes = hex(row, "inputHex");
+            assertEquals(row.required("crc32c").asLong(),
+                    ServiceWireValidator.crc32c(bytes, 0, bytes.length));
+            if (row.has("layer")) {
+                assertNotEquals(row.required("expectedCrc32c").asLong(), row.required("crc32c").asLong());
+                assertTrue(ServiceWireValidator.RUNTIME_RULES.stream()
+                        .anyMatch(rule -> rule.name().equals(row.required("rule").asText())));
+            } else {
+                assertEquals(row.required("expectedCrc32c").asLong(), row.required("crc32c").asLong());
+                var combined = new ByteArrayOutputStream();
+                for (var record : row.required("frozenRecordHex")) {
+                    combined.writeBytes(HexFormat.of().parseHex(record.asText()));
+                }
+                assertArrayEquals(bytes, combined.toByteArray());
+            }
+        } else if (row.has("enum")) {
+            var type = ServiceWireV1.getDescriptor().findEnumTypeByName(row.required("enum").asText());
+            for (var value : row.required("values")) {
+                assertEquals(value.required("number").asInt(),
+                        type.findValueByName(value.required("protoName").asText()).getNumber());
+            }
+        } else {
+            var source = fixture("canonical-wire-regressions-v1.json");
+            String pointer = "/" + row.required("legacy").asText()
+                    .replaceAll("\\[(\\d+)]", ".$1").replace('.', '/');
+            assertEquals(source.at(pointer), row.required("value"));
+        }
+    }
+
+    private static void checkV2Protobuf(JsonNode row) throws Exception {
+        var frames = row.required("framesHex");
+        byte[] head = HexFormat.of().parseHex(frames.get(0).asText());
+        byte[] payload = frames.size() > 1 ? HexFormat.of().parseHex(frames.get(1).asText()) : null;
+        Class<? extends Message> type = protobufType(row);
+        var parser = (Parser<?>) type.getMethod("parser").invoke(null);
+        var context = row.path("validation");
+        var kind = context.path("contexts").path("originalOperationKind");
+        int operation = kind.isMissingNode() ? ServiceWireValidator.NO_CONTEXT
+                : ServiceWireV1.MeshOperationKind.valueOf(kind.asText()).getNumber();
+        var validatorContext = new ServiceWireValidator.ValidatorContext(
+                frames.size(), payload == null ? -1 : payload.length, context.has("maxPayloadBytes"),
+                context.path("maxPayloadBytes").asLong(), operation, ServiceWireValidator.NO_CONTEXT);
+        if ("parse".equals(row.path("layer").asText())) {
+            assertThrows(InvalidProtocolBufferException.class, () -> parser.parseFrom(head));
+            return;
+        }
+        var value = (Message) parser.parseFrom(head);
+        ServiceWireValidator.ValidationError error;
+        if (value instanceof ServiceWireV1.RelocationRecordHeader header && payload != null) {
+            error = RelocationStreamValidator.validateRecordPayload(header, payload, 0, payload.length,
+                    validatorContext, (record, data, offset, length, attachment) -> {
+                        assertNotNull(attachment);
+                        assertArrayEquals(payload, attachment.toByteArray());
+                    });
+        } else {
+            error = (ServiceWireValidator.ValidationError) ServiceWireValidator.class
+                    .getMethod("validate", type, ServiceWireValidator.ValidatorContext.class)
+                    .invoke(null, value, validatorContext);
+        }
+        if ("validator".equals(row.path("layer").asText())) {
+            assertNotNull(error);
+            assertEquals(row.required("rule").asText(), error.rule(), error.field());
+            if (row.has("field")) {
+                assertEquals(lastField(row.required("field").asText()), lastField(error.field()));
+            }
+        } else {
+            assertNull(error);
+            assertArrayEquals(head, value.toByteArray());
+        }
+    }
+
+    private static String lastField(String path) {
+        return path.substring(path.lastIndexOf('.') + 1).replace("_", "").toLowerCase(Locale.ROOT);
+    }
+
+    private static Class<? extends Message> protobufType(JsonNode row) throws ClassNotFoundException {
+        return Class.forName(ServiceWireV1.class.getName() + "$" + row.required("message").asText())
+                .asSubclass(Message.class);
+    }
+
+    private static void checkV2Durable(JsonNode row) throws Exception {
+        var name = row.required("message").asText();
+        var format = (ServiceWireValidator.DurableFormat) ServiceWireValidator.DURABLE.class
+                .getField(name).get(null);
+        byte[] bytes = hex(row, "hex");
+        var error = ServiceWireValidator.openDurable(format, bytes, 0, bytes.length);
+        if ("durable-envelope".equals(row.path("layer").asText())) {
+            assertEquals(new ServiceWireValidator.ValidationError(
+                    row.required("rule").asText(), row.required("field").asText()), error);
+            return;
+        }
+        assertNull(error);
+        var type = protobufType(row);
+        var parser = (Parser<?>) type.getMethod("parser").invoke(null);
+        var value = (Message) parser.parseFrom(bytes, ServiceWireValidator.DURABLE_BODY_OFFSET,
+                bytes.length - ServiceWireValidator.DURABLE_OVERHEAD);
+        assertNull(ServiceWireValidator.class.getMethod("validate", type).invoke(null, value));
+        byte[] body = value.toByteArray();
+        byte[] rebuilt = new byte[bytes.length];
+        assertNull(ServiceWireValidator.sealDurable(format, body, 0, body.length, rebuilt, 0));
+        assertArrayEquals(bytes, rebuilt);
+    }
+
+    private static void checkV2Stream(JsonNode row) throws IOException {
+        byte[] bytes = hex(row, "streamHex");
+        long length = row.path("declaredBytes").asLong(row.path("streamLength").asLong());
+        long crc = row.path("expectedCrc32c").asLong(row.path("streamCrc32c").asLong());
+        var rebuilt = new ByteArrayOutputStream();
+        var output = CodedOutputStream.newInstance(rebuilt);
+        var headers = new ArrayList<ServiceWireV1.RelocationRecordHeader>();
+        var stream = new RelocationStreamValidator(length, crc, ServiceWireValidator.ValidatorContext.EMPTY,
+                (record, data, offset, count, attachment) -> {
+                    headers.add(record);
+                    try {
+                        output.writeUInt32NoTag(record.getSerializedSize());
+                        record.writeTo(output);
+                        output.writeRawBytes(data, offset, count);
+                    } catch (IOException failure) {
+                        throw new UncheckedIOException(failure);
+                    }
+                });
+        ServiceWireValidator.ValidationError error = null;
+        for (int i = 0; i < bytes.length && error == null; i++) {
+            error = stream.push(bytes, i, 1);
+        }
+        if (error == null) error = stream.finish();
+        if (row.has("rule")) {
+            assertNotNull(error);
+            assertEquals(row.required("rule").asText(), error.rule());
+        } else {
+            assertNull(error);
+            assertEquals(row.required("records").asInt(), headers.size());
+            output.flush();
+            assertArrayEquals(bytes, rebuilt.toByteArray());
+        }
+    }
+
+    private static byte[] hex(JsonNode row, String field) {
+        return HexFormat.of().parseHex(row.required(field).asText());
+    }
 
     @Test
     void canonicalWireRegressionsPreserveVersionPhasesAndBoundaryChecksum() throws Exception {
