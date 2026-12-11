@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import com.google.protobuf.ByteString;
+import zlink.framework.service.v1.ServiceWireV1;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.params.ParameterizedTest;
@@ -140,12 +143,9 @@ final class ZLinkInstanceTakeoverMetricTest {
                                             ZLinkPlacementObjectKind.INSTANCE_SPOT, "instance", 1)),
                             Optional.empty(),
                             java.time.Instant.now());
-            byte[] application =
-                    new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec()
-                            .encodeApplicationPayload(
-                                    new systems.zlink.framework.runtime.internal.service
-                                            .ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                            "Initial", "application/json", new byte[] {1}));
+            var application = new systems.zlink.framework.runtime.internal.service
+                    .ZLinkServiceM6AWireCodec.ApplicationPayload(
+                            "Initial", "application/json", new byte[] {1});
             var envelope =
                     new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
                             "spot",
@@ -162,8 +162,9 @@ final class ZLinkInstanceTakeoverMetricTest {
                             2,
                             null,
                             System.currentTimeMillis() + 30000,
-                            new byte[0],
-                            application);
+                            ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                            application.descriptor(),
+                            ByteString.copyFrom(application.payloadForCodec()));
             spots.userSpotLocationStore = repository;
             try (var metrics = ZLinkRuntimeMetricProbe.install()) {
                 var terminal = spots.reserveInstanceSpotTarget(envelope, snapshot);

@@ -39,10 +39,9 @@ public final class ZLinkServiceSendHeaderAllocationTest {
                     100_000);
             return;
         }
-        var codec = new ZLinkServiceM6AWireCodec();
         for (int i = 0; i < 200; i++) {
-            observed = codec.encodeNodeSendHeader(0);
-            observed = codec.encodeChannelSendHeader("orders", 0);
+            observed = ZLinkRouteMeshApplicationWire.node(null, null).toByteArray();
+            observed = ZLinkRouteMeshApplicationWire.channel("orders", null).toByteArray();
         }
         long control =
                 buffers(
@@ -54,13 +53,13 @@ public final class ZLinkServiceSendHeaderAllocationTest {
                 buffers(
                         () -> {
                             for (int i = 0; i < SENDS; i++)
-                                observed = codec.encodeNodeSendHeader(0);
+                                observed = ZLinkRouteMeshApplicationWire.node(null, null).toByteArray();
                         });
         long channel =
                 buffers(
                         () -> {
                             for (int i = 0; i < SENDS; i++)
-                                observed = codec.encodeChannelSendHeader("orders", 0);
+                                observed = ZLinkRouteMeshApplicationWire.channel("orders", null).toByteArray();
                         });
         System.out.printf(
                 "sends=%d controlBuffers=%d nodeBuffers=%d channelBuffers=%d%n",
@@ -174,15 +173,14 @@ public final class ZLinkServiceSendHeaderAllocationTest {
         var bean =
                 (com.sun.management.ThreadMXBean)
                         java.lang.management.ManagementFactory.getThreadMXBean();
-        var codec = new ZLinkServiceM6AWireCodec();
         long bytes = bean.getCurrentThreadAllocatedBytes();
         long cpu = bean.getCurrentThreadCpuTime();
         long time = System.nanoTime();
         for (int i = 0; i < count; i++)
             observed =
                     path.equals("node")
-                            ? codec.encodeNodeSendHeader(0)
-                            : codec.encodeChannelSendHeader("orders", 0);
+                            ? ZLinkRouteMeshApplicationWire.node(null, null).toByteArray()
+                            : ZLinkRouteMeshApplicationWire.channel("orders", null).toByteArray();
         return new long[] {
             System.nanoTime() - time,
             bean.getCurrentThreadAllocatedBytes() - bytes,

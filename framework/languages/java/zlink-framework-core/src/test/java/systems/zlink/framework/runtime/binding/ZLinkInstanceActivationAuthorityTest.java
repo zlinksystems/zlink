@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.binding;
 
+import com.google.protobuf.ByteString;
+import zlink.framework.service.v1.ServiceWireV1;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.params.ParameterizedTest;
@@ -88,6 +91,7 @@ final class ZLinkInstanceActivationAuthorityTest {
             var failure = new CompletableFuture<Throwable>();
             try (var message = Message.from(new byte[] {1})) {
                 if (recovery) {
+                    var application = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(message));
                     var envelope =
                             new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
                                     "spot",
@@ -104,9 +108,9 @@ final class ZLinkInstanceActivationAuthorityTest {
                                     2,
                                     null,
                                     Long.MAX_VALUE,
-                                    new byte[0],
-                                    ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(
-                                            List.of(message)));
+                                    ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                                    application.descriptor(),
+                                    ByteString.copyFrom(application.payloadForCodec()));
                     target.recoverInstanceSpot(envelope, route)
                             .whenComplete(
                                     (ignored, error) -> {

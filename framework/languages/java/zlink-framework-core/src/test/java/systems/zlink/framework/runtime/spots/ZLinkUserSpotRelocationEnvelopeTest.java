@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -64,7 +65,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                                         "heartbeat",
                                         TestSpot.class.getName(),
                                         1000,
-                                        1,
+                                        ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS,
                                         1,
                                         true,
                                         5,
@@ -78,7 +79,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                                         "actor-heartbeat",
                                         TestSpot.class.getName(),
                                         250,
-                                        2,
+                                        ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED,
                                         3,
                                         false,
                                         8,
@@ -116,19 +117,16 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
         byte[] encoded =
                 ZLinkCanonicalUserSpotRelocationEnvelope.encode(
                         request, relocationId, 9, 9, participants);
+        var root = ZLinkServiceRelocationEnvelopeCodec.decode(encoded);
         var decoded =
                 ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                        encoded,
+                        root,
                         target,
-                        stableType -> stableType.equals("room") ? TestSpot.class : null,
+                        (kind, stableType) -> stableType.equals("room") ? TestSpot.class : null,
                         stage);
 
         assertEquals("room-a", decoded.spotId());
-        assertEquals(
-                9,
-                systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec
-                        .decode(encoded)
-                        .applicationVersion());
+        assertEquals(9, root.applicationVersion());
         assertEquals(5, decoded.objectGeneration());
         assertArrayEquals(new byte[] {1, 2}, decoded.spotState());
         assertEquals(
@@ -222,7 +220,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
 
         assertArrayEquals(
                 hex.parseHex(v2Golden.path("framesHex").get(0).asText()),
-                ZLinkCanonicalRelocationProtocol.encodePrepare(prepare));
+                ZLinkCanonicalRelocationProtocolTest.encodePrepare(prepare));
     }
 
     @Test
@@ -249,19 +247,17 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                 ZLinkCanonicalUserSpotRelocationEnvelope.encode(
                         request, relocationId, 1, 1, participants);
 
+        var root = ZLinkServiceRelocationEnvelopeCodec.decode(encoded);
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
                         ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                                encoded, node, ignored -> null, stage));
+                                root, node, (kind, stableType) -> null, stage));
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
-                        ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                                Arrays.copyOf(encoded, encoded.length + 1),
-                                node,
-                                ignored -> TestSpot.class,
-                                stage));
+                        ZLinkServiceRelocationEnvelopeCodec.decode(
+                                Arrays.copyOf(encoded, encoded.length + 1)));
     }
 
     private static ZLinkSpotRetireControl.StageRequest stage(

@@ -227,16 +227,12 @@ final class ZLinkSpotWideAuthorityFenceTest {
                         1,
                         Instant.parse("2100-01-01T00:00:00Z").toEpochMilli());
         var reply =
-                runtime.apply(
-                                SOURCE,
-                                1L,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(runtime, SOURCE, 1L,
                                 ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
-                                ZLinkCanonicalRelocationProtocol.encodePrepare(prepare))
+                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(prepare))
                         .toCompletableFuture();
-        runtime.apply(
-                        SOURCE,
-                        ServiceWireConstants.COMMAND_RELOCATION_STATE,
-                        ZLinkCanonicalRelocationProtocol.encodeState(
+        ZLinkCanonicalRelocationProtocolTest.applyControl(runtime, SOURCE, ServiceWireConstants.COMMAND_RELOCATION_STATE,
+                        ZLinkCanonicalRelocationProtocolTest.encodeState(
                                 new ZLinkCanonicalRelocationProtocol.State(
                                         id,
                                         1,

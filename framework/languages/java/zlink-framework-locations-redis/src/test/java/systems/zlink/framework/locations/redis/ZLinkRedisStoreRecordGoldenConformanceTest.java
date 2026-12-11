@@ -769,11 +769,11 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
         JsonNode fixture = readTree(sharedFixturePath());
         JsonNode keyVector = keyDerivationVector(fixture, "creation-terminal");
         String preimage = keyVector.path("preimagePrintable").asText().replace("\\u0000", "\0");
-        byte[] envelope =
-                HexFormat.of()
-                        .parseHex(
-                                "01000000250000000000000000010200180f6163746f722d63616e6f6e6963616c"
-                                        + "000000000000000100");
+        var terminalFixture = readTree(ZLinkWireFiles.golden("creation-operation-terminal-v2.json"));
+        var terminalGolden = terminalFixture.required("canonical").required(0);
+        assertEquals("creationTerminalEmpty", terminalGolden.required("name").asText());
+        byte[] envelope = HexFormat.of().parseHex(
+                terminalGolden.required("framesHex").required(0).asText());
         String storePrefix = "goldenconf-creation-terminal:" + UUID.randomUUID();
 
         try (var store =
@@ -858,9 +858,10 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                                     .toCompletableFuture()
                                     .get());
             assertArrayEquals(envelope, raw.value().bytes());
-            assertThrows(IllegalArgumentException.class, () -> new ZLinkServiceM6BWireCodec()
-                    .decodeCreationOperationTerminal(
-                            raw.value().bytes(), "canonical-mesh", RoutingId.from("canonical-node")));
+            var decoded = new ZLinkServiceM6BWireCodec().decodeCreationOperationTerminal(
+                    raw.value().bytes(), "canonical-mesh", RoutingId.from("canonical-node"));
+            assertEquals("actor-a", decoded.creation().actor().actorId());
+            assertEquals(1L, decoded.creation().actor().objectGeneration());
             assertInstanceOf(
                     ZLinkStoreReadMissing.class,
                     store.read(new ZLinkStoreKey(preimage + ":payload"), () -> false)

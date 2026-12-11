@@ -14,7 +14,6 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -36,12 +35,11 @@ public final class ZLinkServiceFrozenRecordCodec {
             var value = ServiceWireCodec.decodeFrozenRecord(saved, ZLinkServiceM6BWireCodec.generatedContext());
             var header = ServiceWireV1.FrozenRecord.newBuilder().setSource(toWire(value.source()));
             if (value.hasMetadata() == Bool8.TRUE) {
-                var metadata = ServiceWireV1.MetadataFrame.newBuilder();
+                var metadata = new LinkedHashMap<String, String>();
                 for (var entry : value.metadata().entries()) {
-                    metadata.addItems(ServiceWireV1.MetadataEntry.newBuilder()
-                            .setKey(entry.key().value()).setValue(entry.value().value()));
+                    metadata.put(entry.key().value(), entry.value().value());
                 }
-                header.setMetadata(metadata);
+                header.setMetadata(ZLinkRouteMeshApplicationWire.metadata(metadata));
             }
             var operation = value.operationId();
             if (operation.high().value() != 0 || operation.low().value() != 0) {
@@ -174,7 +172,7 @@ public final class ZLinkServiceFrozenRecordCodec {
                             ? payload(body.getCase11().getPayloadDescriptor(), payload) : null);
             case CASE_14 -> new FrozenRecordBodyInstanceSpotActivation(
                     fromWire(body.getCase14().getRoute()), new NonzeroU64(body.getCase14().getSourceNodeGeneration()),
-                    InstanceOperationKind.values()[body.getCase14().getOperationKindValue() - 2], payload(body.getCase14().getPayloadDescriptor(), payload));
+                    instanceOperation(body.getCase14().getOperationKind()), payload(body.getCase14().getPayloadDescriptor(), payload));
             default -> throw new IllegalArgumentException("unsupported frozen operation " + body.getSelectedCaseCase());
         };
         var operation = header.getOperationId();
@@ -182,18 +180,50 @@ public final class ZLinkServiceFrozenRecordCodec {
                 .map(entry -> new MetadataEntry(new Text8(entry.getKey()), new MetadataValue(entry.getValue())))
                 .toList());
         var record = new FrozenRecord(
-                MeshRecordKind.values()[body.getSelectedCaseCase().getNumber() - 1],
+                recordKind(body.getSelectedCaseCase()),
                 fromWire(header.getSource()), header.hasMetadata() ? Bool8.TRUE : Bool8.FALSE,
                 header.hasMetadata() ? metadata : null,
                 new OperationIdOrZero(new U64(operation.getHigh()), new U64(operation.getLow())),
-                header.hasOperationKind() ? MeshOperationKind.values()[header.getOperationKindValue() - 1]
-                        : MeshOperationKind.NONE,
+                header.hasOperationKind() ? meshOperation(header.getOperationKind()) : MeshOperationKind.NONE,
                 fromWire(header.getReplyRoute()), value);
         try {
             return ServiceWireCodec.encodeFrozenRecord(record, ZLinkServiceM6BWireCodec.generatedContext());
         } catch (IOException failure) {
             throw new IllegalArgumentException("invalid received frozen record", failure);
         }
+    }
+
+    private static InstanceOperationKind instanceOperation(ServiceWireV1.InstanceOperationKind kind) {
+        return switch (kind) {
+            case INSTANCE_OPERATION_KIND_SEND -> InstanceOperationKind.SEND;
+            case INSTANCE_OPERATION_KIND_REQUEST -> InstanceOperationKind.REQUEST;
+            default -> throw new IllegalArgumentException("unknown frozen Instance Spot operation");
+        };
+    }
+
+    private static MeshRecordKind recordKind(ServiceWireV1.FrozenRecordBody.SelectedCaseCase kind) {
+        return switch (kind) {
+            case CASE_1 -> MeshRecordKind.NODE_SEND;
+            case CASE_2 -> MeshRecordKind.NODE_REQUEST;
+            case CASE_3 -> MeshRecordKind.CHANNEL_SEND;
+            case CASE_4 -> MeshRecordKind.CHANNEL_REQUEST;
+            case CASE_5 -> MeshRecordKind.SPOT_SEND;
+            case CASE_6 -> MeshRecordKind.SPOT_REQUEST;
+            case CASE_7 -> MeshRecordKind.SPOT_MULTICAST;
+            case CASE_9 -> MeshRecordKind.ACTOR_SEND;
+            case CASE_10 -> MeshRecordKind.ACTOR_REQUEST;
+            case CASE_11 -> MeshRecordKind.COMPLETION;
+            case CASE_14 -> MeshRecordKind.INSTANCE_SPOT_ACTIVATION;
+            default -> throw new IllegalArgumentException("unsupported frozen operation " + kind);
+        };
+    }
+
+    private static MeshOperationKind meshOperation(ServiceWireV1.MeshOperationKind kind) {
+        if (kind == ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_UNSPECIFIED
+                || kind == ServiceWireV1.MeshOperationKind.UNRECOGNIZED) {
+            throw new IllegalArgumentException("unknown frozen request operation");
+        }
+        return MeshOperationKind.valueOf(kind.name().substring("MESH_OPERATION_KIND_".length()));
     }
 
     private static RequestTerminalResult terminal(int value) {
@@ -734,22 +764,13 @@ public final class ZLinkServiceFrozenRecordCodec {
         if (metadata.isEmpty() && hop == 0) {
             return new byte[0];
         }
-        var entries = new ArrayList<ServiceWireCodec.MetadataEntry>();
-        metadata.entrySet().stream()
-                .sorted(Map.Entry.comparingByKey())
-                .forEach(
-                        entry ->
-                                entries.add(
-                                        new ServiceWireCodec.MetadataEntry(
-                                                new ServiceWireCodec.Text8(entry.getKey()),
-                                                new ServiceWireCodec.MetadataValue(
-                                                        entry.getValue()))));
+        var values = new LinkedHashMap<>(metadata);
         if (hop != 0) {
-            entries.add(
-                    new ServiceWireCodec.MetadataEntry(
-                            new ServiceWireCodec.Text8(MESSAGE_FOLLOW_HOP_METADATA_KEY),
-                            new ServiceWireCodec.MetadataValue(Integer.toString(hop))));
+            values.put(MESSAGE_FOLLOW_HOP_METADATA_KEY, Integer.toString(hop));
         }
+        var entries = ZLinkRouteMeshApplicationWire.metadata(values).getItemsList().stream()
+                .map(entry -> new MetadataEntry(new Text8(entry.getKey()), new MetadataValue(entry.getValue())))
+                .toList();
         try {
             return ServiceWireCodec.encodeMetadataFrame(
                     new ServiceWireCodec.MetadataFrame(entries),

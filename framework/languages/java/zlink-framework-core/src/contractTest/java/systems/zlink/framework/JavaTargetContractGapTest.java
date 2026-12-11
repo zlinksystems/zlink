@@ -323,9 +323,7 @@ final class JavaTargetContractGapTest {
                     "ZLinkServiceNodeDescriptor",
                     "ZLinkServiceOperationRegistry",
                     "ZLinkServiceRelocationWireCodec",
-                    "ZLinkServiceTopologyRegistry",
-                    "ZLinkServiceWireCodec",
-                    "ZLinkServiceWireFrame"
+                    "ZLinkServiceTopologyRegistry"
                 }) {
             assertInternalRuntimeSpi("systems.zlink.framework.runtime.internal.service." + type);
         }

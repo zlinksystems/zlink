@@ -2,20 +2,18 @@ package systems.zlink.framework.runtime.spots;
 
 import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 
-import java.nio.ByteBuffer;
-import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
 /** Semantic projection of the five canonical relocation controls. */
 final class ZLinkCanonicalRelocationProtocol {
-    private static final int ROLE_SOURCE = 1;
-    private static final int ROLE_TARGET = 2;
+    private static final int ROLE_SOURCE = ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE_VALUE;
+    private static final int ROLE_TARGET = ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET_VALUE;
     //  Schema bounds relocationLogicalBytes / relocationChunkCount /
     //  relocationChunkBytes (service-wire-v1.schema.json).
     static final long PAYLOAD_TOTAL_LENGTH_BOUND = ServiceWireValidator.BOUNDS.relocationEnvelopeBytes;
@@ -24,7 +22,7 @@ final class ZLinkCanonicalRelocationProtocol {
 
     private ZLinkCanonicalRelocationProtocol() {}
 
-    static byte[] encodePrepare(Prepare value) {
+    static ServiceWireV1.ServiceRecord buildPrepare(Prepare value) {
         var prepare = ServiceWireV1.RelocationPrepare.newBuilder()
                 .setRelocation(generatedId(value.id()))
                 .setTargetAttemptGeneration(value.targetAttemptGeneration())
@@ -39,13 +37,7 @@ final class ZLinkCanonicalRelocationProtocol {
                 .setPayloadChecksumCrc32C((int) value.manifest().checksumCrc32c())
                 .setApplicationVersion(value.applicationVersion())
                 .setDeadlineUnixMs(value.deadlineUnixMs());
-        return ZLinkServiceM6AWireCodec.encodeRecord(
-                ServiceWireV1.ServiceRecord.newBuilder().setRelocationPrepare(prepare).build());
-    }
-
-    static Prepare decodePrepare(byte[] encoded) {
-        return projectPrepare(read(encoded, ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_PREPARE)
-                .getRelocationPrepare());
+        return ServiceWireV1.ServiceRecord.newBuilder().setRelocationPrepare(prepare).build();
     }
 
     static Prepare projectPrepare(ServiceWireV1.RelocationPrepare value) {
@@ -57,16 +49,6 @@ final class ZLinkCanonicalRelocationProtocol {
                 new Manifest(value.getPayloadTotalLength(), value.getPayloadChunkCount(),
                         Integer.toUnsignedLong(value.getPayloadChecksumCrc32C())),
                 value.getApplicationVersion(), value.getDeadlineUnixMs());
-    }
-
-    static ServiceWireV1.ServiceRecord read(
-            byte[] bytes, ServiceWireV1.ServiceRecord.CommandCase expected) {
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(bytes));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
-        if (record.getCommandCase() != expected) {
-            throw invalid("command");
-        }
-        return record;
     }
 
     static ServiceWireV1.RelocationId generatedId(UUID id) {
@@ -137,8 +119,8 @@ final class ZLinkCanonicalRelocationProtocol {
         };
     }
 
-    static byte[] encodeReady(Ready value) {
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
+    static ServiceWireV1.ServiceRecord buildReady(Ready value) {
+        return ServiceWireV1.ServiceRecord.newBuilder()
                 .setRelocationReady(ServiceWireV1.RelocationReady.newBuilder()
                         .setRelocation(generatedId(value.id()))
                         .setTargetAttemptGeneration(value.targetAttemptGeneration())
@@ -146,12 +128,7 @@ final class ZLinkCanonicalRelocationProtocol {
                         .setTarget(generatedTarget(value.target()))
                         .setObject(generatedObject(value.object()))
                         .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET))
-                .build());
-    }
-
-    static Ready decodeReady(byte[] encoded) {
-        return projectReady(read(encoded, ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_READY)
-                .getRelocationReady());
+                .build();
     }
 
     static Ready projectReady(ServiceWireV1.RelocationReady value) {
@@ -160,8 +137,8 @@ final class ZLinkCanonicalRelocationProtocol {
                 projectObject(value.getObject()), TARGET);
     }
 
-    static byte[] encodeFailed(Failed value) {
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
+    static ServiceWireV1.ServiceRecord buildFailed(Failed value) {
+        return ServiceWireV1.ServiceRecord.newBuilder()
                 .setRelocationFailed(ServiceWireV1.RelocationFailed.newBuilder()
                         .setRelocation(generatedId(value.id()))
                         .setTargetAttemptGeneration(value.targetAttemptGeneration())
@@ -169,24 +146,19 @@ final class ZLinkCanonicalRelocationProtocol {
                         .setTarget(generatedTarget(value.target()))
                         .setObject(generatedObject(value.object()))
                         .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET)
-                        .setFailureCodeValue(Math.toIntExact(value.failureCode()) + 1))
-                .build());
-    }
-
-    static Failed decodeFailed(byte[] encoded) {
-        return projectFailed(read(encoded, ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_FAILED)
-                .getRelocationFailed());
+                        .setFailureCode(ZLinkServiceM6AWireCodec.protobufFailure(Math.toIntExact(value.failureCode()))))
+                .build();
     }
 
     static Failed projectFailed(ServiceWireV1.RelocationFailed value) {
         return new Failed(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
                 projectCoordinator(value.getCoordinator()), projectTarget(value.getTarget()),
-                projectObject(value.getObject()), TARGET, value.getFailureCodeValue() - 1);
+                projectObject(value.getObject()), TARGET, ZLinkServiceM6AWireCodec.failureCode(value.getFailureCode()));
     }
 
-    static List<byte[]> encodeData(Data value) {
+    static ServiceWireV1.ServiceRecord buildData(Data value) {
         var frozen = value.frozen();
-        var head = ServiceWireV1.ServiceRecord.newBuilder()
+        return ServiceWireV1.ServiceRecord.newBuilder()
                 .setRelocationData(ServiceWireV1.RelocationData.newBuilder()
                         .setRelocation(generatedId(value.id()))
                         .setTargetAttemptGeneration(value.targetAttemptGeneration())
@@ -195,29 +167,16 @@ final class ZLinkCanonicalRelocationProtocol {
                         .setObject(generatedObject(value.object()))
                         .setRecord(frozen.header()))
                 .build();
-        return frozen.payload() == null
-                ? List.of(head.toByteArray())
-                : List.of(head.toByteArray(), frozen.payload());
     }
 
-    static Data decodeData(List<byte[]> frames) {
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frames.getFirst()));
-        byte[] payload = frames.size() == 2 ? frames.get(1) : null;
-        ZLinkServiceM6AWireCodec.validateRecord(record, frames.size(), payload == null ? -1 : payload.length);
-        if (!record.hasRelocationData()) {
-            throw invalid("data command");
-        }
-        return projectData(record.getRelocationData(), payload);
-    }
-
-    static Data projectData(ServiceWireV1.RelocationData value, byte[] payload) {
+    static Data projectData(ServiceWireV1.RelocationData value, byte[] payload, ByteString frozenFieldBytes) {
         return new Data(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
                 projectCoordinator(value.getCoordinator()), SOURCE, projectObject(value.getObject()),
-                new ZLinkServiceFrozenRecordCodec.WireRecord(value.getRecord(), payload));
+                new ZLinkServiceFrozenRecordCodec.WireRecord(value.getRecord(), payload), frozenFieldBytes);
     }
 
-    static byte[] encodeCutover(Cutover value) {
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
+    static ServiceWireV1.ServiceRecord buildCutover(Cutover value) {
+        return ServiceWireV1.ServiceRecord.newBuilder()
                 .setRelocationCutover(ServiceWireV1.RelocationCutover.newBuilder()
                         .setRelocation(generatedId(value.id()))
                         .setTargetAttemptGeneration(value.targetAttemptGeneration())
@@ -226,12 +185,7 @@ final class ZLinkCanonicalRelocationProtocol {
                         .setObject(generatedObject(value.object()))
                         .setBoundaryRecordCount(value.boundaryRecordCount())
                         .setBoundaryChecksumCrc32C((int) value.boundaryChecksumCrc32c()))
-                .build());
-    }
-
-    static Cutover decodeCutover(byte[] encoded) {
-        return projectCutover(read(encoded, ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_CUTOVER)
-                .getRelocationCutover());
+                .build();
     }
 
     static Cutover projectCutover(ServiceWireV1.RelocationCutover value) {
@@ -240,8 +194,8 @@ final class ZLinkCanonicalRelocationProtocol {
                 value.getBoundaryRecordCount(), Integer.toUnsignedLong(value.getBoundaryChecksumCrc32C()));
     }
 
-    static byte[] encodeState(State value) {
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
+    static ServiceWireV1.ServiceRecord buildState(State value) {
+        return ServiceWireV1.ServiceRecord.newBuilder()
                 .setRelocationState(ServiceWireV1.RelocationState.newBuilder()
                         .setRelocation(generatedId(value.id()))
                         .setTargetAttemptGeneration(value.targetAttemptGeneration())
@@ -250,12 +204,7 @@ final class ZLinkCanonicalRelocationProtocol {
                         .setObject(generatedObject(value.object()))
                         .setChunkOrdinal((int) value.chunkOrdinal())
                         .setChunkData(ByteString.copyFrom(value.chunkData())))
-                .build());
-    }
-
-    static State decodeState(byte[] encoded) {
-        return projectState(read(encoded, ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_STATE)
-                .getRelocationState());
+                .build();
     }
 
     static State projectState(ServiceWireV1.RelocationState value) {
@@ -412,7 +361,13 @@ final class ZLinkCanonicalRelocationProtocol {
             Coordinator coordinator,
             int senderRole,
             ObjectFence object,
-            ZLinkServiceFrozenRecordCodec.WireRecord frozen) {
+            ZLinkServiceFrozenRecordCodec.WireRecord frozen,
+            ByteString frozenFieldBytes) {
+        Data(UUID id, long targetAttemptGeneration, Coordinator coordinator, int senderRole,
+                ObjectFence object, ZLinkServiceFrozenRecordCodec.WireRecord frozen) {
+            this(id, targetAttemptGeneration, coordinator, senderRole, object, frozen, ByteString.EMPTY);
+        }
+
         Data(UUID id, long targetAttemptGeneration, Coordinator coordinator, int senderRole,
                 ObjectFence object, byte[] frozenRecord) {
             this(id, targetAttemptGeneration, coordinator, senderRole, object,

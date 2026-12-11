@@ -70,11 +70,8 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
 
     @Test
     void durableTerminalIsCorrelationFreeAndReplyUsesCurrentCorrelation() {
-        byte[] application =
-                new ZLinkServiceM6AWireCodec()
-                        .encodeApplicationPayload(
-                                new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                        "created", "application/json", new byte[] {1, 2, 3}));
+        var application = new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                "created", "application/json", new byte[] {1, 2, 3});
         var terminal =
                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
                         0,
@@ -96,9 +93,12 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
         assertEquals(
                 terminal.creation(),
                 codec.decodeActorCreateReply(first, "game", RoutingId.from("target")).terminal().creation());
-        assertArrayEquals(application, restored.applicationPayloadFrame());
-        assertArrayEquals(application,
-                codec.decodeActorCreateReply(first, "game", RoutingId.from("target")).terminal().applicationPayloadFrame());
+        assertEquals(application.descriptor(), restored.applicationPayload().descriptor());
+        assertArrayEquals(application.payload(), restored.applicationPayload().payload());
+        var remote = codec.decodeActorCreateReply(first, "game", RoutingId.from("target"))
+                .terminal().applicationPayload();
+        assertEquals(application.descriptor(), remote.descriptor());
+        assertArrayEquals(application.payload(), remote.payload());
         assertArrayEquals(durable, codec.encodeCreationOperationTerminal(restored));
     }
 

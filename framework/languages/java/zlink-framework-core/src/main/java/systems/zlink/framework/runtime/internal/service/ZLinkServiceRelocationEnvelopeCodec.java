@@ -236,7 +236,7 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
                     var timer = header.getTimerRegistration();
                     if (!participants.contains(timer.getParticipantId())) throw invalid("timer participant");
                     timers.add(new TimerRegistration(timer.getParticipantId(), timer.getName(), timer.getHandlerType(),
-                            timer.getPeriodMilliseconds(), timer.getOverrunPolicyValue() - 1, timer.getMaxCatchUpTicks(),
+                            timer.getPeriodMilliseconds(), timer.getOverrunPolicy(), timer.getMaxCatchUpTicks(),
                             timer.getStopOnUnhandledException(), timer.getLastCompletedDeliveryIndex(),
                             timer.getLastCompletedScheduledIndex(), timer.getNextScheduledAtUnixMilliseconds()));
                     registered.add(new TimerKey(timer.getParticipantId(), timer.getName()));
@@ -334,7 +334,7 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
             String name,
             String handlerType,
             long periodMilliseconds,
-            int overrunPolicy,
+            ServiceWireV1.TimerOverrunPolicyKind overrunPolicy,
             long maxCatchUpTicks,
             boolean stopOnUnhandledException,
             long lastCompletedDeliveryIndex,

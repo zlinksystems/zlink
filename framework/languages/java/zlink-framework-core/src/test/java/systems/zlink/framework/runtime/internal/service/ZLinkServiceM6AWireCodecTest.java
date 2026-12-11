@@ -17,6 +17,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -26,72 +27,46 @@ import java.util.List;
 final class ZLinkServiceM6AWireCodecTest {
     private final ZLinkServiceM6AWireCodec codec = new ZLinkServiceM6AWireCodec();
 
-    @org.junit.jupiter.api.RepeatedTest(100)
-    void channelHeadersUseTheNamePreparedAtTopologyChange() {
+    @Test
+    void channelNamesAreValidatedBeforePublishingThePreparedSnapshot() {
         codec.prepareChannelNames(List.of("orders", "한글"));
-        byte[] name = codec.channelNameBytes("한글");
-        for (int request = 1; request <= 10; request++) {
-            assertEquals(
-                    "한글",
-                    codec.decodeChannelRequestHeader(
-                                    codec.encodeChannelRequestHeader(request, "한글", 0))
-                            .channelName());
-            org.junit.jupiter.api.Assertions.assertSame(
-                    name, codec.channelNameBytes("한글"), "requests reuse the prepared UTF-8 bytes");
-        }
+        assertTrue(codec.hasPreparedChannelName("orders"));
+        assertTrue(codec.hasPreparedChannelName("한글"));
         codec.prepareChannelNames(List.of("한글", "updated"));
-        org.junit.jupiter.api.Assertions.assertSame(name, codec.channelNameBytes("한글"));
         assertFalse(codec.hasPreparedChannelName("orders"));
         assertTrue(codec.hasPreparedChannelName("updated"));
-        assertThrows(
-                IllegalArgumentException.class,
+        assertThrows(IllegalArgumentException.class,
                 () -> codec.prepareChannelNames(List.of("invalid\0name")));
-        assertTrue(
-                codec.hasPreparedChannelName("updated"),
+        assertTrue(codec.hasPreparedChannelName("updated"),
                 "failed preparation leaves the snapshot intact");
     }
 
     @org.junit.jupiter.api.RepeatedTest(100)
-    void replyHeaderReadsTheBindingBufferWithoutChangingItsBounds() {
-        byte[] header = codec.encodeReplyHeader(Long.MIN_VALUE, 0, 0);
-        var storage = java.nio.ByteBuffer.allocateDirect(header.length + 6);
-        storage.position(3).put(header).flip().position(3);
+    void replyReadsTheBindingBufferWithoutChangingItsBounds() {
+        int operationKind = ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE;
+        byte[] head = ZLinkServiceM6AWireCodec.encodeGenericReply(Long.MAX_VALUE, 104, 16);
+        var storage = ByteBuffer.allocateDirect(head.length + 6);
+        storage.position(3).put(head).flip().position(3);
         var received = storage.asReadOnlyBuffer().order(java.nio.ByteOrder.LITTLE_ENDIAN);
         int position = received.position();
         int limit = received.limit();
-        assertEquals(
-                new ZLinkServiceM6AWireCodec.Reply(Long.MIN_VALUE, 0, 0),
-                codec.decodeReplyHeader(received));
+        var reply = ZLinkServiceM6AWireCodec.readReply(
+                received, 1, -1, operationKind);
+        assertEquals(new ZLinkServiceM6AWireCodec.Reply(Long.MAX_VALUE, 104, 16),
+                ZLinkServiceM6AWireCodec.replyStatus(reply));
         assertEquals(position, received.position());
         assertEquals(limit, received.limit());
-        for (int length = 0; length < header.length; length++) {
+        for (int length = 0; length < head.length; length++) {
             var truncated = received.slice().limit(length);
-            assertThrows(IllegalArgumentException.class, () -> codec.decodeReplyHeader(truncated));
+            assertThrows(IllegalArgumentException.class, () -> ZLinkServiceM6AWireCodec.readReply(
+                    truncated, 1, -1, operationKind));
         }
+        assertThrows(IllegalArgumentException.class,
+                () -> ZLinkServiceM6AWireCodec.encodeGenericReply(Long.MIN_VALUE, 104, 16));
         storage.put(3, (byte) 0);
-        assertThrows(IllegalArgumentException.class, () -> codec.decodeReplyHeader(received));
+        assertThrows(IllegalArgumentException.class, () -> ZLinkServiceM6AWireCodec.readReply(
+                received, 1, -1, operationKind));
         assertEquals(position, received.position());
-    }
-
-    @Test
-    void nativeRequestAndReplyHeadersPreserveWireBytes() {
-        long correlation = Long.MIN_VALUE;
-        int flags = ServiceWireConstants.FLAG_METADATA;
-        codec.prepareChannelNames(List.of("한글"));
-        try (Message node = codec.encodeNodeRequestMessage(correlation, flags);
-                Message channel = codec.encodeChannelRequestMessage(correlation, "한글", flags);
-                Message reply = codec.encodeReplyMessage(correlation, 0, 0)) {
-            assertArrayEquals(
-                    codec.encodeNodeRequestHeader(correlation, flags), node.toByteArray());
-            assertArrayEquals(
-                    codec.encodeChannelRequestHeader(correlation, "한글", flags),
-                    channel.toByteArray());
-            assertArrayEquals(codec.encodeReplyHeader(correlation, 0, 0), reply.toByteArray());
-        }
-        assertThrows(
-                IllegalArgumentException.class, () -> codec.encodeNodeRequestMessage(0, flags));
-        assertThrows(
-                IllegalArgumentException.class, () -> codec.encodeReplyMessage(correlation, 0, 1));
     }
 
     @Test
@@ -135,31 +110,59 @@ final class ZLinkServiceM6AWireCodecTest {
                     codec.decodeAdmission(
                             codec.encodeAdmission(command, descriptor), command, source));
         }
-        assertEquals(12, codec.decodeReject(codec.encodeReject(12)));
+        var reject = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(codec.encodeReject(ServiceWireV1.RejectReason.REJECT_REASON_RESOURCE_LIMIT)));
+        assertEquals(13, reject.getReject().getReasonValue());
     }
 
     @Test
-    void nodeChannelReplyAndApplicationPayloadRoundTrip() {
-        assertEquals(
-                ServiceWireConstants.FLAG_METADATA,
-                codec.decodeHeader(codec.encodeNodeSendHeader(ServiceWireConstants.FLAG_METADATA))
-                        .flags());
-        assertEquals(41, codec.decodeNodeRequestHeader(codec.encodeNodeRequestHeader(41, 0)));
-        assertEquals(
-                "orders",
-                codec.decodeChannelSendHeader(codec.encodeChannelSendHeader("orders", 0)));
-        assertEquals(
-                new ZLinkServiceM6AWireCodec.ChannelRequest(42, "orders"),
-                codec.decodeChannelRequestHeader(
-                        codec.encodeChannelRequestHeader(
-                                42, "orders", ServiceWireConstants.FLAG_METADATA)));
-        assertEquals(
-                new ZLinkServiceM6AWireCodec.Reply(43, 0, 0),
-                codec.decodeReplyHeader(codec.encodeReplyHeader(43, 0, 0)));
-        assertEquals(
-                new ZLinkServiceM6AWireCodec.Reply(44, 102, 9),
-                codec.decodeReplyHeader(codec.encodeReplyHeader(44, 102, 9)));
+    void nodeAndChannelHeadsMatchTheV2FieldLayout() {
+        String multipartDescriptor = "380a175a4c696e6b4672616d65776f726b4d756c746970617274"
+                + "121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274";
+        var records = List.of(
+                ZLinkRouteMeshApplicationWire.node(null, null),
+                ZLinkRouteMeshApplicationWire.node(41L, null),
+                ZLinkRouteMeshApplicationWire.channel("orders", null),
+                ZLinkRouteMeshApplicationWire.channel("orders", 42L));
+        var prefixes = List.of("82013a12", "8a013c08291a", "9201420a066f726465727312",
+                "9a0144082a12066f72646572731a");
+        for (int index = 0; index < records.size(); index++) {
+            var record = records.get(index);
+            byte[] expected = hex(prefixes.get(index) + multipartDescriptor);
+            ZLinkServiceM6AWireCodec.validateRecord(record, 2, 1);
+            assertArrayEquals(expected, record.toByteArray());
+            assertEquals(record, ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(expected)));
+        }
 
+        for (long invalid : new long[] {0, Long.MIN_VALUE}) {
+            assertThrows(ZLinkServiceWireException.class,
+                    () -> ZLinkServiceM6AWireCodec.validateRecord(
+                            ZLinkRouteMeshApplicationWire.node(invalid, null), 2, 1));
+            assertThrows(ZLinkServiceWireException.class,
+                    () -> ZLinkServiceM6AWireCodec.validateRecord(
+                            ZLinkRouteMeshApplicationWire.channel("orders", invalid), 2, 1));
+        }
+    }
+
+    @Test
+    void genericReplyHeadsMatchTheV2FieldLayout() {
+        var success = hex("a201080807100122024200");
+        var missing = hex("a2010a08081067180f22024200");
+        int nodeRequest = ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE;
+        assertArrayEquals(success, ZLinkServiceM6AWireCodec.encodeGenericReply(7, 0, 0));
+        assertArrayEquals(missing, ZLinkServiceM6AWireCodec.encodeGenericReply(8, 102, 14));
+        assertEquals(new ZLinkServiceM6AWireCodec.Reply(7, 0, 0),
+                ZLinkServiceM6AWireCodec.replyStatus(ZLinkServiceM6AWireCodec.readReply(
+                        ByteBuffer.wrap(success), 1, -1, nodeRequest)));
+        assertEquals(new ZLinkServiceM6AWireCodec.Reply(8, 102, 14),
+                ZLinkServiceM6AWireCodec.replyStatus(ZLinkServiceM6AWireCodec.readReply(
+                        ByteBuffer.wrap(missing), 1, -1, nodeRequest)));
+        assertThrows(ZLinkServiceWireException.class,
+                () -> ZLinkServiceM6AWireCodec.readReply(
+                        ByteBuffer.wrap(withTrailingByte(success)), 1, -1, nodeRequest));
+    }
+
+    @Test
+    void applicationPayloadRoundTripsWithItsDescriptor() {
         var payload =
                 new ZLinkServiceM6AWireCodec.ApplicationPayload(
                         "OrderPlaced", "application/zlink-framework-json-v1", new byte[] {1, 2, 3});
@@ -167,63 +170,6 @@ final class ZLinkServiceM6AWireCodecTest {
         assertEquals(payload.packetName(), decoded.packetName());
         assertEquals(payload.contentType(), decoded.contentType());
         assertArrayEquals(payload.payload(), decoded.payload());
-    }
-
-    @Test
-    void highBitCorrelationRoundTripsAsAnOpaqueU64() {
-        long highBit = Long.MIN_VALUE;
-        assertEquals(
-                highBit, codec.decodeNodeRequestHeader(codec.encodeNodeRequestHeader(highBit, 0)));
-        assertEquals(
-                highBit,
-                codec.decodeChannelRequestHeader(
-                                codec.encodeChannelRequestHeader(highBit, "orders", 0))
-                        .correlation());
-        assertEquals(
-                new ZLinkServiceM6AWireCodec.Reply(highBit, 0, 0),
-                codec.decodeReplyHeader(codec.encodeReplyHeader(highBit, 0, 0)));
-    }
-
-    //  GOLDEN — service-wire-v1.schema.json reply(20) byte layout.
-    //  `request-specific-tail` is a conditional-union WITHOUT `bodyLengthType`,
-    //  so the tail is written inline: prefix(5) + u64 correlation +
-    //  u32 terminalResult + u32 failureCode + tail. An empty tail therefore
-    //  yields exactly 21 bytes with no u16 tail-length field. This vector is
-    //  byte-identical across C++/Java/Node/.NET.
-    @Test
-    void goldenReplyHeaderPinsInlineSchemaTailByteLayout() {
-        byte[] reply = codec.encodeReplyHeader(7, 0, 0);
-        assertEquals(21, reply.length);
-        assertArrayEquals(hex("5a4d01140000000000000000070000000000000000"), reply);
-        assertArrayEquals(
-                hex("5a4d0114000000000000000008000000660000000e"),
-                codec.encodeReplyHeader(8, 102, 14));
-    }
-
-    //  GOLDEN - reply(20).tail is an inline `request-specific-tail`
-    //  conditional-union with no bodyLengthType. decodeReplyHeader cannot
-    //  know the original operation kind (it is external correlation
-    //  context), so it MUST accept trailing tail bytes instead of rejecting
-    //  them -- the operation-specific decoder validates the tail's
-    //  structure. This mirrors Node's decodeReplyHeader (`frame.byteLength <
-    //  21` bound, no exact-length check) and .NET's equivalent.
-    @Test
-    void decodeReplyHeaderAcceptsFramesWithAndWithoutInlineTail() {
-        byte[] noTail = codec.encodeReplyHeader(43, 0, 0);
-        ZLinkServiceM6AWireCodec.Reply decodedNoTail = codec.decodeReplyHeader(noTail);
-        assertEquals(43, decodedNoTail.correlation());
-        assertEquals(0, decodedNoTail.terminalResult());
-        assertEquals(0, decodedNoTail.failureCode());
-
-        byte[] withTail = Arrays.copyOf(noTail, noTail.length + 8);
-        System.arraycopy(hex("0102030405060708"), 0, withTail, noTail.length, 8);
-        ZLinkServiceM6AWireCodec.Reply decodedWithTail = codec.decodeReplyHeader(withTail);
-        assertEquals(43, decodedWithTail.correlation());
-        assertEquals(0, decodedWithTail.terminalResult());
-        assertEquals(0, decodedWithTail.failureCode());
-
-        assertThrows(
-                ZLinkServiceWireException.class, () -> codec.decodeReplyHeader(truncated(noTail)));
     }
 
     @Test
@@ -498,21 +444,6 @@ final class ZLinkServiceM6AWireCodecTest {
                                 ServiceWireConstants.COMMAND_HELLO,
                                 RoutingId.from("node-a")));
 
-        byte[] badMagic = codec.encodeNodeSendHeader(0);
-        badMagic[0] = 0;
-        assertThrows(ZLinkServiceWireException.class, () -> codec.decodeHeader(badMagic));
-        assertThrows(ZLinkServiceWireException.class, () -> codec.encodeNodeRequestHeader(0, 0));
-        assertThrows(
-                ZLinkServiceWireException.class,
-                () -> codec.encodeChannelRequestHeader(0, "orders", 0));
-        assertThrows(
-                ZLinkServiceWireException.class,
-                () ->
-                        codec.decodeChannelRequestHeader(
-                                withTrailingByte(
-                                        codec.encodeChannelRequestHeader(1, "orders", 0))));
-        assertThrows(ZLinkServiceWireException.class, () -> codec.encodeReplyHeader(1, 0, 9));
-        assertThrows(ZLinkServiceWireException.class, () -> codec.encodeReplyHeader(1, 101, 9));
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
@@ -523,10 +454,11 @@ final class ZLinkServiceM6AWireCodecTest {
                                                         "event",
                                                         "application/octet-stream",
                                                         new byte[] {1})))));
-        byte[] invalidRejectReason = codec.encodeReject(1);
+        byte[] invalidRejectReason = codec.encodeReject(ServiceWireV1.RejectReason.REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED);
         invalidRejectReason[invalidRejectReason.length - 1] = 0;
         assertThrows(
-                ZLinkServiceWireException.class, () -> codec.decodeReject(invalidRejectReason));
+                ZLinkServiceWireException.class, () -> ZLinkServiceM6AWireCodec.validateRecord(
+                        ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(invalidRejectReason)), 1, -1));
     }
 
     private static ZLinkServiceNodeDescriptor descriptor(RoutingId source) {
@@ -671,8 +603,8 @@ final class ZLinkServiceM6AWireCodecTest {
         assertFalse(ServiceWireConstants.validTerminalFailure(102, 23));
         assertFalse(ServiceWireConstants.validTerminalFailure(102, 99));
         //  The codec enforces the same rule on encode and decode.
-        assertThrows(RuntimeException.class, () -> codec.encodeReplyHeader(1, 104, 3));
-        assertThrows(RuntimeException.class, () -> codec.encodeReplyHeader(1, 102, 18));
+        assertThrows(RuntimeException.class, () -> ZLinkServiceM6AWireCodec.encodeGenericReply(1, 104, 3));
+        assertThrows(RuntimeException.class, () -> ZLinkServiceM6AWireCodec.encodeGenericReply(1, 102, 18));
     }
 
     @Test
@@ -685,11 +617,12 @@ final class ZLinkServiceM6AWireCodecTest {
         //  This pins the inheritance that conversion relies on.
         assertTrue(
                 IllegalArgumentException.class.isAssignableFrom(ZLinkServiceWireException.class));
-        byte[] reply = codec.encodeReplyHeader(43, 0, 0);
+        byte[] reply = ZLinkServiceM6AWireCodec.encodeGenericReply(43, 0, 0);
         ZLinkServiceWireException failure =
                 assertThrows(
                         ZLinkServiceWireException.class,
-                        () -> codec.decodeReplyHeader(truncated(reply)));
+                        () -> ZLinkServiceM6AWireCodec.readReply(
+                                ByteBuffer.wrap(truncated(reply)), 1, -1, ServiceWireValidator.NO_CONTEXT));
         assertTrue(failure instanceof IllegalArgumentException);
     }
 

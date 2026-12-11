@@ -308,10 +308,14 @@ public final class ZLinkRouteMeshApplicationWire {
         return bytes != null && bytes.length != 0;
     }
 
-    private static MetadataFrame metadata(byte[] bytes) {
+    public static MetadataFrame metadata(byte[] bytes) {
+        return metadata(ZLinkApplicationMetadata.decode(bytes));
+    }
+
+    public static MetadataFrame metadata(Map<String, String> values) {
         var frame = MetadataFrame.newBuilder();
         var order = ByteString.unsignedLexicographicalComparator();
-        ZLinkApplicationMetadata.decode(bytes).entrySet().stream()
+        values.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey((left, right) ->
                         order.compare(ByteString.copyFromUtf8(left), ByteString.copyFromUtf8(right))))
                 .forEach(entry -> frame.addItems(MetadataEntry.newBuilder().setKey(entry.getKey()).setValue(entry.getValue())));

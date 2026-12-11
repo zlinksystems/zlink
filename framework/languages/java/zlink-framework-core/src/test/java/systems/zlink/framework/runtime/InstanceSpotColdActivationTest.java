@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.*;
@@ -912,8 +913,8 @@ final class InstanceSpotColdActivationTest {
             var node = nodes.get("cold-test");
             var parts =
                     systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
-                            .decodeFrameworkMultipartFrame(
-                                    java.nio.ByteBuffer.wrap(envelope.applicationPayloadFrame()));
+                            .decodeFrameworkMultipart(ZLinkRouteMeshApplicationWire.application(
+                                    envelope.payloadDescriptor(), envelope.payload().asReadOnlyByteBuffer()));
             try {
                 var second =
                         ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
@@ -929,7 +930,7 @@ final class InstanceSpotColdActivationTest {
                                                 envelope.deadlineUnixMs()),
                                         "cold",
                                         null,
-                                        envelope.metadataFrame(),
+                                        ZLinkRouteMeshApplicationWire.metadata(envelope.metadata()),
                                         parts,
                                         Duration.ofSeconds(5),
                                         null)

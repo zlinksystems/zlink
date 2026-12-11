@@ -2,25 +2,21 @@ package systems.zlink.framework.runtime.internal.service;
 
 import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.contracts.sockets.RequestResult;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
+import systems.zlink.contracts.messaging.Message;
 import zlink.framework.service.v1.ServiceWireV1;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
 /** Canonical service-wire command 33/46 relocation reply codec. */
 public final class ZLinkServiceRelocationWireCodec {
     public byte[] encodeReplyRelay(ReplyRelay value) {
-        return encodeReplyRelayFrames(value, null).getFirst();
+        return encodeReplyRelayFrames(new StoredReply(value, null, null)).getFirst();
     }
 
-    public List<byte[]> encodeReplyRelayFrames(
-            ReplyRelay value, ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1 payload) {
+    public List<byte[]> encodeReplyRelayFrames(StoredReply reply) {
+        var value = reply.relay();
         var relay = ServiceWireV1.ReplyRelay.newBuilder()
                 .setOperation(protobufOperation(value.operation()))
                 .setReplyRouteId(value.replyRouteId())
@@ -31,37 +27,15 @@ public final class ZLinkServiceRelocationWireCodec {
                                 .setCoordinator(protobufCoordinator(value.coordinator()))
                                 .setParticipantId(value.participantId())
                                 .setSequence(value.sequence())))
-                .setTerminalResultValue(value.terminalResult() + 1);
-        if (value.failureCode() != 0) relay.setFailureCodeValue(value.failureCode() + 1);
-        if (payload != null) relay.setPayloadDescriptor(ServiceWireV1.PayloadDescriptor.newBuilder()
-                .setPacketName(payload.packetName()).setContentType(payload.contentType()));
+                .setTerminalResult(ZLinkServiceM6AWireCodec.protobufTerminal(value.terminalResult()));
+        if (value.failureCode() != 0) {
+            relay.setFailureCode(ZLinkServiceM6AWireCodec.protobufFailure(value.failureCode()));
+        }
+        if (reply.payloadDescriptor() != null) relay.setPayloadDescriptor(reply.payloadDescriptor());
         var record = ServiceWireV1.ServiceRecord.newBuilder().setReplyRelay(relay).build();
-        byte[] body = payload == null ? null : payload.payload();
+        byte[] body = reply.payload();
         ZLinkServiceM6AWireCodec.validateRecord(record, body == null ? 1 : 2, body == null ? -1 : body.length);
         return body == null ? List.of(record.toByteArray()) : List.of(record.toByteArray(), body);
-    }
-
-    private List<byte[]> encodeStoredReplyFrames(
-            ReplyRelay value, ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1 payload) {
-        Objects.requireNonNull(value, "value");
-        value.validate();
-        try {
-            return ServiceWirePilotCodec.encodeReplyRelay33(
-                    new ServiceWirePilotCodec.ReplyRelay33(
-                            toGenerated(value.operation()),
-                            value.replyRouteId(),
-                            new ServiceWirePilotCodec.MaintenanceRelocationReplyContext(
-                                    toGenerated(value.relocation()),
-                                    value.targetAttemptGeneration(),
-                                    toGenerated(value.coordinator()),
-                                    value.participantId(),
-                                    value.sequence()),
-                            value.terminalResult(),
-                            value.failureCode(),
-                            payload));
-        } catch (IOException failure) {
-            throw invalid("command 33 field", failure);
-        }
     }
 
     public ReplyRelay decodeReplyRelay(byte[] encoded) {
@@ -83,44 +57,29 @@ public final class ZLinkServiceRelocationWireCodec {
         var relay = new ReplyRelay(projectOperation(value.getOperation()), value.getReplyRouteId(),
                 projectRelocation(context.getRelocation()), context.getTargetAttemptGeneration(),
                 projectCoordinator(context.getCoordinator()), context.getParticipantId(), context.getSequence(),
-                value.getTerminalResultValue() - 1, value.hasFailureCode() ? value.getFailureCodeValue() - 1 : 0);
-        var descriptor = value.getPayloadDescriptor();
-        return new StoredReply(relay, payload == null ? null
-                : new ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1(
-                        descriptor.getPacketName(), descriptor.getContentType(), payload));
-    }
-
-    private StoredReply decodeStoredReplyFrames(List<byte[]> frames) {
-        try {
-            var generated = ServiceWirePilotCodec.decodeReplyRelay33(frames);
-            if (!(generated.context()
-                    instanceof ServiceWirePilotCodec.MaintenanceRelocationReplyContext context)) {
-                throw invalid("command 33 frame projection");
-            }
-            ReplyRelay result =
-                    new ReplyRelay(
-                            fromGenerated(generated.operation()),
-                            generated.replyRouteId(),
-                            fromGenerated(context.relocation()),
-                            context.targetAttemptGeneration(),
-                            fromGenerated(context.coordinator()),
-                            context.participantId(),
-                            context.sequence(),
-                            generated.terminalResult(),
-                            generated.failureCode());
-            result.validate();
-            return new StoredReply(result, generated.payload());
-        } catch (IOException failure) {
-            throw invalid("command 33 frame", failure);
-        }
+                ZLinkServiceM6AWireCodec.terminalResult(value.getTerminalResult()),
+                value.hasFailureCode() ? ZLinkServiceM6AWireCodec.failureCode(value.getFailureCode()) : 0);
+        return new StoredReply(relay,
+                value.hasPayloadDescriptor() ? value.getPayloadDescriptor() : null, payload);
     }
 
     public record StoredReply(
-            ReplyRelay relay, ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1 payload) {}
+            ReplyRelay relay, ServiceWireV1.PayloadDescriptor payloadDescriptor, byte[] payload) {
+        public List<Message> parts() {
+            if (payload == null) return List.of();
+            var multipart = ZLinkServiceM6AWireCodec.multipartDescriptor();
+            if (!multipart.getPacketName().equals(payloadDescriptor.getPacketName())
+                    || !multipart.getContentType().equals(payloadDescriptor.getContentType())) {
+                return List.of(Message.from(payload));
+            }
+            return ZLinkServiceM6AWireCodec
+                    .decodeApplicationPayloadView(payloadDescriptor, ByteBuffer.wrap(payload))
+                    .detachAll();
+        }
+    }
 
-    public byte[] encodeStoredReply(
-            ReplyRelay value, ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1 payload) {
-        var frames = encodeStoredReplyFrames(value, payload);
+    public byte[] encodeStoredReply(StoredReply reply) {
+        var frames = encodeReplyRelayFrames(reply);
         int size = Integer.BYTES;
         for (byte[] frame : frames)
             size = Math.addExact(size, Math.addExact(Integer.BYTES, frame.length));
@@ -145,7 +104,7 @@ public final class ZLinkServiceRelocationWireCodec {
             frames.add(frame);
         }
         if (bytes.hasRemaining()) throw invalid("stored command 33 trailing bytes");
-        return decodeStoredReplyFrames(frames);
+        return decodeReplyRelayFrames(frames);
     }
 
     public byte[] encodeReplyRelayAck(ReplyRelayAck value) {
@@ -161,7 +120,13 @@ public final class ZLinkServiceRelocationWireCodec {
                                 .setSourceOwnerLeaseGeneration(source.leaseGeneration())
                                 .setSourceNodeRid(ByteString.copyFrom(source.nodeRid().toBytes()))
                                 .setSourceNodeGeneration(source.nodeGeneration()))
-                        .setStatusValue(value.status() + 1))
+                        .setStatus(switch (value.status()) {
+                            case ReplyRelayAck.TERMINAL_RECEIVED ->
+                                    ServiceWireV1.ReplyRelayAckStatus.REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED;
+                            case ReplyRelayAck.ALREADY_TERMINAL ->
+                                    ServiceWireV1.ReplyRelayAckStatus.REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL;
+                            default -> throw invalid("unknown acknowledgement status");
+                        }))
                 .build());
     }
 
@@ -178,7 +143,11 @@ public final class ZLinkServiceRelocationWireCodec {
                 projectOperation(value.getOperation()), value.getReplyRouteId(),
                 new RequestSourceFence(source.getSourceOwnerId(), source.getSourceOwnerLeaseGeneration(),
                         RoutingId.from(source.getSourceNodeRid().toByteArray()), source.getSourceNodeGeneration()),
-                value.getStatusValue() - 1);
+                switch (value.getStatus()) {
+                    case REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED -> ReplyRelayAck.TERMINAL_RECEIVED;
+                    case REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL -> ReplyRelayAck.ALREADY_TERMINAL;
+                    default -> throw invalid("unknown acknowledgement status");
+                });
     }
 
     private static ServiceWireV1.OperationId protobufOperation(Operation value) {
@@ -213,94 +182,17 @@ public final class ZLinkServiceRelocationWireCodec {
                 value.getCoordinatorNodeGeneration(), value.getExpectedAuthorityStoreVersion());
     }
 
-    private static ServiceWirePilotCodec.OperationId toGenerated(Operation value) {
-        return new ServiceWirePilotCodec.OperationId(value.high(), value.low());
-    }
-
-    private static Operation fromGenerated(ServiceWirePilotCodec.OperationId value) {
-        return new Operation(value.high(), value.low());
-    }
-
-    private static ServiceWirePilotCodec.RelocationId toGenerated(RelocationId value) {
-        return new ServiceWirePilotCodec.RelocationId(value.high(), value.low());
-    }
-
-    private static RelocationId fromGenerated(ServiceWirePilotCodec.RelocationId value) {
-        return new RelocationId(value.high(), value.low());
-    }
-
-    private static ServiceWirePilotCodec.CoordinatorFence toGenerated(CoordinatorFence value) {
-        return new ServiceWirePilotCodec.CoordinatorFence(
-                value.ownerId(),
-                value.leaseGeneration(),
-                value.nodeRid().toBytes(),
-                value.nodeGeneration(),
-                value.expectedAuthorityStoreVersion());
-    }
-
-    private static CoordinatorFence fromGenerated(ServiceWirePilotCodec.CoordinatorFence value) {
-        return new CoordinatorFence(
-                value.coordinatorOwnerId(),
-                value.coordinatorLeaseGeneration(),
-                RoutingId.from(value.coordinatorNodeRid()),
-                value.coordinatorNodeGeneration(),
-                value.expectedAuthorityStoreVersion());
-    }
-
-    private static boolean validFailureCode(int value) {
-        return value >= ServiceWireConstants.FRAMEWORK_ERROR_NONE
-                        && value <= ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_CREATE_REJECTED
-                || value >= ServiceWireConstants.FRAMEWORK_ERROR_SPOT_GENERATION_STALE
-                        && value <= ServiceWireConstants.FRAMEWORK_ERROR_RELOCATION_DATA_LOST;
-    }
-
-    private static boolean validTerminalResult(int value) {
-        return value == RequestResult.OK.value()
-                || value >= RequestResult.TIMED_OUT.value()
-                        && value <= RequestResult.BACKPRESSURED.value();
-    }
-
-    private static boolean validTerminalFailure(int terminalResult, int failureCode) {
-        //  Schema terminal-failure-integrity (spec 51:43-47): delegate to the
-        //  generated single source instead of redefining the pair table here.
-        return ServiceWireConstants.validTerminalFailure(terminalResult, failureCode);
-    }
-
     private static IllegalArgumentException invalid(String field) {
         return new IllegalArgumentException("invalid canonical reply relay " + field);
     }
 
-    private static IllegalArgumentException invalid(String field, Throwable cause) {
-        return new IllegalArgumentException("invalid canonical reply relay " + field, cause);
-    }
+    public record Operation(long high, long low) {}
 
-    public record Operation(long high, long low) {
-        private void validate() {
-            if (high == 0 && low == 0) throw invalid("operation");
-        }
-    }
-
-    public record RelocationId(long high, long low) {
-        private void validate() {
-            if (high == 0 && low == 0) throw invalid("relocation id");
-        }
-    }
+    public record RelocationId(long high, long low) {}
 
     public record CoordinatorFence(
-            String ownerId,
-            long leaseGeneration,
-            RoutingId nodeRid,
-            long nodeGeneration,
-            String expectedAuthorityStoreVersion) {
-        private void validate() {
-            requireText(ownerId, "coordinator owner");
-            requireText(expectedAuthorityStoreVersion, "expected authority store version");
-            Objects.requireNonNull(nodeRid, "nodeRid");
-            if (leaseGeneration == 0 || nodeGeneration == 0) {
-                throw invalid("coordinator fence");
-            }
-        }
-    }
+            String ownerId, long leaseGeneration, RoutingId nodeRid, long nodeGeneration,
+            String expectedAuthorityStoreVersion) {}
 
     public record RequestSourceFence(
             String ownerId, long leaseGeneration, RoutingId nodeRid, long nodeGeneration) {}
@@ -314,22 +206,7 @@ public final class ZLinkServiceRelocationWireCodec {
             long participantId,
             long sequence,
             int terminalResult,
-            int failureCode) {
-        private void validate() {
-            Objects.requireNonNull(operation, "operation").validate();
-            Objects.requireNonNull(relocation, "relocation").validate();
-            Objects.requireNonNull(coordinator, "coordinator").validate();
-            if (replyRouteId == 0
-                    || targetAttemptGeneration == 0
-                    || participantId == 0
-                    || sequence == 0
-                    || !validTerminalResult(terminalResult)
-                    || !validFailureCode(failureCode)
-                    || !validTerminalFailure(terminalResult, failureCode)) {
-                throw invalid("command 33 field");
-            }
-        }
-    }
+            int failureCode) {}
 
     public record ReplyRelayAck(
             RelocationId relocation,
@@ -343,9 +220,4 @@ public final class ZLinkServiceRelocationWireCodec {
 
     }
 
-    private static void requireText(String value, String field) {
-        if (value == null || value.isEmpty() || value.indexOf('\0') >= 0) {
-            throw invalid(field);
-        }
-    }
 }

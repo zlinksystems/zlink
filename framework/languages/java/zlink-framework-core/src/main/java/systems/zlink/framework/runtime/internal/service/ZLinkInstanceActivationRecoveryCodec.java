@@ -4,11 +4,10 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.InvalidProtocolBufferException;
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import zlink.framework.service.v1.ServiceWireV1;
 
-import java.nio.ByteBuffer;
-import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -39,18 +38,12 @@ public final class ZLinkInstanceActivationRecoveryCodec {
             value.setReplyRoute(ServiceWireV1.InstanceReplyRoute.newBuilder()
                     .setReplyRouteId(envelope.replyRouteId()));
         }
-        var metadata = ServiceWireV1.MetadataFrame.newBuilder();
-        ZLinkApplicationMetadata.decode(envelope.metadataFrame).forEach((key, entry) ->
-                metadata.addItems(ServiceWireV1.MetadataEntry.newBuilder().setKey(key).setValue(entry)));
-        if (metadata.getItemsCount() != 0) {
-            value.setMetadata(metadata);
+        if (envelope.metadata().getItemsCount() != 0) {
+            value.setMetadata(envelope.metadata());
         }
-        if (envelope.applicationPayloadFrame.length != 0) {
-            var payload = new ZLinkServiceM6AWireCodec().decodeApplicationPayload(
-                    ByteBuffer.wrap(envelope.applicationPayloadFrame));
-            value.setPayloadDescriptor(ServiceWireV1.PayloadDescriptor.newBuilder()
-                    .setPacketName(payload.packetName()).setContentType(payload.contentType()));
-            value.setPayload(ByteString.copyFrom(payload.payloadForCodec()));
+        if (envelope.payloadDescriptor() != null) {
+            value.setPayloadDescriptor(envelope.payloadDescriptor());
+            value.setPayload(envelope.payload());
         }
         var body = value.build();
         validate(body);
@@ -70,27 +63,18 @@ public final class ZLinkInstanceActivationRecoveryCodec {
     }
 
     public RecoveryEnvelope decode(byte[] encoded) {
-        requireValid(ServiceWireValidator.openDurable(FORMAT, encoded, 0, encoded.length));
         final ServiceWireV1.InstanceActivationRecoveryV2 value;
         try {
+            requireValid(ServiceWireValidator.openDurable(FORMAT, encoded, 0, encoded.length));
             value = ServiceWireV1.InstanceActivationRecoveryV2.parser().parseFrom(
                     encoded, ServiceWireValidator.DURABLE_BODY_OFFSET,
                     encoded.length - ServiceWireValidator.DURABLE_OVERHEAD);
-        } catch (InvalidProtocolBufferException failure) {
-            throw new IllegalArgumentException("Invalid Instance activation recovery body", failure);
-        }
-        validate(value);
-        var metadata = new LinkedHashMap<String, String>();
-        for (var entry : value.getMetadata().getItemsList()) {
-            metadata.put(entry.getKey(), entry.getValue());
-        }
-        byte[] payload = new byte[0];
-        if (value.hasPayload()) {
-            var descriptor = value.getPayloadDescriptor();
-            payload = new ZLinkServiceM6AWireCodec().encodeApplicationPayload(
-                    new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                            descriptor.getPacketName(), descriptor.getContentType(),
-                            value.getPayload().asReadOnlyByteBuffer()));
+            validate(value);
+        } catch (InvalidProtocolBufferException | IllegalArgumentException failure) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DATA_LOST,
+                    "Stored Instance activation recovery could not be decoded",
+                    failure);
         }
         return new RecoveryEnvelope(
                 value.getTargetSpotId(), value.getStableType(), value.getTargetMeshName(),
@@ -101,7 +85,10 @@ public final class ZLinkInstanceActivationRecoveryCodec {
                 value.getOperationKind() == ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST,
                 value.getOperation().getHigh(), value.getOperation().getLow(),
                 value.hasReplyRoute() ? value.getReplyRoute().getReplyRouteId() : null,
-                value.getDeadlineUnixMs(), ZLinkApplicationMetadata.copyOf(metadata).encode(), payload);
+                value.getDeadlineUnixMs(),
+                value.getMetadata(),
+                value.hasPayloadDescriptor() ? value.getPayloadDescriptor() : null,
+                value.getPayload());
     }
 
     private static void validate(ServiceWireV1.InstanceActivationRecoveryV2 body) {
@@ -130,24 +117,13 @@ public final class ZLinkInstanceActivationRecoveryCodec {
             long operationLow,
             Long replyRouteId,
             long deadlineUnixMs,
-            byte[] metadataFrame,
-            byte[] applicationPayloadFrame) {
+            ServiceWireV1.MetadataFrame metadata,
+            ServiceWireV1.PayloadDescriptor payloadDescriptor,
+            ByteString payload) {
         public RecoveryEnvelope {
             sourceSpotId = Objects.requireNonNull(sourceSpotId, "sourceSpotId");
-            metadataFrame = Objects.requireNonNull(metadataFrame, "metadataFrame").clone();
-            applicationPayloadFrame =
-                    Objects.requireNonNull(applicationPayloadFrame, "applicationPayloadFrame")
-                            .clone();
-        }
-
-        @Override
-        public byte[] metadataFrame() {
-            return metadataFrame.clone();
-        }
-
-        @Override
-        public byte[] applicationPayloadFrame() {
-            return applicationPayloadFrame.clone();
+            Objects.requireNonNull(metadata, "metadata");
+            Objects.requireNonNull(payload, "payload");
         }
     }
 }

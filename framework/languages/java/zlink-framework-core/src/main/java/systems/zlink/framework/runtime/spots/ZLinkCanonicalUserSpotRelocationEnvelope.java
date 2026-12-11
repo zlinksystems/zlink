@@ -5,7 +5,6 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
-import systems.zlink.framework.spots.ZLinkSpot;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.IOException;
@@ -18,7 +17,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BiFunction;
-import java.util.function.Function;
 
 /** Projects one User Spot aggregate onto canonical relocation-envelope-v2. */
 final class ZLinkCanonicalUserSpotRelocationEnvelope {
@@ -128,23 +126,6 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
         } catch (IOException failure) {
             throw invalid("canonical User Spot relocation envelope: " + failure.getMessage());
         }
-    }
-
-    static ZLinkUserSpotAggregateStagingOwner.Request decode(
-            byte[] encoded,
-            RoutingId targetNodeRid,
-            Function<String, Class<? extends ZLinkSpot<?>>> spotTypes,
-            ZLinkSpotRetireControl.StageRequest stage) {
-        return decode(
-                encoded, targetNodeRid, (kind, stableType) -> spotTypes.apply(stableType), stage);
-    }
-
-    static ZLinkUserSpotAggregateStagingOwner.Request decode(
-            byte[] encoded,
-            RoutingId targetNodeRid,
-            BiFunction<ZLinkPlacementObjectKind, String, Class<?>> spotTypes,
-            ZLinkSpotRetireControl.StageRequest stage) {
-        return decode(ZLinkServiceRelocationEnvelopeCodec.decode(encoded), targetNodeRid, spotTypes, stage);
     }
 
     static ZLinkUserSpotAggregateStagingOwner.Request decode(

@@ -43,24 +43,24 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
     @Test
     void localAdmissionDoesNotWaitForReadyAndUsesTheFinalRegistryReceiver() throws Exception {
         try (var fixture = new Fixture()) {
-            var physical = new CompletableFuture<byte[]>();
+            var physical = new CompletableFuture<ServiceWireV1.ServiceRecord>();
             fixture.node.setCanonicalRelocationControlHandler(
-                    (source, sequence, command) -> {
+                    ZLinkJavaRawMeshNodeTesting.prepareHandler((source, sequence, command) -> {
                         assertEquals(1, fixture.operations.pendingCount());
                         return physical;
-                    });
+                    }));
             var admitted = new CompletableFuture<Void>();
             var reply =
                     fixture.node
                             .requestCanonicalRelocationPrepare(
-                                    LOCAL, command(40), Duration.ofSeconds(2), admitted, 1)
+                                    LOCAL, ZLinkJavaRawMeshNodeTesting.record(command(40)).getRelocationPrepare(), Duration.ofSeconds(2), admitted, 1)
                             .toCompletableFuture();
             assertTrue(admitted.isDone(), "physical acceptance must precede READY");
             admitted.get(1, TimeUnit.SECONDS);
             assertFalse(reply.isDone());
             assertSame(reply, fixture.pendingReceiver());
-            physical.complete(command(30));
-            assertArrayEquals(command(30), reply.get(1, TimeUnit.SECONDS));
+            physical.complete(ZLinkJavaRawMeshNodeTesting.record(command(30)));
+            assertArrayEquals(command(30), reply.get(1, TimeUnit.SECONDS).toByteArray());
             assertEquals(0, fixture.operations.pendingCount());
         }
     }
@@ -69,12 +69,12 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
     void localPendingPrepareUsesTheRequestOwnerDeadline() throws Exception {
         try (var fixture = new Fixture()) {
             fixture.node.setCanonicalRelocationControlHandler(
-                    (source, sequence, command) -> new CompletableFuture<>());
+                    ZLinkJavaRawMeshNodeTesting.prepareHandler((source, sequence, command) -> new CompletableFuture<>()));
             var admitted = new CompletableFuture<Void>();
             var reply =
                     fixture.node
                             .requestCanonicalRelocationPrepare(
-                                    LOCAL, command(40), Duration.ofMillis(20), admitted, 1)
+                                    LOCAL, ZLinkJavaRawMeshNodeTesting.record(command(40)).getRelocationPrepare(), Duration.ofMillis(20), admitted, 1)
                             .toCompletableFuture();
             admitted.get(1, TimeUnit.SECONDS);
             var failure =
@@ -94,7 +94,7 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
             var reply =
                     fixture.node
                             .requestCanonicalRelocationPrepare(
-                                    REMOTE, command(40), Duration.ofSeconds(2), admitted, 1)
+                                    REMOTE, ZLinkJavaRawMeshNodeTesting.record(command(40)).getRelocationPrepare(), Duration.ofSeconds(2), admitted, 1)
                             .toCompletableFuture();
             reply.whenComplete(
                     (value, failure) -> {
@@ -109,7 +109,7 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
             assertEquals(1, fixture.operations.pendingCount());
             var payload = Message.from(command(30));
             fixture.physicalReply.complete(List.of(payload));
-            assertArrayEquals(command(30), reply.get(1, TimeUnit.SECONDS));
+            assertArrayEquals(command(30), reply.get(1, TimeUnit.SECONDS).toByteArray());
             assertTrue(payload.empty());
             assertEquals(0, fixture.operations.pendingCount());
         }
@@ -127,7 +127,7 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
             var reply =
                     fixture.node
                             .requestCanonicalRelocationPrepare(
-                                    REMOTE, command(40), Duration.ofMillis(20), admitted, 1)
+                                    REMOTE, ZLinkJavaRawMeshNodeTesting.record(command(40)).getRelocationPrepare(), Duration.ofMillis(20), admitted, 1)
                             .toCompletableFuture();
             var failure =
                     assertThrows(ExecutionException.class, () -> reply.get(1, TimeUnit.SECONDS));

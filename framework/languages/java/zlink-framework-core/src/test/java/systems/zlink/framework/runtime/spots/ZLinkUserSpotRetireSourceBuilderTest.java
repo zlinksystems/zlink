@@ -659,9 +659,9 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
             assertSame(LiveSpot.last.get(), runtime.spotFor(SPOT_ID));
             var envelope =
                     ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                            prepared.stageRequest().relocationPayload(),
+                            prepared.stageRequest().payload().envelope(),
                             TARGET_RID,
-                            ignored -> LiveSpot.class,
+                            (kind, stableType) -> LiveSpot.class,
                             prepared.stageRequest());
             assertEquals(SPOT_ID, envelope.spotId());
             assertArrayEquals(new byte[] {7, 4, 1}, envelope.spotState());

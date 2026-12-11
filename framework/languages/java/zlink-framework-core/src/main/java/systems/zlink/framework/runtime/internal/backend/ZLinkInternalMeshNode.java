@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.backend;
 
+import com.google.protobuf.ByteString;
 import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -555,7 +556,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
      * admitted peer.
      */
     default CompletionStage<Void> sendCanonicalRelocationControl(
-            RoutingId targetNodeRid, List<byte[]> command) {
+            RoutingId targetNodeRid, ServiceWireV1.ServiceRecord record, byte[] payload) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Canonical relocation control is unavailable"));
     }
@@ -564,9 +565,9 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
      * Sends command 40 as a request and completes with its command 30 or 53 reply. Other canonical
      * relocation controls remain one-way.
      */
-    default CompletionStage<byte[]> requestCanonicalRelocationPrepare(
+    default CompletionStage<ServiceWireV1.ServiceRecord> requestCanonicalRelocationPrepare(
             RoutingId targetNodeRid,
-            byte[] command,
+            ServiceWireV1.RelocationPrepare prepare,
             Duration timeout,
             java.util.concurrent.CompletableFuture<Void> admission,
             long targetNodeGeneration) {
@@ -605,11 +606,10 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     }
 
     /** Sends command 33 to the original requester and awaits its authenticated command 46. */
-    default CompletionStage<byte[]> requestRelocationReplyRelay(
+    default CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck> requestRelocationReplyRelay(
             RoutingId requesterNodeRid,
             ZLinkServiceRelocationWireCodec.RequestSourceFence expectedSource,
-            byte[] command33,
-            List<byte[]> payload,
+            ZLinkServiceRelocationWireCodec.StoredReply reply,
             Duration timeout) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Relocation reply relay is unavailable"));
@@ -642,15 +642,16 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     }
 
     /** Sends command 42 and awaits the participant’s one-way command 43. */
-    default CompletionStage<byte[]> sealSessionRelocation(
-            RoutingId sessionOwnerNodeRid, byte[] command42, Duration timeout) {
+    default CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed> sealSessionRelocation(
+            RoutingId sessionOwnerNodeRid, ZLinkServiceM6BWireCodec.SessionRelocationSeal command,
+            Duration timeout) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Session relocation seal is unavailable"));
     }
 
     /** Submits the one-way command 44 to the exact Session owner. */
     default CompletionStage<Void> sendSessionRelocationRoute(
-            RoutingId sessionOwnerNodeRid, byte[] command44) {
+            RoutingId sessionOwnerNodeRid, ZLinkServiceM6BWireCodec.SessionRelocationRoute command) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Session relocation routing is unavailable"));
     }
@@ -937,11 +938,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         CompletionStage<byte[]> handle(RoutingId sourceNodeRid, byte[] command);
     }
 
-    @FunctionalInterface
     interface CanonicalRelocationControlHandler {
-        CompletionStage<byte[]> handle(
-                RoutingId sourceNodeRid, Long requestSequence, byte[] command);
-
         default <T> T receiveCanonicalRecord(Supplier<T> receive) {
             return receive.get();
         }
@@ -950,17 +947,13 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
             return null;
         }
 
-        default CompletionStage<byte[]> handleRecord(
-                RoutingId sourceNodeRid, ServiceWireV1.ServiceRecord record, byte[] payload) {
-            return handle(sourceNodeRid, null, record.toByteArray());
-        }
+        CompletionStage<Void> handleRecord(
+                RoutingId sourceNodeRid, ServiceWireV1.ServiceRecord record, byte[] payload,
+                ByteString frozenFieldBytes);
 
-        default CompletionStage<byte[]> claimPrepare(
+        CompletionStage<ServiceWireV1.ServiceRecord> claimPrepare(
                 RoutingId sourceNodeRid, Long requestSequence,
-                ServiceWireV1.RelocationPrepare prepare, Instant arrivedAt) {
-            return handle(sourceNodeRid, requestSequence, ServiceWireV1.ServiceRecord.newBuilder()
-                    .setRelocationPrepare(prepare).build().toByteArray());
-        }
+                ServiceWireV1.RelocationPrepare prepare, Instant arrivedAt);
     }
 
     @FunctionalInterface
@@ -983,7 +976,8 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
 
     @FunctionalInterface
     interface SessionRelocationSealHandler {
-        CompletionStage<byte[]> handle(RoutingId sourceNodeRid, ZLinkServiceM6BWireCodec.SessionRelocationSeal command);
+        CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed> handle(
+                RoutingId sourceNodeRid, ZLinkServiceM6BWireCodec.SessionRelocationSeal command);
     }
 
     @FunctionalInterface

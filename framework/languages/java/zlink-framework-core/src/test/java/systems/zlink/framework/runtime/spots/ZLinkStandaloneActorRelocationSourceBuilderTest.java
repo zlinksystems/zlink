@@ -819,20 +819,17 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                 }
                                 case "status" -> status;
                                 case "requestCanonicalRelocationPrepare" -> {
-                                    byte[] encoded = ((byte[]) arguments[1]).clone();
+                                    byte[] encoded = ZLinkCanonicalRelocationProtocolTest.prepareHead(arguments[1]);
                                     var reply =
-                                            peer.get()
-                                                    .apply(
-                                                            localRid,
-                                                            1L,
-                                                            ZLinkCanonicalRelocationTransitionOwner.command(encoded),
+                                            ZLinkCanonicalRelocationProtocolTest.applyControl(peer.get(), localRid, 1L,
+                                                            ZLinkCanonicalRelocationProtocolTest.command(encoded),
                                                             encoded);
                                     ((CompletableFuture<Void>) arguments[3]).complete(null);
-                                    yield reply;
+                                    yield reply.thenApply(ZLinkCanonicalRelocationProtocolTest::replyRecord);
                                 }
                                 case "sendCanonicalRelocationControl" ->
                                         ZLinkCanonicalRelocationProtocolTest.deliverControl(
-                                                peer.get(), localRid, (List<byte[]>) arguments[1]);
+                                                peer.get(), localRid, ZLinkCanonicalRelocationProtocolTest.wireFrames(arguments));
                                 default ->
                                         throw new UnsupportedOperationException(method.getName());
                             };

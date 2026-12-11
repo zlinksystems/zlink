@@ -4,92 +4,62 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-
 import org.junit.jupiter.api.Test;
-
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+import zlink.framework.service.v1.ServiceWireV1;
 
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.List;
+import java.util.HexFormat;
 
 final class ZLinkServiceWireCodecTest {
-    private final ZLinkServiceWireCodec codec = new ZLinkServiceWireCodec();
-
     @Test
-    void livenessProbeRoundTripsAsOneThirteenByteHeadFrame() {
-        List<byte[]> encoded =
-                codec.encode(
-                        new ZLinkServiceWireFrame(
-                                ServiceWireConstants.COMMAND_LIVENESS_PROBE,
-                                0,
-                                List.of(new byte[] {0, 0, 0, 0, 0, 0, 0, 7})));
+    void generatedServiceRecordsMatchSharedLivenessFrames() throws Exception {
+        var fixture = new ObjectMapper().readTree(Files.readString(
+                ZLinkWireFiles.golden("service-decoder-fixtures-v2.json")));
+        assertEquals(3, fixture.path("canonical").size());
+        assertEquals(8, fixture.path("reject").size());
 
-        assertEquals(1, encoded.size());
-        assertArrayEquals(
-                new byte[] {0x5a, 0x4d, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 7}, encoded.getFirst());
-        ZLinkServiceWireFrame decoded = codec.decode(encoded);
-        assertEquals(ServiceWireConstants.COMMAND_LIVENESS_PROBE, decoded.command());
-        assertArrayEquals(new byte[] {0, 0, 0, 0, 0, 0, 0, 7}, decoded.frames().getFirst());
-    }
-
-    @Test
-    void rejectsUnknownFlagBeforeMailboxAdmission() {
-        assertThrows(
-                ZLinkServiceWireException.class,
-                () -> codec.decode(List.of(new byte[] {0x5a, 0x4d, 1, 1, 0x10})));
-    }
-
-    @Test
-    void rejectsZeroAndTruncatedLivenessProbeIds() {
-        assertThrows(
-                ZLinkServiceWireException.class,
-                () ->
-                        codec.decode(
-                                List.of(new byte[] {0x5a, 0x4d, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0})));
-        assertThrows(
-                ZLinkServiceWireException.class,
-                () -> codec.decode(List.of(new byte[] {0x5a, 0x4d, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0})));
-    }
-
-    @Test
-    void decodedFramesDoNotAliasRawReceiveStorage() {
-        byte[] raw = new byte[] {0x5a, 0x4d, 1, 1, 0, 1, 2, 3};
-        ZLinkServiceWireFrame decoded = codec.decode(List.of(raw));
-        raw[5] = 9;
-        assertArrayEquals(new byte[] {1, 2, 3}, decoded.frames().getFirst());
-    }
-
-    @Test
-    void decodesSharedLivenessFixturesDirectly() throws Exception {
-        Path fixturePath = sharedFixturePath();
-        JsonNode fixture = new ObjectMapper().readTree(Files.readString(fixturePath));
-
-        for (JsonNode canonical : fixture.path("canonical")) {
-            byte[] bytes = bytes(canonical.path("bytes"));
-            assertEquals(13, bytes.length);
-            ZLinkServiceWireFrame decoded = codec.decode(List.of(bytes));
-            assertEquals(canonical.path("commandId").asInt(), decoded.command());
-            assertArrayEquals(new byte[] {1, 2, 3, 4, 5, 6, 7, 8}, decoded.frames().getFirst());
+        long probeId = 0x0102030405060708L;
+        var expected = ServiceWireV1.ServiceRecord.newBuilder()
+                .setLivenessProbe(ServiceWireV1.LivenessProbe.newBuilder().setProbeId(probeId))
+                .build();
+        var expectedAck = ServiceWireV1.ServiceRecord.newBuilder()
+                .setLivenessAck(ServiceWireV1.LivenessAck.newBuilder().setProbeId(probeId))
+                .build();
+        int controls = 0;
+        for (var entry : fixture.path("canonical")) {
+            var frames = entry.path("framesHex");
+            if (entry.has("enum")) continue;
+            assertEquals(1, frames.size());
+            byte[] head = HexFormat.of().parseHex(frames.get(0).asText());
+            var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
+            ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+            var control = switch (entry.path("name").asText()) {
+                case "livenessProbe" -> expected;
+                case "livenessAck" -> expectedAck;
+                default -> throw new AssertionError("Unexpected liveness fixture " + entry);
+            };
+            assertEquals(control, record);
+            assertArrayEquals(head, ZLinkServiceM6AWireCodec.encodeRecord(control));
+            controls++;
         }
-        for (JsonNode malformed : fixture.path("malformed")) {
-            byte[] bytes = bytes(malformed.path("bytes"));
-            assertThrows(ZLinkServiceWireException.class, () -> codec.decode(List.of(bytes)));
+        assertEquals(2, controls);
+        for (var entry : fixture.path("reject")) {
+            var frames = entry.path("framesHex");
+            byte[] head = HexFormat.of().parseHex(frames.get(0).asText());
+            int payloadSize = frames.size() == 2 ? frames.get(1).asText().length() / 2 : -1;
+            assertThrows(ZLinkServiceWireException.class, () -> ZLinkServiceM6AWireCodec.validateRecord(
+                    ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head)), frames.size(), payloadSize),
+                    entry.path("name").asText());
         }
     }
 
-    private static byte[] bytes(JsonNode values) {
-        byte[] result = new byte[values.size()];
-        for (int index = 0; index < values.size(); index++) {
-            result[index] = (byte) values.get(index).asInt();
-        }
-        return result;
-    }
-
-    private static Path sharedFixturePath() {
-        return ZLinkWireFiles.golden("service-decoder-fixtures-v1.json");
+    @Test
+    void legacyMagicAndFlagsFailProtobufParsing() {
+        byte[] legacy = {0x5a, 0x4d, 1, 1, 0x10};
+        assertThrows(ZLinkServiceWireException.class,
+                () -> ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(legacy)));
     }
 }

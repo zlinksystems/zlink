@@ -12,7 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.CodedOutputStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -74,6 +76,9 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationSt
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -118,9 +123,13 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertEquals(golden.required("expectedCrc32c").longValue(), checksum.getValue());
     }
 
-    private static com.fasterxml.jackson.databind.JsonNode boundaryGolden() throws IOException {
+    private static JsonNode wireRegressionGoldens() throws IOException {
         var fixture = ZLinkWireFiles.golden("canonical-wire-regressions-v2.json");
-        for (var entry : new ObjectMapper().readTree(Files.readString(fixture)).required("canonical")) {
+        return new ObjectMapper().readTree(Files.readString(fixture));
+    }
+
+    private static JsonNode boundaryGolden() throws IOException {
+        for (var entry : wireRegressionGoldens().required("canonical")) {
             if (entry.required("name").asText().equals("H.boundaryChecksum")) return entry;
         }
         throw new AssertionError("boundary checksum golden is missing");
@@ -843,12 +852,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var request = f.request(new byte[] {1});
         var prepare = prepare(f, request);
         var reply =
-                f.target
-                        .apply(
-                                f.sourceRid,
-                                1L,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(f.target, f.sourceRid, 1L,
                                 ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
-                                ZLinkCanonicalRelocationProtocol.encodePrepare(prepare))
+                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(prepare))
                         .toCompletableFuture();
         var attempt = targetAttempt(f.target, request.fence());
         var assembly = attempt.assembler().assembled().toCompletableFuture();
@@ -867,7 +873,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var failure = assertThrows(java.util.concurrent.CompletionException.class, assembly::join);
         var classified = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
         assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, classified.kind());
-        var failed = ZLinkCanonicalRelocationProtocol.decodeFailed(reply.join());
+        var failed = ZLinkCanonicalRelocationProtocolTest.decodeFailed(reply.join());
         assertEquals(ServiceWireConstants.FRAMEWORK_ERROR_WORKER_TIMED_OUT, failed.failureCode());
         assertEquals(0, endpoint.staged.get());
         assertEquals(0, f.prepareInvocations.get());
@@ -1031,29 +1037,23 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         accepted.manifest(),
                         accepted.applicationVersion(),
                         accepted.deadlineUnixMs());
-        byte[] encoded = ZLinkCanonicalRelocationProtocol.encodePrepare(late);
+        byte[] encoded = ZLinkCanonicalRelocationProtocolTest.encodePrepare(late);
 
         byte[] reply =
-                fixture.target
-                        .apply(
-                                fixture.sourceRid,
-                                2L,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, 2L,
                                 ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
                                 encoded)
                         .toCompletableFuture()
                         .get(
                                 PREPARE_REPLY_WAIT.toMillis(),
                                 java.util.concurrent.TimeUnit.MILLISECONDS);
-        var failed = ZLinkCanonicalRelocationProtocol.decodeFailed(reply);
+        var failed = ZLinkCanonicalRelocationProtocolTest.decodeFailed(reply);
         assertEquals(late.id(), failed.id());
         assertEquals(
                 ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED, failed.failureCode());
         assertEquals(1, fixture.endpoint.staged.get());
 
-        fixture.target
-                .apply(
-                        fixture.sourceRid,
-                        null,
+        ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, null,
                         ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
                         encoded)
                 .toCompletableFuture()
@@ -1475,12 +1475,10 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         fixture.endpoint.onPublish =
                 () -> {
                     if (reentered.compareAndSet(false, true)) {
-                        fixture.target
-                                .apply(
-                                        request.sourceNodeRid(),
-                                        ServiceWireConstants.COMMAND_RELOCATION_CUTOVER,
-                                        targetAttempt(fixture.target, request.fence())
-                                                .receivedCutover)
+                        fixture.target.applyRecord(request.sourceNodeRid(),
+                                        ZLinkCanonicalRelocationProtocol.buildCutover(
+                                                targetAttempt(fixture.target, request.fence()).receivedCutover()),
+                                        null, com.google.protobuf.ByteString.EMPTY)
                                 .toCompletableFuture()
                                 .join();
                     }
@@ -1548,7 +1546,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                                             .equals(
                                                                     "sendCanonicalRelocationControl"))
                                                         sentControls.add(
-                                                                ((List<byte[]>) args[1]).getFirst().clone());
+                                                                (ZLinkCanonicalRelocationProtocolTest.wireFrames(args)).getFirst().clone());
                                                     try {
                                                         return method.invoke(source, args);
                                                     } catch (InvocationTargetException failure) {
@@ -1567,6 +1565,17 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                     .toCompletableFuture()
                     .join();
         }
+        var prepare = targetAttempt(fixture.target, request.fence()).prepare();
+        var rejected = wireRegressionGoldens().required("reject");
+        assertEquals(2, rejected.size());
+        for (var row : rejected) {
+            String name = row.required("name").asText();
+            assertTrue(List.of("H.reorderedRecords", "H.framedInput").contains(name), name);
+            assertCutoverBoundaryRejected(fixture, prepare,
+                    expected.required("boundaryRecordCount").longValue(),
+                    row.required("crc32c").longValue());
+        }
+        assertTrue(staged.isEmpty());
         var published =
                 fixture.source
                         .publish(fixture.targetRid, request.fence(), Duration.ofSeconds(2))
@@ -1576,11 +1585,11 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 sentControls.stream()
                         .filter(
                                 frame ->
-                                        ZLinkCanonicalRelocationTransitionOwner.command(frame)
+                                        ZLinkCanonicalRelocationProtocolTest.command(frame)
                                                 == ServiceWireConstants.COMMAND_RELOCATION_CUTOVER)
                         .toList();
         assertEquals(1, cutovers.size());
-        var cutover = ZLinkCanonicalRelocationProtocol.decodeCutover(cutovers.getFirst());
+        var cutover = ZLinkCanonicalRelocationProtocolTest.decodeCutover(cutovers.getFirst());
         assertEquals(expected.path("boundaryRecordCount").asLong(), cutover.boundaryRecordCount());
         assertEquals(
                 expected.path("expectedCrc32c").asLong(), cutover.boundaryChecksumCrc32c());
@@ -1590,6 +1599,82 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         for (int index = 0; index < frozenRecords.size(); index++) {
             assertArrayEquals(frozenRecords.get(index), staged.get(index));
         }
+    }
+
+    @Test
+    void cutoverChecksReceivedFrozenFieldBytes() throws Exception {
+        var fixture = fixture(new CountingEndpoint() {
+            @Override
+            public CompletionStage<Void> stageRelayedRecord(
+                    ZLinkSpotRetireControl.StageRequest request, byte[] frozenRecord) {
+                return CompletableFuture.completedFuture(null);
+            }
+        });
+        var request = fixture.request(new byte[] {1});
+        fixture.source.stage(fixture.targetRid, request, Duration.ofSeconds(2), STAGE_DEADLINE)
+                .toCompletableFuture().join();
+        var prepare = targetAttempt(fixture.target, request.fence()).prepare();
+        var frozen = ZLinkCanonicalRelocationProtocolTest.boundaryData().getFirst().frozen();
+        var data = ZLinkCanonicalRelocationProtocol.buildData(new ZLinkCanonicalRelocationProtocol.Data(
+                prepare.id(), prepare.targetAttemptGeneration(), prepare.coordinator(),
+                ZLinkCanonicalRelocationProtocol.SOURCE, prepare.object(), frozen)).getRelocationData();
+        byte[] normalizedFrozen = frozen.header().toByteArray();
+        byte[] receivedFrozen = encodedBytes(output -> {
+            output.writeRawBytes(normalizedFrozen);
+            output.writeEnum(ServiceWireV1.FrozenRecord.OPERATION_KIND_FIELD_NUMBER,
+                    frozen.header().getOperationKindValue());
+        });
+        assertEquals(frozen.header(), ServiceWireV1.FrozenRecord.parseFrom(receivedFrozen));
+        byte[] receivedData = encodedBytes(output -> {
+            data.toBuilder().clearRecord().build().writeTo(output);
+            output.writeByteArray(ServiceWireV1.RelocationData.RECORD_FIELD_NUMBER, receivedFrozen);
+        });
+        byte[] head = encodedBytes(output -> output.writeByteArray(
+                ServiceWireV1.ServiceRecord.RELOCATION_DATA_FIELD_NUMBER, receivedData));
+        ZLinkCanonicalRelocationProtocolTest.deliverControl(
+                fixture.target, prepare.sourceNodeRid(), List.of(head, frozen.payload()))
+                .toCompletableFuture().join();
+
+        var receivedCrc = new CRC32C();
+        receivedCrc.update(receivedFrozen);
+        var normalizedCrc = new CRC32C();
+        normalizedCrc.update(normalizedFrozen);
+        assertNotEquals(receivedCrc.getValue(), normalizedCrc.getValue());
+        assertCutoverBoundaryRejected(fixture, prepare, 1, normalizedCrc.getValue());
+        deliverBoundaryCutover(fixture, prepare, 1, receivedCrc.getValue())
+                .toCompletableFuture().join();
+        assertEquals(1, fixture.endpoint.published.get());
+    }
+
+    private static void assertCutoverBoundaryRejected(Fixture fixture,
+            ZLinkCanonicalRelocationProtocol.Prepare prepare, long count, long checksum) {
+        var failure = assertThrows(CompletionException.class,
+                () -> deliverBoundaryCutover(fixture, prepare, count, checksum).toCompletableFuture().join());
+        var cause = assertInstanceOf(IllegalStateException.class, failure.getCause());
+        assertEquals("canonical relocation cutover boundary differs", cause.getMessage());
+        assertEquals(0, fixture.endpoint.published.get());
+    }
+
+    private static CompletionStage<Void> deliverBoundaryCutover(Fixture fixture,
+            ZLinkCanonicalRelocationProtocol.Prepare prepare, long count, long checksum) {
+        var cutover = new ZLinkCanonicalRelocationProtocol.Cutover(
+                prepare.id(), prepare.targetAttemptGeneration(), prepare.coordinator(),
+                ZLinkCanonicalRelocationProtocol.SOURCE, prepare.object(), count, checksum);
+        return ZLinkCanonicalRelocationProtocolTest.deliverControl(fixture.target,
+                prepare.sourceNodeRid(), List.of(ZLinkCanonicalRelocationProtocolTest.encodeCutover(cutover)));
+    }
+
+    private static byte[] encodedBytes(ProtobufWrite write) throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        var output = CodedOutputStream.newInstance(bytes);
+        write.write(output);
+        output.flush();
+        return bytes.toByteArray();
+    }
+
+    @FunctionalInterface
+    private interface ProtobufWrite {
+        void write(CodedOutputStream output) throws IOException;
     }
 
     @Test
@@ -1788,10 +1873,10 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                     physicalArgs[3] = new CompletableFuture<Void>();
                                     Object physical = method.invoke(delegate, physicalArgs);
                                     if (!holdAdmission) submitted.complete(null);
-                                    return stallChunk ? reply : physical;
+                                    return stallChunk ? reply.thenApply(ZLinkCanonicalRelocationProtocolTest::replyRecord) : physical;
                                 }
                                 if (method.getName().equals("sendCanonicalRelocationControl")
-                                        && ZLinkCanonicalRelocationTransitionOwner.command(((List<byte[]>) args[1]).getFirst())
+                                        && ZLinkCanonicalRelocationProtocolTest.command((ZLinkCanonicalRelocationProtocolTest.wireFrames(args)).getFirst())
                                                 == ServiceWireConstants.COMMAND_RELOCATION_STATE) {
                                     stateChunks.incrementAndGet();
                                     chunkSubmitted.complete(null);
@@ -1979,18 +2064,12 @@ final class ZLinkCanonicalRelocationStateMachineTest {
             String changed)
             throws Exception {
         var reply =
-                f.target
-                        .apply(
-                                f.sourceRid,
-                                1L,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(f.target, f.sourceRid, 1L,
                                 ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
-                                ZLinkCanonicalRelocationProtocol.encodePrepare(submitted))
+                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(submitted))
                         .toCompletableFuture();
-        f.target
-                .apply(
-                        f.sourceRid,
-                        ServiceWireConstants.COMMAND_RELOCATION_STATE,
-                        ZLinkCanonicalRelocationProtocol.encodeState(
+        ZLinkCanonicalRelocationProtocolTest.applyControl(f.target, f.sourceRid, ServiceWireConstants.COMMAND_RELOCATION_STATE,
+                        ZLinkCanonicalRelocationProtocolTest.encodeState(
                                 new ZLinkCanonicalRelocationProtocol.State(
                                         submitted.id(),
                                         submitted.targetAttemptGeneration(),
@@ -2005,13 +2084,13 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         if (accepted) {
             assertEquals(
                     submitted.id(),
-                    ZLinkCanonicalRelocationProtocol.decodeReady(encodedReply).id());
+                    ZLinkCanonicalRelocationProtocolTest.decodeReady(encodedReply).id());
             assertEquals(1, f.endpoint.staged.get());
             assertEquals(1, f.prepareInvocations.get());
         } else {
             assertEquals(
                     ServiceWireConstants.COMMAND_RELOCATION_FAILED,
-                    ZLinkCanonicalRelocationTransitionOwner.command(encodedReply),
+                    ZLinkCanonicalRelocationProtocolTest.command(encodedReply),
                     changed);
             assertEquals(0, f.endpoint.staged.get(), changed + " must not stage dispatch");
             assertEquals(0, f.prepareInvocations.get(), changed + " must not prepare authority");
@@ -2032,15 +2111,12 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertNotNull(prepare);
         assertPrepareConflictReply(fixture, prepare);
         byte[] exactReply =
-                fixture.target
-                        .apply(
-                                fixture.sourceRid,
-                                3L,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, 3L,
                                 ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
-                                ZLinkCanonicalRelocationProtocol.encodePrepare(prepare))
+                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(prepare))
                         .toCompletableFuture()
                         .join();
-        assertEquals(prepare.id(), ZLinkCanonicalRelocationProtocol.decodeReady(exactReply).id());
+        assertEquals(prepare.id(), ZLinkCanonicalRelocationProtocolTest.decodeReady(exactReply).id());
         assertEquals(1, fixture.endpoint.staged.get());
         fixture.source
                 .publish(fixture.targetRid, request.fence(), Duration.ofSeconds(2))
@@ -2059,22 +2135,19 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 .join();
         var prepare = fixture.sentPrepare().get();
         assertNotNull(prepare);
-        byte[] encodedPrepare = ZLinkCanonicalRelocationProtocol.encodePrepare(prepare);
+        byte[] encodedPrepare = ZLinkCanonicalRelocationProtocolTest.encodePrepare(prepare);
         fixture.source
                 .publish(fixture.targetRid, request.fence(), Duration.ofSeconds(2))
                 .toCompletableFuture()
                 .join();
 
         byte[] encodedReady =
-                fixture.target
-                        .apply(
-                                fixture.sourceRid,
-                                2L,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, 2L,
                                 ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
                                 encodedPrepare)
                         .toCompletableFuture()
                         .join();
-        var ready = ZLinkCanonicalRelocationProtocol.decodeReady(encodedReady);
+        var ready = ZLinkCanonicalRelocationProtocolTest.decodeReady(encodedReady);
 
         assertEquals(prepare.id(), ready.id());
         assertEquals(ZLinkCanonicalRelocationProtocol.TARGET, ready.senderRole());
@@ -2105,15 +2178,12 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         prepare.applicationVersion(),
                         prepare.deadlineUnixMs());
         byte[] reply =
-                fixture.target
-                        .apply(
-                                fixture.sourceRid,
-                                2L,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, 2L,
                                 ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
-                                ZLinkCanonicalRelocationProtocol.encodePrepare(conflicting))
+                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(conflicting))
                         .toCompletableFuture()
                         .join();
-        var failed = ZLinkCanonicalRelocationProtocol.decodeFailed(reply);
+        var failed = ZLinkCanonicalRelocationProtocolTest.decodeFailed(reply);
         assertEquals(prepare.id(), failed.id());
         assertEquals(prepare.targetAttemptGeneration(), failed.targetAttemptGeneration());
         assertEquals(prepare.coordinator(), failed.coordinator());
@@ -2141,12 +2211,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         conflicting.applicationVersion(),
                         conflicting.deadlineUnixMs());
         assertNull(
-                fixture.target
-                        .apply(
-                                fixture.sourceRid,
-                                4L,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, 4L,
                                 ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
-                                ZLinkCanonicalRelocationProtocol.encodePrepare(differentIdentity))
+                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(differentIdentity))
                         .toCompletableFuture()
                         .join());
         var differentTarget =
@@ -2167,12 +2234,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         conflicting.applicationVersion(),
                         conflicting.deadlineUnixMs());
         assertNull(
-                fixture.target
-                        .apply(
-                                fixture.sourceRid,
-                                5L,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, 5L,
                                 ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
-                                ZLinkCanonicalRelocationProtocol.encodePrepare(differentTarget))
+                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(differentTarget))
                         .toCompletableFuture()
                         .join());
     }
@@ -2414,8 +2478,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                     if (method.getName()
                                             .equals("requestCanonicalRelocationPrepare"))
                                         sentPrepare.set(
-                                                ZLinkCanonicalRelocationProtocol.decodePrepare(
-                                                        (byte[]) args[1]));
+                                                ZLinkCanonicalRelocationProtocolTest.decodePrepare(
+                                                        ZLinkCanonicalRelocationProtocolTest.prepareHead(args[1])));
                                     try {
                                         return method.invoke(sourceDelegate, args);
                                     } catch (InvocationTargetException failure) {
@@ -2848,30 +2912,27 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                                     0,
                                                     0);
                                     case "requestCanonicalRelocationPrepare" -> {
-                                        byte[] encoded = (byte[]) args[1];
-                                        commands.add(ZLinkCanonicalRelocationTransitionOwner.command(encoded));
+                                        byte[] encoded = ZLinkCanonicalRelocationProtocolTest.prepareHead(args[1]);
+                                        commands.add(ZLinkCanonicalRelocationProtocolTest.command(encoded));
                                         var physical =
-                                                peer.get()
-                                                        .apply(
-                                                                localRid,
-                                                                1L,
+                                                ZLinkCanonicalRelocationProtocolTest.applyControl(peer.get(), localRid, 1L,
                                                                 ServiceWireConstants
                                                                         .COMMAND_RELOCATION_PREPARE,
                                                                 encoded);
                                         ((CompletableFuture<Void>) args[3]).complete(null);
                                         yield physical.thenApply(
                                                 reply -> {
-                                                    int command = ZLinkCanonicalRelocationTransitionOwner.command(reply);
+                                                    int command = ZLinkCanonicalRelocationProtocolTest.command(reply);
                                                     replies.add(command);
                                                     IntConsumer hook = canonicalControlHook.get();
                                                     if (hook != null) hook.accept(command);
-                                                    return reply;
+                                                    return ZLinkCanonicalRelocationProtocolTest.replyRecord(reply);
                                                 });
                                     }
                                     case "sendCanonicalRelocationControl" -> {
-                                        var frames = (List<byte[]>) args[1];
+                                        var frames = ZLinkCanonicalRelocationProtocolTest.wireFrames(args);
                                         byte[] encoded = frames.getFirst();
-                                        int command = ZLinkCanonicalRelocationTransitionOwner.command(encoded);
+                                        int command = ZLinkCanonicalRelocationProtocolTest.command(encoded);
                                         commands.add(command);
                                         IntConsumer hook = canonicalControlHook.get();
                                         if (hook != null) {
@@ -2929,13 +2990,10 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                     }
                                     case "status" -> status;
                                     case "requestCanonicalRelocationPrepare" -> {
-                                        byte[] encoded = (byte[]) args[1];
-                                        commands.add(ZLinkCanonicalRelocationTransitionOwner.command(encoded));
+                                        byte[] encoded = ZLinkCanonicalRelocationProtocolTest.prepareHead(args[1]);
+                                        commands.add(ZLinkCanonicalRelocationProtocolTest.command(encoded));
                                         CompletionStage<byte[]> reply =
-                                                peer.get()
-                                                        .apply(
-                                                                localRid,
-                                                                1L,
+                                                ZLinkCanonicalRelocationProtocolTest.applyControl(peer.get(), localRid, 1L,
                                                                 ServiceWireConstants
                                                                         .COMMAND_RELOCATION_PREPARE,
                                                                 encoded);
@@ -2951,12 +3009,12 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                                                             RequestResult
                                                                                     .NOT_CONNECTED)));
                                         }
-                                        yield reply;
+                                        yield reply.thenApply(ZLinkCanonicalRelocationProtocolTest::replyRecord);
                                     }
                                     case "sendCanonicalRelocationControl" -> {
-                                        var frames = (List<byte[]>) args[1];
+                                        var frames = ZLinkCanonicalRelocationProtocolTest.wireFrames(args);
                                         byte[] encoded = frames.getFirst();
-                                        int command = ZLinkCanonicalRelocationTransitionOwner.command(encoded);
+                                        int command = ZLinkCanonicalRelocationProtocolTest.command(encoded);
                                         commands.add(command);
                                         yield ZLinkCanonicalRelocationProtocolTest.deliverControl(peer.get(), localRid, frames);
                                     }
