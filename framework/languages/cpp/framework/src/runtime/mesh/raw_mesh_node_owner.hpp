@@ -430,15 +430,17 @@ class raw_mesh_node_owner_t
     bool reply_user_spot_create (
       service_mailbox_reply_view_t request,
       result_t<protocol::user_spot_create_reply_t> reply,
-      std::optional<protocol::application_payload_t> application_reply = std::nullopt);
+      std::optional<protocol::application_payload_t> application_reply = std::nullopt,
+      std::exception_ptr local_cause = {});
     bool reply_user_spot_create (
       service_mailbox_reply_view_t request,
       const protocol::user_spot_create_reply_t &reply,
-      std::optional<protocol::application_payload_t> application_reply = std::nullopt)
+      std::optional<protocol::application_payload_t> application_reply = std::nullopt,
+      std::exception_ptr local_cause = {})
     {
         return reply_user_spot_create (
           request, result_t<protocol::user_spot_create_reply_t>::success (reply),
-          std::move (application_reply));
+          std::move (application_reply), std::move (local_cause));
     }
     bool reply_actor_create (
       service_mailbox_reply_view_t request,

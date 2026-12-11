@@ -139,6 +139,7 @@ class spot_node_builder_state_t
         std::string spot_name;
         std::shared_ptr<task_completion_source_t<void>> completion;
         std::uint64_t reservation = 0;
+        std::uint64_t object_generation = 0;
         // Queue resource only; the existing preparation operation owns application admission.
         std::weak_ptr<spot_context_state_t> context;
     };

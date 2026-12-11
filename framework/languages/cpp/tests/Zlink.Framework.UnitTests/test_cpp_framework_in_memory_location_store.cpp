@@ -32,6 +32,13 @@ struct in_memory_location_repository_test_access_t
         store._mesh_nodes.at (key).state = framework_runtime_state_t::stopped;
     }
 
+    static void corrupt_creation_reference (in_memory_location_repository_t &store,
+                                            const authority_key_t &key)
+    {
+        store._authorities.at (key.value).pending_creation->request_content_reference =
+          "unrecognized";
+    }
+
     static void clear_actor_pending_capacity (in_memory_location_repository_t &store,
                                               const object_creation_target_t &target)
     {
@@ -873,6 +880,97 @@ TEST (ZLinkFrameworkInMemoryLocationStore,
       store.read_authority (actor_authority_key ("max-revision")).result ().value ());
     EXPECT_EQ (committed.ready.store_version, current.store_version);
     EXPECT_EQ (committed.ready.payload, current.payload);
+}
+
+TEST (ZLinkFrameworkInMemoryLocationStore, EncodedAuthorityLimitPreservesReservationAndReady)
+{
+    using namespace zlink::framework;
+    in_memory_location_repository_t store;
+    const auto owner = claim_owner (store, "size-owner");
+    publish_mesh_node (store, "size-node", owner, 1);
+    object_reserve_request_t request{
+      .key = {placement_object_kind_t::actor, "size-actor"},
+      .intent = {.stable_type = "player"},
+      .target = {"play", node_rid_t::from_string ("size-node"), 1, owner},
+      .capacity_bundle = {.actor_slots = 1},
+      .creation_request = {std::byte{0x42}}};
+    const auto key = actor_authority_key (request.key.global_id);
+    const std::vector<std::byte> oversized (900 * 1024);
+    request.creating_payload = oversized;
+    EXPECT_THROW ((void) store.reserve (request).result ().value (), std::invalid_argument);
+    EXPECT_TRUE (
+      std::holds_alternative<authority_missing_t> (store.read_authority (key).result ().value ()));
+
+    request.creating_payload.clear ();
+    const auto reserved = std::get<object_reserved_t> (store.reserve (request).result ().value ());
+    EXPECT_EQ (reserved.creating.object_generation, 1u);
+    ASSERT_TRUE (reserved.creating.pending_creation);
+    EXPECT_THROW ((void) store.commit ({request.key, reserved.fence, oversized}).result ().value (),
+                  std::invalid_argument);
+
+    const creation_terminal_publication_t publication{
+      {node_rid_t::from_string ("size-source"), 1, {5, 9}},
+      {std::byte{0x42}},
+      std::chrono::system_clock::now () + std::chrono::seconds (30)};
+    EXPECT_THROW ((void) store
+                    .complete_creation ({request.key, reserved.fence,
+                                         object_creation_completed_t{oversized, publication}})
+                    .result ()
+                    .value (),
+                  std::invalid_argument);
+    EXPECT_FALSE (store.read_creation_terminal (publication.operation).result ().value ());
+    const auto creating =
+      std::get<authority_snapshot_t> (store.read_authority (key).result ().value ());
+    EXPECT_EQ (creating.store_version, reserved.creating.store_version);
+    EXPECT_EQ (store.read_creation_request (*reserved.creating.pending_creation).result ().value (),
+               std::optional{request.creation_request});
+
+    const auto committed = std::get<object_committed_t> (
+      store.commit ({request.key, reserved.fence, {std::byte{0x43}}}).result ().value ());
+    EXPECT_THROW (
+      (void) store
+        .compare_exchange_authority (key, committed.ready.store_version, authority_put_t{oversized})
+        .result ()
+        .value (),
+      std::invalid_argument);
+    EXPECT_THROW ((void) store
+                    .compare_exchange_authority (key, committed.ready.store_version,
+                                                 authority_restore_t{owner, oversized})
+                    .result ()
+                    .value (),
+                  std::invalid_argument);
+    const auto ready =
+      std::get<authority_snapshot_t> (store.read_authority (key).result ().value ());
+    EXPECT_EQ (ready.store_version, committed.ready.store_version);
+    EXPECT_EQ (ready.payload, committed.ready.payload);
+}
+
+TEST (ZLinkFrameworkInMemoryLocationStore, OwnerRemovalDeletesRequestWithCorruptReference)
+{
+    using namespace zlink::framework;
+    in_memory_location_repository_t store;
+    const auto owner = claim_owner (store, "corrupt-reference-owner");
+    publish_mesh_node (store, "corrupt-reference-node", owner, 1);
+    const object_reserve_request_t request{
+      .key = {placement_object_kind_t::actor, "corrupt-reference-actor"},
+      .intent = {.stable_type = "player"},
+      .target = {"play", node_rid_t::from_string ("corrupt-reference-node"), 1, owner},
+      .capacity_bundle = {.actor_slots = 1},
+      .creation_request = {std::byte{0x42}}};
+    const auto key = actor_authority_key (request.key.global_id);
+    const auto reserved = std::get<object_reserved_t> (store.reserve (request).result ().value ());
+    ASSERT_TRUE (reserved.creating.pending_creation);
+    const auto &pending = *reserved.creating.pending_creation;
+    ASSERT_EQ (store.read_creation_request (pending).result ().value (),
+               std::optional{request.creation_request});
+    runtime::in_memory_location_repository_test_access_t::corrupt_creation_reference (store, key);
+
+    EXPECT_EQ (store.remove_all_by_owner (owner).result ().value (), 1);
+    EXPECT_FALSE (store.read_creation_request (pending).result ().value ());
+    EXPECT_TRUE (
+      std::holds_alternative<authority_missing_t> (store.read_authority (key).result ().value ()));
+    EXPECT_TRUE (
+      std::holds_alternative<object_reserved_t> (store.reserve (request).result ().value ()));
 }
 
 TEST (ZLinkFrameworkInMemoryLocationStore, CreationTerminalDedupesOnlyTheSameOperation)

@@ -1055,7 +1055,8 @@ result_t<actor_join_reply_t> mesh_node_runtime_t::actor_join_reply_from_completi
         const auto failure = failure_mapper.reply_header_exception (
           static_cast<std::uint32_t> (record.terminal_result),
           static_cast<std::uint32_t> (record.failure_errno), "Local Actor join");
-        return detail::result_access_t::failure<actor_join_reply_t> (failure);
+        return detail::result_access_t::failure<actor_join_reply_t> (
+          detail::with_error_origin (failure, detail::error_origin_t::framework));
     }
     if (!record.join_completion) {
         return result_t<actor_join_reply_t>::failure (

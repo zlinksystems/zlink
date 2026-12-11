@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <set>
+#include <stdexcept>
 #include <utility>
 
 namespace zlink::framework::runtime
@@ -82,15 +83,20 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
     const auto selected_mesh = mesh_name.value_or (source->mesh_name ());
     std::set<std::pair<std::string, std::uint64_t>> excluded_targets;
     std::optional<mesh_node_descriptor_t> placement_target;
-    std::vector<std::byte> application_bytes;
+    std::vector<std::uint8_t> request_body;
+    std::string content_type;
     if (request) {
         const auto raw = detail::message_to_raw (*request, *_serializers);
-        const auto bytes = raw.bytes ();
-        if (bytes.size () > location_store_limits::value_bytes)
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::not_configured, "User Spot creation request exceeds 1 MiB");
-        application_bytes.assign (bytes.begin (), bytes.end ());
+        if (raw.bytes ().size () > location_store_limits::value_bytes)
+            throw std::invalid_argument ("User Spot creation request exceeds 1 MiB");
+        request_body = raw.to_bytes ();
+        if (!request->_packet_name.empty ())
+            content_type = _serializers->content_type (request->_type);
     }
+    auto application_bytes = mesh_node_host_service_detail::encode_creation_intent (
+      content_type, std::move (request_body));
+    if (application_bytes.size () > location_store_limits::value_bytes)
+        throw std::invalid_argument ("User Spot creation request exceeds 1 MiB");
     const object_creation_key_t key{placement_object_kind_t::user_spot, *spot_id};
     object_reservation_fence_t fence;
     const std::string creating_text =

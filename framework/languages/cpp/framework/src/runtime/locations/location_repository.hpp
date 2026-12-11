@@ -95,6 +95,11 @@ struct placement_allocation_t
     placement_capacity_bundle_t capacity_bundle;
 };
 
+inline bool stores_creation_request_record (placement_object_kind_t kind)
+{
+    return kind == placement_object_kind_t::actor || kind == placement_object_kind_t::user_spot;
+}
+
 struct pending_object_creation_t
 {
     static constexpr std::string_view record_reference = "record-v1";
@@ -104,8 +109,7 @@ struct pending_object_creation_t
     std::array<std::byte, 32> request_sha256{};
     std::uint32_t request_encoded_size = 0;
 
-    // The one predicate for "the request bytes live in a creation request record".
-    // Every reader, writer and deleter of that record asks this, never the object kind.
+    // Readers only interpret the record-v1 reference.
     bool uses_creation_request_record () const
     {
         return request_content_reference == record_reference;
@@ -139,6 +143,15 @@ struct authority_snapshot_t
                && target.node_lifecycle_generation == next.node_lifecycle_generation;
     }
 };
+
+inline const pending_object_creation_t *
+creation_request_to_delete (const authority_snapshot_t &snapshot)
+{
+    return snapshot.pending_creation
+               && stores_creation_request_record (snapshot.allocation.object_kind)
+             ? &*snapshot.pending_creation
+             : nullptr;
+}
 
 struct authority_missing_t
 {
@@ -341,7 +354,7 @@ struct object_reserve_request_t
     // The only place that maps an object kind to where its request bytes live.
     pending_object_creation_t describe_creation (const std::string &reservation_id) const
     {
-        if (key.kind == placement_object_kind_t::instance_spot)
+        if (!stores_creation_request_record (key.kind))
             return {reservation_id, intent.request_content_reference, intent.request_sha256,
                     static_cast<std::uint32_t> (intent.request_encoded_size)};
         return {reservation_id, std::string (pending_object_creation_t::record_reference),

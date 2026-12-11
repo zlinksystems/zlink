@@ -966,7 +966,7 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
                                    request.intent.stable_type, creation_target,
                                    request.capacity_bundle},
                                   request.describe_creation (fence.reservation_id)};
-    if (creating.pending_creation->uses_creation_request_record ()) {
+    if (stores_creation_request_record (creating.allocation.object_kind)) {
         const auto request_key = key_creation_request (fence.reservation_id);
         write_request.conditions.push_back (missing_condition (request_key));
         write_request.mutations.push_back (
@@ -1496,6 +1496,10 @@ provider_location_repository_t::abort (object_abort_request_t request,
         capacity_changes_t capacity;
         capacity.change (snapshot.allocation.target, snapshot.allocation.capacity_bundle, -1, 0);
         capacity.append_to (write_request);
+        if (terminal && operation_deadline != std::chrono::system_clock::time_point{}
+            && std::chrono::system_clock::now () >= operation_deadline)
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "Object creation deadline expired");
         auto written = co_await write_async (std::move (write_request), terminal,
                                              terminal_store_now, "compare_exchange", deadline);
         if (!std::holds_alternative<store_write_applied_t> (written)) {
@@ -2271,9 +2275,8 @@ provider_location_repository_t::read_creation_request_bytes (std::string reserva
 void provider_location_repository_t::add_creation_request_delete (
   store_write_request_t &write, const authority_snapshot_t &snapshot)
 {
-    if (snapshot.pending_creation && snapshot.pending_creation->uses_creation_request_record ())
-        write.mutations.push_back (
-          store_delete_t{key_creation_request (snapshot.pending_creation->reservation_id)});
+    if (const auto *pending = creation_request_to_delete (snapshot))
+        write.mutations.push_back (store_delete_t{key_creation_request (pending->reservation_id)});
 }
 
 store_key_t provider_location_repository_t::key_creation_terminal (
@@ -2889,28 +2892,27 @@ provider_location_repository_t::decode_pending (const json_t &value)
 // `provider_version` parameter and compare_exchange_authority's post-write
 // lookup, instead of a counter this store used to maintain inside
 // the record body.
-std ::vector<std ::byte>
-provider_location_repository_t::encode_authority (const authority_snapshot_t &value,
-                                                  std::string_view visible_version)
+std::vector<std::byte> encode_authority (const authority_snapshot_t &value,
+                                         std::string_view visible_version)
 {
-    json_t encoded{
+    using codec = provider_location_repository_t;
+    codec::json_t encoded{
       {location_record_fields::recordVersion, 1},
       {location_record_fields::payload, base64_encode (value.payload)},
-      {location_record_fields::objectGeneration, generation_string (value.object_generation)},
+      {location_record_fields::objectGeneration,
+       codec::generation_string (value.object_generation)},
       {location_record_fields::authorityOwnerGeneration,
-       generation_string (value.authority_owner_generation)},
+       codec::generation_string (value.authority_owner_generation)},
       {location_record_fields::ownerId, value.owner.owner_id},
       {location_record_fields::ownerLeaseGeneration,
-       generation_string (value.owner.lease_generation)},
-      {location_record_fields::allocation, encode_allocation (value.allocation)},
-      {location_record_fields::pendingCreation, encode_pending (value.pending_creation)}};
+       codec::generation_string (value.owner.lease_generation)},
+      {location_record_fields::allocation, codec::encode_allocation (value.allocation)},
+      {location_record_fields::pendingCreation, codec::encode_pending (value.pending_creation)}};
     if (value.aggregate)
         encoded[location_record_fields::aggregate] = value.aggregate->encoded;
     if (!visible_version.empty ())
         encoded[location_record_fields::visibleStoreVersion] = visible_version;
-    auto bytes = to_bytes (encoded.dump ());
-    // PM 결정 12-11 #19-2, 01-location-runtime.ko.md (spec/19-creation-request-record 77c28152fb):
-    // the one place that decides the encoded authority record against the Store value limit.
+    auto bytes = codec::to_bytes (encoded.dump ());
     if (bytes.size () > location_store_limits::value_bytes)
         throw std::invalid_argument ("authority record exceeds the Location Store value limit");
     return bytes;

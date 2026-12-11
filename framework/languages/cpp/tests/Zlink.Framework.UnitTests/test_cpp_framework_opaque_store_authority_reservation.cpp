@@ -959,6 +959,36 @@ TEST (CppFrameworkOpaqueLocationStore, ReservationKeepsRequestBytesInSeparateRec
     EXPECT_FALSE (ready->ready.pending_creation);
     EXPECT_TRUE (
       std::holds_alternative<store_missing_t> (provider.read (request_key).result ().value ()));
+
+    ASSERT_TRUE (std::holds_alternative<authority_deleted_t> (
+      repository
+        .compare_exchange_authority (actor_authority_key (request.key.global_id),
+                                     ready->ready.store_version, authority_delete_t{})
+        .result ()
+        .value ()));
+    const auto corrupt =
+      std::get<object_reserved_t> (repository.reserve (request).result ().value ());
+    const store_key_t corrupt_request_key{std::string ("creation-request") + '\0'
+                                          + corrupt.fence.reservation_id};
+    const store_key_t authority_key{std::string ("authority") + '\0' + "actor" + '\0'
+                                    + request.key.global_id};
+    const auto found = std::get<store_found_t> (provider.read (authority_key).result ().value ());
+    std::string encoded (reinterpret_cast<const char *> (found.value.bytes.data ()),
+                         found.value.bytes.size ());
+    const auto reference = encoded.find ("record-v1");
+    ASSERT_NE (reference, std::string::npos);
+    encoded.replace (reference, std::string_view ("record-v1").size (), "unrecognized");
+    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+      provider
+        .write ({{store_version_condition_t{authority_key, found.value.version}},
+                 {store_put_t{authority_key, bytes (encoded), std::nullopt}}})
+        .result ()
+        .value ()));
+    ASSERT_TRUE (std::holds_alternative<store_found_t> (
+      provider.read (corrupt_request_key).result ().value ()));
+    EXPECT_EQ (repository.remove_all_by_owner (owner->token).result ().value (), 1);
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (
+      provider.read (corrupt_request_key).result ().value ()));
 }
 
 TEST (CppFrameworkOpaqueLocationStore, OversizedAuthorityRecordIsRejectedAsCallerError)

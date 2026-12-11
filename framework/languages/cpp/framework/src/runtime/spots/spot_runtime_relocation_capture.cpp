@@ -273,7 +273,7 @@ spot_node_runtime_t::restore_spot_relocation_state (runtime::stateful::frozen_ob
             completion = std::make_shared<task_completion_source_t<void>> ();
             const auto inserted = state->pending_spot_creations_by_id.emplace (
               target.key, detail::spot_node_builder_state_t::pending_spot_creation_t{
-                            frozen.stable_type, completion, reservation});
+                            frozen.stable_type, completion, reservation, target.object_generation});
             if (!inserted.second)
                 return false;
             relocation = configured->second;

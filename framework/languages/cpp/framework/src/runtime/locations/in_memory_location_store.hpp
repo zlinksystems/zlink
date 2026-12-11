@@ -329,7 +329,7 @@ class in_memory_location_repository_t : public location_repository_t
 
     void apply_capacity_projection (mesh_node_descriptor_t &descriptor) const;
 
-    void release_pending (const reservation_state_t &reservation);
+    void release_pending (const authority_snapshot_t &snapshot);
 
     static bool all_zero (const std::array<std::byte, 16> &value);
 

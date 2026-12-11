@@ -24,13 +24,7 @@
 namespace zlink::framework::runtime
 {
 
-using mesh_node_host_service_detail::actor_terminal_envelope;
 using mesh_node_host_service_detail::creation_failed_envelope;
-
-namespace
-{
-namespace terminal_codec = zlink::framework::runtime::protocol::generated::detail;
-} // namespace
 
 task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_actor (
   std::vector<std::shared_ptr<detail::mesh_node_runtime_t>>::iterator target_runtime,
@@ -44,63 +38,108 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
   const creation_operation_identity_t &operation,
   std::chrono::system_clock::time_point operation_deadline)
 {
-    const auto stored = co_await _location_store->read_creation_request (pending);
+    const auto abort = [&] { return _location_store->abort ({reserve_key, fence}); };
+    const auto cancel = [&] (protocol::request_terminal_result result) {
+        return result_t<actor_create_result_t>::failure (
+          result == protocol::request_terminal_result::timedOut
+            ? framework_error_kind_t::deadline_exceeded
+            : framework_error_kind_t::shutting_down,
+          "Actor creation was interrupted");
+    };
+    if (const auto interrupted =
+          mesh_node_host_service_detail::creation_interruption (operation_deadline)) {
+        (void) co_await await_result (abort ());
+        co_return cancel (*interrupted);
+    }
+    const auto reading = co_await await_result (_location_store->read_creation_request (pending));
+    if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
+          operation_deadline, reading.exception ())) {
+        (void) co_await await_result (abort ());
+        co_return cancel (*interrupted);
+    }
+    if (!reading) {
+        (void) co_await await_result (abort ());
+        co_return detail::propagate_failure<actor_create_result_t> (
+          reading, "Actor creation request could not be read");
+    }
+    const auto &stored = reading.value ();
     const auto request =
-      stored ? mesh_node_host_service_detail::decode_actor_creation_intent (*stored) : std::nullopt;
-    // MeshNode §5.1: the target MeshNode holds one activation admission for this Actor
-    // creation until Ready, rejection or failure.
+      stored ? mesh_node_host_service_detail::decode_creation_intent (*stored) : std::nullopt;
+    const auto failed = [&] {
+        const creation_terminal_publication_t publication{
+          operation, creation_failed_envelope (reserve_key.kind), operation_deadline};
+        return _location_store->complete_creation (
+          {reserve_key, fence, object_creation_failed_t{publication}});
+    };
+    if (!request) {
+        const auto published = co_await await_result (failed ());
+        if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
+              operation_deadline, published.exception ());
+            !published && interrupted) {
+            (void) co_await await_result (abort ());
+            co_return cancel (*interrupted);
+        }
+        co_return result_t<actor_create_result_t>::failure (
+          framework_error_kind_t::internal_failure, "Actor creation request failed validation");
+    }
+
+    const auto node = *target_runtime;
+    // MeshNode §5.1: hold admission until the reservation is settled.
     std::shared_ptr<void> activation_admission;
-    std::optional<result_t<actor_ref_t>> factory_result;
-    if (!request)
-        factory_result.emplace (result_t<actor_ref_t>::failure (
-          framework_error_kind_t::internal_failure, "Actor creation request failed validation"));
+    std::optional<framework_exception_t> admission_error;
     try {
-        if (request)
-            activation_admission = (*target_runtime)
-                                     ->activation_admission ()
-                                     .enter_scoped (detail::activation_admission_t::actor_key (
-                                       std::string (actor_id.value ())));
+        activation_admission = node->activation_admission ().enter_scoped (
+          detail::activation_admission_t::actor_key (std::string (actor_id.value ())));
     }
     catch (const framework_exception_t &error) {
-        factory_result.emplace (detail::result_access_t::failure<actor_ref_t> (error));
+        admission_error = error;
     }
-    if (!factory_result)
-        factory_result.emplace (co_await await_result (
-          (*target_runtime)
-            ->create_application_actor_async (stable_type, std::string (actor_id.value ()),
-                                              fence.object_generation,
-                                              fence.authority_owner_generation)));
-    const auto created = std::move (*factory_result);
+    if (admission_error) {
+        (void) co_await await_result (abort ());
+        co_return detail::result_access_t::failure<actor_create_result_t> (*admission_error);
+    }
+    if (const auto interrupted =
+          mesh_node_host_service_detail::creation_interruption (operation_deadline)) {
+        (void) co_await await_result (abort ());
+        co_return cancel (*interrupted);
+    }
+    const auto created = co_await await_result (node->create_application_actor_async (
+      stable_type, std::string (actor_id.value ()), fence.object_generation,
+      fence.authority_owner_generation));
+    if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
+          operation_deadline, created.exception ())) {
+        (void) co_await await_result (abort ());
+        if (created)
+            node->settle_application_actor_creation (created.value (), false);
+        co_return cancel (*interrupted);
+    }
     if (!created) {
-        const auto failed_envelope = creation_failed_envelope (placement_object_kind_t::actor);
-        const creation_terminal_publication_t failed_publication{operation, failed_envelope,
-                                                                 operation_deadline};
-        (void) co_await await_result (_location_store->complete_creation (
-          {reserve_key, fence, object_creation_failed_t{failed_publication}}));
-        co_return detail::propagate_failure<actor_create_result_t> (created,
-                                                                    "Actor factory failed");
+        (void) co_await await_result (abort ());
+        co_return detail::propagate_failure<actor_create_result_t> (
+          created, "Actor runtime could not prepare the reservation");
     }
     // Initial Entry membership belongs to creation, without an Actor
     // Join completion callback (membership §2).
-    const auto node = *target_runtime;
     auto joining =
       std::make_shared<task_completion_source_t<zlink::framework::detail::actor_join_reply_t>> ();
-    auto join_operation = std::make_shared<host::pending_operation_t> ();
-    auto submitted = node->submit_application_actor_entry_spot_join (
+    host::pending_operation_t join_operation;
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds> (
+      operation_deadline - std::chrono::system_clock::now ());
+    auto submitted = co_await await_result (node->submit_application_actor_entry_spot_join (
       created.value (), node_rid_t::from_string (target.rid.to_string ()),
-      zlink::message_t::from (*request), timeout, *join_operation,
-      [joining] (result_t<zlink::framework::detail::actor_join_reply_t> reply) mutable {
+      zlink::message_t::from (*request), std::min (timeout, remaining), join_operation,
+      [joining] (result_t<zlink::framework::detail::actor_join_reply_t> reply) {
           joining->complete (std::move (reply));
-      });
-    detail::observe_task_completion (
-      submitted, [node, join_operation, joining] (const result_t<result_t<void>> &submitted) {
-          if (!submitted)
-              joining->complete (detail::propagate_failure<detail::actor_join_reply_t> (
-                submitted, "Initial Entry membership submission failed"));
-          else if (!submitted.value ())
-              joining->complete (detail::propagate_failure<detail::actor_join_reply_t> (
-                submitted.value (), "Initial Entry membership was not submitted"));
-      });
+      }));
+    if (!submitted || !submitted.value ()) {
+        (void) co_await await_result (abort ());
+        node->settle_application_actor_creation (created.value (), false);
+        if (!submitted)
+            co_return detail::propagate_failure<actor_create_result_t> (
+              submitted, "Initial Entry membership submission failed");
+        co_return detail::propagate_failure<actor_create_result_t> (
+          submitted.value (), "Initial Entry membership was not submitted");
+    }
     auto creation = complete_local_actor_creation (
       joining->task (), target, created.value (), std::move (actor_id), std::move (stable_type),
       reserve_key, fence, operation, operation_deadline);

@@ -5,6 +5,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/timers/timer_runtime.hpp"
@@ -166,11 +167,12 @@ TEST (LocalCallbackCause, PublicUserSpotOnCreatePreservesEmptyApplicationExcepti
 {
     auto app = zf::app_t::create ();
     app.logging ().use_file ("callback-cause.flow").set_min_level (zf::log_level_t::debug);
-    app.add_zlink_framework ([] (zf::zlink_framework_options_t &options) {
+    auto store = std::make_shared<zf::runtime::in_memory_location_store_t> ();
+    app.add_zlink_framework ([store] (zf::zlink_framework_options_t &options) {
         options.configure_dispatch ().message_flow (zf::message_flow_log_mode_t::detailed);
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
         options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
-        options.add_location_store (std::make_shared<zf::runtime::in_memory_location_store_t> ());
+        options.add_location_store (store);
         options.add_route_mesh ("callback-cause")
           .set_object_role (zf::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from ("callback-cause-node"))
@@ -184,6 +186,19 @@ TEST (LocalCallbackCause, PublicUserSpotOnCreatePreservesEmptyApplicationExcepti
     });
     app.add_hosted_service (std::make_unique<callback_cause_client_t> (app));
     EXPECT_EQ (0, app.run (0, nullptr));
+    const auto rows =
+      store->scan ({std::string ("creation-terminal") + '\0', std::nullopt, 10}).result ().value ();
+    const auto *page = std::get_if<zf::store_scan_page_t> (&rows);
+    ASSERT_NE (page, nullptr);
+    ASSERT_EQ (page->items.size (), 1u);
+    const auto failed =
+      zf::runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
+        page->items.front ().value.bytes, {});
+    ASSERT_TRUE (failed);
+    EXPECT_EQ (failed->reply.header.terminal_result, 105u);
+    EXPECT_EQ (
+      failed->reply.header.failure_code,
+      static_cast<std::uint32_t> (zf::runtime::protocol::framework_error_code::spotCreateFailed));
 }
 
 void verify_actor_callback_cause (bool factory_failure)

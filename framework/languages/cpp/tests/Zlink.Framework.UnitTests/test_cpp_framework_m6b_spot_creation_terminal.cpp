@@ -2,6 +2,7 @@
 
 #include "../support/telemetry_observation.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
+#include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "../support/m6b_cases.hpp"
 #include <zlink/json.hpp>
@@ -115,7 +116,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                                                          placement_object_kind_t::user_spot,
                                                        .stable_type = "room",
                                                        .slots = 1}},
-      .creation_request = creation_payload};
+      .creation_request = runtime::mesh_node_host_service_detail::encode_creation_intent (
+        "application/octet-stream", {0x41, 0x42})};
     const auto reserved = store->reserve (reserve).result ().value ();
     const auto *reservation = std::get_if<object_reserved_t> (&reserved);
     assert (reservation);
@@ -177,16 +179,30 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
       });
     auto target = std::make_shared<host::public_host_runtime_t> (std::move (target_options));
     std::size_t materialize_count = 0;
+    std::size_t exceptional_callback_count = 0;
     target->configure_user_spot_operations (
       store,
-      [&materialize_count] (const stateful::object_ref_t &object, const std::string &stable_type,
-                            const std::vector<std::byte> &creation)
+      [&] (const stateful::object_ref_t &object, const std::string &stable_type,
+           const std::vector<std::byte> &creation)
         -> zlink::framework::task_t<
           zlink::framework::runtime::host::user_spot_materialize_result_t> {
-          ++materialize_count;
           assert (object.object_generation != 0);
           assert (stable_type == "room");
-          assert (creation == std::vector<std::byte> ({std::byte{0x41}, std::byte{0x42}}));
+          assert (creation == creation_payload);
+          if (object.key == "callback-throws") {
+              ++exceptional_callback_count;
+              throw std::runtime_error ("User Spot callback failed");
+          }
+          if (object.key == "callback-cancels") {
+              ++exceptional_callback_count;
+              std::rethrow_exception (detail::make_cancellation_exception ("User Spot shutdown"));
+          }
+          if (object.key == "callback-rejects") {
+              ++exceptional_callback_count;
+              co_return host::user_spot_materialize_result_t{
+                false, protocol::application_payload_t{"room", "application/octet-stream", {0x52}}};
+          }
+          ++materialize_count;
           co_return host::user_spot_materialize_result_t{true, std::nullopt};
       });
     if (cleanup_only) {
@@ -1109,23 +1125,27 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     {
         missing,
         wrong_length,
-        wrong_sha256
+        wrong_sha256,
+        invalid_envelope
     };
     std::uint64_t invalid_operation = 0;
     for (const auto fault : {invalid_record_t::missing, invalid_record_t::wrong_length,
-                             invalid_record_t::wrong_sha256}) {
+                             invalid_record_t::wrong_sha256, invalid_record_t::invalid_envelope}) {
         auto invalid_reserve = reserve;
         invalid_reserve.key.global_id =
           "remote-room-invalid-" + std::to_string (++invalid_operation);
+        if (fault == invalid_record_t::invalid_envelope)
+            invalid_reserve.creation_request = creation_payload;
         const auto invalid_reserved = store->reserve (invalid_reserve).result ().value ();
         const auto *invalid_reservation = std::get_if<object_reserved_t> (&invalid_reserved);
         assert (invalid_reservation);
         const auto &fence = invalid_reservation->fence;
-        store->creation_request_read_fault = [id = fence.reservation_id,
-                                              fault] (const auto &reservation_id, auto &bytes) {
+        store->creation_request_read_fault = [id = fence.reservation_id, fault,
+                                              size = invalid_reserve.creation_request.size ()] (
+                                               const auto &reservation_id, auto &bytes) {
             if (reservation_id != id)
                 return;
-            assert (bytes && bytes->size () == 2);
+            assert (bytes && bytes->size () == size);
             switch (fault) {
                 case invalid_record_t::missing:
                     bytes.reset ();
@@ -1134,7 +1154,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                     bytes->push_back (std::byte{0});
                     break;
                 case invalid_record_t::wrong_sha256:
-                    bytes->front () = std::byte{0};
+                    bytes->front () ^= std::byte{0xff};
+                    break;
+                case invalid_record_t::invalid_envelope:
                     break;
             }
         };
@@ -1178,6 +1200,108 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                    .result ()
                    .value ());
     }
+    const auto prepare_create = [&] (const std::string &id, std::uint64_t operation_low) {
+        auto request = reserve;
+        request.key.global_id = id;
+        const auto reserved =
+          std::get<object_reserved_t> (store->reserve (request).result ().value ());
+        auto command = create;
+        command.operation = {96, operation_low};
+        command.spot_id = id;
+        command.deadline_unix_ms =
+          static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                        std::chrono::system_clock::now ().time_since_epoch () + 5s)
+                                        .count ());
+        command.reservation.reservation_id = reserved.fence.reservation_id;
+        command.reservation.expected_store_version = reserved.fence.expected_store_version;
+        command.reservation.object_generation = reserved.fence.object_generation;
+        command.reservation.authority_owner_generation = reserved.fence.authority_owner_generation;
+        return std::pair{command, reserved};
+    };
+    const auto read_terminal = [&] (const protocol::user_spot_create_header_t &request) {
+        return store
+          ->read_creation_terminal (
+            {node_rid_t::from_string (source->status ().routing_id ().to_string ()),
+             source->status ().lifecycle_generation (),
+             {request.operation.high, request.operation.low}})
+          .result ()
+          .value ();
+    };
+    const auto check_released = [&] (const protocol::user_spot_create_header_t &request,
+                                     const object_reserved_t &reserved) {
+        assert (std::holds_alternative<authority_missing_t> (
+          store->read_authority (runtime::spot_authority_key (request.spot_id))
+            .result ()
+            .value ()));
+        assert (reserved.creating.pending_creation);
+        assert (
+          !store->read_creation_request (*reserved.creating.pending_creation).result ().value ());
+    };
+
+    const auto [throws, thrown_reservation] = prepare_create ("callback-throws", 1);
+    const auto thrown = send_create_and_wait (throws);
+    assert (thrown.header.terminal_result == 105);
+    assert (thrown.header.failure_code
+            == static_cast<std::uint32_t> (protocol::framework_error_code::spotCreateFailed));
+    const auto failed_terminal = read_terminal (throws);
+    assert (failed_terminal);
+    check_released (throws, thrown_reservation);
+    assert (send_create_and_wait (throws).header.failure_code == thrown.header.failure_code);
+    assert (exceptional_callback_count == 1);
+
+    const auto [rejects, rejected_reservation] = prepare_create ("callback-rejects", 2);
+    const auto rejected = send_create_and_wait (rejects);
+    assert (rejected.header.terminal_result == 0);
+    assert (rejected.result == protocol::user_spot_create_result_t::rejected);
+    const auto rejected_terminal = read_terminal (rejects);
+    assert (rejected_terminal);
+    const auto decoded_rejection =
+      runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
+        rejected_terminal->terminal_envelope, rejects);
+    assert (decoded_rejection && decoded_rejection->application_reply);
+    assert (decoded_rejection->application_reply->payload_bytes ()
+            == std::vector<std::uint8_t>{0x52});
+    check_released (rejects, rejected_reservation);
+    assert (send_create_and_wait (rejects).result == protocol::user_spot_create_result_t::rejected);
+    assert (exceptional_callback_count == 2);
+
+    const auto [cancels, cancelled_reservation] = prepare_create ("callback-cancels", 3);
+    const auto cancelled = send_create_and_wait (cancels);
+    assert (cancelled.header.terminal_result
+            == static_cast<std::uint32_t> (protocol::request_terminal_result::terminated));
+    assert (!read_terminal (cancels));
+    check_released (cancels, cancelled_reservation);
+    assert (exceptional_callback_count == 3);
+
+    auto [expired, expired_reservation] = prepare_create ("expired-before-callback", 4);
+    expired.deadline_unix_ms =
+      static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                    std::chrono::system_clock::now ().time_since_epoch () - 1ms)
+                                    .count ());
+    const auto timed_out = send_create_and_wait (expired);
+    assert (timed_out.header.terminal_result
+            == static_cast<std::uint32_t> (protocol::request_terminal_result::timedOut));
+    assert (!read_terminal (expired));
+    check_released (expired, expired_reservation);
+
+    auto [fenced, unchanged_reservation] = prepare_create ("wrong-reservation", 5);
+    fenced.reservation.reservation_id += "-stale";
+    ++fenced.reservation.object_generation;
+    const auto stale = send_create_and_wait (fenced);
+    assert (stale.header.terminal_result
+            == static_cast<std::uint32_t> (protocol::request_terminal_result::conflict));
+    assert (stale.header.failure_code
+            == static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
+    assert (!read_terminal (fenced));
+    assert (std::holds_alternative<authority_snapshot_t> (
+      store->read_authority (runtime::spot_authority_key (fenced.spot_id)).result ().value ()));
+    assert (unchanged_reservation.creating.pending_creation);
+    assert (store->read_creation_request (*unchanged_reservation.creating.pending_creation)
+              .result ()
+              .value ()
+            == std::optional{reserve.creation_request});
+    assert (materialize_count == 0);
+
     std::this_thread::sleep_for (80ms);
     auto mismatch_create = create;
     mismatch_create.operation = {97, 1};
@@ -1233,12 +1357,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             == static_cast<std::uint32_t> (protocol::framework_error_code::spotTypeMismatch));
     assert (materialize_count == 0);
 
-    auto moving_create = create;
-    moving_create.operation = {99, 2};
-    moving_create.deadline_unix_ms =
-      static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
-                                    std::chrono::system_clock::now ().time_since_epoch () + 5s)
-                                    .count ());
+    const auto [moving_create, moving_reservation] = prepare_create ("moving-before-callback", 6);
     const auto moving_inventory =
       target->objects ().try_begin_maintenance_inventory ().result ().value ();
     assert (moving_inventory);
@@ -1248,6 +1367,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (moving_reply.header.failure_code
             == static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
     target->objects ().end_maintenance_inventory ().result ().value ();
+    assert (!read_terminal (moving_create));
+    check_released (moving_create, moving_reservation);
 
     const stateful::object_ref_t reserved_ref{
       stateful::object_kind_t::user_spot,
@@ -1401,7 +1522,10 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         std::this_thread::sleep_for (1ms);
     }
     assert (expired_reply);
-    assert (expired_reply->header.terminal_result == 101);
+    assert (expired_reply->header.terminal_result
+            == static_cast<std::uint32_t> (protocol::request_terminal_result::conflict));
+    assert (expired_reply->header.failure_code
+            == static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
     assert (materialize_count == 1);
 
     const auto authority =

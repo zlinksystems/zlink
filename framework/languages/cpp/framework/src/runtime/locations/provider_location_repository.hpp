@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "runtime/locations/authority_record_codec.hpp"
+
 #include "runtime/diagnostics/capacity_metrics.hpp"
 #include "runtime/locations/location_repository.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
@@ -588,8 +590,8 @@ class provider_location_repository_t final : public location_repository_t
 
     static std::optional<pending_object_creation_t> decode_pending (const json_t &value);
 
-    static std::vector<std::byte> encode_authority (const authority_snapshot_t &value,
-                                                    std::string_view visible_version = {});
+    friend std::vector<std::byte> encode_authority (const authority_snapshot_t &value,
+                                                    std::string_view visible_version);
 
     static authority_snapshot_t decode_authority (const json_t &value,
                                                   std::string provider_version,

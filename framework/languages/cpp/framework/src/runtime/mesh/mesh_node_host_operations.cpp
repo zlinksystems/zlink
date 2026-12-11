@@ -26,7 +26,7 @@ namespace zlink::framework::runtime
 
 using mesh_node_host_service_detail::actor_result_from_terminal;
 using mesh_node_host_service_detail::choose_placement_target;
-using mesh_node_host_service_detail::encode_actor_creation_intent;
+using mesh_node_host_service_detail::encode_creation_intent;
 using mesh_node_host_service_detail::placement_candidates;
 using mesh_node_host_service_detail::target_actor_authority_payload;
 
@@ -154,8 +154,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         if (!request->_packet_name.empty ())
             request_content_type = _serializers->content_type (request->_type);
     }
-    auto request_bytes =
-      encode_actor_creation_intent (request_content_type, std::move (request_body));
+    auto request_bytes = encode_creation_intent (request_content_type, std::move (request_body));
     object_reserve_request_t reserve{
       .key = {placement_object_kind_t::actor, std::string (actor_id.value ())},
       .intent = {.stable_type = stable_type},
@@ -302,16 +301,20 @@ mesh_node_host_service_t::create_actor (bool exclusive,
             }
             //  Actor model §6.3: this local target has no Entry Spot accepting the type, so the
             //  creation ends before the factory and another candidate is chosen.
-            if (!(co_await detail::spot_node_runtime_t (
-                    _registrations[static_cast<std::size_t> (
-                                     std::distance (_nodes.begin (), target_runtime))]
-                      ->spot_state)
-                    .entry_accepts_actor (stable_type))) {
+            const auto accepting = co_await await_result (
+              detail::spot_node_runtime_t (_registrations[static_cast<std::size_t> (std::distance (
+                                                            _nodes.begin (), target_runtime))]
+                                             ->spot_state)
+                .entry_accepts_actor (stable_type));
+            if (!accepting || !accepting.value ()) {
                 const auto aborted = co_await await_result (
                   _location_store->abort ({reserve.key, winner->fence}, {}, operation_deadline));
                 if (!aborted)
                     co_return detail::propagate_failure<actor_create_result_t> (
                       aborted, "Actor reservation abort failed");
+                if (!accepting)
+                    co_return detail::propagate_failure<actor_create_result_t> (
+                      accepting, "Local Entry Spot admission failed");
                 auto has_next_target = exclude_target ();
                 if (!has_next_target)
                     co_return result_t<actor_create_result_t>::failure (
