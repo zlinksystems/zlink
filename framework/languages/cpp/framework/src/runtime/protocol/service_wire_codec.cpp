@@ -29,20 +29,6 @@ using relocation_wire_object::to_generated;
 namespace
 {
 
-constexpr std::size_t liveness_size = prefix_size + sizeof (std::uint64_t);
-enum class descriptor_tlv_t : std::uint8_t
-{
-    runtime_state = 1,
-    application_version = 2,
-    capabilities = 6,
-    object_role = 7,
-    placement_weight = 8,
-    active_capacity_limit = 9,
-    pending_capacity_limit = 10,
-    active_capacity_used = 11,
-    pending_capacity_used = 12,
-};
-
 constexpr std::uint8_t application_payload_version = 1;
 constexpr std::uint8_t application_payload_flow_version = 2;
 
@@ -276,15 +262,6 @@ std::string read_text16 (std::span<const std::uint8_t> bytes,
     return std::string (reinterpret_cast<const char *> (value_bytes.data ()), value_bytes.size ());
 }
 
-void append_tlv (std::vector<std::uint8_t> &extension,
-                 std::uint8_t id,
-                 const std::vector<std::uint8_t> &value)
-{
-    extension.push_back (id);
-    append_u32 (extension, static_cast<std::uint32_t> (value.size ()));
-    extension.insert (extension.end (), value.begin (), value.end ());
-}
-
 constexpr std::array descriptor_runtime_states{
   mesh::service_node_state_t::preparing, mesh::service_node_state_t::serving,
   mesh::service_node_state_t::draining, mesh::service_node_state_t::stopped,
@@ -305,19 +282,6 @@ mesh::service_node_state_t runtime_state_from_wire (std::uint8_t value)
     if (value >= descriptor_runtime_states.size ())
         throw service_wire_error_t ("invalid runtime state");
     return descriptor_runtime_states[value];
-}
-
-std::uint8_t object_role_wire (mesh::service_object_role_t role)
-{
-    return static_cast<std::uint8_t> (role);
-}
-
-mesh::service_object_role_t object_role_from_wire (std::uint8_t value)
-{
-    if (value > static_cast<std::uint8_t> (mesh::service_object_role_t::server)) {
-        throw service_wire_error_t ("invalid object role");
-    }
-    return static_cast<mesh::service_object_role_t> (value);
 }
 
 void validate_admission_kind (command kind)
@@ -3608,206 +3572,6 @@ std::size_t application_payload_hwm_bytes (std::span<const std::uint8_t> bytes)
     return application_bytes;
 }
 
-std::vector<std::uint8_t>
-encode_route_mesh_admission (command kind, const mesh::service_node_descriptor_t &descriptor)
-{
-    validate_admission_kind (kind);
-    if (!mesh::service_topology_registry_t::valid_descriptor (descriptor))
-        throw service_wire_error_t ("local service descriptor is invalid");
-
-    std::vector<std::uint8_t> route;
-    append_text8 (route, descriptor.mesh_name, "mesh name");
-    append_text8 (route, descriptor.security_identity, "security identity");
-    append_u64 (route, descriptor.lifecycle_generation);
-    append_u64 (route, descriptor.descriptor_revision);
-    append_text16 (route, descriptor.advertised_endpoint, "advertised endpoint", endpointBytes);
-    if (descriptor.channels.size () > std::numeric_limits<std::uint16_t>::max ()) {
-        throw service_wire_error_t ("channel vector exceeds u16");
-    }
-    append_u16 (route, static_cast<std::uint16_t> (descriptor.channels.size ()));
-    for (const auto &channel : descriptor.channels) {
-        append_text8 (route, channel.name, "channel name");
-        append_u32 (route, static_cast<std::uint32_t> (channel.weight));
-    }
-
-    std::vector<std::uint8_t> extension;
-    append_tlv (extension, static_cast<std::uint8_t> (descriptor_tlv_t::runtime_state),
-                {runtime_state_wire (descriptor.state)});
-    std::vector<std::uint8_t> application_version;
-    append_u64 (application_version, static_cast<std::uint64_t> (descriptor.application_version));
-    append_tlv (extension, static_cast<std::uint8_t> (descriptor_tlv_t::application_version),
-                application_version);
-
-    if (descriptor.protocol_capabilities.size () > std::numeric_limits<std::uint16_t>::max ()) {
-        throw service_wire_error_t ("protocol capability vector exceeds u16");
-    }
-    std::vector<std::uint8_t> capabilities;
-    append_u16 (capabilities,
-                static_cast<std::uint16_t> (descriptor.protocol_capabilities.size ()));
-    for (const auto &capability : descriptor.protocol_capabilities) {
-        append_text8 (capabilities, capability, "protocol capability");
-    }
-    append_tlv (extension, static_cast<std::uint8_t> (descriptor_tlv_t::capabilities),
-                capabilities);
-    append_tlv (extension, static_cast<std::uint8_t> (descriptor_tlv_t::object_role),
-                {object_role_wire (descriptor.object_role)});
-    for (const auto &[id, value] : std::array<std::pair<std::uint8_t, std::uint32_t>, 5>{
-           std::pair<std::uint8_t, std::uint32_t>{
-             static_cast<std::uint8_t> (descriptor_tlv_t::placement_weight),
-             static_cast<std::uint32_t> (descriptor.placement_weight)},
-           {static_cast<std::uint8_t> (descriptor_tlv_t::active_capacity_limit),
-            descriptor.active_capacity_limit},
-           {static_cast<std::uint8_t> (descriptor_tlv_t::pending_capacity_limit),
-            descriptor.pending_capacity_limit},
-           {static_cast<std::uint8_t> (descriptor_tlv_t::active_capacity_used),
-            descriptor.active_capacity_used},
-           {static_cast<std::uint8_t> (descriptor_tlv_t::pending_capacity_used),
-            descriptor.pending_capacity_used}}) {
-        std::vector<std::uint8_t> encoded;
-        append_u32 (encoded, value);
-        append_tlv (extension, id, encoded);
-    }
-    append_u32 (route, static_cast<std::uint32_t> (extension.size ()));
-    route.insert (route.end (), extension.begin (), extension.end ());
-
-    std::vector<std::uint8_t> result{
-      magic[0], magic[1], wire_major, static_cast<std::uint8_t> (kind), 0, 1};
-    append_u32 (result, static_cast<std::uint32_t> (route.size ()));
-    result.insert (result.end (), route.begin (), route.end ());
-    return result;
-}
-
-mesh::service_node_descriptor_t
-decode_route_mesh_admission (std::span<const std::uint8_t> bytes,
-                             command expected_kind,
-                             std::vector<std::uint8_t> source_routing_id)
-{
-    validate_admission_kind (expected_kind);
-    const auto header = decode_header (bytes);
-    if (header.kind != expected_kind || header.flags != 0) {
-        throw service_wire_error_t ("unexpected admission command or flags");
-    }
-    std::size_t offset = prefix_size;
-    if (offset >= bytes.size () || bytes[offset++] != 1) {
-        throw service_wire_error_t ("admission is not RouteMesh topology");
-    }
-    const auto route_length = read_u32 (bytes, offset);
-    if (route_length != bytes.size () - offset) {
-        throw service_wire_error_t ("RouteMesh admission length mismatch");
-    }
-
-    mesh::service_node_descriptor_t result;
-    result.node_routing_id = std::move (source_routing_id);
-    result.mesh_name = read_text8 (bytes, offset, "mesh name");
-    result.security_identity = read_text8 (bytes, offset, "security identity");
-    result.lifecycle_generation = read_u64 (bytes, offset);
-    result.descriptor_revision = read_u64 (bytes, offset);
-    result.advertised_endpoint = transport::normalize_endpoint (
-      read_text16 (bytes, offset, "advertised endpoint", endpointBytes));
-    const auto channel_count = read_u16 (bytes, offset);
-    result.channels.reserve (channel_count);
-    for (std::uint16_t index = 0; index < channel_count; ++index) {
-        auto name = read_text8 (bytes, offset, "channel name");
-        const auto weight = read_u32 (bytes, offset);
-        if (weight > 10000)
-            throw service_wire_error_t ("channel weight is outside 0..10000");
-        result.channels.push_back ({std::move (name), static_cast<int> (weight)});
-    }
-
-    const auto extension_length = read_u32 (bytes, offset);
-    if (extension_length != bytes.size () - offset) {
-        throw service_wire_error_t ("descriptor extension length mismatch");
-    }
-    const auto extension_end = offset + extension_length;
-    std::uint16_t required = 0;
-    std::uint8_t previous_id = 0;
-    while (offset < extension_end) {
-        const auto id = bytes[offset++];
-        const auto length = read_u32 (bytes, offset);
-        if (id <= previous_id || length > extension_end - offset) {
-            throw service_wire_error_t ("descriptor TLV order or length is invalid");
-        }
-        previous_id = id;
-        const auto value = bytes.subspan (offset, length);
-        offset += length;
-        std::size_t value_offset = 0;
-        switch (static_cast<descriptor_tlv_t> (id)) {
-            case descriptor_tlv_t::runtime_state:
-                if (value.size () != 1) {
-                    throw service_wire_error_t ("runtime state TLV length");
-                }
-                result.state = runtime_state_from_wire (value[0]);
-                required |= 1u << 0u;
-                break;
-            case descriptor_tlv_t::application_version:
-                if (value.size () != 8) {
-                    throw service_wire_error_t ("application version TLV length");
-                }
-                result.application_version =
-                  static_cast<std::int64_t> (read_u64 (value, value_offset));
-                if (result.application_version < 0) {
-                    throw service_wire_error_t ("negative application version");
-                }
-                required |= 1u << 1u;
-                break;
-            case descriptor_tlv_t::capabilities: {
-                const auto count = read_u16 (value, value_offset);
-                result.protocol_capabilities.clear ();
-                result.protocol_capabilities.reserve (count);
-                for (std::uint16_t index = 0; index < count; ++index) {
-                    result.protocol_capabilities.push_back (
-                      read_text8 (value, value_offset, "protocol capability"));
-                }
-                if (value_offset != value.size ()) {
-                    throw service_wire_error_t ("protocol capability TLV trailing bytes");
-                }
-                required |= 1u << 2u;
-                break;
-            }
-            case descriptor_tlv_t::object_role:
-                if (value.size () != 1) {
-                    throw service_wire_error_t ("object role TLV length");
-                }
-                result.object_role = object_role_from_wire (value[0]);
-                required |= 1u << 3u;
-                break;
-            case descriptor_tlv_t::placement_weight:
-                result.placement_weight = static_cast<int> (read_u32 (value, value_offset));
-                required |= 1u << 4u;
-                break;
-            case descriptor_tlv_t::active_capacity_limit:
-                result.active_capacity_limit = read_u32 (value, value_offset);
-                required |= 1u << 5u;
-                break;
-            case descriptor_tlv_t::pending_capacity_limit:
-                result.pending_capacity_limit = read_u32 (value, value_offset);
-                required |= 1u << 6u;
-                break;
-            case descriptor_tlv_t::active_capacity_used:
-                result.active_capacity_used = read_u32 (value, value_offset);
-                required |= 1u << 7u;
-                break;
-            case descriptor_tlv_t::pending_capacity_used:
-                result.pending_capacity_used = read_u32 (value, value_offset);
-                required |= 1u << 8u;
-                break;
-            default:
-                break;
-        }
-        if (id >= static_cast<std::uint8_t> (descriptor_tlv_t::placement_weight)
-            && id <= static_cast<std::uint8_t> (descriptor_tlv_t::pending_capacity_used)
-            && value_offset != value.size ()) {
-            throw service_wire_error_t ("u32 descriptor TLV length");
-        }
-    }
-    if (required != 0x1ffu) {
-        throw service_wire_error_t ("descriptor extension omits a required field");
-    }
-    if (!mesh::service_topology_registry_t::valid_descriptor (result))
-        throw service_wire_error_t ("local service descriptor is invalid");
-    return result;
-}
-
 bool parse_service_record_head (std::span<const std::uint8_t> head,
                                 service::v1::ServiceRecord &record)
 {
@@ -3834,21 +3598,21 @@ constexpr std::array protobuf_runtime_states{
   pb::RUNTIME_STATE_PREPARING, pb::RUNTIME_STATE_SERVING, pb::RUNTIME_STATE_DRAINING,
   pb::RUNTIME_STATE_STOPPED, pb::RUNTIME_STATE_ERROR};
 
-std::vector<std::uint8_t> serialize_control (const pb::ServiceRecord &record)
+std::vector<std::uint8_t> serialize_service_record (const pb::ServiceRecord &record)
 {
     validate_service_record (record, 1);
     std::vector<std::uint8_t> head (record.ByteSizeLong ());
     if (!record.SerializeToArray (head.data (), static_cast<int> (head.size ())))
-        throw service_wire_error_t ("cannot serialize ClientServer control");
+        throw service_wire_error_t ("cannot serialize ServiceRecord");
     return head;
 }
 
-pb::ServiceRecord read_client_server_control (std::span<const std::uint8_t> head, command expected)
+pb::ServiceRecord read_service_control (std::span<const std::uint8_t> head, command expected)
 {
     pb::ServiceRecord record;
     if (!parse_service_record_head (head, record)
         || static_cast<int> (record.command_case ()) != static_cast<int> (expected))
-        throw service_wire_error_t ("unexpected ClientServer control command");
+        throw service_wire_error_t ("unexpected service control command");
     validate_service_record (record, 1);
     return record;
 }
@@ -3860,6 +3624,120 @@ const pb::ClientServerAdmission &client_server_admission (const pb::ServiceAdmis
     return value.case_2 ().client_server ();
 }
 } // namespace
+
+std::vector<std::uint8_t>
+encode_route_mesh_admission (command kind, const mesh::service_node_descriptor_t &descriptor)
+{
+    validate_admission_kind (kind);
+    pb::ServiceRecord record;
+    pb::ServiceAdmission *admission;
+    if (kind == command::hello) {
+        auto &hello = *record.mutable_hello ();
+        hello.set_wire_major (service_wire::CONSTANTS.wireMajor);
+        admission = hello.mutable_admission ();
+    } else if (kind == command::admit) {
+        admission = record.mutable_admit ()->mutable_admission ();
+    } else {
+        admission = record.mutable_update ()->mutable_admission ();
+    }
+    auto &route = *admission->mutable_case_1 ()->mutable_route_mesh ();
+    route.set_mesh_name (descriptor.mesh_name);
+    route.set_security_identity (descriptor.security_identity);
+    route.set_lifecycle_generation (descriptor.lifecycle_generation);
+    route.set_descriptor_revision (descriptor.descriptor_revision);
+    route.set_advertised_endpoint (descriptor.advertised_endpoint);
+    auto &channels = *route.mutable_channels ();
+    for (const auto &channel : descriptor.channels) {
+        auto &entry = *channels.add_items ();
+        entry.set_channel_name (channel.name);
+        entry.set_weight (channel.weight);
+    }
+
+    auto &extension = *route.mutable_extension ();
+    extension.set_runtime_state (protobuf_runtime_states[runtime_state_wire (descriptor.state)]);
+    extension.set_application_version (descriptor.application_version);
+    auto &spot_types = *extension.mutable_spot_types ();
+    for (const auto &type : descriptor.spot_types)
+        spot_types.add_items (type);
+    auto &capabilities = *extension.mutable_stateful_capabilities ();
+    for (const auto &capability : descriptor.stateful_capabilities) {
+        auto &entry = *capabilities.add_items ();
+        entry.set_object_kind (static_cast<pb::StatefulObjectKind> (capability.kind));
+        entry.set_type (capability.type);
+        entry.set_relocation_policy (static_cast<pb::RelocationPolicyKind> (capability.policy));
+    }
+    if (descriptor.maintenance_wave)
+        extension.set_maintenance_wave (*descriptor.maintenance_wave);
+    auto &protocol_capabilities = *extension.mutable_protocol_capabilities ();
+    for (const auto &capability : descriptor.protocol_capabilities)
+        protocol_capabilities.add_items (capability);
+    extension.set_object_role (
+      static_cast<pb::ObjectRole> (static_cast<int> (descriptor.object_role) + pb::OBJECT_ROLE_NONE));
+    extension.set_placement_weight (descriptor.placement_weight);
+    extension.set_active_capacity_limit (descriptor.active_capacity_limit);
+    extension.set_pending_capacity_limit (descriptor.pending_capacity_limit);
+    extension.set_active_capacity_used (descriptor.active_capacity_used);
+    extension.set_pending_capacity_used (descriptor.pending_capacity_used);
+    return serialize_service_record (record);
+}
+
+mesh::service_node_descriptor_t
+route_mesh_descriptor (const pb::ServiceRecord &record, std::vector<std::uint8_t> source_routing_id)
+{
+    const auto &admission = record.has_hello () ? record.hello ().admission ()
+                            : record.has_admit () ? record.admit ().admission ()
+                                                  : record.update ().admission ();
+    if (!admission.has_case_1 ())
+        throw service_wire_error_t ("admission is not RouteMesh topology");
+    const auto &route = admission.case_1 ().route_mesh ();
+    const auto &extension = route.extension ();
+    mesh::service_node_descriptor_t result;
+    result.node_routing_id = std::move (source_routing_id);
+    result.mesh_name = route.mesh_name ();
+    result.security_identity = route.security_identity ();
+    result.lifecycle_generation = route.lifecycle_generation ();
+    result.descriptor_revision = route.descriptor_revision ();
+    result.advertised_endpoint = transport::normalize_endpoint (route.advertised_endpoint ());
+    result.channels.reserve (route.channels ().items_size ());
+    for (const auto &channel : route.channels ().items ())
+        result.channels.push_back ({channel.channel_name (), static_cast<int> (channel.weight ())});
+    result.state = runtime_state_from_wire (
+      static_cast<std::uint8_t> (extension.runtime_state () - pb::RUNTIME_STATE_PREPARING));
+    result.application_version = extension.application_version ();
+    result.spot_types.assign (extension.spot_types ().items ().begin (),
+                              extension.spot_types ().items ().end ());
+    for (const auto &capability : extension.stateful_capabilities ().items ()) {
+        result.stateful_capabilities.push_back ({
+          static_cast<mesh::service_stateful_kind_t> (capability.object_kind ()), capability.type (),
+          static_cast<maintenance_policy_kind_t> (capability.relocation_policy ())});
+    }
+    if (extension.has_maintenance_wave ())
+        result.maintenance_wave = extension.maintenance_wave ();
+    result.protocol_capabilities.assign (extension.protocol_capabilities ().items ().begin (),
+                                          extension.protocol_capabilities ().items ().end ());
+    result.object_role = static_cast<mesh::service_object_role_t> (
+      extension.object_role () - pb::OBJECT_ROLE_NONE);
+    result.placement_weight = static_cast<int> (extension.placement_weight ());
+    result.active_capacity_limit = extension.active_capacity_limit ();
+    result.pending_capacity_limit = extension.pending_capacity_limit ();
+    result.active_capacity_used = extension.active_capacity_used ();
+    result.pending_capacity_used = extension.pending_capacity_used ();
+    return result;
+}
+
+mesh::service_node_descriptor_t
+decode_route_mesh_admission (std::span<const std::uint8_t> bytes,
+                             command expected_kind,
+                             std::vector<std::uint8_t> source_routing_id)
+{
+    validate_admission_kind (expected_kind);
+    pb::ServiceRecord record;
+    if (!parse_service_record_head (bytes, record)
+        || static_cast<command> (record.command_case ()) != expected_kind)
+        throw service_wire_error_t ("unexpected RouteMesh admission command");
+    validate_service_record (record, 1);
+    return route_mesh_descriptor (record, std::move (source_routing_id));
+}
 
 std::vector<std::uint8_t>
 encode_client_server_client_admission (command kind,
@@ -3876,7 +3754,7 @@ encode_client_server_client_admission (command kind,
     client.set_direction (pb::CLIENT_SERVER_DIRECTION_CLIENT_TO_SERVER);
     client.set_security_identity (admission.security_identity);
     client.set_normalized_effective_max_message_bytes (admission.effective_max_message_bytes);
-    return serialize_control (record);
+    return serialize_service_record (record);
 }
 
 client_server_client_admission_t client_server_hello (const pb::ServiceRecord &record)
@@ -3892,7 +3770,7 @@ client_server_client_admission_t client_server_hello (const pb::ServiceRecord &r
 client_server_client_admission_t
 decode_client_server_client_admission (std::span<const std::uint8_t> bytes, command expected_kind)
 {
-    return client_server_hello (read_client_server_control (bytes, expected_kind));
+    return client_server_hello (read_service_control (bytes, expected_kind));
 }
 
 std::vector<std::uint8_t>
@@ -3918,7 +3796,7 @@ encode_client_server_server_admission (command kind,
     server.set_security_identity (admission.security_identity);
     server.set_normalized_effective_max_message_bytes (admission.effective_max_message_bytes);
     server.set_advertised_endpoint (admission.advertised_endpoint);
-    return serialize_control (record);
+    return serialize_service_record (record);
 }
 
 client_server_server_admission_t client_server_descriptor (const pb::ServiceRecord &record)
@@ -3944,17 +3822,17 @@ client_server_server_admission_t client_server_descriptor (const pb::ServiceReco
 client_server_server_admission_t
 decode_client_server_server_admission (std::span<const std::uint8_t> bytes, command expected_kind)
 {
-    return client_server_descriptor (read_client_server_control (bytes, expected_kind));
+    return client_server_descriptor (read_service_control (bytes, expected_kind));
 }
 
-std::vector<std::uint8_t> encode_client_server_reject (std::uint32_t reason)
+std::vector<std::uint8_t> encode_service_reject (pb::RejectReason reason)
 {
     pb::ServiceRecord record;
-    record.mutable_reject ()->set_reason (static_cast<pb::RejectReason> (reason));
-    return serialize_control (record);
+    record.mutable_reject ()->set_reason (reason);
+    return serialize_service_record (record);
 }
 
-std::vector<std::uint8_t> encode_client_server_liveness (command kind, std::uint64_t probe_id)
+std::vector<std::uint8_t> encode_liveness (command kind, std::uint64_t probe_id)
 {
     pb::ServiceRecord record;
     if (kind == command::livenessProbe)
@@ -3962,51 +3840,37 @@ std::vector<std::uint8_t> encode_client_server_liveness (command kind, std::uint
     else if (kind == command::livenessAck)
         record.mutable_liveness_ack ()->set_probe_id (probe_id);
     else
-        throw service_wire_error_t ("expected ClientServer liveness command");
-    return serialize_control (record);
+        throw service_wire_error_t ("expected service liveness command");
+    return serialize_service_record (record);
 }
 
-liveness_record_t client_server_liveness (const pb::ServiceRecord &record)
+liveness_record_t service_liveness (const pb::ServiceRecord &record)
 {
     if (record.has_liveness_probe ())
         return {command::livenessProbe, record.liveness_probe ().probe_id ()};
     if (record.has_liveness_ack ())
         return {command::livenessAck, record.liveness_ack ().probe_id ()};
-    throw service_wire_error_t ("expected ClientServer liveness command");
+    throw service_wire_error_t ("expected service liveness command");
 }
 
-liveness_record_t decode_client_server_liveness (std::span<const std::uint8_t> head)
+liveness_record_t decode_liveness (std::span<const std::uint8_t> head)
 {
     pb::ServiceRecord record;
     if (!parse_service_record_head (head, record))
-        throw service_wire_error_t ("invalid ClientServer liveness command");
+        throw service_wire_error_t ("invalid service liveness command");
     validate_service_record (record, 1);
-    return client_server_liveness (record);
+    return service_liveness (record);
 }
 
 std::vector<std::uint8_t> encode_reject (std::uint32_t reason)
 {
-    if (reason < 1 || reason > 12) {
-        throw service_wire_error_t ("invalid reject reason");
-    }
-    std::vector<std::uint8_t> result{magic[0], magic[1], wire_major,
-                                     static_cast<std::uint8_t> (command::reject), 0};
-    append_u32 (result, reason);
-    return result;
+    return encode_service_reject (static_cast<pb::RejectReason> (reason + 1));
 }
 
 std::uint32_t decode_reject (std::span<const std::uint8_t> bytes)
 {
-    const auto header = decode_header (bytes);
-    if (header.kind != command::reject || header.flags != 0 || bytes.size () != prefix_size + 4) {
-        throw service_wire_error_t ("invalid reject record");
-    }
-    std::size_t offset = prefix_size;
-    const auto reason = read_u32 (bytes, offset);
-    if (reason < 1 || reason > 12) {
-        throw service_wire_error_t ("invalid reject reason");
-    }
-    return reason;
+    const auto record = read_service_control (bytes, command::reject);
+    return static_cast<std::uint32_t> (record.reject ().reason ()) - 1;
 }
 
 template <typename Buffer>
@@ -4420,46 +4284,13 @@ actor_join_reply_tail_t decode_actor_join_reply (std::span<const std::uint8_t> b
     return reply;
 }
 
-std::vector<std::uint8_t> encode_liveness (command kind, std::uint64_t probe_id)
-{
-    validate_kind (kind);
-    if (probe_id == 0) {
-        throw service_wire_error_t ("liveness probe id must be nonzero");
-    }
-    std::vector<std::uint8_t> bytes (liveness_size);
-    bytes[0] = magic[0];
-    bytes[1] = magic[1];
-    bytes[2] = wire_major;
-    bytes[3] = static_cast<std::uint8_t> (kind);
-    bytes[4] = 0;
-    for (std::size_t index = 0; index < 8; ++index) {
-        bytes[5 + index] = static_cast<std::uint8_t> ((probe_id >> ((7 - index) * 8)) & 0xffu);
-    }
-    return bytes;
-}
-
-liveness_record_t decode_liveness (std::span<const std::uint8_t> bytes)
-{
-    if (bytes.size () < liveness_size) {
-        throw service_wire_error_t ("truncated liveness record");
-    }
-    if (bytes.size () > liveness_size) {
-        throw service_wire_error_t ("liveness record has trailing bytes");
-    }
-    const auto header = decode_header (bytes);
-    const auto kind = header.kind;
-    validate_kind (kind);
-    if (header.flags != 0) {
-        throw service_wire_error_t ("liveness record uses a forbidden flag");
-    }
-    std::uint64_t probe_id = 0;
-    for (std::size_t index = 5; index < bytes.size (); ++index) {
-        probe_id = (probe_id << 8u) | bytes[index];
-    }
-    if (probe_id == 0) {
-        throw service_wire_error_t ("liveness probe id must be nonzero");
-    }
-    return liveness_record_t{kind, probe_id};
-}
 
 } // namespace zlink::framework::runtime::protocol
+
+namespace zlink::framework::runtime::mesh
+{
+std::string_view route_mesh_required_capability () noexcept
+{
+    return protocol::service_wire::CONSTANTS.requiredCapability;
+}
+} // namespace zlink::framework::runtime::mesh

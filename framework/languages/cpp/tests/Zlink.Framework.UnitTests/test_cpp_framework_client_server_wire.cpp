@@ -71,10 +71,44 @@ int main ()
             require (protocol::client_server_descriptor (admission) == server,
                      "wrong server descriptor values");
         }
-        const auto rejected = decode_control (protocol::encode_client_server_reject (
+        const auto rejected = decode_control (protocol::encode_service_reject (
           wire::pb::REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED));
         require (rejected.reject ().reason () == wire::pb::REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED,
                  "wrong REJECT reason");
+
+        namespace mesh = zlink::framework::runtime::mesh;
+        mesh::service_node_descriptor_t node;
+        node.mesh_name = "alpha";
+        node.node_routing_id = {'n', 'o', 'd', 'e'};
+        node.lifecycle_generation = 3;
+        node.descriptor_revision = 7;
+        node.advertised_endpoint = "tcp://127.0.0.1:7002";
+        node.channels = {{"jobs", 100}};
+        node.spot_types = {"Worker"};
+        node.stateful_capabilities = {{mesh::service_stateful_kind_t::user_spot, "Worker",
+                                      zlink::framework::maintenance_policy_kind_t::snapshot}};
+        node.maintenance_wave = "wave";
+        for (const auto kind :
+             {protocol::command::hello, protocol::command::admit, protocol::command::update}) {
+            const auto mesh_head = protocol::encode_route_mesh_admission (kind, node);
+            auto admission = decode_control (mesh_head);
+            require (static_cast<int> (admission.command_case ()) == static_cast<int> (kind),
+                     "wrong RouteMesh admission command");
+            require (protocol::route_mesh_descriptor (admission, node.node_routing_id) == node,
+                     "wrong RouteMesh descriptor values");
+            if (admission.has_hello ()) {
+                const auto &extension = admission.hello ().admission ().case_1 ().route_mesh ().extension ();
+                require (admission.hello ().wire_major () == 2, "wrong RouteMesh HELLO version");
+                require (extension.protocol_capabilities ().items (0) == "framework-service-v15",
+                         "wrong RouteMesh capability");
+                require (extension.spot_types ().items (0) == "Worker"
+                           && extension.stateful_capabilities ().items (0).type () == "Worker",
+                         "missing typed RouteMesh capabilities");
+                admission.mutable_hello ()->set_wire_major (1);
+                reject (admission, 1, "wire-major");
+            }
+            reject (decode_control (mesh_head), 2, "payload-descriptor-frame");
+        }
 
         std::ifstream stream (ZLINK_SERVICE_WIRE_GOLDEN_DIR "/service-decoder-fixtures-v2.json");
         const auto fixture = nlohmann::json::parse (stream);
@@ -91,8 +125,8 @@ int main ()
                 const auto result = std::from_chars (begin, begin + 2, bytes[i], 16);
                 require (result.ec == std::errc{} && result.ptr == begin + 2, "invalid golden hex");
             }
-            const auto probe = protocol::client_server_liveness (decode_control (bytes));
-            require (protocol::encode_client_server_liveness (probe.kind, probe.probe_id) == bytes,
+            const auto probe = protocol::service_liveness (decode_control (bytes));
+            require (protocol::encode_liveness (probe.kind, probe.probe_id) == bytes,
                      "liveness bytes differ from golden");
             ++liveness_cases;
         }

@@ -120,9 +120,8 @@ void verify_topology_snapshot_and_connection_fence ()
 void verify_route_mesh_descriptor_uses_generated_capability ()
 {
     const auto local = descriptor ("generated-capability-local");
-    assert (local.protocol_capabilities.size () == 2);
-    assert (local.protocol_capabilities.at (0) == "framework-service-v12");
-    assert (local.protocol_capabilities.at (1) == protocol::required_capability);
+    assert (local.protocol_capabilities.size () == 1);
+    assert (local.protocol_capabilities.front () == "framework-service-v15");
     zlink::framework::runtime::state_lane_t topology_lane;
     mesh::service_topology_registry_t topology (topology_lane, local);
     (void) topology;

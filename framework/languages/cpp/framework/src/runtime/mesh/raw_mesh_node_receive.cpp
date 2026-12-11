@@ -21,7 +21,7 @@
 #include "runtime/dispatch/blocking_task.hpp"
 #include "runtime/transport/listener_identity.hpp"
 
-#include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 
 #include <service_wire_pilot_codec.hpp>
 #include <service_wire_codec.hpp>
@@ -139,7 +139,23 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
           return std::move (ingress);
       };
     try {
-        const auto header = received->service_header ();
+        const auto &parts = received->parts ();
+        const auto head = protocol::message_bytes (parts.front ());
+        const bool legacy = head.size () >= protocol::prefix_size
+                            && head[0] == protocol::magic[0] && head[1] == protocol::magic[1];
+        ::zlink::framework::service::v1::ServiceRecord control;
+        if (!legacy) {
+            if (!protocol::parse_service_record_head (head, control))
+                return reject ();
+            protocol::validate_service_record (control, parts.size (),
+                                               parts.size () > 1
+                                                 ? std::optional{parts[1].size ()}
+                                                 : std::nullopt);
+        }
+        const auto header = legacy
+                              ? received->service_header ()
+                              : protocol::service_wire_header_t{
+                                  static_cast<protocol::command> (control.command_case ()), 0};
         if (mesh_trace_enabled ())
             trace_mesh ("receive kind=" + std::to_string (static_cast<int> (header.kind))
                         + " parts=" + std::to_string (received->parts ().size ()) + " replyToken="
@@ -150,13 +166,16 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                                || header.kind == protocol::command::admit
                                || header.kind == protocol::command::reject;
         if (handshake || header.kind == protocol::command::update) {
-            if (received->parts ().size () != 1)
+            if (legacy)
                 return reject ();
             // Receiving HELLO or ADMIT can race the turn's earlier route observation.
             if (handshake)
                 (void) apply_route_snapshot (zlink::poll_event_flag_t::pollroute);
             return dispatch_admission_record (source_rid.to_bytes (), route_generation, header.kind,
-                                              protocol::message_bytes (received->parts ().front ()),
+                                              control.has_reject ()
+                                                ? std::nullopt
+                                                : std::optional{protocol::route_mesh_descriptor (
+                                                    control, source_rid.to_bytes ())},
                                               now);
         }
         const bool application = is_application_record (header.kind);
@@ -174,11 +193,9 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             admitted->liveness->record_received (now);
         if (header.kind == protocol::command::livenessProbe
             || header.kind == protocol::command::livenessAck) {
-            if (received->parts ().size () != 1) {
+            if (legacy)
                 return reject ();
-            }
-            const auto record =
-              protocol::decode_liveness (protocol::message_bytes (received->parts ().front ()));
+            const auto record = protocol::service_liveness (control);
             std::array<std::uint8_t, sizeof (received->route_generation ())> connection_id;
             detail::backend::encode_route_connection_id (received->route_generation (),
                                                          connection_id);
@@ -202,6 +219,8 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             }
             return raw_mesh_pump_result_t::infrastructure;
         }
+        if (!legacy)
+            return reject ();
         if (header.kind == protocol::command::messageFollow) {
             if (header.flags != 0 || received->parts ().size () != 1 || received->reply_token ()) {
                 return reject ();
