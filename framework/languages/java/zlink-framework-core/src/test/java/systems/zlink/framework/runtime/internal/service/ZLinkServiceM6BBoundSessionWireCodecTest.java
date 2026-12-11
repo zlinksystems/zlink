@@ -97,14 +97,14 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
     @Test
     void command36RoundTripsTheCompleteActorAndBindingFence() {
         var route = route();
-        var encoded = ZLinkRouteMeshApplicationWire.boundSession(route, 19);
+        var encoded = ZLinkRouteMeshApplicationWire.boundSession(route, 19, -1);
         ZLinkServiceM6AWireCodec.validateRecord(encoded, 2, 4);
         var parsed = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded.toByteArray()));
         var decoded = ZLinkRouteMeshApplicationWire.boundSession(parsed.getBoundSessionSend());
         assertEquals(route, decoded.actor());
         assertEquals(19, decoded.expectedBindingGeneration());
         assertArrayEquals(encoded.toByteArray(), ZLinkRouteMeshApplicationWire.boundSession(
-                decoded.actor(), decoded.expectedBindingGeneration()).toByteArray());
+                decoded.actor(), decoded.expectedBindingGeneration(), decoded.channel()).toByteArray());
     }
 
     @Test
@@ -176,7 +176,7 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
         assertThrows(ZLinkServiceWireException.class,
                 () -> ZLinkServiceM6AWireCodec.validateRecord(incomplete.build(), 2, 4));
 
-        var invalidChannel = ZLinkRouteMeshApplicationWire.boundSession(route(), 1).toBuilder();
+        var invalidChannel = ZLinkRouteMeshApplicationWire.boundSession(route(), 1, -1).toBuilder();
         invalidChannel.getBoundSessionSendBuilder().setChannel(256);
         assertThrows(ZLinkServiceWireException.class,
                 () -> ZLinkServiceM6AWireCodec.validateRecord(invalidChannel.build(), 2, 4));

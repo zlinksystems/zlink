@@ -448,8 +448,9 @@ final class ZLinkBoundSessionSendCallContractTest {
     }
 
     @Test
-    void remoteUnreliablePushUsesUnchangedReliableRelayFrame() {
+    void remoteUnreliablePushCarriesChannelAlongsideUnchangedRelayFrame() {
         var relayed = new java.util.ArrayList<byte[]>();
+        var channels = new java.util.ArrayList<Integer>();
         var delegate = spotNode(new AtomicInteger(), true);
         Class<ZLinkInternalSpotNode> type = ZLinkInternalSpotNode.class;
         var remote =
@@ -465,6 +466,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                                         case "sendRemoteActorBoundSession" -> {
                                             var parts = (java.util.List<?>) arguments[1];
                                             relayed.add(((Message) parts.getFirst()).toByteArray());
+                                            channels.add((Integer) arguments[2]);
                                             return CompletableFuture.completedFuture(null);
                                         }
                                         case "sendLocalActorBoundSessionAsync" ->
@@ -516,6 +518,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                 .join();
 
         assertEquals(2, relayed.size());
+        assertEquals(java.util.List.of(-1, 255), channels);
         org.junit.jupiter.api.Assertions.assertArrayEquals(relayed.get(0), relayed.get(1));
     }
 

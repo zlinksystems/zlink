@@ -704,7 +704,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                         ZLinkInternalMeshNode.class.getClassLoader(),
                         new Class<?>[] {ZLinkInternalMeshNode.class},
                         (proxy, method, arguments) -> {
-                            if (method.getName().equals("requestSessionRelocationSeal")) {
+                            if (method.getName().equals("sealSessionRelocation")) {
                                 var seal = wire.decodeSessionRelocationSeal((byte[]) arguments[1]);
                                 if (sessionHost != null) {
                                     sealCommands.add(seal);

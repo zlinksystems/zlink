@@ -657,8 +657,11 @@ public final class ZLinkServiceM6BWireCodec {
     }
 
     public SessionRelocationSealed decodeSessionRelocationSealed(byte[] frame) {
-        var value = requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.SESSION_RELOCATION_SEALED).getSessionRelocationSealed();
+        return projectSessionRelocationSealed(requireControlRecord(
+                frame, ServiceWireV1.ServiceRecord.CommandCase.SESSION_RELOCATION_SEALED).getSessionRelocationSealed());
+    }
+
+    public SessionRelocationSealed projectSessionRelocationSealed(ServiceWireV1.SessionRelocationSealed value) {
         return new SessionRelocationSealed(projectRelocationId(value.getRelocation()),
                 projectCoordinator(value.getCoordinator()), projectActorRoute(value.getActor()),
                 projectSessionOwnerFence(value.getSessionOwnerNodeRid(), value.getSessionOwnerNodeGeneration(),
@@ -1000,7 +1003,11 @@ public final class ZLinkServiceM6BWireCodec {
         }
     }
 
-    public record BoundSessionSend(ActorRouteFence actor, long expectedBindingGeneration) {
+    public record BoundSessionSend(ActorRouteFence actor, long expectedBindingGeneration, int channel) {
+        public BoundSessionSend(ActorRouteFence actor, long expectedBindingGeneration) {
+            this(actor, expectedBindingGeneration, -1);
+        }
+
         public BoundSessionSend {
             Objects.requireNonNull(actor, "actor");
             if (expectedBindingGeneration <= 0) {

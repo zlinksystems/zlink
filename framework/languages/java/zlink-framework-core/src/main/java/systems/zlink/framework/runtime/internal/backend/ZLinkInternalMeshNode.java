@@ -641,8 +641,8 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         // Alternate backends may not support command 36 dispatch.
     }
 
-    /** Submits one exact command 42 record and returns its command 43 ACK. */
-    default CompletionStage<byte[]> requestSessionRelocationSeal(
+    /** Sends command 42 and awaits the participant’s one-way command 43. */
+    default CompletionStage<byte[]> sealSessionRelocation(
             RoutingId sessionOwnerNodeRid, byte[] command42, Duration timeout) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Session relocation seal is unavailable"));

@@ -837,13 +837,19 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     @Override
     public CompletionStage<Void> sendRemoteActorBoundSession(
             ZLinkBackendActorRef actor, List<Message> parts) {
+        return sendRemoteActorBoundSession(actor, parts, -1);
+    }
+
+    @Override
+    public CompletionStage<Void> sendRemoteActorBoundSession(
+            ZLinkBackendActorRef actor, List<Message> parts, int channel) {
         BindingEntry current = actorBindings.get(actor.actorId());
         if (current == null
                 || !current.binding().remote()
                 || !current.binding().actor().equals(actor)) {
             return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_FOUND));
         }
-        return owner.sendBoundSession(current.binding(), parts);
+        return owner.sendBoundSession(current.binding(), parts, channel);
     }
 
     @Override

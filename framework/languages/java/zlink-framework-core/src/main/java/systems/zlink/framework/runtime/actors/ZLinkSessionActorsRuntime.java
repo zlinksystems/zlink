@@ -931,7 +931,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                                         actor.ref()
                                                                                 .objectGeneration(),
                                                                         actor.bindingGeneration(),
-                                                                        actor.actorSlot());
+                                                                        actor.actorSlot(),
+                                                                        actor.udpGeneration());
                                                         return new BindingPublication(
                                                                 cleanup, physical, publication);
                                                     }))

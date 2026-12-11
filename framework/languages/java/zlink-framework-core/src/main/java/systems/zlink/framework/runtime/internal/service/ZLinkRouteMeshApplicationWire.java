@@ -195,15 +195,21 @@ public final class ZLinkRouteMeshApplicationWire {
                         tail.getSourceBindingGeneration(), tail.getSourceSessionSequence()));
     }
 
-    public static ServiceRecord boundSession(ZLinkServiceM6BWireCodec.ActorRouteFence actor, long generation) {
-        return ServiceRecord.newBuilder().setBoundSessionSend(BoundSessionSend.newBuilder()
-                .setActor(ZLinkServiceM6BWireCodec.protobufActorRoute(actor)).setExpectedBindingGeneration(generation)
-                .setPayloadDescriptor(ZLinkServiceM6AWireCodec.multipartDescriptor())).build();
+    public static ServiceRecord boundSession(
+            ZLinkServiceM6BWireCodec.ActorRouteFence actor, long generation, int channel) {
+        var body = BoundSessionSend.newBuilder()
+                .setActor(ZLinkServiceM6BWireCodec.protobufActorRoute(actor))
+                .setExpectedBindingGeneration(generation)
+                .setPayloadDescriptor(ZLinkServiceM6AWireCodec.multipartDescriptor());
+        if (channel >= 0) body.setChannel(channel);
+        return ServiceRecord.newBuilder().setBoundSessionSend(body).build();
     }
 
     public static ZLinkServiceM6BWireCodec.BoundSessionSend boundSession(BoundSessionSend body) {
         return new ZLinkServiceM6BWireCodec.BoundSessionSend(
-                ZLinkServiceM6BWireCodec.projectActorRoute(body.getActor()), body.getExpectedBindingGeneration());
+                ZLinkServiceM6BWireCodec.projectActorRoute(body.getActor()),
+                body.getExpectedBindingGeneration(),
+                body.hasChannel() ? body.getChannel() : -1);
     }
 
     private static SpotRouteFence spotRoute(ZLinkServiceM6BWireCodec.SpotRouteFence target) {
