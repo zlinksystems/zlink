@@ -1,0 +1,12 @@
+diff --git a/src/platform/datapath_epoll.c b/src/platform/datapath_epoll.c
+index 7aaa7b0..0cab4e7 100644
+--- a/src/platform/datapath_epoll.c
++++ b/src/platform/datapath_epoll.c
+@@ -248,6 +248,7 @@ DataPathInitialize(
+     Datapath->Features |= CXPLAT_DATAPATH_FEATURE_TCP;
+     CxPlatRefInitializeEx(&Datapath->RefCount, Datapath->PartitionCount);
+     CxPlatDataPathCalculateFeatureSupport(Datapath);
++    Datapath->Features &= ~CXPLAT_DATAPATH_FEATURE_RECV_COALESCING;
+ 
+     if (Datapath->Features & CXPLAT_DATAPATH_FEATURE_SEND_SEGMENTATION) {
+         Datapath->SendDataSize = sizeof(CXPLAT_SEND_DATA);

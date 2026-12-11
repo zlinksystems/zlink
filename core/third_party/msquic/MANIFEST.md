@@ -1,0 +1,23 @@
+# MsQuic v2.6.5
+
+| Item | Value |
+| --- | --- |
+| Upstream tag | [v2.6.5](https://github.com/microsoft/msquic/releases/tag/v2.6.5) |
+| Upstream commit | `a184457bfdc955bf06591583e8b95e0c84267bcb` |
+| Source archive | [v2.6.5 tar.gz](https://codeload.github.com/microsoft/msquic/tar.gz/refs/tags/v2.6.5) |
+| Source archive SHA-256 | `9ebc4eeca8556cf2a4ea45584abaf6db4b776bb57572ed975cb7065e2f3635e3` |
+| License | [MIT](LICENSE) |
+
+The server uses external OpenSSL 3.5.0 or newer with
+`QUIC_TLS_LIB=openssl` and `QUIC_USE_EXTERNAL_OPENSSL=ON`.
+This configuration requires no upstream submodule.
+The import excludes the entire upstream `submodules/` directory, including
+OpenSSL, QuicTLS, clog, GoogleTest and XDP for Windows.
+
+The checkout contains the patched sources. To refresh the import, verify the
+pristine archive before extracting it and apply the patches in order from the
+extracted source root with `patch -p1`.
+
+1. [0001-disable-linux-recv-gro.patch](patches/0001-disable-linux-recv-gro.patch)
+   clears only receive coalescing after Linux epoll datapath feature detection.
+   SHA-256 `71c0a0feec49118fe3c5383eb32780adc1a3bf02caf789d3a39d3f007d53cd86`.
