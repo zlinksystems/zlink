@@ -187,6 +187,7 @@ internal sealed class ZLinkProviderRelocationRepository(IZLinkRelocationStore pr
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             await provider

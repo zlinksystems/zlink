@@ -348,7 +348,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                                         ),
                                     sourceAuthority,
                                     actorRef,
-                                    runtime.ForceStopToken
+                                    sourcePreserved: true
                                 )
                                 .ConfigureAwait(false);
                         relocationMetric.CompleteSource(settlement.Outcome);
@@ -410,67 +410,72 @@ internal sealed class ZLinkActorRemoteJoiner(
         ZLinkAuthoritySnapshot sourceAuthoritySnapshot,
         ZLinkActorAuthorityPayload sourceAuthority,
         ZLinkBackendActorRef sourceActorRef,
-        CancellationToken stopDeadline = default
+        bool sourcePreserved = false
     )
     {
-        if (sourceCaptureStarted)
+        using var sourceStop = runtime.CreateSourceStopDeadline();
+        var stopDeadline = sourceStop.Token;
+        try
         {
-            var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.Context.ActorId);
-            var relocationId = Guid.ParseExact(targetReservationRoute?.HandoffId ?? handoffId, "N");
-            var authority = await authorityStore
-                .ReadAuthorityAsync(key, CancellationToken.None)
-                .ConfigureAwait(false);
-            if (
-                authority is ZLinkAuthorityReadResult.Found current
-                && ZLinkStandaloneActorRelocationPrecommitCoordinator.IsSourcePrecommit(
-                    current.Snapshot,
-                    relocationId
-                )
-            )
+            if (sourceCaptureStarted)
             {
-                ZLinkAuthoritySnapshot restored;
-                try
-                {
-                    restored = await precommit
-                        .AbortSourceAsync(key, relocationId, CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception error)
-                    when (stopDeadline.IsCancellationRequested
-                        && ZLinkLocationStoreFailure.IsIndeterminate(error, CancellationToken.None)
-                    )
-                {
-                    throw ZLinkAuthorityUnsettledAtStopException.ClassifyStopFailure(
-                        sourcePreserved: true,
-                        error: error
-                    );
-                }
+                var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.Context.ActorId);
+                var relocationId = Guid.ParseExact(
+                    targetReservationRoute?.HandoffId ?? handoffId,
+                    "N"
+                );
+                var authority = await authorityStore
+                    .ReadAuthorityAsync(key, stopDeadline)
+                    .ConfigureAwait(false);
                 if (
+                    authority is ZLinkAuthorityReadResult.Found current
+                    && ZLinkStandaloneActorRelocationPrecommitCoordinator.IsSourcePrecommit(
+                        current.Snapshot,
+                        relocationId
+                    )
+                )
+                {
+                    var restored = await precommit
+                        .AbortSourceAsync(key, relocationId, stopDeadline)
+                        .ConfigureAwait(false);
+                    if (
+                        !ZLinkStandaloneActorRelocationPrecommitCoordinator.IsExactSourceAuthority(
+                            new ZLinkAuthorityReadResult.Found(restored),
+                            sourceAuthoritySnapshot,
+                            sourceAuthority,
+                            requireStoreVersion: false
+                        )
+                    )
+                        throw new ZLinkRelocationDataLostException(
+                            "Actor source authority changed during precommit abort."
+                        );
+                    sourcePreserved = true;
+                }
+                else if (
                     !ZLinkStandaloneActorRelocationPrecommitCoordinator.IsExactSourceAuthority(
-                        new ZLinkAuthorityReadResult.Found(restored),
+                        authority,
                         sourceAuthoritySnapshot,
                         sourceAuthority,
-                        requireStoreVersion: false
+                        requireStoreVersion: true
                     )
                 )
                     throw new ZLinkRelocationDataLostException(
-                        "Actor source authority changed during precommit abort."
+                        "Actor source authority changed before rollback."
                     );
             }
-            else if (
-                !ZLinkStandaloneActorRelocationPrecommitCoordinator.IsExactSourceAuthority(
-                    authority,
-                    sourceAuthoritySnapshot,
-                    sourceAuthority,
-                    requireStoreVersion: true
-                )
-            )
-                throw new ZLinkRelocationDataLostException(
-                    "Actor source authority changed before rollback."
-                );
+            if (targetReservationRoute is { } reservation)
+                await AbortTargetReservationBestEffortAsync(reservation, stopDeadline)
+                    .ConfigureAwait(false);
+            if (sourceCaptureStarted)
+                stopDeadline.ThrowIfCancellationRequested();
         }
-        if (targetReservationRoute is { } reservation)
-            await AbortTargetReservationBestEffortAsync(reservation).ConfigureAwait(false);
+        catch (Exception error) when (stopDeadline.IsCancellationRequested)
+        {
+            throw ZLinkAuthorityUnsettledAtStopException.ClassifyStopFailure(
+                sourcePreserved,
+                error
+            );
+        }
         List<Exception>? failures = null;
         if (sourceCaptureStarted)
         {
@@ -1135,6 +1140,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                     sourceAuthoritySnapshot.OwnerLeaseGeneration
                 );
                 ZLinkSourceSettlementResult settlement;
+                using var sourceStop = runtime.CreateSourceStopDeadline();
                 try
                 {
                     settlement = await ZLinkStandaloneActorRelocationRuntime
@@ -1158,7 +1164,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                             registration.Locations.Options.PollingInterval,
                             cancellationToken,
                             () => sourceNode.Node.ObservePeerRoute(targetNodeRid),
-                            runtime.ForceStopToken,
+                            sourceStop.Token,
                             (
                                 leave,
                                 () =>
@@ -1568,7 +1574,8 @@ internal sealed class ZLinkActorRemoteJoiner(
     }
 
     private async ValueTask AbortTargetReservationBestEffortAsync(
-        TargetAdmissionReservationRoute reservation
+        TargetAdmissionReservationRoute reservation,
+        CancellationToken stopDeadline
     )
     {
         try
@@ -1586,6 +1593,11 @@ internal sealed class ZLinkActorRemoteJoiner(
                 reservation.HandoffId,
                 reservation.ReservationToken
             );
+            if (stopDeadline.IsCancellationRequested)
+            {
+                ZLinkMessageParts.DisposeAll(parts);
+                return;
+            }
             var replyParts = await runtime
                 .RequestToSpotViaRouterChannelAsync(
                     reservation.RouterChannelId,
@@ -1597,7 +1609,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                     reservation.TargetOwnerLeaseGeneration,
                     parts,
                     registration.DefaultRequestTimeout,
-                    CancellationToken.None
+                    stopDeadline
                 )
                 .ConfigureAwait(false);
             _ =
@@ -1750,13 +1762,27 @@ internal sealed class ZLinkActorRemoteJoiner(
         // callback. Fence new operations now, but retain the exact source
         // activation until FinalizeMigratedSourceAsync retires both together.
         actorState.FenceRuntimeGeneration();
-        await actorSessionManager
-            .ReleaseActorLocationAfterMoveAsync(
-                actorState,
-                sourceAuthoritySnapshot,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        using var sourceStop = runtime.CreateSourceStopDeadline();
+        var stopDeadline = sourceStop.Token;
+        using var cleanup = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            stopDeadline
+        );
+        try
+        {
+            await actorSessionManager
+                .ReleaseActorLocationAfterMoveAsync(
+                    actorState,
+                    sourceAuthoritySnapshot,
+                    cleanup.Token
+                )
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stopDeadline.IsCancellationRequested)
+        {
+            // The target authority is confirmed. Finish retiring the local source
+            // without submitting further Store cleanup.
+        }
     }
 }
 
