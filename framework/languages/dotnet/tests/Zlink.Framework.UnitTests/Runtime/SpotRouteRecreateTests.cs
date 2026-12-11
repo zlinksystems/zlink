@@ -176,8 +176,8 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
         try
         {
             using var head = Message.From(
-                ZLinkServiceWireCodec.EncodeSpot(
-                    ServiceWireConstants.Command.SpotRequest,
+                ZLinkServiceWireCodec.EncodeSpotRecord(
+                    true,
                     1,
                     new MeshOperationId(1, 1),
                     "source-spot",
@@ -189,12 +189,13 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
                         : target.Status().LifecycleGeneration ^ 1UL,
                     spot.AuthorityOwnerGeneration,
                     1,
-                    hasMetadata: false
+                    hop: 0,
+                    payloadBytes: 4 + 4 + "probe"u8.Length
                 )
             );
             using var probe = Message.From("probe");
             using var payload = Message.From(
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart([probe])
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([probe])
             );
             var reply = await source.RequestDirectWireAsync(
                 target.RoutingId,
@@ -204,14 +205,13 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
             );
             try
             {
+                Assert.Single(reply);
                 Assert.True(
-                    ZLinkServiceWireCodec.TryDecodeReply(
-                        Assert.Single(reply).AsReadOnlySpan(),
-                        out var decoded,
-                        out var error
+                    ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(
+                        reply, out var decoded,
+                        Zlink.Framework.Runtime.Protocol.ServiceWireV1.MeshOperationKind.SpotRequest
                     )
                 );
-                Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
                 Assert.Equal((int)RequestResult.Conflict, decoded.TerminalResult);
                 Assert.Equal(
                     inactive

@@ -156,6 +156,24 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         return result;
     }
 
+    internal static Message EncodeMultipartPayloadMessage(IReadOnlyList<Message> parts)
+    {
+        var length = GetMultipartPayloadLength(parts);
+        EnsureRepresentableEncodedLength(length);
+        var message = Message.Allocate(checked((int)length));
+        try
+        {
+            ObserveEncoding("packed-write");
+            WriteMultipartPayload(message.AsSpan(), 0, parts);
+            return message;
+        }
+        catch
+        {
+            message.Dispose();
+            throw;
+        }
+    }
+
     internal static bool TryDecodeMultipartView(Message frame, out ZLinkMultipartPayloadView parts) =>
         TryDecodeMultipartView(frame, frame.AsReadOnlySpan(), 0, out parts);
 
@@ -303,7 +321,7 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         return result;
     }
 
-    private static long GetMultipartPayloadLength(IReadOnlyList<Message> parts)
+    internal static long GetMultipartPayloadLength(IReadOnlyList<Message> parts)
     {
         EnsureParts(parts);
         long size = sizeof(uint);
@@ -372,19 +390,20 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         WriteMultipartPayload(result, payloadOffset, parts);
     }
 
-    internal static Message EncodeFrameworkMultipartMessage(
+    internal static Message EncodeMultipartPayloadMessage(
         ZLinkEnvelopeCodec.EncodedHeader header,
         ReadOnlySpan<byte> body
     )
     {
         var headerSize = header.Size;
-        var encodedLength = GetEnvelopeLength(3L * sizeof(uint) + headerSize + body.Length);
+        var encodedLength = 3L * sizeof(uint) + headerSize + body.Length;
         EnsureRepresentableEncodedLength(encodedLength);
         var result = Message.Allocate(checked((int)encodedLength));
         try
         {
             var destination = result.AsSpan();
-            var offset = WriteFrameworkMultipartHeader(destination, encodedLength);
+            ObserveEncoding("packed-write");
+            var offset = 0;
             BinaryPrimitives.WriteUInt32BigEndian(destination[offset..], 2);
             offset += sizeof(uint);
             header.WriteTo(WritePartLength(destination, ref offset, headerSize));

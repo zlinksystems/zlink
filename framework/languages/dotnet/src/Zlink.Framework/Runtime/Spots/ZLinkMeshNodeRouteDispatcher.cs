@@ -714,6 +714,9 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         CancellationToken cancellationToken
     )
     {
+        var metadata = header.Metadata is { Count: > 0 } values
+            ? new ZLinkMessageMetadata(values)
+            : ZLinkMessageMetadata.Empty;
         switch (header.Kind)
         {
             case ZLinkMessageKind.Request:
@@ -741,7 +744,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                                     s.cancellationToken
                                 ),
                             cancellationToken,
-                            received.Metadata,
+                            metadata,
                             received.SourceNodeRid,
                             received.ReceivedAt
                         )
@@ -770,7 +773,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                                     s.cancellationToken
                                 ),
                             cancellationToken,
-                            received.Metadata,
+                            metadata,
                             received.SourceNodeRid,
                             received.ReceivedAt
                         )
@@ -784,7 +787,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                             commandView,
                             header,
                             cancellationToken,
-                            received.Metadata,
+                            metadata,
                             received.SourceNodeRid,
                             received.ReceivedAt
                         )
@@ -796,7 +799,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                             received.Parts,
                             header,
                             cancellationToken,
-                            received.Metadata,
+                            metadata,
                             received.SourceNodeRid,
                             received.ReceivedAt
                         )

@@ -188,6 +188,27 @@ internal static class ZLinkEnvelopeCodec
         return ZLinkMessageParts.Create(EncodeHeader(header), body);
     }
 
+    internal static Message? AttachRouteMetadata(
+        ref IReadOnlyList<Message> parts, ReadOnlyMemory<byte> encodedMetadata
+    )
+    {
+        if (encodedMetadata.IsEmpty)
+            return null;
+        if (!ZLinkMeshMetadataCodec.TryDecode(encodedMetadata.Span, out var metadata))
+            throw new InvalidDataException("Invalid RouteMesh application metadata.");
+        if (metadata.Values.Count == 0)
+            return null;
+
+        var header = ProtoChannelHeader.Parser.ParseFrom(parts[0].AsReadOnlySpan());
+        header.Metadata.Clear();
+        WriteMetadata(header, metadata.Values);
+        var projected = parts.ToArray();
+        var encoded = Message.From(header.ToByteArray());
+        projected[0] = encoded;
+        parts = projected;
+        return encoded;
+    }
+
     public static Message EncodeHeader(ZLinkEnvelopeHeader header) =>
         EncodeHeader(header, header.ContentType);
 
@@ -225,7 +246,7 @@ internal static class ZLinkEnvelopeCodec
             ref contentType
         );
         if (body is null && bodyType != typeof(ZLinkMessage) || bodyType is null)
-            return ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+            return ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
                 PrepareHeader(header, contentType),
                 ReadOnlySpan<byte>.Empty
             );
@@ -233,14 +254,14 @@ internal static class ZLinkEnvelopeCodec
         if (serializer is null && bodyType != typeof(Message) && bodyType != typeof(ZLinkMessage))
         {
             using var payload = ZLinkFrameworkJsonPayloadCodec.SerializePooled(body, bodyType);
-            return ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+            return ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
                 PrepareHeader(header, contentType),
                 payload.WrittenSpan
             );
         }
 
         using var bodyMessage = EncodeBody(body, bodyType, serializer, codecs, ref contentType);
-        return ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+        return ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
             PrepareHeader(header, contentType),
             bodyMessage.AsReadOnlySpan()
         );
@@ -524,16 +545,18 @@ internal static class ZLinkEnvelopeCodec
         if (header.Topic is not null)
             proto.Topic = header.Topic;
         if (header.Metadata is { Count: > 0 } metadata)
-        {
-            foreach (
-                var (key, value) in metadata.OrderBy(
-                    pair => pair.Key,
-                    ZLinkMeshMetadataCodec.Utf8ByteComparer
-                )
-            )
-                proto.Metadata.Add(new ProtoMetadataEntry { Key = key, Value = value });
-        }
+            WriteMetadata(proto, metadata);
         return proto;
+    }
+
+    private static void WriteMetadata(
+        ProtoChannelHeader header, IReadOnlyDictionary<string, string> metadata
+    )
+    {
+        foreach (var (key, value) in metadata.OrderBy(
+            static pair => pair.Key, ZLinkMeshMetadataCodec.Utf8ByteComparer
+        ))
+            header.Metadata.Add(new ProtoMetadataEntry { Key = key, Value = value });
     }
 
     private static ZLinkEnvelopeHeader FromProto(
