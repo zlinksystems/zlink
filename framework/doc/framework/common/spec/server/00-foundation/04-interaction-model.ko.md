@@ -285,8 +285,8 @@ channel이다. 현재 연결이 준비되고 publish topic이 등록한 topic �
 [Channel messaging §7](../02-channel-transport/02-channel-messaging.ko.md#7-classic-fanout과의-경계liveness-beacon-topic-예약)이 정한다. Publisher는 연결 전 또는 연결 단절 중 event를 저장하지
 않고, 다시 연결된 뒤 다시 보내지 않는다.
 
-- **Publisher call은 publisher socket send timeout까지 local admission을 기다리는 비동기
-  terminator 하나만 제공한다.** Subscriber가 0이어도 local publisher queue가 event를 수락하면
+- **Publisher call은 publisher socket send timeout까지 local admission을 기다린다.** 종결자는 다른 one-way와 같이
+  비동기 terminator와 동기 blocking 종결자다([Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)). Subscriber가 0이어도 local publisher queue가 event를 수락하면
   결과값 없이 정상 완료한다. 이 완료는 subscriber 수신이나 handler 완료를 뜻하지 않는다.
 - **Publish의 공통 입력은 ChannelName, topic과 typed event다.** Typed event의
   [packet name](02-glossary.ko.md#packet-name)을 topic으로 사용하는 편의 호출도 같은

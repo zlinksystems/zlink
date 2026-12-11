@@ -319,8 +319,9 @@ and matching are defined by
 [Channel messaging §7](../02-channel-transport/02-channel-messaging.en.md#7-the-boundary-with-classic-fanout-reserved-liveness-beacon-topic). The publisher doesn't store an event before connection or during a
 disconnection, and doesn't replay it after reconnecting.
 
-- **The publisher call provides only a single async terminator that waits for
-  local admission up to the publisher socket's send timeout.** Even with 0
+- **The publisher call waits for local admission up to the publisher socket's send timeout.** Like other
+  one-way calls, its terminators are the async terminator and the synchronous blocking terminator
+  ([Submit and completion §4](../01-execution/01-submit-and-completion.en.md#4-one-way-submit--the-admission-boundary)). Even with 0
   subscribers, it completes normally with no return value once the local
   publisher queue accepts the event. This completion doesn't mean subscriber
   receipt or handler completion.
