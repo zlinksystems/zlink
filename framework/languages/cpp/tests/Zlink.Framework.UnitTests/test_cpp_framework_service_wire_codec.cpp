@@ -1229,29 +1229,33 @@ int main (int argc, char **argv)
         assert (protocol::decode_bound_session_bind (encoded) == bound_bind);
     }
 
-    for (auto malformed : std::vector<std::vector<std::uint8_t>>{
-           [&] {
-               auto value = encoded_bound_send;
-               value.back () = 0;
-               return value;
-           }(),
-           [&] {
-               auto value = protocol::encode_bound_session_bind (
-                 {.correlation = 9,
-                  .actor = bound_actor,
-                  .session_routing_id = {'s'},
-                  .binding = {.state = protocol::bound_session_binding_state_t::active,
-                              .generation = 7}});
-               value[value.size () - 10] = 3;
-               return value;
-           }()}) {
+    {
+        auto malformed = encoded_bound_send;
+        malformed.back () = 0;
         bool rejected = false;
         try {
-            if (malformed[3] == static_cast<std::uint8_t> (protocol::command::boundSessionSend)) {
-                static_cast<void> (protocol::decode_bound_session_send (malformed));
-            } else {
-                static_cast<void> (protocol::decode_bound_session_bind (malformed));
-            }
+            static_cast<void> (protocol::decode_bound_session_send (malformed));
+        }
+        catch (const protocol::service_wire_error_t &) {
+            rejected = true;
+        }
+        assert (rejected);
+    }
+    {
+        const auto encoded = protocol::encode_bound_session_bind (
+          {.correlation = 9,
+           .actor = bound_actor,
+           .session_routing_id = {'s'},
+           .binding = {.state = protocol::bound_session_binding_state_t::active,
+                       .generation = 7}});
+        zlink::framework::service::v1::ServiceRecord record;
+        assert (record.ParseFromArray (encoded.data (), static_cast<int> (encoded.size ())));
+        record.mutable_bound_session_bind ()->mutable_binding ()->clear_case_1 ();
+        const auto malformed = record.SerializeAsString ();
+        bool rejected = false;
+        try {
+            static_cast<void> (protocol::decode_bound_session_bind ({
+              reinterpret_cast<const std::uint8_t *> (malformed.data ()), malformed.size ()}));
         }
         catch (const protocol::service_wire_error_t &) {
             rejected = true;
