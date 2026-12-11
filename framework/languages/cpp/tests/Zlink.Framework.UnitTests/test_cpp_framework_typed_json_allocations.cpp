@@ -158,16 +158,18 @@ void verify_mixed_decode_allocations ()
     using namespace zlink::detail::json_profile;
     using zlink::framework::tests::count_allocations;
     constexpr int item_count = 1527;
-    mixed_allocation_dto_t input{{}, std::string (64, 'p'), std::string (64, 'r'),
-                                 std::string (64, 's'), std::string (64, 'd')};
+    mixed_allocation_dto_t input{{},
+                                 std::string (64, 'p'),
+                                 std::string (64, 'r'),
+                                 std::string (64, 's'),
+                                 std::string (64, 'd')};
     input.items.reserve (item_count);
     for (int i = 0; i < item_count; ++i)
         input.items.push_back ({i % 9 + 1, "item-" + std::to_string (10000000 + i), i % 32});
     const auto wire = encode (input);
     std::optional<mixed_allocation_dto_t> decoded;
-    const auto allocations = count_allocations ([&] {
-        decoded = try_decode<mixed_allocation_dto_t> (wire.begin (), wire.end ());
-    });
+    const auto allocations = count_allocations (
+      [&] { decoded = try_decode<mixed_allocation_dto_t> (wire.begin (), wire.end ()); });
     // One allocation each for the frame stack and item storage, plus four owned strings.
     constexpr std::size_t expected_allocations = 6;
     std::cout << "mixed_items=" << item_count << " decode_new=" << allocations

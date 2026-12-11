@@ -32,7 +32,8 @@ sax_event read_value (yyjson_val *value)
             return {.kind = sax_kind::string,
                     .text = {yyjson_get_str (value), yyjson_get_len (value)}};
         case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_UINT:
-            return {.kind = sax_kind::unsigned_integer, .unsigned_integer = yyjson_get_uint (value)};
+            return {.kind = sax_kind::unsigned_integer,
+                    .unsigned_integer = yyjson_get_uint (value)};
         case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_SINT:
             return {.kind = sax_kind::integer, .integer = yyjson_get_sint (value)};
         case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_REAL:
