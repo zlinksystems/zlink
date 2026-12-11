@@ -16,6 +16,12 @@ import type {
 
 const { InstanceOperationKind } = zlink.framework.service.v1;
 const [, routeMeshCase] = RUNTIME_RULES['route-mesh-message-size-integrity'];
+const [, instanceOperationCommand] = RUNTIME_RULES['instance-operation-timeout-ownership'];
+
+type StatefulCapabilityMessage = (typeof RUNTIME_RULES)['stateful-capability-integrity'][0];
+type StatefulCapabilityVector = Parameters<
+  (typeof zlink.framework.service.v1)[StatefulCapabilityMessage]['encode']
+>[0];
 
 const stateByWire = [undefined, 'preparing', 'serving', 'draining', 'stopped', 'error'] as const;
 const roleByWire = [undefined, 'none', 'client', 'server'] as const;
@@ -50,7 +56,7 @@ export function serviceRecordCommand(wire: ServiceWireValue): number | undefined
 export function serviceRecordCorrelation(wire: ServiceWireValue): bigint | undefined {
   const name = wire.command as CommandName;
   const body = wire[name] as ServiceWireValue | undefined;
-  const candidate = name === 'instanceSpot'
+  const candidate = name === instanceOperationCommand
     ? (body?.replyRoute as ServiceWireValue | undefined)?.replyRouteId
     : body?.correlation;
   return typeof candidate === 'bigint' && candidate > 0n && candidate <= BOUNDS.signed64Max ? candidate : undefined;
@@ -77,7 +83,7 @@ export function decodeRouteMeshIngress(
     name === 'userSpotClose' ||
     name === 'actorCreate' ||
     name === 'relocationPrepare' ||
-    (name === 'instanceSpot' &&
+    (name === instanceOperationCommand &&
       body.operationKind === InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST);
   if (request !== requiresRequest || command === ServiceWireCommand.reply) {
     throw new RouteMeshCategoryError(wire);
@@ -102,7 +108,7 @@ export function encodeRouteMeshAdmission(
         type: entry.stableType,
         relocationPolicy: policyByWire.indexOf(entry.policy)
       }))
-    },
+    } satisfies StatefulCapabilityVector,
     maintenanceWave: descriptor.maintenanceWave,
     protocolCapabilities: { items: descriptor.protocolCapabilities },
     objectRole: roleByWire.indexOf(descriptor.objectRole),

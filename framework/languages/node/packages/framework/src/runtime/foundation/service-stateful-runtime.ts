@@ -1,3 +1,4 @@
+import { RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { ZLinkStateLane, startOutsideStateLane } from '../execution/state-lane';
 import { requestTerminalError } from '../messaging/request-deadline';
@@ -511,6 +512,11 @@ export interface ServiceUserSpotOperationHandler {
     signal: AbortSignal
   ): Promise<ServiceUserSpotOperationResult>;
 }
+
+const [, instancePlacementCommand] = RUNTIME_RULES['instance-placement-authority-fence'];
+const [, userSpotCreateCommand] = RUNTIME_RULES['user-spot-terminal-operation-integrity'];
+const [, replacementAuthorityCommand] = RUNTIME_RULES['transport-source-matches-actor-authority-target'];
+type ExactRetiredBindingCommand = (typeof RUNTIME_RULES)['receiver-applies-only-to-exact-retired-binding'][1];
 
 /**
  * Owns M6B routing, identity fences and terminal operations. Application turns
@@ -2759,11 +2765,11 @@ export class ServiceStatefulRuntime {
         return await this.replySessionBind(ingress, record);
       case 'boundSessionClose':
         return await this.handleBoundSessionClose(ingress, record);
-      case 'boundSessionReplaced':
+      case replacementAuthorityCommand:
         return this.handleBoundSessionReplaced(ingress, record);
       case 'boundSessionSend':
         return await this.deliverBoundSession(ingress, record, payloadFrame);
-      case 'instanceSpot': {
+      case instancePlacementCommand: {
         if (record.activation === 'ready' && record.operationKind === 'send') {
           if (this.spotMessageFollow.size > 0) {
             const route = this.findSpotMessageFollow(
@@ -2813,7 +2819,7 @@ export class ServiceStatefulRuntime {
           metadataFrame
         );
       }
-      case 'userSpotCreate':
+      case userSpotCreateCommand:
       case 'userSpotClose':
       case 'actorCreate':
         return this.handleUserSpotOperation(ingress, record);
@@ -3525,7 +3531,7 @@ export class ServiceStatefulRuntime {
 
   validateInstanceIngress(
     ingress: RawServiceIngressRecord,
-    record: Extract<ServiceStatefulWireRecord, { readonly kind: 'instanceSpot' }>
+    record: Extract<ServiceStatefulWireRecord, { readonly kind: typeof instancePlacementCommand }>
   ): void {
     // The raw MeshNode already validated the forwarding peer's current connection.
     if (ingress.command === M6bServiceWireCommand.instanceSpotFollow) return;
@@ -4269,7 +4275,7 @@ export class ServiceStatefulRuntime {
    */
   private handleBoundSessionReplaced(
     ingress: RawServiceIngressRecord,
-    record: Extract<ServiceStatefulWireRecord, { readonly kind: 'boundSessionReplaced' }>
+    record: Extract<ServiceStatefulWireRecord, { readonly kind: ExactRetiredBindingCommand }>
   ): RawServicePumpResult {
     const authority = record.actorAuthority;
     if (authority.actor.nodeRid !== ingress.sourceRoutingId) {
@@ -4852,7 +4858,7 @@ export class ServiceStatefulRuntime {
       return 'protocolError';
     }
     const target =
-      record.kind === 'userSpotCreate' || record.kind === 'actorCreate'
+      record.kind === userSpotCreateCommand || record.kind === 'actorCreate'
         ? record.reservation
         : record.target;
     if (
@@ -4945,7 +4951,7 @@ export class ServiceStatefulRuntime {
     const deadline = operationDeadline(record.deadlineUnixMs);
     try {
       const result =
-        record.kind === 'userSpotCreate'
+        record.kind === userSpotCreateCommand
           ? await handler.create(record, deadline.signal)
           : record.kind === 'userSpotClose'
             ? await handler.close(record, deadline.signal)
@@ -6774,7 +6780,7 @@ function exactRetiredDelivery(
 }
 
 function replacementNoticeKey(
-  record: Extract<ServiceStatefulWireRecord, { readonly kind: 'boundSessionReplaced' }>
+  record: Extract<ServiceStatefulWireRecord, { readonly kind: ExactRetiredBindingCommand }>
 ): string {
   return (
     `${actorKey(record.actorAuthority.actor)}\0${record.retiredSession.sessionOwnerNodeRid}` +
