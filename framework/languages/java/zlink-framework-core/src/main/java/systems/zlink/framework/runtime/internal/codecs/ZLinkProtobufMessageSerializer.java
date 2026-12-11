@@ -1,4 +1,4 @@
-package systems.zlink.framework.codecs.protobuf;
+package systems.zlink.framework.runtime.internal.codecs;
 
 import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.InvalidProtocolBufferException;
@@ -15,10 +15,10 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 
-final class ZLinkProtobufMessageSerializer
+public final class ZLinkProtobufMessageSerializer
         implements ZLinkMessageSerializer, ZLinkOwnedMessageSerializer {
     private static final String PARSER_METHOD_NAME = "parser";
-    static final ZLinkProtobufMessageSerializer INSTANCE = new ZLinkProtobufMessageSerializer();
+    public static final ZLinkProtobufMessageSerializer INSTANCE = new ZLinkProtobufMessageSerializer();
     private final ClassValue<Parser<?>> parsers =
             new ClassValue<>() {
                 @Override
@@ -54,10 +54,14 @@ final class ZLinkProtobufMessageSerializer
         }
         throw new IllegalArgumentException(
                 "Protobuf codec cannot serialize value of type "
-                        + ZLinkProtobufPayloads.valueTypeName(value));
+                        + valueTypeName(value));
     }
 
-    static boolean canSerialize(Class<?> type) {
+    private static String valueTypeName(Object value) {
+        return value == null ? "null" : value.getClass().getName();
+    }
+
+    public static boolean canSerialize(Class<?> type) {
         return type != null && MessageLite.class.isAssignableFrom(type);
     }
 

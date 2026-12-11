@@ -17,7 +17,6 @@ import systems.zlink.bench.withgrpc.shared.BenchGamePayload;
 import systems.zlink.bench.withgrpc.shared.BenchMetricHeader;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.channels.ZLinkRouteClient;
-import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
 import systems.zlink.framework.spring.EnableZLinkFramework;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
 
@@ -27,8 +26,8 @@ import java.time.Duration;
  * {@code zlink-framework-java} client: RouteMesh messaging to an explicit node RID.
  *
  * <p>spec section 8.1: {@code zlink-framework-core} through its public host, the Spring Boot
- * starter, with the protobuf codec from {@code zlink-framework-codec-protobuf}. No internal package
- * is used (G4). The host is stood up once, outside every measured window.
+ * starter. Core selects its built-in Protobuf codec for generated message types. No internal
+ * package is used (G4). The host is stood up once, outside every measured window.
  */
 public final class FrameworkStack implements AutoCloseable {
     private static final RoutingId SERVER = RoutingId.from(BenchContract.SERVER_ROUTING_ID);
@@ -179,7 +178,6 @@ public final class FrameworkStack implements AutoCloseable {
         @Bean
         ZLinkFrameworkConfigurer benchClientFramework(PeerEndpoint endpoint) {
             return options -> {
-                options.codecs().use(ZLinkProtobufCodec.defaultCodec());
                 if (System.getenv("BENCH_FLOW_TRACE") != null) {
                     options.configureDispatch()
                             .messageFlow(
