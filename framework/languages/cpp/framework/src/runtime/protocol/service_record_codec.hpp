@@ -56,6 +56,15 @@ actor_left_command_t read_actor_left (const service::v1::ActorLeft &record);
 actor_destroy_command_t read_actor_destroy (const service::v1::ActorDestroy &record);
 message_follow_notice_t read_message_follow (const service::v1::MessageFollow &record);
 
+session_relocation_seal_t read_session_relocation_seal (const service::v1::SessionRelocationSeal &record);
+session_relocation_sealed_t read_session_relocation_sealed (const service::v1::SessionRelocationSealed &record);
+session_relocation_route_t read_session_relocation_route (const service::v1::SessionRelocationRoute &record);
+
+std::vector<std::vector<std::uint8_t>> encode_reply_relay_service_record (
+  const reply_relay_t &relay, const application_payload_t *payload);
+reply_relay_t read_reply_relay (const service::v1::ReplyRelay &record);
+reply_relay_ack_t read_reply_relay_ack (const service::v1::ReplyRelayAck &record);
+
 struct service_control_record_t
 {
     service::v1::ServiceRecord record;
