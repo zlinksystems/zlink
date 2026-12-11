@@ -1676,22 +1676,16 @@ test('a Spot claim resolved during a deadline latch is checked before dequeue', 
 });
 
 test('a discarded Store outage does not block a new Instance Spot request', async (t) => {
-  const { runtime, execution, clock } = await fixture(t, false, 'instance_spot');
+  const scenario = await fixture(t, false, 'instance_spot');
+  const { runtime, execution } = scenario;
   const admission = new ZLinkRuntimeAdmissionGate(() => runtime.ownerAdmissionOpen);
   admission.setExecutionRuntime(() => runtime);
   admission.register('play');
 
-  runtime.discardExecution(execution);
-  const outage = {
-    discarded: false,
-    cutoffMs: clock.now() + 1,
-    retained: new Map([[new WeakRef(execution), { phase: 'recovering' }]]),
-    retainedByOwner: new WeakMap()
-  };
-
-  runtime.storeOutage = outage;
+  await scenario.outage();
+  assert.equal(await scenario.renew(false, 600), true);
   assert.equal(admission.accepts('play', ReceiveKind.SpotRequest), false);
-  outage.discarded = true;
+  scenario.tick(1300);
 
   assert.equal(runtime.ownerLeaseUsable, true);
   assert.equal(runtime.ownerAdmissionOpen, true);
