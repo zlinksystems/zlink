@@ -7600,7 +7600,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 }
                 if (ZLinkServiceWireCodec.TryProjectInstanceSpotActivation(instance, out var activation))
                 {
-                    ProcessInstanceSpotActivation(sourceRid, generation, activation, received, payload, instanceMetadata);
+                    ProcessInstanceSpotActivation(
+                        sourceRid, generation, activation, ref ownership, payload, instanceMetadata
+                    );
                     return false;
                 }
             }
@@ -8256,7 +8258,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 received.Reply(),
                 [
                     parsedCorrelation.HasValue
-                        ? ZLinkServiceWireCodec.EncodeApplicationReply(
+                        ? ZLinkServiceWireCodec.EncodeInstanceSpotReply(
                             correlation,
                             RequestResult.ProtocolError,
                             (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
@@ -9035,15 +9037,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private void ProcessInstanceSpotActivation(
         RoutingId sourceRid,
         ulong sourceGeneration,
-        ZLinkServiceWireCodec.InstanceSpotActivationRecord record,
-        Received received,
+        InstanceSpotActivationOperation operation,
+        ref RawIngressOwnership ownership,
         ZLinkMultipartPayloadView payload,
         ReadOnlyMemory<byte>? metadata
     )
     {
         var target = RunState(() => _instanceSpotActivationTarget);
+        var received = ownership.Receipt;
 
-        var operation = record.Operation;
         var request = operation.IsRequest;
         if (
             request
@@ -9106,14 +9108,28 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return;
         }
 
-        // The activation target can retain its payload for durable recovery.
-        // Take one owned copy per part at that handoff.
-        var activationPayload = new ReadOnlyMemory<byte>[payload.Count];
-        for (var index = 0; index < payload.Count; index++)
-            activationPayload[index] = payload.GetMemory(index);
-        RunRoutedOperation(() =>
-            CompleteInstanceSpotActivationAsync(operation, target, metadata, activationPayload, nativeReply)
-        );
+        var payloadOwner = ownership.TakeApplicationOwner();
+        var scheduled = false;
+        try
+        {
+            scheduled = RunRoutedOperation(async () =>
+            {
+                // The activation target can retain its payload for durable recovery.
+                // Transfer it from the native view when the activation work starts.
+                var activationPayload = new ReadOnlyMemory<byte>[payload.Count];
+                using (payloadOwner)
+                    for (var index = 0; index < payload.Count; index++)
+                        activationPayload[index] = payload.GetMemory(index);
+                await CompleteInstanceSpotActivationAsync(
+                    operation, target, metadata, activationPayload, nativeReply
+                ).ConfigureAwait(false);
+            });
+        }
+        finally
+        {
+            if (!scheduled)
+                payloadOwner.Dispose();
+        }
     }
 
     private async Task CompleteInstanceSpotActivationAsync(
@@ -9181,7 +9197,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var payload = terminal.Result == RequestResult.Ok && terminal.ReplyParts.Count > 0
             ? ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(terminal.ReplyParts)
             : null;
-        var head = ZLinkServiceWireCodec.EncodeApplicationReply(
+        var head = ZLinkServiceWireCodec.EncodeInstanceSpotReply(
             operation.ReplyRouteId, terminal.Result, (uint)terminal.FailureCode, payload?.Length
         );
         ReadOnlyMemory<byte>[] wire = payload is null ? [head] : [head, payload];
@@ -9248,7 +9264,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 ? ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(replyParts)
                 : ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(replyParts);
             var head = serviceRecord
-                ? ZLinkServiceWireCodec.EncodeApplicationReply(stateful.Correlation, result, failureCode, payload?.Length)
+                ? ZLinkServiceWireCodec.EncodeInstanceSpotReply(stateful.Correlation, result, failureCode, payload?.Length)
                 : ZLinkServiceWireCodec.EncodeReply(stateful.Correlation, (int)result, failureCode);
             ReadOnlyMemory<byte>[] wire = payload is null ? [head] : [head, payload];
             PendingNativeTerminalReply pending;
@@ -12296,7 +12312,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         IReadOnlyList<Message> parts, bool serviceRecord, out ZLinkServiceWireCodec.ReplyRecord reply)
     {
         reply = default;
-        return serviceRecord ? ZLinkServiceWireCodec.TryDecodeApplicationReply(parts, out reply)
+        return serviceRecord ? ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(parts, out reply)
             : parts.Count != 0 && ZLinkServiceWireCodec.TryDecodeReply(parts[0].AsReadOnlySpan(), out reply, out _);
     }
 

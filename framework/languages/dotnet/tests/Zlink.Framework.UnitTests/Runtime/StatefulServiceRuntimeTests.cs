@@ -234,15 +234,12 @@ public sealed partial class StatefulServiceRuntimeTests
         );
 
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeInstanceSpotActivation(
-                encoded,
-                out var decoded,
-                out var error
-            )
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 2, out var wire, out var error, payloadBytes: 8)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
-        Assert.True(decoded.HasMetadata);
-        Assert.Equal(operation, decoded.Operation);
+        Assert.NotNull(wire.InstanceSpot.Metadata);
+        Assert.True(ZLinkServiceWireCodec.TryProjectInstanceSpotActivation(wire.InstanceSpot, out var decoded));
+        Assert.Equal(operation, decoded);
 
         var invalidRoute = Pb.ServiceRecord.Parser.ParseFrom(encoded);
         var metadata = Assert.Single(invalidRoute.InstanceSpot.Metadata.Items);
@@ -251,20 +248,12 @@ public sealed partial class StatefulServiceRuntimeTests
         invalidRoute.InstanceSpot.Route = new Pb.InstanceRouteV1();
         var invalidRouteKind = invalidRoute.ToByteArray();
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeInstanceSpotActivation(
-                invalidRouteKind,
-                out _,
-                out var routeKindError
-            )
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(invalidRouteKind, 2, out _, out var routeKindError, payloadBytes: 8)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, routeKindError);
 
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeInstanceSpotActivation(
-                [.. encoded, 0],
-                out _,
-                out var trailingError
-            )
+            ZLinkServiceWireCodec.TryDecodeServiceRecord([.. encoded, 0], 2, out _, out var trailingError, payloadBytes: 8)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailingError);
     }
@@ -4525,7 +4514,7 @@ public sealed partial class StatefulServiceRuntimeTests
             try
             {
                 Assert.Single(reply);
-                Assert.True(ZLinkServiceWireCodec.TryDecodeApplicationReply(reply, out var terminal));
+                Assert.True(ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(reply, out var terminal));
                 Assert.Equal((int)RequestResult.ProtocolError, terminal.TerminalResult);
                 Assert.Equal(
                     (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,

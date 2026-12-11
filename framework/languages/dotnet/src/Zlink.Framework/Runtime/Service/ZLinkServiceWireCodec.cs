@@ -86,11 +86,6 @@ internal static partial class ZLinkServiceWireCodec
 
     internal readonly record struct ActorJoinRequestRecord(ActorJoinRequest Request);
 
-    internal readonly record struct InstanceSpotActivationRecord(
-        InstanceSpotActivationOperation Operation,
-        bool HasMetadata
-    );
-
     internal readonly record struct AdmissionRecord(
         string MeshName,
         string SecurityIdentity,
@@ -1583,19 +1578,6 @@ internal static partial class ZLinkServiceWireCodec
         payloadBytes
     );
 
-    internal static bool TryDecodeInstanceSpotReady(
-        ReadOnlySpan<byte> bytes,
-        out StatefulRecord record,
-        out RoutingId sourceNodeRid
-    )
-    {
-        record = default;
-        sourceNodeRid = default;
-        return TryDecodeServiceRecord(bytes, 2, out var wire, out _, payloadBytes: 0)
-            && wire.InstanceSpot is { } instance
-            && TryProjectInstanceSpotReady(instance, out record, out sourceNodeRid);
-    }
-
     internal static bool TryProjectInstanceSpotReady(
         Pb.InstanceSpot wire,
         out StatefulRecord record,
@@ -1779,49 +1761,31 @@ internal static partial class ZLinkServiceWireCodec
         return wire.ToByteArray();
     }
 
-    internal static bool TryDecodeInstanceSpotActivation(
-        ReadOnlySpan<byte> bytes,
-        out InstanceSpotActivationRecord record,
-        out DecodeError error
-    )
-    {
-        record = default;
-        if (!TryDecodeServiceRecord(bytes, 2, out var wire, out error, payloadBytes: 0))
-            return false;
-        if (wire.InstanceSpot is { } instance && TryProjectInstanceSpotActivation(instance, out record))
-            return true;
-        error = DecodeError.UnknownCommand;
-        return false;
-    }
-
     internal static bool TryProjectInstanceSpotActivation(
         Pb.InstanceSpot wire,
-        out InstanceSpotActivationRecord record
+        out InstanceSpotActivationOperation operation
     )
     {
-        record = default;
+        operation = default!;
         if (wire.Route.Case2 is not { } route)
             return false;
 
-        record = new InstanceSpotActivationRecord(
-            new InstanceSpotActivationOperation(
-                new InstanceSpotActivationTarget(
-                    route.TargetMeshName,
-                    RoutingId.From(route.TargetNodeRid.Span),
-                    route.TargetNodeGeneration,
-                    route.TargetSpotId,
-                    route.StableType,
-                    route.TargetDescriptorVersion
-                ),
-                RoutingId.From(wire.SourceNodeRid.Span),
-                wire.SourceNodeGeneration,
-                wire.SourceSpotId,
-                new(wire.Operation.High, wire.Operation.Low),
-                wire.OperationKind == Pb.InstanceOperationKind.Request,
-                wire.ReplyRoute?.ReplyRouteId ?? 0,
-                route.DeadlineUnixMs
+        operation = new InstanceSpotActivationOperation(
+            new InstanceSpotActivationTarget(
+                route.TargetMeshName,
+                RoutingId.From(route.TargetNodeRid.Span),
+                route.TargetNodeGeneration,
+                route.TargetSpotId,
+                route.StableType,
+                route.TargetDescriptorVersion
             ),
-            wire.Metadata is not null
+            RoutingId.From(wire.SourceNodeRid.Span),
+            wire.SourceNodeGeneration,
+            wire.SourceSpotId,
+            new(wire.Operation.High, wire.Operation.Low),
+            wire.OperationKind == Pb.InstanceOperationKind.Request,
+            wire.ReplyRoute?.ReplyRouteId ?? 0,
+            route.DeadlineUnixMs
         );
         return true;
     }
@@ -2173,7 +2137,7 @@ internal static partial class ZLinkServiceWireCodec
         return true;
     }
 
-    internal static byte[] EncodeApplicationReply(
+    internal static byte[] EncodeInstanceSpotReply(
         ulong correlation,
         RequestResult terminal,
         uint failureCode,
@@ -2201,7 +2165,7 @@ internal static partial class ZLinkServiceWireCodec
         return wire.ToByteArray();
     }
 
-    internal static bool TryDecodeApplicationReply(
+    internal static bool TryDecodeInstanceSpotReply(
         IReadOnlyList<Message> parts,
         out ReplyRecord reply
     )

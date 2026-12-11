@@ -4,8 +4,6 @@ using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
-
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class ServiceWireInstanceReadyCodecTests
@@ -43,10 +41,11 @@ public sealed class ServiceWireInstanceReadyCodecTests
         );
 
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeInstanceSpotReady(
-                head,
-                out var decoded,
-                out var decodedSource
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(head, 2, out var wire, out _, payloadBytes: 8)
+        );
+        Assert.True(
+            ZLinkServiceWireCodec.TryProjectInstanceSpotReady(
+                wire.InstanceSpot, out var decoded, out var decodedSource
             )
         );
         Assert.Equal(instanceIntent, decoded.InstanceIntent);
@@ -55,10 +54,11 @@ public sealed class ServiceWireInstanceReadyCodecTests
         Assert.Equal(snapshot.AuthorityOwnerGeneration, decoded.AuthorityOwnerGeneration);
         Assert.Equal(snapshot.OwnerLeaseGeneration, decoded.OwnerLeaseGeneration);
 
-        var wire = Pb.ServiceRecord.Parser.ParseFrom(head);
         Assert.Equal(instanceIntent, wire.InstanceSpot.Route.Case1.InstanceIntent);
         wire.InstanceSpot.Route.Case1.ClearInstanceIntent();
-        Assert.False(ZLinkServiceWireCodec.TryDecodeInstanceSpotReady(wire.ToByteArray(), out _, out _));
+        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            wire.ToByteArray(), 2, out _, out _, payloadBytes: 8
+        ));
     }
 
     [Fact]
@@ -91,11 +91,11 @@ public sealed class ServiceWireInstanceReadyCodecTests
             payloadBytes: 8
         );
 
-        Assert.True(ZLinkServiceWireCodec.TryDecodeInstanceSpotReady(head, out var decoded, out _));
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(head, 2, out var wire, out _, payloadBytes: 8));
+        Assert.True(ZLinkServiceWireCodec.TryProjectInstanceSpotReady(wire.InstanceSpot, out var decoded, out _));
         Assert.True(decoded.InstanceIntent);
         Assert.Equal(default, decoded.OperationId);
         Assert.Equal((ulong)0, decoded.Correlation);
-        var wire = Pb.ServiceRecord.Parser.ParseFrom(head);
         Assert.Null(wire.InstanceSpot.Metadata);
         Assert.Null(wire.InstanceSpot.Operation);
         Assert.Null(wire.InstanceSpot.ReplyRoute);
