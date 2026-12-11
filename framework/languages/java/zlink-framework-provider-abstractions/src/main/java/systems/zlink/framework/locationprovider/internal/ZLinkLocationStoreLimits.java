@@ -27,6 +27,7 @@ public final class ZLinkLocationStoreLimits {
     public static final int MAXIMUM_KEY_BYTES = 1024;
     public static final int MAXIMUM_VERSION_BYTES = 4096;
     public static final int MAXIMUM_CURSOR_BYTES = 4096;
+    public static final int MAXIMUM_NAMESPACE_BYTES = 64;
     public static final int MAXIMUM_REFERENCE_BYTES = 4096;
     public static final int MAX_VALUE_BYTES = 1024 * 1024;
     public static final int MAX_ENCODED_BLOB_BYTES = 64 * 1024 * 1024 + 23;
@@ -143,6 +144,13 @@ public final class ZLinkLocationStoreLimits {
                 reference == null ? null : reference.value(), MAXIMUM_REFERENCE_BYTES, false);
     }
 
+    /** Validates a Store namespace (1..64 UTF-8 bytes, no NUL) and returns its UTF-8 bytes. */
+    public static byte[] validateNamespace(String namespace) {
+        var bytes = validateUtf8(namespace, MAXIMUM_NAMESPACE_BYTES, false);
+        if (namespace.indexOf(0) >= 0) throw new IllegalArgumentException("Invalid Store namespace.");
+        return bytes;
+    }
+
     public static byte[] validateUtf8(String value, int maximum, boolean allowEmpty) {
         if (value != null && (allowEmpty || !value.isEmpty())) {
             try {
@@ -208,6 +216,16 @@ public final class ZLinkLocationStoreLimits {
                 }
             }
             return millis == null ? DURABLE : new BatchRetention(millis, maximum);
+        }
+
+        /** Normalized retention of the Put at this mutation index, or 0 when it is durable. */
+        public long millisAt(int index) {
+            return millis == null ? 0 : millis[index];
+        }
+
+        /** Largest retention in the batch, or 0 when no Put has a retention. */
+        public long maximum() {
+            return maximum;
         }
 
         public void validateAt(long storeNow) {

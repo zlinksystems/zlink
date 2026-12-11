@@ -1,5 +1,6 @@
 package systems.zlink.framework.locations.postgresql;
 
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.validateNamespace;
 import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.validateUtf8;
 import static systems.zlink.framework.locations.postgresql.PostgresqlStorageFormat.*;
 
@@ -68,8 +69,8 @@ final class PostgresqlStore {
                 || options.operationTimeout().isNegative()) {
             throw new IllegalArgumentException("Invalid PostgreSQL Store options");
         }
-        namespace = text(options.namespace(), 64);
-        namespaceBytes = validateUtf8(namespace, 64, false);
+        namespaceBytes = validateNamespace(options.namespace());
+        namespace = options.namespace();
         String schema =
                 "\"" + text(options.schema(), Integer.MAX_VALUE).replace("\"", "\"\"") + "\"";
         clock = schema + ".zlink_store_clock";
@@ -196,9 +197,16 @@ final class PostgresqlStore {
         String seconds = Integer.toString(operation.seconds());
         configured.setProperty("connectTimeout", seconds);
         configured.setProperty("socketTimeout", seconds);
+        // The cancel signal runs on the single maintenance thread, so a dead server must not hold
+        // it for the driver default of 10 s while other operations' deadlines wait behind it.
         configured.setProperty("cancelSignalTimeout", "1");
+        // A positive loginTimeout makes pgJDBC connect on another thread, but PostgresqlConnect
+        // hands its factory the attempt through a ThreadLocal of the calling thread. The deadline
+        // is enforced by connectTimeout and PostgresqlConnect.abort instead.
         configured.setProperty("loginTimeout", "0");
         configured.setProperty("autosave", "never");
+        // Unnamed statements keep the planner on the actual parameter values; a named statement
+        // switches to a cached generic plan after five executions on a pooled connection.
         configured.setProperty("prepareThreshold", "0");
         // Parse the URL before applying the deadline so its properties cannot override the limits.
         var attempt = new PostgresqlConnect(configured);
@@ -429,8 +437,10 @@ final class PostgresqlStore {
                     }
                 }
                 check();
+                // The deadline is enforced by the network timeout and by cancelActive, which the
+                // Operation constructor schedules at remaining(); setQueryTimeout rounds up to whole
+                // seconds, so it could only fire after both.
                 connection.setNetworkTimeout(Runnable::run, millis());
-                statement.setQueryTimeout(seconds());
                 synchronized (this) {
                     check();
                     active = statement;

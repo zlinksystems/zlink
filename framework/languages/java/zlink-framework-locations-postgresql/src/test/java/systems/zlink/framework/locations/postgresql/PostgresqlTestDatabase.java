@@ -71,14 +71,25 @@ final class PostgresqlTestDatabase implements AutoCloseable {
                 + UUID.randomUUID().toString().replace("-", "");
     }
 
+    /**
+     * The one place every PostgreSQL-backed test (including the Kotlin contract test) decides
+     * between skipping and failing: with ZLINK_REQUIRE_PG=1 (CI) a missing connection string fails.
+     */
+    static void requireConfigured(String connectionString) {
+        boolean configured = connectionString != null && !connectionString.isBlank();
+        if (!configured && "1".equals(System.getenv("ZLINK_REQUIRE_PG"))) {
+            throw new AssertionError(
+                    "ZLINK_REQUIRE_PG=1 but ZLINK_POSTGRESQL_CONNECTION_STRING is not set");
+        }
+        assumeTrue(configured, "Set ZLINK_POSTGRESQL_CONNECTION_STRING");
+    }
+
     PostgresqlTestDatabase(String schema) throws SQLException {
         this(System.getenv("ZLINK_POSTGRESQL_CONNECTION_STRING"), schema);
     }
 
     PostgresqlTestDatabase(String connectionString, String schema) throws SQLException {
-        assumeTrue(
-                connectionString != null && !connectionString.isBlank(),
-                "Set ZLINK_POSTGRESQL_CONNECTION_STRING");
+        requireConfigured(connectionString);
         url = jdbcUrl(connectionString);
         this.schema = schema;
         control = connect();

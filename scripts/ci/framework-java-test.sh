@@ -16,6 +16,8 @@ trap stop_watchdog EXIT
 extra_tasks=()
 if [[ "${1}" == linux-* ]]; then
   extra_tasks+=( :zlink-stream-connector:test )
+  # The Linux job starts PostgreSQL; PostgreSQL-backed tests fail instead of skipping without it.
+  export ZLINK_REQUIRE_PG=1
 fi
 ./gradlew --no-daemon --max-workers="${worker_count}" \
   :zlink-framework-core:test \

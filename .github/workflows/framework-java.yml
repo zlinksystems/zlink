@@ -226,6 +226,12 @@ jobs:
         if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
         uses: ./.github/actions/test-redis
 
+      # PostgreSQL-backed tests fail instead of skipping on Linux (ZLINK_REQUIRE_PG, set by
+      # framework-java-test.sh).
+      - name: Start PostgreSQL for PostgreSQL-backed tests
+        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        uses: ./.github/actions/test-postgres
+
       # STREAM connect token tests issue tokens with the Core UDP issuer. Without
       # ZLINK_UDP_NATIVE_DIR they skip and the TLS/WSS stream node cannot start, so build the
       # issuer (shared, OpenSSL) with the script the Node job uses. Other platforms keep skipping.
@@ -316,6 +322,11 @@ jobs:
         uses: ./.github/actions/test-redis-cleanup
         with:
           job-status: ${{ job.status }}
+
+      - name: Stop PostgreSQL test container
+        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
+        shell: bash
+        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
 
   framework-java-compare:
     name: Compare Linux and Windows Java results

@@ -62,4 +62,5 @@ tasks.named("check") { dependsOn(detektNegative) }
 
 tasks.named<Test>("contractTest") {
     inputs.property("postgresqlConfigured", !System.getenv("ZLINK_POSTGRESQL_CONNECTION_STRING").isNullOrBlank())
+    inputs.property("postgresqlRequired", System.getenv("ZLINK_REQUIRE_PG").orEmpty())
 }

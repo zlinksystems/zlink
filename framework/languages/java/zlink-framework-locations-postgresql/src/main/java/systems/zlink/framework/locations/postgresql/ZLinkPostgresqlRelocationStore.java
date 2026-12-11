@@ -124,9 +124,8 @@ public final class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStor
         byte[] key = relocationReferenceBytes(reference);
         return store.run(
                 cancellation,
-                (operation, connection) -> {
-                    connection.setAutoCommit(false);
-                    return operation.query(
+                (operation, connection) ->
+                    operation.query(
                             connection,
                             "SELECT c.now_ms,b.payload,b.expires_ms FROM "
                                     + store.clock
@@ -147,8 +146,7 @@ public final class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStor
                                 return new ZLinkBlobFound(value, expiry, now);
                             },
                             key,
-                            store.namespace);
-                });
+                            store.namespace));
     }
 
     @Override

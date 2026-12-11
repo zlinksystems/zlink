@@ -4,7 +4,6 @@ import static systems.zlink.framework.locationprovider.internal.ZLinkLocationSto
 import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_ENCODED_PAGE_BYTES;
 import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_KEY_BYTES;
 import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS;
-import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.retentionMillis;
 import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.validateCursor;
 import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.validateKey;
 
@@ -829,7 +828,8 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
         }
         int slot = arguments.size();
         byte[][] encoded = arguments.toArray(new byte[slot + mutations.size() * MUTATION_WIDTH][]);
-        long maximumRetention = 0;
+        var retention = ZLinkLocationStoreLimits.BatchRetention.normalize(mutations);
+        int mutationIndex = 0;
         for (ZLinkStoreMutation mutation : mutations) {
             var key = mutation.key();
             encoded[slot] = bytes(Integer.toString(keyIndexes.get(key)));
@@ -839,10 +839,9 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
                 encoded[slot + 1] = bytes(ScriptToken.PUT.wire);
                 encoded[slot + 3] = put.bytes();
                 encoded[slot + 4] = bytes(uuidHex());
-                if (put.retention() != null) {
-                    long retention = retentionMillis(put.retention());
-                    maximumRetention = Math.max(maximumRetention, retention);
-                    encoded[slot + RETENTION_OFFSET] = bytes(Long.toString(retention));
+                long millis = retention.millisAt(mutationIndex);
+                if (millis > 0) {
+                    encoded[slot + RETENTION_OFFSET] = bytes(Long.toString(millis));
                 }
             } else if (mutation instanceof ZLinkStoreAdd add) {
                 encoded[slot + 1] = bytes(ScriptToken.ADD.wire);
@@ -854,9 +853,10 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
                 encoded[slot + 4] = bytes("");
             }
             slot += MUTATION_WIDTH;
+            mutationIndex++;
         }
-        if (maximumRetention > 0) {
-            encoded[maximumRetentionIndex] = bytes(Long.toString(maximumRetention));
+        if (retention.maximum() > 0) {
+            encoded[maximumRetentionIndex] = bytes(Long.toString(retention.maximum()));
         }
         return new ValidatedWrite(redisKeys, encoded);
     }

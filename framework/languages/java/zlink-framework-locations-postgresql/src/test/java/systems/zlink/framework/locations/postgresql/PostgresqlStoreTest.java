@@ -561,6 +561,24 @@ class PostgresqlStoreTest {
     }
 
     @Test
+    void cursorWithAnotherPrefixIsExpiredWithoutClosingTheSnapshot() throws Exception {
+        try (var db = new PostgresqlTestDatabase();
+                var store = new ZLinkPostgresqlLocationStore(db.options())) {
+            write(
+                    store,
+                    List.of(),
+                    new ZLinkStorePut(GUARD, new byte[0], null),
+                    new ZLinkStorePut(TARGET, new byte[0], null));
+            var cursor = page(store, null).nextCursor();
+            assertNotNull(cursor);
+            assertInstanceOf(
+                    ZLinkStoreScanExpired.class,
+                    await(store.scan(new ZLinkStoreScanRequest("other/", cursor, 1), null)));
+            assertEquals(TARGET, page(store, cursor).items().getFirst().key());
+        }
+    }
+
+    @Test
     void scanSkipsMoreThanOneFetchOfExpiredRows() throws Exception {
         try (var db = new PostgresqlTestDatabase();
                 var store = new ZLinkPostgresqlLocationStore(db.options())) {

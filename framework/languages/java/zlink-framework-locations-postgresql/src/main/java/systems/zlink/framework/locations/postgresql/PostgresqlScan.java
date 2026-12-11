@@ -21,8 +21,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 final class PostgresqlScan {
-    // A fetch holds at most four values of 1 MiB even when the requested page is larger.
-    private static final int FETCH_ROWS = 4;
+    // A snapshot connection fetches through a cursor, one round trip per fetch. A page is at most
+    // 1,000 items (spec 08-location-store-postgresql §7), so the fetch is the page's limit + 1 rows,
+    // capped so one fetch holds at most 64 values of 1 MiB; a 1,000-item page of small values
+    // then needs 16 round trips instead of 251 with four rows.
+    private static final int MAXIMUM_FETCH_ROWS = 64;
     private static final long LIFETIME_NANOS = SNAPSHOT_LIFETIME.toNanos();
     private final PostgresqlStore store;
     private final ConcurrentHashMap<String, Snapshot> snapshots = new ConcurrentHashMap<>();
@@ -39,6 +42,8 @@ final class PostgresqlScan {
         final long started;
         final ReentrantLock page = new ReentrantLock();
         volatile ScheduledFuture<?> expiry;
+        // Set by the expiry task when a page holds the lock; that page's caller then closes it.
+        volatile boolean expired;
 
         Snapshot(Connection connection, String prefix, long now, long started) {
             this.connection = connection;
@@ -83,10 +88,8 @@ final class PostgresqlScan {
             }
             snapshot = snapshots.get(id);
             if (snapshot == null) return new ZLinkStoreScanExpired();
-            if (!snapshot.prefix.equals(request.prefix())) {
-                retire(id, snapshot, null);
-                return new ZLinkStoreScanExpired();
-            }
+            // Only the cursor's own request may end the snapshot; a wrong prefix just gets Expired.
+            if (!snapshot.prefix.equals(request.prefix())) return new ZLinkStoreScanExpired();
         }
         boolean locked;
         try {
@@ -126,6 +129,20 @@ final class PostgresqlScan {
             throw error;
         } finally {
             snapshot.page.unlock();
+            // The expiry task could not take the lock while this page ran.
+            if (snapshot.expired) retireExpired(id, snapshot);
+        }
+    }
+
+    // Closes an expired snapshot only while holding its page lock, so an in-flight page is never
+    // aborted. Never waits: the maintenance executor is shared with every operation deadline.
+    private void retireExpired(String id, Snapshot snapshot) {
+        snapshot.expired = true;
+        if (!snapshot.page.tryLock()) return; // the lock holder closes it after its page
+        try {
+            retire(id, snapshot, null);
+        } finally {
+            snapshot.page.unlock();
         }
     }
 
@@ -146,7 +163,7 @@ final class PostgresqlScan {
             var pinned = snapshot;
             pinned.expiry =
                     store.maintenance.schedule(
-                            () -> retire(id, pinned, null),
+                            () -> retireExpired(id, pinned),
                             pinned.remaining(),
                             TimeUnit.NANOSECONDS);
             return pinned;
@@ -194,6 +211,7 @@ final class PostgresqlScan {
         byte[] upper = upperBound(prefix);
         var page = new Page(last);
         int fetch = request.limit() + 1;
+        int fetchRows = Math.min(fetch, MAXIMUM_FETCH_ROWS);
         String sql =
                 "SELECT key,value,version,expires_ms FROM "
                         + store.records
@@ -212,7 +230,7 @@ final class PostgresqlScan {
                     operation.query(
                             snapshot.connection,
                             sql,
-                            FETCH_ROWS,
+                            fetchRows,
                             rows -> {
                                 int count = 0;
                                 while (rows.next()) {

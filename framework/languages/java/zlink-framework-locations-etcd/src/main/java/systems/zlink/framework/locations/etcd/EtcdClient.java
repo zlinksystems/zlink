@@ -12,6 +12,7 @@ import io.grpc.stub.MetadataUtils;
 import io.grpc.stub.StreamObserver;
 
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.AuthGrpc;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.KVGrpc;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.Rpc.*;
@@ -108,9 +109,7 @@ final class EtcdClient implements AutoCloseable {
 
     EtcdClient(ZLinkEtcdLocationOptions options, List<ClientInterceptor> interceptors) {
         if (options == null) throw new IllegalArgumentException("Store options are required.");
-        var ns = EtcdEncoding.utf8(options.namespace());
-        if (ns.isEmpty() || ns.size() > 64 || options.namespace().indexOf(0) >= 0)
-            throw new IllegalArgumentException("Invalid Store namespace.");
+        ZLinkLocationStoreLimits.validateNamespace(options.namespace());
         if (options.operationTimeout() == null
                 || options.operationTimeout().isNegative()
                 || options.operationTimeout().isZero())
