@@ -97,19 +97,25 @@ void enqueue (mesh::service_mailbox_t &mailbox,
     std::vector<std::uint8_t> source;
     std::optional<std::uint64_t> correlation;
     if (raw_request) {
-        parts.push_back (zlink::message_t::from (
-          channel ? protocol::encode_channel_request_header (request_correlation, "c")
-                  : protocol::encode_node_request_header (request_correlation)));
         protocol::application_payload_t::multipart_t payload_parts;
         payload_parts.push_back (zlink::message_t::from (std::vector<std::uint8_t>{'o', 'k'}));
-        parts.push_back (zlink::message_t::from (protocol::encode_application_payload (
-          protocol::application_payload_t::from_parts (std::move (payload_parts)))));
+        const auto payload = protocol::application_payload_t::from_parts (std::move (payload_parts));
+        auto frame = protocol::encode_service_payload_frame (payload);
+        parts.push_back (protocol::encode_route_mesh_send (
+          channel ? std::optional<std::string_view>{"c"} : std::nullopt, payload, frame.size (),
+          request_correlation));
+        parts.push_back (std::move (frame));
         source = request_source;
         correlation = request_correlation;
     }
     auto record = mesh::service_mailbox_record_t::from_parts (
       claim_owner (channel), domain, std::move (parts), std::move (source), correlation, 0, {}, {},
       std::move (before));
+    if (raw_request) {
+        record.classify ({channel ? protocol::command::channelRequest : protocol::command::nodeRequest, 0});
+        if (channel)
+            record.service_channel = "c";
+    }
     if (!raw_request) {
         record.application.emplace ();
         record.application->owner.owner_kind =

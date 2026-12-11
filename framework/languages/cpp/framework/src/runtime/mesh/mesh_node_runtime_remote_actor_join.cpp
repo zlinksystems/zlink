@@ -752,10 +752,13 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
       .operation = {s->completion_operation_id_high, s->completion_operation_id_low},
       .reply_content_type = s->admission_reply_content_type,
       .reply = s->admission_payload};
+    const runtime::protocol::relocation_object_t object{
+      runtime::protocol::relocation_object_kind_t::actor, recovery.actor_type, recovery.actor_id,
+      recovery.actor_generation, recovery.actor_authority_owner_generation};
     runtime::protocol::frozen_record_t recovery_frozen;
     std::string recovery_encode_error;
     try {
-        recovery_frozen = runtime::protocol::encode_actor_join_recovery_saved_work (recovery);
+        recovery_frozen = runtime::protocol::encode_actor_join_recovery_saved_work (std::move (recovery));
     }
     catch (const std::exception &error) {
         recovery_encode_error = error.what ();
@@ -774,9 +777,6 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
     session_bindings.reserve (s->session_seal.checkpoints.size ());
     for (const auto &checkpoint : s->session_seal.checkpoints)
         session_bindings.push_back (make_session_binding (checkpoint));
-    const runtime::protocol::relocation_object_t object{
-      runtime::protocol::relocation_object_kind_t::actor, recovery.actor_type, recovery.actor_id,
-      recovery.actor_generation, recovery.actor_authority_owner_generation};
     runtime::stateful::eligible_relocation_unit_t::canonical_wire_context_t wire{
       .relocation = s->relocation,
       .target_attempt_generation = runtime::stateful::first_target_attempt_generation,
@@ -791,15 +791,15 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                                                      : runtime::actor_authority_spot_kind_t::user},
       .session_bindings = std::move (session_bindings),
       .augment_frozen =
-        [recovery,
-         recovery_frozen] (std::vector<runtime::stateful::frozen_object_state_t> &participants) {
+        [object, recovery_frozen = std::move (recovery_frozen)] (
+          std::vector<runtime::stateful::frozen_object_state_t> &participants) {
             const auto actor = std::find_if (
-              participants.begin (), participants.end (), [&recovery] (const auto &candidate) {
+              participants.begin (), participants.end (), [&object] (const auto &candidate) {
                   return candidate.owner.kind == runtime::stateful::object_kind_t::actor
-                         && candidate.owner.key == recovery.actor_id
-                         && candidate.owner.object_generation == recovery.actor_generation
+                         && candidate.owner.key == object.object_id
+                         && candidate.owner.object_generation == object.object_generation
                          && candidate.owner.authority_owner_generation
-                              == recovery.actor_authority_owner_generation;
+                              == object.expected_authority_owner_generation;
               });
             if (actor == participants.end ())
                 return false;
@@ -809,8 +809,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
             if (sequence == 0)
                 return false;
             actor->pending_application.push_back (
-              runtime::stateful::turn_record_t{sequence, recovery_frozen.canonical_bytes,
-                                               std::nullopt, std::nullopt, recovery_frozen});
+              runtime::stateful::turn_record_t{sequence, {}, std::nullopt, std::nullopt,
+                                               recovery_frozen});
             return true;
         },
       .abort_session_routes = [this, s] () -> task_t<void> {
