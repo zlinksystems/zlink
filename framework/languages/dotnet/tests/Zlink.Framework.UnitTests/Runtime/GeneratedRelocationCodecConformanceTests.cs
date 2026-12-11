@@ -1,6 +1,10 @@
+using Google.Protobuf;
 using System.Text.Json;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -37,48 +41,69 @@ public sealed class GeneratedRelocationCodecConformanceTests
     }
 
     [Fact]
-    public async Task DurableTree_RuntimeAndGeneratedCodecsMatchGoldenBytes()
+    public async Task DurableTree_WritesProtobufEnvelopeAndRejectsV1Manifest()
     {
-        var chunkGolden = ReadGolden("relocation-data-chunk-v1", "encodedHex");
-        var manifestGolden = ReadGolden("relocation-manifest-v1", "encodedHex");
-        Assert.Equal(chunkGolden, ReadProjection("relocation-data-chunk-v1", "encodedHex"));
-        Assert.Equal(manifestGolden, ReadProjection("relocation-manifest-v1", "encodedHex"));
-
-        var generatedChunk = ServiceWirePilotCodec.DecodeRelocationDataChunkV1(chunkGolden);
-        var generatedManifest = ServiceWirePilotCodec.DecodeRelocationManifestV1(manifestGolden);
-        Assert.Equal(
-            chunkGolden,
-            ServiceWirePilotCodec.EncodeRelocationDataChunkV1(generatedChunk)
+        var logicalStream = ReadGolden("relocation-envelope-v1", "logicalHex");
+        var inventory = Enumerable.Range(0, 32).Select(static value => (byte)value).ToArray();
+        var checksum = ZLinkCrc32C.Compute(logicalStream);
+        var chunk = ZLinkServiceDurableEnvelope.Encode(
+            ServiceWireValidator.DURABLE.RelocationDataChunkV2,
+            new Pb.RelocationDataChunkV2
+            {
+                Order = 0,
+                Data = ByteString.CopyFrom(logicalStream),
+            }
         );
-        Assert.Equal(
-            manifestGolden,
-            ServiceWirePilotCodec.EncodeRelocationManifestV1(generatedManifest)
-        );
-
-        var reader = new GoldenTreeStore();
-        reader.Seed("chunk-0", chunkGolden);
-        reader.Seed("manifest", manifestGolden);
-        var decoded = await ZLinkRelocationTreeStore.ReadAsync(
-            reader,
-            "manifest",
-            ZLinkCrc32C.Compute(manifestGolden),
-            CancellationToken.None
+        var manifest = ZLinkServiceDurableEnvelope.Encode(
+            ServiceWireValidator.DURABLE.RelocationManifestV2,
+            new Pb.RelocationManifestV2
+            {
+                TotalLength = (ulong)logicalStream.Length,
+                TotalChecksumCrc32C = checksum,
+                InventoryDigestSha256 = ByteString.CopyFrom(inventory),
+                Chunks = new()
+                {
+                    Items =
+                    {
+                        new Pb.RelocationChunkEntryV1
+                        {
+                            Order = 0,
+                            Reference = "chunk-0",
+                            Length = (ulong)logicalStream.Length,
+                            ChecksumCrc32C = checksum,
+                        },
+                    },
+                },
+            }
         );
 
         var writer = new GoldenTreeStore();
-        var singleComponent = decoded.Envelope with
-        {
-            Participants = [decoded.Envelope.Participants[0]],
-        };
+        var envelope = ZLinkRelocationEnvelopeCodec.DecodeOwned(logicalStream, inventory);
         _ = await ZLinkRelocationTreeStore.PutAsync(
             writer,
-            singleComponent,
+            envelope with { Participants = [envelope.Participants[0]] },
             TimeSpan.FromHours(24),
             CancellationToken.None
         );
+        Assert.Equal(chunk, writer.Payloads["chunk-0"]);
+        Assert.Equal(manifest, writer.Payloads["manifest"]);
 
-        Assert.Equal(chunkGolden, writer.Payloads["chunk-0"]);
-        Assert.Equal(manifestGolden, writer.Payloads["manifest"]);
+        var decoded = await ZLinkRelocationTreeStore.ReadAsync(
+            writer, "manifest", ZLinkCrc32C.Compute(manifest), CancellationToken.None
+        );
+        Assert.Equal(logicalStream, decoded.Envelope.CanonicalLogicalStream.ToArray());
+        Assert.Equal(inventory, decoded.Envelope.InventoryDigest.ToArray());
+
+        var legacy = new GoldenTreeStore();
+        var oldManifest = ReadGolden("relocation-manifest-v1", "encodedHex");
+        legacy.Seed("manifest", oldManifest);
+        var failure = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
+            ZLinkRelocationTreeStore.ReadAsync(
+                legacy, "manifest", ZLinkCrc32C.Compute(oldManifest), CancellationToken.None
+            ).AsTask()
+        );
+        Assert.IsType<InvalidDataException>(failure.InnerException);
+        Assert.Contains("formatVersion", failure.InnerException.Message, StringComparison.Ordinal);
     }
 
     private static void AssertRejectedByBoth(byte[] encoded)
