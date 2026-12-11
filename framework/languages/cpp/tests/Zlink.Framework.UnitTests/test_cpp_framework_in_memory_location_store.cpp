@@ -127,9 +127,7 @@ TEST (ZLinkFrameworkInMemoryLocationStore, ForceStop2646SweepPreservesDescriptor
     for (const auto &token : {owner, other}) {
         object_reserve_request_t request{
           .key = {placement_object_kind_t::actor, token.owner_id},
-          .intent = {.stable_type = "player",
-                     .request_content_reference = "root",
-                     .request_encoded_size = 4},
+          .intent = {.stable_type = "player"},
           .target = {.mesh_name = "play",
                      .node_rid = node_rid_t::from_string (
                        token.owner_id == owner.owner_id ? "cleanup-node" : "other-node"),
@@ -177,9 +175,7 @@ TEST (ZLinkFrameworkInMemoryLocationStore,
     publish_mesh_node (store, "node-b", owner_b);
 
     object_reserve_request_t reservation{.key = {placement_object_kind_t::actor, "actor-authority"},
-                                         .intent = {.stable_type = "player",
-                                                    .request_content_reference = "request-root",
-                                                    .request_encoded_size = 4},
+                                         .intent = {.stable_type = "player"},
                                          .target = {.mesh_name = "play",
                                                     .node_rid = node_rid_t::from_string ("node-a"),
                                                     .node_lifecycle_generation = 1,

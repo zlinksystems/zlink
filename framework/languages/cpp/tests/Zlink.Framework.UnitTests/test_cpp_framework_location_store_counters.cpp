@@ -311,7 +311,7 @@ TEST_P (LocationStoreCounters, ReserveStoresOneMiBCreationRequestRecord)
     EXPECT_EQ (snapshot->pending_creation->request_encoded_size, request_size);
     EXPECT_EQ (snapshot->pending_creation->request_sha256, fwruntime::sha256 (creation_request));
     EXPECT_EQ (snapshot->pending_creation->request_content_reference, "record-v1");
-    const store_key_t request_key{"creation-request:" + reservation->fence.reservation_id};
+    const store_key_t request_key{std::string ("creation-request") + '\0' + reservation->fence.reservation_id};
     const auto stored = read (request_key);
     const auto *found = std::get_if<store_found_t> (&stored);
     ASSERT_NE (found, nullptr);

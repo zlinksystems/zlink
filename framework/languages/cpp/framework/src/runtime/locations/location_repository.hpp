@@ -3,7 +3,6 @@
 
 #include "runtime/operations/call_id.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
-#include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/sha256.hpp"
 
 #include <zlink/framework/contracts/dispatch/task.hpp>
@@ -104,6 +103,13 @@ struct pending_object_creation_t
     std::string request_content_reference;
     std::array<std::byte, 32> request_sha256{};
     std::uint32_t request_encoded_size = 0;
+
+    // The one predicate for "the request bytes live in a creation request record".
+    // Every reader, writer and deleter of that record asks this, never the object kind.
+    bool uses_creation_request_record () const
+    {
+        return request_content_reference == record_reference;
+    }
 
     bool operator== (const pending_object_creation_t &) const = default;
 };
@@ -332,6 +338,7 @@ struct object_reserve_request_t
     std::chrono::system_clock::time_point operation_deadline{};
     std::vector<std::byte> creation_request;
 
+    // The only place that maps an object kind to where its request bytes live.
     pending_object_creation_t describe_creation (const std::string &reservation_id) const
     {
         if (key.kind == placement_object_kind_t::instance_spot)
@@ -678,7 +685,7 @@ class location_repository_t
     task_t<std::optional<std::vector<std::byte>>>
     read_creation_request (const pending_object_creation_t &pending)
     {
-        if (pending.request_content_reference != pending_object_creation_t::record_reference)
+        if (!pending.uses_creation_request_record ())
             co_return std::nullopt;
         auto bytes = co_await read_creation_request_bytes (pending.reservation_id);
         if (!bytes || bytes->size () != pending.request_encoded_size

@@ -339,6 +339,15 @@ class test_location_repository_t : public zlink::framework::location_repository_
     std::atomic_bool force_reserve_conflict{false};
 
   private:
+    // This fixture never stores creation request records (declared at location_repository.hpp:969).
+    zlink::framework::task_t<std::optional<std::vector<std::byte>>>
+    read_creation_request_bytes (std::string) override
+    {
+        return zlink::framework::task_t<std::optional<std::vector<std::byte>>> (
+          zlink::framework::result_t<std::optional<std::vector<std::byte>>>::success (
+            std::nullopt));
+    }
+
     std::map<std::string, zlink::framework::authority_snapshot_t> authorities;
     in_memory_location_repository_t _inner;
 };

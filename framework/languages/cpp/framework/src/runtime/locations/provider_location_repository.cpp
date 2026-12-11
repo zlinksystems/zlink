@@ -863,11 +863,8 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
     if (cancellation.stop_requested ())
         co_return detail::result_access_t::failure<object_reserve_result_t> (
           detail::make_cancellation_exception ("location store operation was cancelled"));
-    if (request.creating_payload.size () > location_store_limits::value_bytes
-        || (request.key.kind == placement_object_kind_t::instance_spot
-              ? request.intent.request_encoded_size
-              : request.creation_request.size ())
-             > location_store_limits::value_bytes)
+    if (request.intent.request_encoded_size > location_store_limits::value_bytes
+        || request.creation_request.size () > location_store_limits::value_bytes)
         throw std::invalid_argument ("object reservation payload exceeds 1 MiB");
     if (!bundle_matches (request.capacity_bundle, request.key.kind, request.intent.stable_type))
         throw std::invalid_argument (
@@ -969,7 +966,7 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
                                    request.intent.stable_type, creation_target,
                                    request.capacity_bundle},
                                   request.describe_creation (fence.reservation_id)};
-    if (request.key.kind != placement_object_kind_t::instance_spot) {
+    if (creating.pending_creation->uses_creation_request_record ()) {
         const auto request_key = key_creation_request (fence.reservation_id);
         write_request.conditions.push_back (missing_condition (request_key));
         write_request.mutations.push_back (
@@ -1389,8 +1386,6 @@ task_t<object_commit_result_t> provider_location_repository_t::commit_core (
         if (cancellation.stop_requested ())
             co_return detail::result_access_t::failure<object_commit_result_t> (
               detail::make_cancellation_exception ("location store operation was cancelled"));
-        if (request.ready_payload.size () > location_store_limits::value_bytes)
-            throw std::invalid_argument ("object commit payload exceeds 1 MiB");
         const auto authority_key = key_authority (object_key (request.key));
         auto authority = co_await _store.read (authority_key);
         auto observed = co_await resolve_authority_async (authority_key, authority);
@@ -2257,10 +2252,11 @@ store_key_t provider_location_repository_t::key_authority (std::string_view valu
     return {preimage ({authority_domain, authority_kind_name (decoded->kind), decoded->object_id})};
 }
 
-// The provider applies the same physical namespace as for authority keys.
+// Opaque record key, 01-location-runtime.en.md §3.4: the preimage
+// `creation-request\0{reservationId}` is hashed by the provider like every other opaque record.
 store_key_t provider_location_repository_t::key_creation_request (std::string_view reservation_id)
 {
-    return {"creation-request:" + std::string (reservation_id)};
+    return {preimage ({"creation-request", reservation_id})};
 }
 
 task_t<std::optional<std::vector<std::byte>>>
@@ -2275,8 +2271,7 @@ provider_location_repository_t::read_creation_request_bytes (std::string reserva
 void provider_location_repository_t::add_creation_request_delete (
   store_write_request_t &write, const authority_snapshot_t &snapshot)
 {
-    if (snapshot.allocation.object_kind != placement_object_kind_t::instance_spot
-        && snapshot.pending_creation)
+    if (snapshot.pending_creation && snapshot.pending_creation->uses_creation_request_record ())
         write.mutations.push_back (
           store_delete_t{key_creation_request (snapshot.pending_creation->reservation_id)});
 }
@@ -2913,7 +2908,12 @@ provider_location_repository_t::encode_authority (const authority_snapshot_t &va
         encoded[location_record_fields::aggregate] = value.aggregate->encoded;
     if (!visible_version.empty ())
         encoded[location_record_fields::visibleStoreVersion] = visible_version;
-    return to_bytes (encoded.dump ());
+    auto bytes = to_bytes (encoded.dump ());
+    // PM 결정 12-11 #19-2, 01-location-runtime.ko.md (spec/19-creation-request-record 77c28152fb):
+    // the one place that decides the encoded authority record against the Store value limit.
+    if (bytes.size () > location_store_limits::value_bytes)
+        throw std::invalid_argument ("authority record exceeds the Location Store value limit");
+    return bytes;
 }
 
 authority_snapshot_t

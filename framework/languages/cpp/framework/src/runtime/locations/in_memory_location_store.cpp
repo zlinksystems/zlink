@@ -808,7 +808,8 @@ in_memory_location_repository_t::complete_creation_core (object_complete_creatio
               authority->second.payload = created->ready_payload;
               authority->second.store_now = now;
               authority->second.allocation.state = placement_allocation_state_t::active;
-              if (request.key.kind != placement_object_kind_t::instance_spot)
+              if (authority->second.pending_creation
+                  && authority->second.pending_creation->uses_creation_request_record ())
                   authority->second.pending_creation.reset ();
               reservation->second.snapshot = authority->second;
               reservation->second.status = reservation_status_t::committed;
@@ -860,10 +861,8 @@ in_memory_location_repository_t::reserve_core (object_reserve_request_t request,
     if (cancellation.stop_requested ())
         return cancelled<object_reserve_result_t> ();
     if (request.creating_payload.size () > location_store_limits::value_bytes
-        || (request.key.kind == placement_object_kind_t::instance_spot
-              ? request.intent.request_encoded_size
-              : request.creation_request.size ())
-             > location_store_limits::value_bytes)
+        || request.intent.request_encoded_size > location_store_limits::value_bytes
+        || request.creation_request.size () > location_store_limits::value_bytes)
         throw std::invalid_argument ("object reservation payload exceeds 1 MiB");
     try {
         return _lane.run_task ([this, request = std::move (request)] () mutable {
@@ -918,7 +917,7 @@ in_memory_location_repository_t::reserve_core (object_reserve_request_t request,
                                            request.intent.stable_type, request.target,
                                            request.capacity_bundle},
                                           request.describe_creation (fence.reservation_id)};
-            if (request.key.kind != placement_object_kind_t::instance_spot)
+            if (creating.pending_creation->uses_creation_request_record ())
                 _creation_requests.emplace (fence.reservation_id,
                                             std::move (request.creation_request));
             reservation_state_t reservation{request, fence, creating,
@@ -1378,8 +1377,7 @@ in_memory_location_repository_t::remove_all_by_owner (location_owner_token_t own
                                        ? _active_by_placement
                                        : _pending_by_placement,
                                      row.allocation.target, row.allocation.capacity_bundle, false);
-              if (row.allocation.object_kind != placement_object_kind_t::instance_spot
-                  && row.pending_creation)
+              if (row.pending_creation && row.pending_creation->uses_creation_request_record ())
                   _creation_requests.erase (row.pending_creation->reservation_id);
               it = _authorities.erase (it);
               ++removed;
@@ -2135,8 +2133,8 @@ in_memory_location_repository_t::read_creation_request_bytes (std::string reserv
 
 void in_memory_location_repository_t::release_pending (const reservation_state_t &reservation)
 {
-    if (reservation.request.key.kind != placement_object_kind_t::instance_spot)
-        _creation_requests.erase (reservation.fence.reservation_id);
+    // Erasing an absent key is a no-op, so no kind or reference check is needed here.
+    _creation_requests.erase (reservation.fence.reservation_id);
     apply_capacity_bundle (_pending_by_placement, reservation.fence.target,
                            reservation.fence.capacity_bundle, false);
 }

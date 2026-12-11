@@ -217,7 +217,7 @@ class CreationTerminalTest : public ::testing::TestWithParam<completion_kind_t>
     void expect_creation_request_count (std::size_t expected)
     {
         const auto scan =
-          provider.scan ({.prefix = "creation-request:", .cursor = std::nullopt, .limit = 10})
+          provider.scan ({.prefix = std::string ("creation-request") + '\0', .cursor = std::nullopt, .limit = 10})
             .result ()
             .value ();
         const auto *page = std::get_if<store_scan_page_t> (&scan);
@@ -233,7 +233,7 @@ class CreationTerminalTest : public ::testing::TestWithParam<completion_kind_t>
         ASSERT_TRUE (provider.attempted);
         const std::string terminal_key = std::string ("creation-terminal") + '\0' + "00ff10" + '\0'
                                          + "7" + '\0' + "00000000000000010000000000abcdef";
-        const auto request_key = "creation-request:" + fence.reservation_id;
+        const auto request_key = std::string ("creation-request") + '\0' + fence.reservation_id;
         const auto drops_request = [&] (const store_mutation_t &mutation) {
             const auto *deletion = std::get_if<store_delete_t> (&mutation);
             return deletion && deletion->key.value == request_key;
@@ -396,7 +396,7 @@ void CreationTerminalTest::verify_creation_conditions (bool user_spot)
               return std::holds_alternative<store_sum_at_most_condition_t> (condition);
           }));
         EXPECT_EQ (conditions.size (), transition == 0 ? 6u + limited_dimensions : 3u);
-        const auto request_key = "creation-request:" + fence.reservation_id;
+        const auto request_key = std::string ("creation-request") + '\0' + fence.reservation_id;
         const auto &mutations = provider.creation_writes.front ().mutations;
         const auto missing_request = [&] (const store_condition_t &condition) {
             const auto *missing = std::get_if<store_missing_condition_t> (&condition);
