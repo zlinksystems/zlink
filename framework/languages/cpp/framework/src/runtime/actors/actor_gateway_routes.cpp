@@ -405,11 +405,6 @@ std::vector<relayed_frame_t> actor_gateway_runtime_t::relayed_frames () const
     return _state->sync ([this] { return _state->relayed_frames; });
 }
 
-std::vector<relayed_frame_t> actor_gateway_runtime_t::bound_session_pushes () const
-{
-    return _state->sync ([this] { return _state->bound_session_pushes; });
-}
-
 task_t<std::optional<actor_bound_session_route_t>>
 actor_gateway_runtime_t::bound_session_route_async (actor_ref_t actor_ref) const
 {
@@ -723,7 +718,12 @@ result_t<void> actor_gateway_runtime_t::bind_session_route (
        serializers = &serializers, route_channel_name = std::move (route_channel_name),
        target_node_rid = std::move (target_node_rid)] (
         std::string packet_name, stream_codec_t payload_codec, const zlink::message_t &payload,
-        std::optional<std::uint8_t>, std::optional<message_flow_reason_t> *) -> task_t<void> {
+        std::optional<std::uint8_t> channel, std::optional<message_flow_reason_t> *) -> task_t<void> {
+          // Session-Actor binding requires a native route for an unreliable push.
+          if (channel)
+              throw framework_exception_t (
+                framework_error_kind_t::invalid_operation,
+                "unreliable bound Session push requires a native Session binding");
           // Both dispatch paths retain the registry until this sink reaches its terminal.
           const auto state = weak_state.lock ();
           const auto current_actor_ref = state->sync ([&] () -> std::optional<actor_ref_t> {

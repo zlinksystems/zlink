@@ -2,6 +2,7 @@
 #pragma once
 
 #include <zlink/framework/contracts/dispatch/task.hpp>
+#include <zlink/framework/contracts/streams/stream.hpp>
 #include <atomic>
 #include <cstddef>
 #include <chrono>
@@ -79,7 +80,7 @@ class service_mailbox_application_t
     struct bound_session_push_t
     {
         protocol::bound_session_send_t head;
-        std::vector<zlink::message_t> parts;
+        std::pair<detail::stream_header_t, zlink::message_t> frame;
     };
 
     bound_session_push_t *bound_session_push () noexcept
@@ -87,10 +88,9 @@ class service_mailbox_application_t
         return std::get_if<bound_session_push_t> (&_original);
     }
 
-    bound_session_push_t &emplace_bound_session_push (protocol::bound_session_send_t head,
-                                                      std::vector<zlink::message_t> parts)
+    void emplace_bound_session_push (bound_session_push_t push)
     {
-        return _original.emplace<bound_session_push_t> (std::move (head), std::move (parts));
+        _original.emplace<bound_session_push_t> (std::move (push));
     }
     service_mailbox_application_t () = default;
     service_mailbox_application_t (host::local_application_dispatch_t &&original) :
@@ -261,7 +261,8 @@ struct service_mailbox_record_t
         return record;
     }
     const std::vector<zlink::message_t> &parts () const { return _received.parts (); }
-    bool decode_bound_session_push (std::uint64_t admitted_generation);
+    // capture_flow follows the dispatch flow-tracing setting so a sender's flow id is kept.
+    bool decode_bound_session_push (std::uint64_t admitted_generation, bool capture_flow);
     // The service prefix stays immutable between whole-parts replacements.
     std::span<zlink::message_t> body_parts ()
     {

@@ -795,20 +795,7 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
             reason = message_flow_reason_t::shutdown;
         else if (error.kind () == framework_error_kind_t::unavailable)
             reason = message_flow_reason_t::target_closed;
-        else
-            throw;
-        terminal = detail::current_exception_result<void> ();
-    }
-    catch (const std::system_error &error) {
-        if (error.code () == std::errc::not_connected
-            || error.code () == std::errc::connection_aborted)
-            reason = message_flow_reason_t::target_closed;
-        else if (error.code () == std::errc::operation_canceled)
-            reason = message_flow_reason_t::shutdown;
-        else if (error.code () == std::errc::resource_unavailable_try_again
-                 || error.code () == std::errc::no_buffer_space)
-            reason = message_flow_reason_t::backpressure;
-        else if (error.code () == std::errc::message_size) {
+        else if (detail_boundary_state (error) == detail::boundary_error_t::message_size) {
             reason.reset ();
             error_reason = dispatch_error_reason_t::encode_error;
         } else

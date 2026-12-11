@@ -49,6 +49,7 @@ int bound_session_transition_is_atomic_and_idempotent ();
 int authority_only_route_update_keeps_physical_session_current ();
 int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends ();
 int bound_session_push_detaches_before_direct_sink_entry ();
+int slotless_terminal_reply_is_submitted_without_slot_lookup ();
 int admitted_bound_session_delivery_keeps_original_session_after_rebind ();
 int generated_protobuf_bound_session_uses_typed_serializer_codec ();
 int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_atomically ();

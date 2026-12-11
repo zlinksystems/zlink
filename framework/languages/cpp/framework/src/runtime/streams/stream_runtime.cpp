@@ -998,63 +998,75 @@ static void check_stream_shutdown (const stream_state_t &state)
                                      "STREAM session Host is shutting down");
 }
 
-std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
-stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
-                                    std::shared_ptr<stream_reply_submission_t> admission_reply,
-                                    std::optional<message_flow_reason_t> *drop_reason)
+task_t<void> stream_runtime_t::submit_stream_write (
+  const stream_t &stream, const stream_header_t &submitted_header,
+  const zlink::message_t &submitted_payload,
+  const std::shared_ptr<stream_reply_submission_t> &admission_reply,
+  std::optional<message_flow_reason_t> *drop_reason)
 {
-    return [state = std::move (state), admission_reply = std::move (admission_reply),
-            drop_reason] (const stream_header_t &submitted_header,
-                          const zlink::message_t &submitted_payload) -> task_t<void> {
+    const auto &state = stream._state;
+    check_stream_shutdown (*state);
+    if (state->closed.stop_requested ()) {
+        throw framework_exception_t (framework_error_kind_t::unavailable,
+                                     "STREAM session is disconnected");
+    }
+    std::shared_ptr<stream_state_t::transport_writer_t> writer;
+    {
+        const std::lock_guard<std::mutex> lock (state->transport_writer_mutex);
         check_stream_shutdown (*state);
         if (state->closed.stop_requested ()) {
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "STREAM session is disconnected");
         }
-        std::shared_ptr<stream_state_t::transport_writer_t> writer;
-        {
-            const std::lock_guard<std::mutex> lock (state->transport_writer_mutex);
-            check_stream_shutdown (*state);
-            if (state->closed.stop_requested ()) {
-                throw framework_exception_t (framework_error_kind_t::unavailable,
-                                             "STREAM session is disconnected");
-            }
-            writer = state->transport_writer;
-        }
-        const auto submit = [&] (const stream_header_t &header, const zlink::message_t &payload) {
-            if (writer && *writer) {
-                auto submitted = (*writer) (header, payload, admission_reply, drop_reason);
+        writer = state->transport_writer;
+    }
+    const auto write = [&] (const stream_header_t &header, const zlink::message_t &payload) {
+        if (writer && *writer) {
+            auto submitted = (*writer) (header, payload, admission_reply, drop_reason);
+            if (!submitted.await_ready ())
                 detail::observe_task_completion (submitted, [writer] (const result_t<void> &) {});
-                return submitted;
-            }
-            if (state->closed.stop_requested ()) {
-                throw framework_exception_t (framework_error_kind_t::unavailable,
-                                             "STREAM session is disconnected");
-            }
-            {
-                const std::lock_guard<std::mutex> lock (state->state_mutex);
-                state->written_headers.push_back (header);
-                state->written_payloads.push_back (payload);
-            }
-            if (admission_reply)
-                admission_reply->complete ();
-            return task_t<void> (result_t<void>::success ());
-        };
-        return detail::session_actor_manager_access_t::submit_terminal (
-          stream_t (state), submitted_header, submitted_payload, submit);
+            return submitted;
+        }
+        if (state->closed.stop_requested ()) {
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "STREAM session is disconnected");
+        }
+        {
+            const std::lock_guard<std::mutex> lock (state->state_mutex);
+            state->written_headers.push_back (header);
+            state->written_payloads.push_back (payload);
+        }
+        if (admission_reply)
+            admission_reply->complete ();
+        return task_t<void> (result_t<void>::success ());
+    };
+    // One captured reference keeps the std::function in its small buffer: no allocation per push.
+    const auto submit = [&write] (const stream_header_t &header, const zlink::message_t &payload) {
+        return write (header, payload);
+    };
+    return session_actor_manager_access_t::submit_terminal (stream, submitted_header,
+                                                            submitted_payload, submit);
+}
+
+std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
+stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
+                                    std::shared_ptr<stream_reply_submission_t> admission_reply)
+{
+    return [state = std::move (state), admission_reply = std::move (admission_reply)] (
+             const stream_header_t &header, const zlink::message_t &payload) {
+        return submit_stream_write (stream_t (state), header, payload, admission_reply, nullptr);
     };
 }
 
-task_t<void>
-stream_runtime_t::submit_bound_session_push (const stream_t &stream,
-                                             stream_header_t header,
-                                             const zlink::message_t &payload,
-                                             std::optional<message_flow_reason_t> *drop_reason)
-{
+task_t<void> stream_runtime_t::submit_bound_session_push (
+  const stream_t &stream, stream_header_t header, const zlink::message_t &payload,
+  std::optional<message_flow_reason_t> *drop_reason)
+try {
     propagate_flow (header);
-    stream_write_call_state_t call (std::move (header), payload, stream._state->compression_codec,
-                                    stream_submitter (stream._state, {}, drop_reason));
-    return call.submit_now ();
+    return submit_stream_write (stream, header, payload, {}, drop_reason);
+}
+catch (...) {
+    return task_t<void> (current_exception_result<void> ());
 }
 
 } // namespace detail
@@ -1686,40 +1698,60 @@ result_t<void> stream_runtime_t::validate_frame_representation (std::size_t head
     return result_t<void>::success ();
 }
 
-result_t<std::vector<std::uint8_t>> stream_runtime_t::encode_frame (
-  const stream_header_t &header, const zlink::message_t &payload, bool byte_stream_unreliable) const
+namespace
 {
-    auto encoded_header = encode_header (header, byte_stream_unreliable);
-    if (!encoded_header) {
-        return result_t<std::vector<std::uint8_t>>::failure (
-          encoded_header.error_kind (), encoded_header.error () ? encoded_header.error ()->what ()
-                                                                : "STREAM header encode failed");
-    }
+template <typename Frame>
+result_t<Frame> encode_stream_frame (const stream_header_t &header,
+                                     const zlink::message_t &payload,
+                                     bool byte_stream_unreliable = false)
+{
+    auto view = borrow_header (header);
+    if (byte_stream_unreliable && header.unreliable)
+        view.unreliable = zlink::detail::stream_wire::unreliable_fields_t{
+          header.unreliable->channel, header.unreliable->binding_generation};
+    const auto layout = measure_header (view);
+    if (!layout)
+        return result_t<Frame>::failure (layout.error_kind (), layout.error ()->what ());
 
+    const auto header_size = layout.value ().size;
     const auto payload_size = payload.size ();
-    const auto representable =
-      validate_frame_representation (encoded_header.value ().size (), payload_size);
-    if (!representable) {
-        return result_t<std::vector<std::uint8_t>>::failure (
-          representable.error_kind (), representable.error ()
-                                         ? representable.error ()->what ()
-                                         : "STREAM frame cannot be represented on the wire");
-    }
+    const auto representable = stream_runtime_t::validate_frame_representation (header_size,
+                                                                               payload_size);
+    if (!representable)
+        return result_t<Frame>::failure (representable.error_kind (), representable.error ()->what ());
 
-    auto payload_bytes = payload.to_bytes ();
-    auto header_bytes = std::move (encoded_header.value ());
-    const auto header_size = header_bytes.size ();
-    std::vector<std::uint8_t> frame;
-    frame.reserve (frame_prefix_size + header_size + payload_size);
-    frame.push_back (static_cast<std::uint8_t> ((header_size >> 8) & 0xff));
-    frame.push_back (static_cast<std::uint8_t> (header_size & 0xff));
-    frame.push_back (static_cast<std::uint8_t> ((payload_size >> 24) & 0xff));
-    frame.push_back (static_cast<std::uint8_t> ((payload_size >> 16) & 0xff));
-    frame.push_back (static_cast<std::uint8_t> ((payload_size >> 8) & 0xff));
-    frame.push_back (static_cast<std::uint8_t> (payload_size & 0xff));
-    frame.insert (frame.end (), header_bytes.begin (), header_bytes.end ());
-    frame.insert (frame.end (), payload_bytes.begin (), payload_bytes.end ());
-    return result_t<std::vector<std::uint8_t>>::success (std::move (frame));
+    constexpr auto prefix_size = stream_runtime_t::frame_prefix_size;
+    const auto size = prefix_size + header_size + payload_size;
+    Frame frame (size);
+    if constexpr (std::is_same_v<Frame, zlink::message_t>) {
+        if (!frame.valid ())
+            throw std::bad_alloc ();
+    }
+    const std::span<std::byte> bytes (reinterpret_cast<std::byte *> (frame.data ()), size);
+    bytes[0] = static_cast<std::byte> ((header_size >> 8) & 0xff);
+    bytes[1] = static_cast<std::byte> (header_size & 0xff);
+    bytes[2] = static_cast<std::byte> ((payload_size >> 24) & 0xff);
+    bytes[3] = static_cast<std::byte> ((payload_size >> 16) & 0xff);
+    bytes[4] = static_cast<std::byte> ((payload_size >> 8) & 0xff);
+    bytes[5] = static_cast<std::byte> (payload_size & 0xff);
+    write_header (view, layout.value (), bytes.subspan (prefix_size, header_size));
+    std::ranges::copy (payload.bytes (), bytes.begin () + prefix_size + header_size);
+    return result_t<Frame>::success (std::move (frame));
+}
+} // namespace
+
+result_t<std::vector<std::uint8_t>>
+stream_runtime_t::encode_frame (const stream_header_t &header,
+                                const zlink::message_t &payload,
+                                bool byte_stream_unreliable) const
+{
+    return encode_stream_frame<std::vector<std::uint8_t>> (header, payload, byte_stream_unreliable);
+}
+
+result_t<zlink::message_t>
+stream_runtime_t::encode_frame_message (const stream_header_t &header, const zlink::message_t &payload)
+{
+    return encode_stream_frame<zlink::message_t> (header, payload);
 }
 
 std::uint16_t stream_runtime_t::frame_header_length (std::span<const std::uint8_t> frame) noexcept
@@ -1740,8 +1772,14 @@ stream_runtime_t::decode_frame (const std::vector<zlink::message_t> &parts, bool
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM frame must contain one part");
     const auto frame = parts.front ().bytes ();
-    const std::span<const std::uint8_t> bytes (
-      reinterpret_cast<const std::uint8_t *> (frame.data ()), frame.size ());
+    return decode_frame (
+      std::span (reinterpret_cast<const std::uint8_t *> (frame.data ()), frame.size ()),
+      capture_flow);
+}
+
+std::pair<stream_header_t, zlink::message_t>
+stream_runtime_t::decode_frame (std::span<const std::uint8_t> bytes, bool capture_flow)
+{
     if (bytes.size () < frame_prefix_size)
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM frame prefix is incomplete");

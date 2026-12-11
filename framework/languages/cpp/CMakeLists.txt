@@ -1815,7 +1815,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     COMMAND test_cpp_framework_m6b_runtime
     LABELS "framework-unit;framework-m6-runtime;stateful;spot;actor;stream-session"
     TIMEOUT 30)
-  foreach(sample reliable unreliableChannel0 unreliableChannel255 malformed drops roundtrip frameCount localDrop)
+  foreach(sample reliable unreliableChannel0 unreliableChannel255 malformed drops roundtrip frameCount compression localDrop)
     string(TOLOWER "${sample}" test_suffix)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_bound_session_send_wire_${test_suffix}

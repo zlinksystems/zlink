@@ -326,7 +326,6 @@ class actor_gateway_state_t
     std::map<std::string, std::vector<std::shared_ptr<bound_session_replacement_handler_t>>>
       bound_session_replacement_handlers;
     std::vector<relayed_frame_t> relayed_frames;
-    std::vector<relayed_frame_t> bound_session_pushes;
     std::map<std::string, std::deque<pending_session_relay_t>> pending_session_relays;
     std::set<std::string> active_session_relays;
     std::map<bound_session_send_queue_key_t,
@@ -405,7 +404,6 @@ class actor_gateway_runtime_t
 
     session_actor_manager_t manager () const;
     std::vector<relayed_frame_t> relayed_frames () const;
-    std::vector<relayed_frame_t> bound_session_pushes () const;
     task_t<std::optional<actor_bound_session_route_t>>
     bound_session_route_async (actor_ref_t actor_ref) const;
     std::optional<actor_bound_session_route_t>

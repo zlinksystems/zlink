@@ -11,7 +11,6 @@
 #include "runtime/host/bound_session_bind.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/spots/spot_runtime.hpp"
-#include "runtime/streams/stream_runtime.hpp"
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/framework/contracts/dispatch/request_task.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
@@ -296,9 +295,6 @@ int session_bound_callback_policy ()
             && !gateway.replace_session_route (actor, no_op_sink, previous_route))
             return 1;
 
-        zlink_builder_t builder = test::runtime_failure_builder ();
-        builder.stream ("duplicate-bind").bind ("tcp://127.0.0.1:0");
-        auto stream_runtime = stream_runtime_t::from (builder);
         std::mutex delay_mutex;
         delay_owner_t delays (delay_mutex);
         const auto incoming_owner = test_case == case_t::same
@@ -363,7 +359,7 @@ int session_bound_callback_policy ()
         if (!finite_task_result (gate_entered->task ()))
             return 8;
         auto pending = apply_bound_session_bind_async (
-          gateway.weak_state (), {}, spot_state, stream_runtime, wire_actor, bind, incoming_owner,
+          gateway.weak_state (), {}, spot_state, wire_actor, bind, incoming_owner,
           test_case == case_t::same ? 5 : 9, incoming_owner_token,
           std::move (submit_terminal_reply), delays,
           std::chrono::milliseconds (test_case == case_t::timeout ? 25 : 2000));
@@ -373,7 +369,7 @@ int session_bound_callback_policy ()
             next.session_routing_id = zlink::routing_id_t::from ("queued-session").to_bytes ();
             next.binding.generation = 21;
             queued.emplace (apply_bound_session_bind_async (
-              gateway.weak_state (), {}, spot_state, stream_runtime, wire_actor, next,
+              gateway.weak_state (), {}, spot_state, wire_actor, next,
               incoming_owner, 9, incoming_owner_token, [] (auto, auto, auto) { return true; },
               delays, std::chrono::milliseconds (2000)));
         }
@@ -631,9 +627,6 @@ int duplicate_bind_callback_policy ()
             && !gateway.replace_session_route (actor, no_op_sink, previous_route))
             return 1;
 
-        zlink_builder_t builder = test::runtime_failure_builder ();
-        builder.stream ("duplicate-bind").bind ("tcp://127.0.0.1:0");
-        auto stream_runtime = stream_runtime_t::from (builder);
         std::mutex delay_mutex;
         delay_owner_t delays (delay_mutex);
         const auto incoming_owner = test_case == case_t::same_session
@@ -690,7 +683,7 @@ int duplicate_bind_callback_policy ()
             }
         }
         auto pending = apply_bound_session_bind_async (
-          gateway.weak_state (), {}, spot_state, std::move (stream_runtime), wire_actor, bind,
+          gateway.weak_state (), {}, spot_state, wire_actor, bind,
           incoming_owner, test_case == case_t::same_session ? 5 : 9, incoming_owner_token,
           std::move (submit_terminal_reply), delays, std::chrono::milliseconds (25));
         if (hold_disconnect && !gate_free) {

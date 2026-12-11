@@ -799,7 +799,7 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
       _options.mesh.dispatch, [&] (const stateful::stream_binding_t &binding, auto *reason) {
           entry ();
           if (operations)
-              return operations->send (record, binding, std::move (push->parts), reason);
+              return operations->send (record, binding, std::move (push->frame), reason);
           return task_t<void> (detail::boundary_failure<void> (
             detail::boundary_error_t::disconnected, "Session writer is not configured"));
       });

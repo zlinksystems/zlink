@@ -80,7 +80,7 @@ int close_follows_session_delivery_submission ()
             return false;
         };
         operations.prepare_relocation_target_route = [] (const auto &, auto) { return false; };
-        operations.send = [&] (const auto &, const auto &, std::vector<zlink::message_t>, auto *) {
+        operations.send = [&] (const auto &, const auto &, auto, auto *) {
             // Register close while delivery has begun but Core submission has not.
             std::thread register_close (
               [&] { pending_close.emplace (sessions.close_current (close, fence)); });
@@ -94,17 +94,17 @@ int close_follows_session_delivery_submission ()
                                                             actor_rid.to_bytes (), 17,
                                                             actor.authority_owner_generation, 19},
                                                            binding.binding_generation};
-        const runtime::protocol::application_payload_t application{
-          std::string (runtime::protocol::framework_multipart_packet_name),
-          std::string (runtime::protocol::framework_multipart_content_type),
-          {0, 0, 0, 1, 0, 0, 0, 2, 0x7b, 0x7d}};
+        const stream_header_t header (stream_message_kind_t::send, stream_codec_t::raw,
+                                      stream_header_flags_t::none, std::nullopt, "push");
+        const auto application = runtime::protocol::encode_application_frame (
+          stream_runtime_t::encode_frame_message (header, zlink::message_t::from ("{}")).value ());
         auto push = runtime::mesh::service_mailbox_record_t::from_parts (
           "bound-session:" + actor.key, runtime::mesh::service_mailbox_domain_t::application,
           backend::materialize_binding_parts (
             {runtime::protocol::encode_bound_session_send (send),
-             runtime::protocol::encode_application_payload (application)}),
+             application.to_bytes ()}),
           actor_rid.to_bytes (), std::nullopt, 17);
-        if (!push.decode_bound_session_push (push.source_node_generation)
+        if (!push.decode_bound_session_push (push.source_node_generation, false)
             || !owner->transport ().mailbox ().try_enqueue (std::move (push)))
             return 2;
         const auto dispatched =

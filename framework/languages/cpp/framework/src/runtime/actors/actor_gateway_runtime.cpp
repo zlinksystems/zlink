@@ -911,8 +911,6 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
             found->second.ref = merge_actor_type (found->second.ref, *_actor_ref);
             header = stream_header_t (stream_message_kind_t::send, codec,
                                       stream_header_flags_t::none, std::nullopt, packet_name);
-            _state->bound_session_pushes.push_back (
-              detail::relayed_frame_t{found->second.ref, header, payload});
             const auto found_sink = _state->bound_session_sinks.find (actor_id);
             if (found_sink != _state->bound_session_sinks.end ())
                 sink = found_sink->second;

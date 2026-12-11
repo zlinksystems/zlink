@@ -7,6 +7,8 @@
 #include "runtime/host/bound_session_bind.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
+#include "runtime/stateful/public_host_runtime.hpp"
+#include "../support/runtime_failure_fixture.hpp"
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/streams/stream.hpp>
 #include <atomic>
@@ -76,12 +78,9 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
     using namespace zlink::framework::detail;
 
     auto actor_owner_state = std::make_shared<actor_gateway_state_t> ();
-    auto session_owner_state = std::make_shared<actor_gateway_state_t> ();
     serializer_registry_t serializers;
     actor_owner_state->serializers = &serializers;
-    session_owner_state->serializers = &serializers;
     actor_gateway_runtime_t actor_owner (actor_owner_state);
-    actor_gateway_runtime_t session_owner (session_owner_state);
     const auto actor = test_actor_ref ("actor-owner", "player", "two-host-reconnect", 7);
     const auto session_owner_rid = zlink::routing_id_t::from ("session-owner");
     const zlink::framework::runtime::stateful::object_ref_t session_actor{
@@ -89,13 +88,19 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
       "two-host-reconnect",
       7,
       13,
-      "player",
+      "reconnect",
       "actor-owner"};
-    zlink::framework::runtime::stateful::stream_session_registry_t stream_sessions (
-      [session_actor] (const std::string &actor_id)
-        -> std::optional<zlink::framework::runtime::stateful::object_ref_t> {
-          return actor_id == session_actor.key ? std::make_optional (session_actor) : std::nullopt;
-      });
+    namespace host = runtime::host;
+    namespace protocol = runtime::protocol;
+    namespace mesh = runtime::mesh;
+    auto session_owner = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
+      .mesh = {.descriptor = {.mesh_name = "reconnect",
+                              .node_routing_id = session_owner_rid.to_bytes (),
+                              .lifecycle_generation = 11,
+                              .descriptor_revision = 1,
+                              .advertised_endpoint = "tcp://127.0.0.1:0"},
+               .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()}});
+    auto &stream_sessions = session_owner->sessions ();
     const auto old_connection = stream_sessions.open ("same-session-rid");
     const auto [old_bind_error, old_binding] =
       stream_sessions.bind_remote (old_connection, session_actor, 11, 17);
@@ -126,18 +131,28 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
                                                 0,
                                                 0};
 
-    // The sinks can run after this scope ends, so they own their counters and gateway handles.
     auto old_client_received = std::make_shared<std::atomic_int> (0);
     auto new_client_received = std::make_shared<std::atomic_int> (0);
-    if (!session_owner.replace_session_route (
-          actor,
-          [old_client_received] (std::string, stream_codec_t, const zlink::message_t &) {
+    session_owner->configure_bound_session_operations ({
+      .bind = [] (const auto &, const auto &, auto, const auto &, auto) {
+          return task_t<host::bound_session_bind_operation_result_t> (
+            result_t<host::bound_session_bind_operation_result_t>::success (
+              host::bound_session_bind_operation_result_t{}));
+      },
+      .send = [old_client_received, new_client_received, old_connection, new_connection] (
+                const auto &, const auto &binding, auto frame, auto *) {
+          if (frame.first.packet_name ().empty () || frame.second.bytes ().empty ())
+              return task_t<void> (result_t<void>::failure (framework_error_kind_t::protocol_error,
+                                                          "record 36 payload was lost"));
+          if (binding.connection == old_connection)
               old_client_received->fetch_add (1, std::memory_order_acq_rel);
-              return task_t<void> (result_t<void>::success ());
-          },
-          old_route)) {
-        return 2;
-    }
+          if (binding.connection == new_connection)
+              new_client_received->fetch_add (1, std::memory_order_acq_rel);
+          return task_t<void> (result_t<void>::success ());
+      },
+      .replaced = [] (const auto &) {},
+      .commit_relocation_route = [] (const auto &, const auto &, const auto &) { return false; },
+      .prepare_relocation_target_route = [] (const auto &, auto) { return false; }});
 
     // The gateway state outlives this scope, so the observer owns what it reads
     // and writes.
@@ -182,9 +197,28 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
                 throw framework_exception_t (framework_error_kind_t::not_configured,
                                              "current reconnect route is unavailable");
             }
-            session_owner
-              .dispatch_bound_session_send (actor, std::move (packet_name), codec, payload)
-              .value ();
+            const stream_header_t header (stream_message_kind_t::send, codec,
+                                          stream_header_flags_t::none, std::nullopt,
+                                          std::move (packet_name));
+            const auto encoded = stream_runtime_t::encode_frame_message (header, payload);
+            const auto source_rid = zlink::routing_id_t::from ("actor-owner").to_bytes ();
+            const protocol::bound_session_send_t send{
+              {std::string (actor.actor_id ().value ()), actor.object_generation (), source_rid,
+               19, current->authority_owner_generation, current->owner_lease_generation},
+              current->binding_generation};
+            auto queued = mesh::service_mailbox_record_t::from_parts (
+              "bound-session:two-host-reconnect", mesh::service_mailbox_domain_t::application,
+              {protocol::encode_bound_session_send_message (send),
+               protocol::encode_application_frame (encoded.value ())}, source_rid, std::nullopt, 19);
+            if (!queued.decode_bound_session_push (19, false)
+                || !session_owner->transport ().mailbox ().try_enqueue (std::move (queued)))
+                throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                             "record 36 reconnect push was not queued");
+            const auto handled = co_await session_owner->dispatch_ready (
+              [] (const host::ready_record_t &, const host::receive_record_t &, auto, auto) {});
+            if (handled != 1)
+                throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                             "record 36 reconnect push was not dispatched");
             co_return;
         };
     };
@@ -195,16 +229,8 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
     const auto staged_old_sink = actor_owner_state->sync (
       [&] { return actor_owner_state->bound_session_sinks.at ("two-host-reconnect"); });
 
-    if (!session_owner.replace_session_route (
-          actor,
-          [new_client_received] (std::string, stream_codec_t, const zlink::message_t &) {
-              new_client_received->fetch_add (1, std::memory_order_acq_rel);
-              return task_t<void> (result_t<void>::success ());
-          },
-          new_route)
-        || !actor_owner.replace_session_route (actor, make_remote_sink (new_route), new_route)) {
+    if (!actor_owner.replace_session_route (actor, make_remote_sink (new_route), new_route))
         return 4;
-    }
     const auto stale_capability_push =
       (*staged_old_sink) ("reconnected-push", stream_codec_t::message_pack,
                           zlink::message_t::from ("payload"), std::nullopt, nullptr)
