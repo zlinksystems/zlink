@@ -1,4 +1,3 @@
-import { serviceWireEnumOrdinal } from './service-wire-constants';
 import { AUTHORITY_ENVELOPE_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException, ZLinkTimerOverrunPolicy } from '../../contracts';
 import { decodeAuthorityKey } from '../locations/authority-key-codec';
@@ -7,6 +6,7 @@ import type {
   ZLinkPlacementObjectKind
 } from '../locations/internal-location-contracts';
 import { zlink } from '../protocol/generated/service-wire-v1';
+import { Zlau } from '../protocol/generated/zlau-enums.generated';
 import {
   projectRelocationSavedWork, relocationObjectFromWire, relocationObjectToWire,
   type ServiceWireFrozenRecord, type ServiceWireRelocationObject,
@@ -23,15 +23,19 @@ const MAX_RELOCATION_GENERATION = BOUNDS.signed64Max;
 
 const { RelocationPhase, TimerOverrunPolicyKind } = zlink.framework.service.v1;
 // ZLAU's durable phase ordinals precede the protobuf enum numbering.
-const RELOCATION_PREPARING_PHASE = serviceWireEnumOrdinal(
-  RelocationPhase.RELOCATION_PHASE_PREPARING, 'fromWire'
-);
-export const RELOCATION_CAPTURED_PHASE = serviceWireEnumOrdinal(
-  RelocationPhase.RELOCATION_PHASE_CAPTURED, 'fromWire'
-);
-const RELOCATION_LAST_PHASE = serviceWireEnumOrdinal(
-  RelocationPhase.RELOCATION_PHASE_ABORTED, 'fromWire'
-);
+const zlauPhaseByWire = {
+  [RelocationPhase.RELOCATION_PHASE_PREPARING]: Zlau.relocationPhase.preparing,
+  [RelocationPhase.RELOCATION_PHASE_CAPTURED]: Zlau.relocationPhase.captured,
+  [RelocationPhase.RELOCATION_PHASE_PREPARED]: Zlau.relocationPhase.prepared,
+  [RelocationPhase.RELOCATION_PHASE_COMMITTED]: Zlau.relocationPhase.committed,
+  [RelocationPhase.RELOCATION_PHASE_ACTIVATING]: Zlau.relocationPhase.activating,
+  [RelocationPhase.RELOCATION_PHASE_ACTIVATED]: Zlau.relocationPhase.activated,
+  [RelocationPhase.RELOCATION_PHASE_CLEANING]: Zlau.relocationPhase.cleaning,
+  [RelocationPhase.RELOCATION_PHASE_COMPLETED]: Zlau.relocationPhase.completed,
+  [RelocationPhase.RELOCATION_PHASE_ABORTED]: Zlau.relocationPhase.aborted
+} as const;
+const zlauPhases: readonly number[] = Object.values(zlauPhaseByWire);
+export const RELOCATION_CAPTURED_PHASE = zlauPhaseByWire[RelocationPhase.RELOCATION_PHASE_CAPTURED];
 
 type RelocationTimerRegistration = RequiredServiceWireFields<
   zlink.framework.service.v1.RelocationTimerRegistration.$Properties
@@ -272,7 +276,7 @@ function decodeCanonicalRelocationSlot(payload: Uint8Array): CanonicalRelocation
     if (
       !reader.done ||
       aggregateGeneration > 0x7fff_ffff_ffff_fffen ||
-      (aggregateGeneration === 0n && phase !== RELOCATION_PREPARING_PHASE) ||
+      (aggregateGeneration === 0n && phase !== zlauPhaseByWire[RelocationPhase.RELOCATION_PHASE_PREPARING]) ||
       targetAttemptGeneration > MAX_RELOCATION_GENERATION ||
       sourceNodeGeneration === 0n ||
       sourceNodeGeneration > MAX_RELOCATION_GENERATION ||
@@ -284,8 +288,7 @@ function decodeCanonicalRelocationSlot(payload: Uint8Array): CanonicalRelocation
       coordinatorLeaseGeneration > MAX_RELOCATION_GENERATION ||
       coordinatorNodeGeneration === 0n ||
       coordinatorNodeGeneration > MAX_RELOCATION_GENERATION ||
-      phase < RELOCATION_PREPARING_PHASE ||
-      phase > RELOCATION_LAST_PHASE ||
+      !zlauPhases.includes(phase) ||
       applicationVersion < 0n ||
       sourceCleanupState > 2
     )

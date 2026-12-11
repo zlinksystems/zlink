@@ -14,8 +14,9 @@ const sourceTypes = join(framework, 'src', relativeOutput);
 const validator = 'service_wire_validator.generated';
 const protobufModule = 'service-wire-v1.js';
 const protobufTypes = 'service-wire-v1.d.ts';
-const declarations = [protobufTypes, validator + '.d.ts'];
-const outputs = [protobufModule, validator + '.js', ...declarations];
+const zlauEnums = 'zlau-enums.generated';
+const declarations = [protobufTypes, validator + '.d.ts', zlauEnums + '.d.ts'];
+const outputs = [protobufModule, validator + '.js', zlauEnums + '.js', ...declarations];
 const args = process.argv.slice(2);
 
 function copyOutputs(source, destination, names = outputs) {
@@ -23,6 +24,28 @@ function copyOutputs(source, destination, names = outputs) {
   for (const name of names) {
     copyFileSync(join(source, name), join(destination, name));
   }
+}
+
+function generateZlauEnums(schemaPath, directory) {
+  const { types } = JSON.parse(readFileSync(schemaPath, 'utf8'));
+  // ZLAU retains its durable binary layout independently of the protobuf transport.
+  const names = {
+    objectKind: 'authority-object-kind',
+    operationKind: 'authority-operation-kind',
+    spotKind: 'spot-kind',
+    userSpotState: 'entry-user-spot-authority-state',
+    instanceSpotState: 'instance-authority-state',
+    relocationPhase: 'relocation-phase'
+  };
+  const enums = Object.fromEntries(Object.entries(names).map(([key, name]) => {
+    const type = types.find((type) => type.name === name);
+    if (type?.kind !== 'enum') throw new Error(`Missing durable ZLAU enum: ${name}`);
+    return [key, Object.fromEntries(type.values.map(({ name, value }) => [name, value]))];
+  }));
+  const definition = JSON.stringify(enums, null, 2);
+  const header = '// Generated durable ZLAU enum values.\n';
+  writeFileSync(join(directory, zlauEnums + '.js'), header + `exports.Zlau = ${definition};\n`);
+  writeFileSync(join(directory, zlauEnums + '.d.ts'), header + `export declare const Zlau: ${definition};\n`);
 }
 
 if (args.length === 0) {
@@ -82,6 +105,7 @@ if (args.length === 0) {
       '--outDir',
       directory
     );
+    generateZlauEnums(schemaPath('service-wire-v1.schema.json'), directory);
     copyOutputs(directory, staging);
     copyOutputs(staging, sourceTypes, declarations);
   } finally {

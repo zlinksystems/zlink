@@ -15,7 +15,8 @@ import {
   serviceWireCase,
   toWireFailureCode,
   toWireTerminalResult,
-  ServiceWireCommand, serviceWireEnumOrdinal } from './service-wire-constants';
+  ServiceWireCommand } from './service-wire-constants';
+import { OperationKind } from './service-runtime-contracts';
 import { ServiceWireProtocolError, type ServiceApplicationPayload } from './service-wire-m6a-codec';
 
 
@@ -1790,22 +1791,42 @@ export function projectMaintenanceReplyRelayAck(wire: ServiceWireValue): Service
 }
 
 const { MeshOperationKind } = zlink.framework.service.v1;
+const operationKindToWire = {
+  [OperationKind.NodeRequest]: MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST,
+  [OperationKind.ChannelRequest]: MeshOperationKind.MESH_OPERATION_KIND_CHANNEL_REQUEST,
+  [OperationKind.SpotRequest]: MeshOperationKind.MESH_OPERATION_KIND_SPOT_REQUEST,
+  [OperationKind.ActorRequest]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST,
+  [OperationKind.ActorLookup]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_LOOKUP,
+  [OperationKind.ActorDestroy]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_DESTROY,
+  [OperationKind.ActorJoin]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN,
+  [OperationKind.ActorLeave]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_LEAVE,
+  [OperationKind.StreamBind]: MeshOperationKind.MESH_OPERATION_KIND_STREAM_BIND,
+  [OperationKind.StreamUnbind]: MeshOperationKind.MESH_OPERATION_KIND_STREAM_UNBIND,
+  [OperationKind.StreamClose]: MeshOperationKind.MESH_OPERATION_KIND_STREAM_CLOSE,
+  [OperationKind.InstanceSpotRequest]: MeshOperationKind.MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST,
+  [OperationKind.UserSpotCreate]: MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CREATE,
+  [OperationKind.UserSpotClose]: MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CLOSE,
+  [OperationKind.ActorCreate]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_CREATE,
+} as const;
+const operationKindFromWire = new Map<number, number>(
+  Object.entries(operationKindToWire).map(([internal, wire]) => [wire, Number(internal)])
+);
 const replyOperationKinds = {
-  nodeRequest: MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST,
-  channelRequest: MeshOperationKind.MESH_OPERATION_KIND_CHANNEL_REQUEST,
-  spotRequest: MeshOperationKind.MESH_OPERATION_KIND_SPOT_REQUEST,
-  actorRequest: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST,
-  actorLookup: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_LOOKUP,
-  actorDestroy: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_DESTROY,
-  actorJoin: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN,
-  streamBind: MeshOperationKind.MESH_OPERATION_KIND_STREAM_BIND,
-  streamUnbind: MeshOperationKind.MESH_OPERATION_KIND_STREAM_UNBIND,
-  boundSessionClose: MeshOperationKind.MESH_OPERATION_KIND_STREAM_CLOSE,
-  instanceSpotRequest: MeshOperationKind.MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST,
-  userSpotCreate: MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CREATE,
-  userSpotClose: MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CLOSE,
-  actorCreate: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_CREATE
-};
+  nodeRequest: OperationKind.NodeRequest,
+  channelRequest: OperationKind.ChannelRequest,
+  spotRequest: OperationKind.SpotRequest,
+  actorRequest: OperationKind.ActorRequest,
+  actorLookup: OperationKind.ActorLookup,
+  actorDestroy: OperationKind.ActorDestroy,
+  actorJoin: OperationKind.ActorJoin,
+  streamBind: OperationKind.StreamBind,
+  streamUnbind: OperationKind.StreamUnbind,
+  boundSessionClose: OperationKind.StreamClose,
+  instanceSpotRequest: OperationKind.InstanceSpotRequest,
+  userSpotCreate: OperationKind.UserSpotCreate,
+  userSpotClose: OperationKind.UserSpotClose,
+  actorCreate: OperationKind.ActorCreate,
+} as const;
 
 export function decodeStatefulReply(
   parts: readonly Uint8Array[],
@@ -1814,7 +1835,7 @@ export function decodeStatefulReply(
   targetNodeRid = ''
 ): ServiceStatefulReply & { readonly payload?: ServiceApplicationPayload } {
   const { value, payload } = decodeServiceWireRecord(parts, {
-    contexts: { originalOperationKind: replyOperationKinds[operationKind] }
+    contexts: { originalOperationKind: operationKindToWire[replyOperationKinds[operationKind]] }
   });
   if (value.command !== replyCommand) fail('Invalid stateful reply command.');
   const body = value[replyCommand] as ServiceWireValue;
@@ -2003,7 +2024,7 @@ export function freezeReadyInstanceSpot(
       : { case_2: { ...identity, sourceSpotId: value.sourceSpotId } },
     metadata: metadataFrame,
     operationId: request ? value.operation : undefined,
-    operationKind: request ? MeshOperationKind.MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST : undefined,
+    operationKind: request ? operationKindToWire[OperationKind.InstanceSpotRequest] : undefined,
     replyRoute: request ? { case_5: { replyRouteId: value.replyRouteId } } : undefined,
     body: { case_14: {
       route: { case_1: {
@@ -2081,9 +2102,8 @@ function projectFrozenRecord(
     ...(metadata === undefined ? {} : { metadataFrame: metadata }),
     ...(followHop === undefined ? {} : { messageFollowHopCount: Number(followHop.value) }),
     operationId,
-    operationKind: wire.operationKind === undefined ? 0 : serviceWireEnumOrdinal(
-      wire.operationKind as number, 'fromWire'
-    ),
+    operationKind: wire.operationKind === undefined ? 0 :
+      operationKindFromWire.get(wire.operationKind as number)!,
     ...(replyRouteId === undefined ? {} : { replyRouteId }),
     ...(target === undefined ? {} : { target }),
     ...(descriptor === undefined || payload === undefined ? {} : {
@@ -2116,7 +2136,7 @@ export function encodeServiceWireFrozenActorApplicationRecord(input: {
   return projectFrozenRecord({
     source: { case_1: toGeneratedRequestSourceFence(input.source) },
     operationId: input.operationId,
-    operationKind: request ? MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST : undefined,
+    operationKind: request ? operationKindToWire[OperationKind.ActorRequest] : undefined,
     replyRoute: request ? { case_4: { replyRouteId: input.replyRouteId } } : undefined,
     body: { [request ? 'case_10' : 'case_9']: {
       targetActor: {
