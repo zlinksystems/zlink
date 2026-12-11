@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { routingIdsEqual } from '../routing-id';
 import type { ApplicationJobOrigin } from '../application-jobs/contracts';
 import type { ActorRef, RoutingId, ZLinkActor, ZLinkActorJoinOperationId } from '../../contracts';
@@ -163,11 +164,11 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
     expire = () => this.delete(transferId)
   ): ZLinkFormalRemoteActorAdmissionEntry['timer'] {
     const expiresAtMs = performance.now() + timeoutMs;
-    const timer = setTimeout(expire, timeoutMs);
+    const timer = scheduleDeadline(expire, timeoutMs);
     timer.unref();
     return (receivedAtMs = -Infinity) => {
       if (receivedAtMs >= expiresAtMs) return false;
-      clearTimeout(timer);
+      timer.cancel();
       return true;
     };
   }

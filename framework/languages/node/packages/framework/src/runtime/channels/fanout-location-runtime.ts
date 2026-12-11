@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { randomUUID } from 'node:crypto';
 import {
   ZLinkFrameworkRuntimeState,
@@ -46,7 +47,7 @@ export class ZLinkFanoutLocationRuntime {
   >();
   private readonly targets = new Map<string, FanoutTarget>();
   private controller?: AbortController;
-  private timer?: NodeJS.Timeout;
+  private timer?: ReturnType<typeof scheduleDeadline>;
 
   constructor(
     private readonly registration: ZLinkFrameworkRegistration,
@@ -99,7 +100,7 @@ export class ZLinkFanoutLocationRuntime {
       this.timer = undefined;
       return current;
     });
-    if (timer !== undefined) clearTimeout(timer);
+    if (timer !== undefined) timer.cancel();
     const targets = await this.lane.run(() => [...this.targets]);
     const targetResults = await Promise.allSettled(
       targets.map(([id, target]) => this.removeTarget(id, target))
@@ -489,7 +490,7 @@ export class ZLinkFanoutLocationRuntime {
 
   private schedule(): void {
     if (this.controller === undefined) return;
-    this.timer = setTimeout(() => {
+    this.timer = scheduleDeadline(() => {
       this.timer = undefined;
       void this.tickCore(this.controller?.signal)
         .catch((error) => this.locationRuntime.reportDiscoveryFailure(error))

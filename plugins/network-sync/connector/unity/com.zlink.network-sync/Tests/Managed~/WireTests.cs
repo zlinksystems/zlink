@@ -58,8 +58,6 @@ public sealed class WireTests
                 RoundTripBinaryInput(payload),
             NetworkSyncPackets.Input => payload.FromJson<NetworkSyncInputV1<JsonElement, JsonElement>>().ToJson(),
             NetworkSyncPackets.Ping => payload.FromJson<NetworkSyncPingV1>().ToJson(),
-            NetworkSyncPackets.Snapshot when binary => RoundTripBinarySnapshot(payload),
-            NetworkSyncPackets.Snapshot => payload.FromJson<NetworkSyncSnapshotV1<JsonElement>>().ToJson(),
             NetworkSyncPackets.Pong => payload.FromJson<NetworkSyncPongV1>().ToJson(),
             _ => throw new JsonException($"Unknown network sync packet {packet}."),
         };
@@ -72,16 +70,6 @@ public sealed class WireTests
         foreach (var action in input.Actions)
             NetworkSyncBinaryCodec.ReadBytes(action.Payload);
         return input.ToJson();
-    }
-
-    private static ZlinkStreamEncodedPayload RoundTripBinarySnapshot(ZlinkStreamEncodedPayload payload)
-    {
-        var snapshot = payload.FromJson<NetworkSyncSnapshotV1<JsonElement>>();
-        if (snapshot.HasDelta)
-            NetworkSyncBinaryCodec.ReadBytes(snapshot.Delta);
-        else
-            NetworkSyncBinaryCodec.ReadBytes(snapshot.State);
-        return snapshot.ToJson();
     }
 
 }

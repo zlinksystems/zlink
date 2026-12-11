@@ -96,6 +96,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | 선택 패키지 | 추가하는 경우 |
     |---|---|
     | `Zlink.Framework.Locations.Redis` | Redis location store를 사용할 때 |
+    | `Zlink.Framework.Locations.Postgresql` | PostgreSQL location store를 사용할 때 |
     | `Zlink.Framework.Codecs.Protobuf` · `Zlink.Framework.Codecs.MessagePack` | 기본 JSON codec 대신 사용할 때 |
 
     ASP.NET Core host가 아니면 `Zlink.Framework`를 설치하고 host를 코드에서 직접 시작한다.

@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { ZLinkSpotCloseReason, type ZLinkSpotClosingContext } from '../../contracts';
 
 const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
@@ -17,9 +18,9 @@ export async function invokeSpotClosing(
     cleanupDeadline instanceof Date ? cleanupDeadline.getTime() - Date.now() : cleanupDeadline
   );
   const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: ReturnType<typeof scheduleDeadline> | undefined;
   const expired = new Promise<void>((resolve) => {
-    timer = setTimeout(() => {
+    timer = scheduleDeadline(() => {
       controller.abort();
       resolve();
     }, timeoutMs);
@@ -28,6 +29,6 @@ export async function invokeSpotClosing(
     const operation = callback({ reason, deadline }, controller.signal);
     await Promise.race([operation, expired]);
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    if (timer !== undefined) timer.cancel();
   }
 }

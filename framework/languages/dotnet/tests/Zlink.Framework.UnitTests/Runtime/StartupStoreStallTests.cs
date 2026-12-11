@@ -28,9 +28,6 @@ public sealed class StartupStoreStallTests
 
     private const string MeshName = "stall-mesh";
 
-    // Safety bound for a hung await only; no assertion depends on elapsed time.
-    private static readonly TimeSpan Hang = TimeSpan.FromSeconds(30);
-
     // An Instance Spot factory adds the activation target, which also acts
     // for the owner lease.
     [Theory]
@@ -50,7 +47,7 @@ public sealed class StartupStoreStallTests
         // and must not fail because the lease is not confirmed yet.
         try
         {
-            await hosted.StartAsync(CancellationToken.None).WaitAsync(Hang);
+            await hosted.StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
             Assert.True(store.IsHolding);
             Assert.True(store.HeldCalls > 0);
             Assert.False(locations.IsOwnerAdmissionOpen);
@@ -66,7 +63,7 @@ public sealed class StartupStoreStallTests
             // The heartbeat keeps claiming; once it holds the lease the host
             // publishes its MeshNode descriptor and enters Serving.
             ZLinkMeshNodeDescriptor? descriptor = null;
-            using var hang = new CancellationTokenSource(Hang);
+            using var hang = new CancellationTokenSource(TestTimeouts.Hang);
             await foreach (var _ in store.CompletedWrites.Reader.ReadAllAsync(hang.Token))
             {
                 descriptor = (
@@ -115,13 +112,13 @@ public sealed class StartupStoreStallTests
 
         // Provider errors at startup leave the host without a lease; startup
         // still completes, and a host that never claimed stops cleanly.
-        await hosted.StartAsync(CancellationToken.None).WaitAsync(Hang);
+        await hosted.StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
         Assert.False(locations.IsOwnerAdmissionOpen);
         Assert.Equal(
             ZLinkFrameworkRuntimeState.Preparing,
             provider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
         );
-        await hosted.StopAsync(CancellationToken.None).WaitAsync(Hang);
+        await hosted.StopAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
         store.Unavailable = false;
         var repository = new ZLinkProviderLocationRepository(store.Inner);
@@ -143,7 +140,7 @@ public sealed class StartupStoreStallTests
         await using var provider = BuildProvider(store);
 
         var failure = await Assert.ThrowsAnyAsync<Exception>(() =>
-            HostedService(provider).StartAsync(CancellationToken.None).WaitAsync(Hang)
+            HostedService(provider).StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang)
         );
         Assert.Contains(
             "could not enter Serving state: IgnoredStale",
@@ -162,7 +159,7 @@ public sealed class StartupStoreStallTests
         await using var provider = BuildProvider(store);
 
         await Assert.ThrowsAsync<ZLinkOwnerLeaseClaimRejectedException>(() =>
-            HostedService(provider).StartAsync(CancellationToken.None).WaitAsync(Hang)
+            HostedService(provider).StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang)
         );
     }
 
@@ -176,7 +173,7 @@ public sealed class StartupStoreStallTests
         await using var provider = BuildProvider(store);
 
         await Assert.ThrowsAsync<ZLinkOwnerLeaseClaimRejectedException>(() =>
-            HostedService(provider).StartAsync(CancellationToken.None).WaitAsync(Hang)
+            HostedService(provider).StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang)
         );
     }
 
@@ -202,7 +199,7 @@ public sealed class StartupStoreStallTests
 
         try
         {
-            await hosted.StartAsync(CancellationToken.None).WaitAsync(Hang);
+            await hosted.StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
             Assert.True(locations.IsOwnerAdmissionOpen);
             Assert.True(store.FaultedDescriptorWrites > 0);
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
@@ -211,7 +208,7 @@ public sealed class StartupStoreStallTests
 
             store.DescriptorFault = DescriptorFault.None;
 
-            using var hang = new CancellationTokenSource(Hang);
+            using var hang = new CancellationTokenSource(TestTimeouts.Hang);
             await foreach (var observed in host.ObserveAsync(hang.Token))
                 if (observed.Status.State == ZLinkFrameworkRuntimeState.Serving)
                     break;
@@ -239,12 +236,12 @@ public sealed class StartupStoreStallTests
             fixedRid: "stall-fixed"
         );
         var firstHosted = HostedService(first);
-        await firstHosted.StartAsync(CancellationToken.None).WaitAsync(Hang);
+        await firstHosted.StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
         try
         {
             // The first host's heartbeat owns lease renewal; a second renew submitted here
             // would race it on the same Store version.
-            using var startupTimeout = new CancellationTokenSource(Hang);
+            using var startupTimeout = new CancellationTokenSource(TestTimeouts.Hang);
             await foreach (
                 var observed in first
                     .GetRequiredService<ZLinkFrameworkMaintenanceRuntime>()
@@ -257,7 +254,9 @@ public sealed class StartupStoreStallTests
                 fixedRid: "stall-fixed"
             );
             var failure = await Assert.ThrowsAsync<ZLinkConfigurationException>(() =>
-                HostedService(second).StartAsync(CancellationToken.None).WaitAsync(Hang)
+                HostedService(second)
+                    .StartAsync(CancellationToken.None)
+                    .WaitAsync(TestTimeouts.Hang)
             );
             Assert.Contains("RejectedConflict", failure.Message, StringComparison.Ordinal);
         }

@@ -1168,7 +1168,6 @@ public interface IZLinkSessionActor
     ActorRef Ref { get; }
     // Submits to the current Actor route, preserving the original request info and session sequence (command 24).
     ValueTask RelayAsync(
-        ZLinkSessionDispatchContext dispatch,
         ZLinkMessage payload);
     // Sends a logical disconnect notification to this one Actor while the connection is kept.
     // Doesn't destroy the Actor or change Spot membership (§7).
@@ -1182,7 +1181,6 @@ var boundActor = await session.Actors
     .BindAsync(actorRef, cancellationToken); // pins this incarnation and session together.
 
 await boundActor.RelayAsync(
-    dispatch,
     payload); // submits while preserving the original request info and session sequence.
 ```
 

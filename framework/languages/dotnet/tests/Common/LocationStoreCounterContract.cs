@@ -80,9 +80,16 @@ internal static class LocationStoreCounterContract
         );
     }
 
+    // Same-key contention for the counter atomicity contract (02-location-store-redis.ko.md
+    // §2:147-166). Same-key writes are serial by design, so this is a contention size, not a
+    // throughput target (#6841 PM decision A). Direct connection, 1-minute load <= 16, 30 runs
+    // each: PostgreSQL max 383.572 ms, etcd max 155.613 ms, Redis max 4.130 ms of the 5 s
+    // operation timeout — /mnt/nas/work/logs/start/pgm3/logs/
+    internal const int ConcurrentSameKeyWrites = 16;
+
     internal static async Task VerifyConcurrentBatchesAsync(IZLinkLocationStore store)
     {
-        const int operations = 200;
+        const int operations = ConcurrentSameKeyWrites;
         var key = new ZLinkStoreKey("capacity/pending");
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var batches = Enumerable
@@ -107,6 +114,11 @@ internal static class LocationStoreCounterContract
         foreach (var result in await Task.WhenAll(batches))
             Assert.IsType<ZLinkStoreWriteResult.Applied>(result);
         var current = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key));
-        Assert.Equal("200"u8.ToArray(), current.Value.Bytes.ToArray());
+        Assert.Equal(
+            System.Text.Encoding.ASCII.GetBytes(
+                operations.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            ),
+            current.Value.Bytes.ToArray()
+        );
     }
 }

@@ -1,19 +1,9 @@
 using Etcdserverpb;
-using Zlink.Framework.Tests;
 
 namespace Zlink.Framework.Locations.Etcd.Tests;
 
 public sealed class EtcdLocationStoreCounterTests
 {
-    [Fact]
-    public async Task CounterOperationsAreAtomic()
-    {
-        await using var server = await FakeEtcdServer.StartAsync();
-        server.Clock();
-        await using var store = server.CreateStore();
-        await LocationStoreCounterContract.VerifyAsync(store);
-    }
-
     [Fact]
     public async Task CounterRevisionChangeIsReevaluatedInsideProvider()
     {

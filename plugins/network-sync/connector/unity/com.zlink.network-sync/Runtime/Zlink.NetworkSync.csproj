@@ -3,8 +3,18 @@
     <TargetFramework>netstandard2.1</TargetFramework>
     <LangVersion>9.0</LangVersion>
     <Nullable>enable</Nullable>
+    <Description>Managed client for tick-based input and object snapshots over ZLink STREAM.</Description>
+    <Authors>zlink</Authors>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/zlinksystems/zlink</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../../../../../framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Systems.Zlink.Stream.Connector.csproj" />
+    <None Include="../README.md" Pack="true" PackagePath="/" />
+    <ProjectReference Condition="'$(NetworkSyncConnectorVersion)' == ''" Include="../../../../../../framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Systems.Zlink.Stream.Connector.csproj" />
+    <PackageReference Include="Zlink.Stream.Connector" Version="$(NetworkSyncConnectorVersion)"
+                      Condition="'$(NetworkSyncConnectorVersion)' != ''" />
   </ItemGroup>
 </Project>

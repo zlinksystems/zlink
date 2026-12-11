@@ -42,6 +42,10 @@ class signaler_t
     void recv ();
     int recv_failable ();
 
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
+    static void test_set_eventfd_read_hook (void (*hook_) (fd_t));
+#endif
+
     bool valid () const;
 
 #ifdef HAVE_FORK

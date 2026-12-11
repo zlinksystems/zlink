@@ -22,7 +22,8 @@ internal sealed class GameClient(
         RunOutcome outcome,
         string endpoint,
         string playerId,
-        CancellationToken ct
+        CancellationToken ct,
+        ZlinkStreamDispatchMode dispatchMode = ZlinkStreamDispatchMode.Immediate
     )
     {
         var connector = ZlinkStreamConnectorFactory.Create(
@@ -31,7 +32,7 @@ internal sealed class GameClient(
                 Endpoint = new Uri(endpoint),
                 ConnectTimeout = ResponseTimeout,
                 RequestTimeout = ResponseTimeout,
-                DispatchMode = ZlinkStreamDispatchMode.Immediate,
+                DispatchMode = dispatchMode,
             }
         );
         var client = new GameClient(outcome, connector, playerId);
