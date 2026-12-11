@@ -418,6 +418,9 @@ void verify_generated_adoption_goldens ()
           std::get<wire::pb::JoinRelocationSavedWorkPayload> (attachment));
         const auto recovery = protocol::decode_actor_join_recovery_saved_work (frozen);
         assert (recovery && recovery->operation.high == 31 && recovery->operation.low == 37);
+        assert (recovery->completion_requested
+                == header.saved_work ().record ().body ().join_relocation_saved_work ()
+                     .has_completion ());
         assert (recovery->request == (std::vector<std::uint8_t>{'{', '}'}));
         assert (recovery->reply == (std::vector<std::uint8_t>{'[', ']'}));
         const auto reencode = [&] (const protocol::actor_join_recovery_t &value) {

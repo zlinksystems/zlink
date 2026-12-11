@@ -570,6 +570,7 @@ struct actor_join_recovery_t
     std::uint64_t target_spot_authority_owner_generation = 0;
     relocation_coordinator_fence_t coordinator;
     wire_operation_id_t operation;
+    bool completion_requested = false;
     std::string reply_content_type;
     std::vector<std::uint8_t> reply;
 

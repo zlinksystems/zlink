@@ -79,7 +79,8 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
   actor_join_completion_t completion,
   std::function<void (result_t<void>)> completed,
   std::function<void (result_t<void>, std::function<void (result_t<void>)>)> settle_delivery,
-  const char *stop_deadline_message)
+  const char *stop_deadline_message,
+  bool completion_requested)
 {
     /* A commit-preceding failure can arrive after source membership removal.
      * The Actor instance and generation are the completion fence. */
@@ -159,7 +160,8 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
                         result_t<void>::failure (framework_error_kind_t::not_found,
                                                  "Actor Join completion Actor is not registered"));
                   } else {
-                      callback = factory->second.on_join_completed;
+                      if (completion_requested)
+                          callback = factory->second.on_join_completed;
                       actor = instance->second;
                       const auto membership = _state->actor_spot_ids.find (key);
                       if (membership != _state->actor_spot_ids.end ()) {

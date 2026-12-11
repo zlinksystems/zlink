@@ -80,6 +80,7 @@ struct mesh_node_runtime_t::remote_actor_join_state_t
     std::uint64_t target_application_version = 0;
     std::uint64_t completion_operation_id_high = 0;
     std::uint64_t completion_operation_id_low = 0;
+    bool completion_requested = true;
     std::uint64_t actor_authority_owner_generation = 0;
     std::optional<std::uint64_t> committed_actor_authority_owner_generation;
     std::vector<std::uint8_t> admission_payload;

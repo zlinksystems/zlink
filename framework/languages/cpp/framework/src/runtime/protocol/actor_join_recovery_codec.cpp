@@ -126,6 +126,8 @@ bool write_join_relocation_record (const frozen_record_t &record,
     body.mutable_handoff_id ()->set_low (handoff.low);
     body.mutable_operation ()->set_high (value.operation.high);
     body.mutable_operation ()->set_low (value.operation.low);
+    if (value.completion_requested)
+        (void) body.mutable_completion ();
     auto &descriptor = *body.mutable_payload_descriptor ();
     descriptor.set_packet_name (service_wire::CONSTANTS.joinRecoveryPacketName);
     descriptor.set_content_type (service_wire::CONSTANTS.joinRecoveryContentType);
@@ -206,6 +208,7 @@ void read_join_relocation_record (frozen_record_t &record,
                       coordinator.coordinator_node_generation (),
                       coordinator.expected_authority_store_version ()},
       .operation = {body.operation ().high (), body.operation ().low ()},
+      .completion_requested = body.has_completion (),
       .reply_content_type = payload.reply_content_type (),
       .reply = {payload.reply ().begin (), payload.reply ().end ()}});
 }
