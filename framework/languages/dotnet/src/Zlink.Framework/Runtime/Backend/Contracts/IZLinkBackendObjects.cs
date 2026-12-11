@@ -191,7 +191,8 @@ internal readonly record struct ZLinkBackendActorRouteContext(
     uint ReplyFlags = 0,
     string? ReplyCapability = null,
     ulong DeadlineUnixMs = 0,
-    bool IsBoundSessionRoute = false
+    bool IsBoundSessionRoute = false,
+    Protocol.ServiceWireV1.BoundSessionTail? BoundSession = null
 )
 {
     internal bool IsDirectRoute => OperationId != default && !IsBoundSessionRoute;

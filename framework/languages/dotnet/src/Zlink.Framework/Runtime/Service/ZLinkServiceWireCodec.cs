@@ -60,7 +60,8 @@ internal static partial class ZLinkServiceWireCodec
         bool HasMetadata,
         ulong SourceNodeGeneration = 0,
         ServiceWireCodec.InstanceRouteV1Case0? ReadyInstanceRoute = null,
-        (string ActorId, ulong Generation)? SourceActor = null
+        (string ActorId, ulong Generation)? SourceActor = null,
+        Pb.BoundSessionTail? BoundSession = null
     )
     {
         internal bool InstanceIntent =>

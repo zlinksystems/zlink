@@ -295,7 +295,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 sessionOwnerId: "session-owner",
                 sessionOwnerLeaseGeneration: 1
             );
-            node.NodeSendResults.Enqueue(SubmitResult.Terminated);
+            node.ActorPacketResults.Enqueue(SubmitResult.Terminated);
             await context.ActorCoordinator.CleanupAsync(context, CancellationToken.None);
             var failure = Assert.Single(
                 flow.Events,
@@ -305,7 +305,7 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.NotNull(failure.ErrorType);
             Assert.NotNull(failure.ErrorMessage);
             Assert.Empty(context.Actors.Bound);
-            Assert.Single(node.NodeSendAttempts);
+            Assert.Single(node.ActorPacketAttempts);
         }
         finally
         {

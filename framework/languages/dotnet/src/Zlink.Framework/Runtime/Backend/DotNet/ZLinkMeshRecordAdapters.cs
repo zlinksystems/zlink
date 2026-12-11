@@ -193,7 +193,9 @@ internal static class ZLinkMeshRecordAdapters
         // Session-relayed sends leave the record's SourceActor empty (the sender
         // is an external session, not an actor); the target actor is the claim
         // owner's identity from the ready record.
-        var actorRef = record.SourceActor.ActorId is { Length: > 0 }
+        var actorRef = record.TargetActor.ActorId is { Length: > 0 }
+            ? record.TargetActor
+            : record.SourceActor.ActorId is { Length: > 0 }
             ? record.SourceActor
             : ownerActor;
         if (actorRef.ActorId is not { Length: > 0 })
@@ -203,9 +205,11 @@ internal static class ZLinkMeshRecordAdapters
         // RequestId is the source-allocated reply route (wire correlation).
         // OperationId remains the independent durable dedupe identity.
         var flags = record.Kind == MeshRecordKind.ActorRequest ? 1u : 0u;
-        var sourceSpotId = string.IsNullOrEmpty(record.SourceSpotId)
-            ? default
-            : ZLinkSpotId.ToNativeRoutingId(record.SourceSpotId);
+        var sourceSession = record.BoundSession is { } bound
+            ? RoutingId.From(bound.SourceSessionRid.Span)
+            : string.IsNullOrEmpty(record.SourceSpotId)
+                ? default
+                : ZLinkSpotId.ToNativeRoutingId(record.SourceSpotId);
         var routeContext = new ZLinkBackendActorRouteContext(
             record.OperationId,
             record.MessageFollowHopCount,
@@ -216,7 +220,9 @@ internal static class ZLinkMeshRecordAdapters
             flags,
             // Core uses ulong.MaxValue for an unbounded operation.
             // Framework wire contracts use 0 for the same meaning.
-            DeadlineUnixMs: NormalizeDeadline(record.DeadlineUnixMs)
+            DeadlineUnixMs: NormalizeDeadline(record.DeadlineUnixMs),
+            IsBoundSessionRoute: record.BoundSession is not null,
+            BoundSession: record.BoundSession
         );
         var parts = new ZLinkBackendActorPart[partCount];
         var messages = batch.TakeMessage(index);
@@ -224,7 +230,7 @@ internal static class ZLinkMeshRecordAdapters
             parts[i] = new ZLinkBackendActorPart(
                 actor,
                 record.SourceNodeRid,
-                sourceSpotId,
+                sourceSession,
                 requestId,
                 flags,
                 messages[i],

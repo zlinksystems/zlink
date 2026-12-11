@@ -701,19 +701,12 @@ internal sealed class ZLinkSessionActorCoordinator(
                 ? ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind
                 : 0,
             ReplyCapability: replyCapability,
-            IsBoundSessionRoute: true
-        );
-        var source = sessionNode.LocalRequestSource;
-        var handoffMetadata = ZLinkActorBoundSessionHandoffMetadata.Encode(
-            new ZLinkActorBoundSessionHandoffFence(
-                actorRef.ActorId,
-                route.Ref.ObjectGeneration,
-                sessionRid,
-                actorRef.BindingToken,
-                sessionBinding.BindingGeneration,
-                acceptedHighWater
+            IsBoundSessionRoute: true,
+            BoundSession: ZLinkServiceWireCodec.CreateActorBoundSessionTail(
+                sessionRid, sessionBinding.BindingGeneration, acceptedHighWater
             )
         );
+        var source = sessionNode.LocalRequestSource;
         using var terminal = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             runtime.ShutdownToken
@@ -732,7 +725,7 @@ internal sealed class ZLinkSessionActorCoordinator(
                     replyRoute,
                     source.NodeGeneration,
                     source,
-                    handoffMetadata,
+                    default,
                     headerBytes.ToArray(),
                     bodyBytes,
                     terminal.Token

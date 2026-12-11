@@ -364,6 +364,7 @@ internal readonly record struct ActorMessageFollowIngress(
     // The receive turn owns the payload; the follow adapter retains parts after admission.
     internal ZLinkMultipartPayloadView? PayloadView { get; init; }
     internal EarlyActorRequestAdmission? EarlyAdmission { get; init; }
+    internal Protocol.ServiceWireV1.BoundSessionTail? BoundSession { get; init; }
 }
 
 internal sealed record EarlyActorRequestAdmission(
@@ -990,6 +991,8 @@ internal struct MeshReceiveRecord
     // Ingress records carry the payload size once it is known. This keeps the
     // mailbox and dispatch pump from rediscovering envelope boundaries.
     internal ulong? ApplicationPayloadBytes { get; set; }
+    internal Protocol.ServiceWireV1.BoundSessionTail? BoundSession { get; init; }
+    internal ActorRef TargetActor { get; init; }
     internal SpotTargetAdmission? SpotTargetAdmission => KindData as SpotTargetAdmission;
 
     public ActorControlRecord? ActorControl => KindData as ActorControlRecord;

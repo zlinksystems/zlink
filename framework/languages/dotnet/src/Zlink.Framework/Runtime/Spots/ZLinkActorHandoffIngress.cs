@@ -26,7 +26,9 @@ internal static class ZLinkActorHandoffIngress
             ingress.OwnerLeaseGeneration,
             ingress.ReplyRouteId,
             ingress.Reply is null ? 0u : 1u,
-            DeadlineUnixMs: ingress.DeadlineUnixMs
+            DeadlineUnixMs: ingress.DeadlineUnixMs,
+            IsBoundSessionRoute: ingress.BoundSession is not null,
+            BoundSession: ingress.BoundSession
         );
         return ingress.EarlyAdmission is not null
             || state.Handoff.CapturesSourceIngress
@@ -87,6 +89,8 @@ internal static class ZLinkActorHandoffIngress
         var frameTransferred = false;
         try
         {
+            if (!AcceptBoundSessionFrame(runtime, state, frame))
+                return true;
             frame.AcceptedState = state;
             if (stage is not null)
             {
@@ -257,6 +261,76 @@ internal static class ZLinkActorHandoffIngress
         }
     }
 
+    private static bool AcceptBoundSessionFrame(
+        ZLinkFrameworkRuntime runtime,
+        ZLinkActorRuntimeState state,
+        ZLinkSpotActorFrame frame
+    )
+    {
+        if (frame.RouteContext.BoundSession is not { } tail)
+            return true;
+
+        var matchesBinding = state.TryGetBoundSessionForInbound(out var binding)
+            && binding.BindingGeneration == tail.SourceBindingGeneration
+            && binding.ObjectGeneration == frame.Actor.Generation
+            && binding.SessionRid == frame.SourceSessionRid
+            && (frame.RouteContext.MessageFollowHopCount != 0
+                || (binding.SessionNodeRid ?? frame.Actor.NodeRid) == frame.SourceNodeRid
+                    && binding.SessionOwnerNodeGeneration == frame.SourceNodeGeneration);
+        var disconnect = ZLinkActorBoundSessionRelay.IsSessionDisconnectedRelay(
+            frame.Header,
+            frame.Body.AsReadOnlySpan(),
+            matchesBinding ? binding.SessionNodeRid ?? frame.Actor.NodeRid : frame.SourceNodeRid,
+            matchesBinding ? binding.SessionOwnerNodeGeneration : frame.SourceNodeGeneration,
+            tail.SourceBindingGeneration
+        );
+        if (disconnect || matchesBinding && state.RecordRelocatedSessionAccepted(
+            frame.SourceSessionRid, tail.SourceSessionSequence
+        ))
+        {
+            if (matchesBinding)
+                frame.BindSessionIngress(binding, tail.SourceSessionSequence);
+            return true;
+        }
+
+        var error = matchesBinding
+            ? new ZLinkFrameworkException(ZLinkFrameworkErrorKind.InvalidOperation,
+                $"Actor '{frame.Actor.ActorId}' session relay sequence is stale.")
+            : new ZLinkFrameworkException(ZLinkFrameworkErrorKind.NotFound,
+                $"Actor '{frame.Actor.ActorId}' session relay authority identity is stale.");
+        if (frame.DirectReply is { } reply)
+        {
+            if (matchesBinding && runtime.Flow.DispatchErrorsEnabled)
+                runtime.Flow.TraceDispatchError(new ZLinkDispatchFailure(
+                    ZLinkDispatchErrorSurface.StreamSession,
+                    ZLinkDispatchMessageKind.Request,
+                    ZLinkDispatchErrorReason.StaleTarget,
+                    ZLinkDispatchErrorAction.ReplyError,
+                    frame.Header.Name,
+                    ActorId: frame.Actor.ActorId,
+                    SourceRid: frame.SourceNodeRid.ToHex(),
+                    CorrelationId: frame.Header.CorrelationId,
+                    Exception: error,
+                    StreamSessionId: frame.SourceSessionRid.ToHex()
+                ));
+            using var message = Message.From(ZLinkActorReply.FromError(error).ToFrame(frame.Header));
+            _ = reply([message]);
+        }
+        else if (matchesBinding && runtime.Flow.Enabled(ZLinkMessageFlowOutcome.Dropped))
+            runtime.Flow.Trace(new ZLinkMessageFlowEvent(
+                ZLinkMessageFlowOutcome.Dropped,
+                ZLinkDispatchErrorSurface.StreamSession,
+                ZLinkDispatchMessageKind.Send,
+                frame.Header.Name,
+                CorrelationId: frame.Header.CorrelationId,
+                SourceRid: frame.SourceNodeRid.ToHex(),
+                ActorId: frame.Actor.ActorId,
+                Result: ZLinkMessageFlowResult.Dropped,
+                Reason: ZLinkMessageFlowReason.StaleTarget
+            ) { StreamSessionId = frame.SourceSessionRid.ToHex() });
+        return false;
+    }
+
     public static ZLinkSpotActorFrameBatch CaptureMovingFrames(
         ZLinkApplicationJobOrigin origin,
         ZLinkFrameworkRuntime runtime,
@@ -291,6 +365,11 @@ internal static class ZLinkActorHandoffIngress
             try
             {
                 var state = runtime.GetOrCreateActorState(frame.Actor.ActorId);
+                if (!AcceptBoundSessionFrame(runtime, state, frame))
+                {
+                    frame.Dispose();
+                    continue;
+                }
                 frame.AcceptedState = state;
                 var ingress = state.Handoff.ProjectArrivalIngress(
                     state.NativeActorRef,

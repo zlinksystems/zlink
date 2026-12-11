@@ -16,23 +16,11 @@ internal static class ZLinkRemoteSessionPushProtocol
         header.Kind == ZLinkMessageKind.Command && header.MessageName == PacketName;
 }
 
-internal static class ZLinkRemoteActorFrameProtocol
-{
-    public const string PacketName = "$zlink.actor.frame-relay.v1";
-
-    internal static bool IsFrameRelay(ZLinkEnvelopeHeader header) =>
-        header.Kind == ZLinkMessageKind.Command && header.MessageName == PacketName;
-}
-
 internal static class ZLinkOrderedNodeRelayProtocol
 {
     private static readonly byte[] PushPacketName = Encoding.UTF8.GetBytes(
         ZLinkRemoteSessionPushProtocol.PacketName
     );
-    private static readonly byte[] ActorFramePacketName = Encoding.UTF8.GetBytes(
-        ZLinkRemoteActorFrameProtocol.PacketName
-    );
-
     internal static ZLinkEnvelopeHeader? DecodeHeader(
         ZLinkMultipartPayloadView parts,
         bool validateFlow
@@ -41,17 +29,13 @@ internal static class ZLinkOrderedNodeRelayProtocol
         if (parts.Count == 0)
             return null;
         var bytes = parts.GetSpan(0);
-        if (bytes.IndexOf(PushPacketName) < 0 && bytes.IndexOf(ActorFramePacketName) < 0)
+        if (bytes.IndexOf(PushPacketName) < 0)
             return null;
 
         try
         {
             var header = ZLinkEnvelopeCodec.DecodeHeader(bytes, validateFlow);
-            return
-                ZLinkRemoteSessionPushProtocol.IsPush(header)
-                || ZLinkRemoteActorFrameProtocol.IsFrameRelay(header)
-                ? header
-                : null;
+            return ZLinkRemoteSessionPushProtocol.IsPush(header) ? header : null;
         }
         catch (ZLinkEnvelopeProtocolException)
         {
@@ -66,34 +50,6 @@ internal static class ZLinkRemoteActorReplyProtocol
     public const string PacketName = "$zlink.actor.reply-relay.v1";
 }
 
-internal sealed record ZLinkRemoteActorFrameRelay(
-    string ActorId,
-    ulong ActorGeneration,
-    string TargetNodeRid,
-    ulong TargetNodeGeneration,
-    ulong AuthorityOwnerGeneration,
-    ulong OwnerLeaseGeneration,
-    string RelayNodeRid,
-    ulong RelayNodeGeneration,
-    string SourceNodeRid,
-    ulong SourceNodeGeneration,
-    string SourceSessionRid,
-    string? RequestSourceOwnerId,
-    ulong RequestSourceLeaseGeneration,
-    string? RequestSourceNodeRid,
-    ulong RequestSourceNodeGeneration,
-    ulong OperationIdHigh,
-    ulong OperationIdLow,
-    byte MessageFollowHopCount,
-    ulong ReplyRequestId,
-    uint ReplyFlags,
-    string? ReplyCapability,
-    ulong DeadlineUnixMs,
-    byte[] ApplicationMetadata,
-    byte[] Header,
-    byte[] Body
-);
-
 internal sealed record ZLinkRemoteActorReplyRelay(
     string ActorId,
     ulong RequestId,
@@ -102,81 +58,6 @@ internal sealed record ZLinkRemoteActorReplyRelay(
     string ResponderNodeRid,
     byte[] Frame
 );
-
-internal sealed class ZLinkRemoteActorFrameRelayHandler(ZLinkFrameworkRuntime runtime)
-    : IZLinkRouteSendHandler<ZLinkRemoteActorFrameRelay>
-{
-    public async ValueTask HandleAsync(
-        ZLinkRemoteActorFrameRelay message,
-        ZLinkRouteMessageContext context,
-        CancellationToken cancellationToken
-    )
-    {
-        var requestSource = DecodeRequestSource(message);
-        await runtime
-            .DispatchRemoteActorFrameAsync(
-                message.ActorId,
-                message.ActorGeneration,
-                RoutingId.FromHex(message.TargetNodeRid),
-                message.TargetNodeGeneration,
-                message.AuthorityOwnerGeneration,
-                message.OwnerLeaseGeneration,
-                context.SourceNodeRid,
-                RoutingId.FromHex(message.RelayNodeRid),
-                message.RelayNodeGeneration,
-                message.SourceNodeRid is { Length: > 0 } nodeHex
-                    ? RoutingId.FromHex(nodeHex)
-                    : default,
-                message.SourceNodeGeneration,
-                message.SourceSessionRid is { Length: > 0 } sessionHex
-                    ? RoutingId.FromHex(sessionHex)
-                    : default,
-                requestSource,
-                message.ApplicationMetadata,
-                new MeshOperationId(message.OperationIdHigh, message.OperationIdLow),
-                message.MessageFollowHopCount,
-                message.ReplyRequestId,
-                message.ReplyFlags,
-                message.ReplyCapability,
-                message.DeadlineUnixMs,
-                message.Header,
-                message.Body,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-    }
-
-    private static ZLinkServiceWireCodec.RequestSourceFence? DecodeRequestSource(
-        ZLinkRemoteActorFrameRelay message
-    )
-    {
-        var hasOwner = !string.IsNullOrWhiteSpace(message.RequestSourceOwnerId);
-        var hasNode = !string.IsNullOrWhiteSpace(message.RequestSourceNodeRid);
-        var hasFence =
-            hasOwner
-            || message.RequestSourceLeaseGeneration != 0
-            || hasNode
-            || message.RequestSourceNodeGeneration != 0;
-        if (!hasFence)
-            return null;
-        if (
-            !hasOwner
-            || message.RequestSourceLeaseGeneration == 0
-            || !hasNode
-            || message.RequestSourceNodeGeneration == 0
-        )
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"Actor '{message.ActorId}' relay request-source fence is incomplete."
-            );
-        return new ZLinkServiceWireCodec.RequestSourceFence(
-            message.RequestSourceOwnerId!,
-            message.RequestSourceLeaseGeneration,
-            RoutingId.FromHex(message.RequestSourceNodeRid!),
-            message.RequestSourceNodeGeneration
-        );
-    }
-}
 
 internal sealed record ZLinkRemoteSessionPushRelay(
     string ActorId,

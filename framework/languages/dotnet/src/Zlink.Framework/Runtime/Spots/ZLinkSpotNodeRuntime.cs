@@ -1497,7 +1497,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         if (_nodeRouteDispatcher is not null)
         {
             Node.OnNodeRoute(_nodeRouteDispatcher.DispatchBatchAsync, _taskRunner);
-            Node.OnOrderedNodeRelay(_nodeRouteDispatcher.DispatchOrderedNodeRelayAsync);
+            Node.OnOrderedNodeRelay(_nodeRouteDispatcher.DispatchAsync);
         }
     }
 
