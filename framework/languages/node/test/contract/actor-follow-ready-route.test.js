@@ -1,4 +1,5 @@
 const { relocationInventoryStore } = require('./fixtures/relocation-authority-store');
+const { actorAuthorityPayload, userSpotAuthorityPayload } = require('./helpers/location-aggregate-fixture');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
@@ -93,6 +94,12 @@ for (const operation of ['join', 'user_spot']) {
       }
     };
     const authorityRows = new Map();
+    const sourceAuthorityTarget = {
+      meshName: source.meshName,
+      nodeRid: source.nodeRid,
+      nodeLifecycleGeneration: source.nodeGeneration,
+      owner: { ownerId: source.ownerId, leaseGeneration: source.ownerLeaseGeneration }
+    };
     const runtime = new ZLinkHostServiceRelocationRuntime({
       registration: {
         spotNodes: new Map([
@@ -125,7 +132,9 @@ for (const operation of ['join', 'user_spot']) {
             ...row,
             storeVersion: { value: `source:${key.value}` },
             kind: 'snapshot',
-            payload: Buffer.alloc(0),
+            payload: row === committed
+              ? actorAuthorityPayload('alice', sourceAuthorityTarget, 'ready', 'Player')
+              : userSpotAuthorityPayload(target.spotId, sourceAuthorityTarget, 'ready', 'Matchmaking'),
             authorityOwnerGeneration: source.authorityOwnerGeneration,
             ownerId: source.ownerId,
             ownerLeaseGeneration: source.ownerLeaseGeneration,

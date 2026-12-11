@@ -12,7 +12,6 @@ import {
 import type { ZLinkDispatchErrorReporter } from '../channels/dispatch-error-reporter';
 import { runWithOutboundFlow } from '../diagnostics/flow-context';
 import { channelErrorKindFromCode } from '../channels/channel-envelope';
-import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import {
   createZLinkRequest,
   mapZLinkRequestReply,
@@ -77,6 +76,7 @@ import {
   actorRequestDeadlineMetadata,
   decodeStreamHeader,
   encodeStreamHeader,
+  streamCodecContentType,
   streamCodecForContentType,
   tryDecodeStreamFrame,
   ZLinkStreamCodec,
@@ -823,7 +823,7 @@ function decodeActorReplyPayload<TReply>(
     payload,
     serializers,
     undefined,
-    ZlinkStreamContentType.Json,
+    streamCodecContentType(codec),
     packetName,
     'reply'
   );

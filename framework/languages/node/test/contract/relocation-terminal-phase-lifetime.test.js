@@ -1,4 +1,5 @@
 const { relocationInventoryStore } = require('./fixtures/relocation-authority-store');
+const { actorAuthorityPayload } = require('./helpers/location-aggregate-fixture');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: turn } = require('node:timers/promises');
@@ -264,7 +265,12 @@ for (const outcome of ['accepted', 'publication', 'deadline', 'unavailable']) {
         objectGeneration: 2n,
         authorityOwnerGeneration: 3n,
         storeVersion: { value: 'v1' },
-        payload: Buffer.alloc(0),
+        payload: actorAuthorityPayload(actorId, {
+          owner: { ownerId, leaseGeneration: ownerLeaseGeneration },
+          meshName: 'play',
+          nodeRid: 'current',
+          nodeLifecycleGeneration: nodeGeneration
+        }, 'ready'),
         allocation: { objectKind: 'actor', stableType: 'player', descriptor: { rid: 'current' } },
         relocation: {
           relocationId,

@@ -1964,6 +1964,7 @@ test('runtime host bindOrGet preserves the Store error and previous binding', as
     meshName: 'play',
     nodeRid: 'actor-owner'
   };
+  const { actorAuthorityPayload } = require('./helpers/location-aggregate-fixture');
   const snapshot = {
     kind: 'snapshot',
     objectGeneration: actor.objectGeneration,
@@ -1971,7 +1972,12 @@ test('runtime host bindOrGet preserves the Store error and previous binding', as
     ownerLeaseGeneration: 1n,
     ownerId: 'owner',
     storeVersion: { value: 'v1' },
-    payload: Buffer.alloc(0),
+    payload: actorAuthorityPayload(actor.actorId, {
+      meshName: actor.meshName,
+      nodeRid: actor.nodeRid,
+      nodeLifecycleGeneration: 1n,
+      owner: { ownerId: 'owner', leaseGeneration: 1n }
+    }, 'ready'),
     allocation: {
       state: 'active',
       objectKind: 'actor',

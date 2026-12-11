@@ -1544,9 +1544,7 @@ export class RawServiceMeshRuntime {
     const owner = channelName === undefined ? this.nodeMailboxOwner : `channel:${channelName}`;
     const job = applicationJobOwner.acquire('application');
     return job instanceof Promise
-      ? job.then((permit) =>
-          this.enqueueOrdinaryRecord(received, owner, correlation, command, payloadDescriptor, permit)
-        )
+      ? this.enqueuePendingOrdinaryRecord(job, received, owner, correlation, command, payloadDescriptor)
       : this.enqueueOrdinaryRecord(received, owner, correlation, command, payloadDescriptor, job);
   }
 
@@ -1570,6 +1568,21 @@ export class RawServiceMeshRuntime {
       domain: 'infrastructure',
       ingress
     });
+  }
+
+  private enqueuePendingOrdinaryRecord(
+    pending: Promise<
+      import('../application-jobs/application-ingress-record-owner').ApplicationJobRecordLease
+    >,
+    received: ZLinkRawReceivedRecord,
+    owner: string,
+    correlation: bigint | undefined,
+    command: number,
+    payloadDescriptor: Omit<ServiceApplicationPayload, 'payload'>
+  ): Promise<RawServicePumpResult> {
+    return pending.then((permit) =>
+      this.enqueueOrdinaryRecord(received, owner, correlation, command, payloadDescriptor, permit)
+    );
   }
 
   private enqueueOrdinaryRecord(
