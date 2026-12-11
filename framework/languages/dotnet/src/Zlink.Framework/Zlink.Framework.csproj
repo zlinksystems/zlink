@@ -46,6 +46,10 @@
         <Protobuf Include="$(ZLinkWireDir)/schema/channel-header-v1.proto"
                   GrpcServices="None"
                   Access="Internal" />
+        <Protobuf Include="$(ZLinkWireDir)/schema/service-wire-v1.proto"
+                  ProtoRoot="$(ZLinkWireDir)/schema"
+                  GrpcServices="None"
+                  Access="Internal" />
     </ItemGroup>
 
     <Target Name="PinStreamConnectorPackageDependency"
