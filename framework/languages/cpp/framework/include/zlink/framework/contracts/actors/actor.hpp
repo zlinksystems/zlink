@@ -827,7 +827,8 @@ class actor_context_t
     static task_t<detail::actor_join_reply_t>
     join_entry_spot_erased (std::shared_ptr<actor_context_t> context,
                             zlink::message_t request,
-                            std::chrono::milliseconds timeout);
+                            std::chrono::milliseconds timeout,
+                            bool completion_requested);
     serializer_registry_t *serializer_registry () const noexcept;
     std::optional<zlink::message_t> create_payload () const;
 
