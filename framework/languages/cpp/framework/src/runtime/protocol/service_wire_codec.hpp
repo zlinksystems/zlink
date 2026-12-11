@@ -1292,15 +1292,7 @@ std::vector<std::uint8_t> encode_user_spot_close_reply (std::uint64_t correlatio
                                                         std::uint32_t failure_code,
                                                         bool closed);
 user_spot_close_reply_t decode_user_spot_close_reply (std::span<const std::uint8_t> bytes);
-std::vector<std::uint8_t>
-encode_actor_join_reply (std::uint64_t correlation,
-                         std::uint32_t terminal_result,
-                         std::uint32_t failure_code,
-                         actor_join_result_t join_result,
-                         const std::optional<actor_join_reply_spot_ref_t> &spot,
-                         std::uint64_t membership_epoch,
-                         std::uint32_t receive_chunk_limit_bytes);
-actor_join_reply_tail_t decode_actor_join_reply (std::span<const std::uint8_t> bytes);
+
 std::vector<std::uint8_t> encode_liveness (command kind, std::uint64_t probe_id);
 liveness_record_t decode_liveness (std::span<const std::uint8_t> bytes);
 
