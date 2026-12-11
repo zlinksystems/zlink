@@ -27,19 +27,17 @@ jobs:
   udp-ctest:
     name: Core CTest (QUIC ${{ matrix.quic }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.quic == 'ON' && 60 || 20 }}
     strategy:
       fail-fast: false
       matrix:
         quic: ["OFF", "ON"]
-    env:
-      CORE_QUIC: ${{ matrix.quic }}
     steps:
       - uses: actions/checkout@v5
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build git pkg-config curl openssl libssl-dev
+          sudo apt-get install -y libssl-dev ninja-build
       - name: Resolve the static OpenSSL prefix for msquic
         if: matrix.quic == 'ON'
         shell: bash
@@ -50,7 +48,7 @@ jobs:
         id: quic-openssl
         uses: actions/cache@v5
         with:
-          path: ${{ runner.tool_cache }}/udp-linux-quic-openssl-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}
+          path: ${{ env.QUIC_OPENSSL_PREFIX }}
           key: udp-linux-quic-openssl-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}
       - name: Build static OpenSSL for msquic
         if: matrix.quic == 'ON' && steps.quic-openssl.outputs.cache-hit != 'true'
@@ -68,29 +66,31 @@ jobs:
           ./Configure no-shared no-tests -fPIC --prefix="${QUIC_OPENSSL_PREFIX}" --libdir=lib
           make -j4
           make install_sw
-      - name: Configure and build Core tests
+      - name: Configure and build UDP tests
+        if: matrix.quic == 'OFF'
+        run: |
+          cmake -S core/udp -B build-udp -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-udp --parallel 4
+      - name: Run UDP tests
+        if: matrix.quic == 'OFF'
+        run: ctest --test-dir build-udp --output-on-failure
+      - name: Configure and build Core tests with QUIC
+        if: matrix.quic == 'ON'
         shell: bash
         run: |
           set -euo pipefail
-          build_dir="build-udp-${CORE_QUIC,,}"
-          options=("-DWITH_UDP=ON")
-          if [[ "${CORE_QUIC}" == ON ]]; then
-            options=("-DWITH_UDP=OFF")
-            options+=("-DZLINK_QUIC_OPENSSL_ROOT=${QUIC_OPENSSL_PREFIX}")
-          fi
-          cmake -S core -B "${build_dir}" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S core -B build-quic -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_LTO=OFF -DZLINK_BUILD_TESTS=ON -DBUILD_TESTS=ON \
-            -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF \
-            -DZLINK_WITH_QUIC_SERVER="${CORE_QUIC}" "${options[@]}"
-          cmake --build "${build_dir}" --parallel 4
-      - name: Run Core CTest
+            -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF -DWITH_UDP=OFF \
+            -DZLINK_WITH_QUIC_SERVER=ON -DZLINK_QUIC_OPENSSL_ROOT="${QUIC_OPENSSL_PREFIX}"
+          cmake --build build-quic --parallel 4
+      - name: Run Core CTest with QUIC
+        if: matrix.quic == 'ON'
         shell: bash
         run: |
           set -euo pipefail
-          build_dir="build-udp-${CORE_QUIC,,}"
-          tests="$(ctest --test-dir "${build_dir}" -N)"
+          tests="$(ctest --test-dir build-quic -N)"
           grep -Eq 'Test +#[0-9]+: test_stream_udp_contract$' <<< "${tests}"
-          if [[ "${CORE_QUIC}" == ON ]]; then
-            grep -Eq 'Test +#[0-9]+: test_stream_quic_lifetime$' <<< "${tests}"
-          fi
-          ctest --test-dir "${build_dir}" -j2 --no-tests=error --output-on-failure -E '^hotpath_gate$'
+          grep -Eq 'Test +#[0-9]+: test_stream_quic_lifetime$' <<< "${tests}"
+          # hotpath_gate is the performance gate (LTO builds); this job builds without LTO.
+          ctest --test-dir build-quic -j2 --no-tests=error --output-on-failure -E '^hotpath_gate$'
