@@ -11,7 +11,6 @@ const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } = require
 const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const meshWire = require('./helpers/route-mesh-wire');
-const { decodeActorJoin28 } = require('../../packages/framework/dist/runtime/protocol/service_wire_pilot_codec.generated');
 const { randomOperationId } = require('../../packages/framework/dist/runtime/locations/creation-operation-id');
 const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
 
@@ -42,7 +41,7 @@ function fixture(request, disconnectOnFailure = true) {
     connectionAttemptsSnapshot: () => connectionRows,
     routesSnapshot: () => [...routes].map(([routingId, routeGeneration]) => ({ routingId, routeGeneration })),
     request: (rid, parts, timeoutMs, onReply, onFailed, _recordReceived, onAdmitted, existing) => (async () => {
-      const record = parts[0][3] === 28 ? decodeActorJoin28(parts) : wire.decodeStatefulHeader(parts[0]);
+      const record = wire.decodeStatefulHeader(meshWire.decodeRouteMeshIngress(parts, true).wire);
       const attempt = { rid, parts, timeoutMs, record, existing };
       attempts.push(attempt);
 

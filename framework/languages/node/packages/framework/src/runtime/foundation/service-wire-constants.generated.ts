@@ -109,24 +109,3 @@ export const ServiceWireExactTerminalByFailureCode = {
   34: 107, // spotMoving
   35: 105, // relocationDataLost
 } as const;
-// Schema terminal-failure-integrity: success is ok+none, boundary terminals
-// carry none, typed failures must match their exact terminal, and an unknown
-// failure code is a protocol error before dispatch.
-export const isValidServiceWireTerminalFailure = (
-  terminal: number,
-  failureCode: number
-): boolean => {
-  if (terminal === 0) {
-    return failureCode === 0;
-  }
-  if ((ServiceWireBoundaryTerminalResults as readonly number[]).includes(terminal)) {
-    return failureCode === 0;
-  }
-  if (failureCode === 0) {
-    return false;
-  }
-  if (!Object.hasOwn(ServiceWireExactTerminalByFailureCode, failureCode)) {
-    return false;
-  }
-  return ServiceWireExactTerminalByFailureCode[failureCode as keyof typeof ServiceWireExactTerminalByFailureCode] === terminal;
-};

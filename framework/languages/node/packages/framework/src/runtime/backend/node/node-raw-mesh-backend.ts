@@ -302,10 +302,12 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     );
     this.statefulCapabilities = options.statefulCapabilities
       .map(({ objectKind, stableType, policy }) => ({ objectKind, stableType, policy }))
-      .sort((left, right) =>
-        statefulKindOrder(left.objectKind) - statefulKindOrder(right.objectKind) ||
-        compareServiceWireText(left.stableType, right.stableType)
-      );
+      .sort((left, right) => {
+        const kindOrder = statefulKindOrder(left.objectKind) - statefulKindOrder(right.objectKind);
+        return kindOrder === 0
+          ? compareServiceWireText(left.stableType, right.stableType)
+          : kindOrder;
+      });
     this.spotTypes = [...new Set(options.spotTypes)].sort(compareServiceWireText);
     this.maintenanceWave = options.maintenanceWave;
   }

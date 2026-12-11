@@ -1,4 +1,5 @@
 'use strict';
+const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 
 const assert = require('node:assert/strict');
 const { setImmediate: boundary } = require('node:timers/promises');
@@ -82,7 +83,7 @@ async function fixture(t) {
       setServiceIngress() {},
       async sendApplication(rid, [header]) {
         assert.equal(rid, target.rid);
-        envelopes.push(decodeStatefulHeader(header));
+        envelopes.push(decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', header)));
         return true;
       }
     },

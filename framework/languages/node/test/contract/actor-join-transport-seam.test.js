@@ -2,9 +2,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-const { decodeActorJoin28 } = require('../../packages/framework/dist/runtime/protocol/service_wire_pilot_codec.generated');
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const { encodeStatefulReply } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const { encodeApplicationPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 
 // The cross-language User-Spot Join stage proves the canonical Actor Join
 // packet by decoding command 28 out of the frames the Node runtime hands to the
@@ -30,19 +29,16 @@ function joinFixture({ canonical, entry }) {
     async requestService(target, parts, timeoutMs) {
       const attempt = { target, parts, timeoutMs };
       attempts.push(attempt);
-      const record = decodeActorJoin28(parts);
+      const record = decodeRouteMeshIngress(parts, true).wire.actorJoin;
       return [
         encodeStatefulReply(record.correlation, RequestResult.Ok, 0, {
           kind: 'actorJoin',
           joinResult: 0,
           spot: { spotId: entry ? 'target-node' : 'target-spot', generation: entry ? 11n : 3n },
-          membershipEpoch: 2n
-        }),
-        encodeApplicationPayload({
-          packetName: 'JoinReply',
-          contentType: 'application/json',
-          payload: Buffer.from('{"joined":true}')
-        })
+          membershipEpoch: 2n,
+          receiveChunkLimitBytes: 32 * 1024
+        }, { packetName: 'JoinReply', contentType: 'application/json' }),
+        Buffer.from('{"joined":true}')
       ];
     },
     // A remote Join that reached the local infrastructure lane or the plain
@@ -100,17 +96,18 @@ for (const canonical of [true, false]) {
         assert.equal(fixture.attempts.length, 1);
         const [attempt] = fixture.attempts;
         assert.equal(attempt.target, 'target-node');
+        const received = decodeRouteMeshIngress(attempt.parts, true);
         assert.equal(
-          attempt.parts[0][3],
+          received.command,
           ACTOR_JOIN_WIRE_COMMAND,
           'the transport receives the command-28 Actor Join header frame'
         );
-        const decoded = decodeActorJoin28(attempt.parts);
+        const decoded = received.wire.actorJoin;
         assert.equal(decoded.correlation, pending.id);
-        assert.equal(decoded.actor.id, 'seam-actor');
+        assert.equal(decoded.actor.actorId, 'seam-actor');
         assert.equal(decoded.entry, entry);
         assert.equal(
-          decoded.payload.packetName,
+          decoded.payloadDescriptor.packetName,
           fixture.payload.packetName,
           'the application packet name stays readable at the transport seam'
         );

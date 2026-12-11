@@ -1,10 +1,9 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const generated = require('../../packages/framework/dist/runtime/protocol/service_wire_codec.generated');
-const {
-  ServiceWireProtocolError
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const { encodeServiceRecord, parseServiceWireMessage, ServiceWireValidationError } =
+  require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
@@ -18,6 +17,8 @@ const target = {
   descriptorVersion: 'v1'
 };
 
+const application = { packetName: 'Ping', contentType: 'application/json', payload: Buffer.from('{}') };
+
 test('kind 2 uses the canonical route bytes including Mesh and route deadline', () => {
   const header = wire.encodeInstanceSpotActivationHeader(
     target,
@@ -27,35 +28,22 @@ test('kind 2 uses the canonical route bytes including Mesh and route deadline', 
     'request',
     { high: 3n, low: 9n },
     123456n,
-    9n
+    9n,
+    undefined,
+    application
   );
-  const route = generated.encodeInstanceRouteV1(
-    {
-      routeKind: 'coldActivation',
-      targetNodeRid: Buffer.from('target'),
-      targetNodeGeneration: 7n,
-      targetSpotId: 'room',
-      targetMeshName: 'game',
-      stableType: 'Room',
-      targetDescriptorVersion: 'v1',
-      deadlineUnixMs: 123456n
-    },
-    {}
-  );
-  assert.deepEqual(header.subarray(5, 5 + route.length), Buffer.from(route));
-  // Wire schema order, shared by C++, .NET and JVM; independent of both encoders.
   assert.equal(
     header.toString('hex'),
-    '5a4d01270002002906746172676574000000000000000704726f6f6d0467616d65' +
-      '04526f6f6d027631000000000001e240000000000000000306736f757263650002' +
-      '000000000000000300000000000000090000000000000009'
+    'ba026d0a2d122b0a067461726765741107000000000000001a04726f6f6d220467616d' +
+    '652a04526f6f6d3202763138c0c4071103000000000000001a06736f757263652803' +
+    '320b09030000000000000010093a0208094a180a0450696e6712106170706c69636174696f6e2f6a736f6e'
   );
-  const decoded = wire.decodeStatefulHeader(header);
+  const { wire: value } = decodeRouteMeshIngress([header, application.payload], true);
+  const decoded = wire.decodeStatefulHeader(value);
   assert.equal(decoded.activation, 'missing');
   assert.deepEqual(decoded.target, target);
   assert.equal(decoded.deadlineUnixMs, 123456n);
-  // Canonical command 39 has no second deadline after the operation identity.
-  assert.equal(header.length, 5 + route.length + 8 + 1 + 6 + 1 + 1 + 16 + 8);
+  assert.equal(value.instanceSpot.deadlineUnixMs, undefined);
 });
 
 test('kind 2 malformed canonical route is rejected as protocolError before authority access', async () => {
@@ -66,18 +54,31 @@ test('kind 2 malformed canonical route is rejected as protocolError before autho
     undefined,
     'send',
     { high: 3n, low: 9n },
-    123456n
+    123456n,
+    undefined,
+    undefined,
+    application
   );
-  // An empty Mesh violates the canonical text bound inside the route.
-  const malformed = Buffer.from(header);
-  const meshOffset = 5 + 3 + 1 + 6 + 8 + 1 + 4;
-  malformed[meshOffset] = 0;
-  assert.throws(() => wire.decodeStatefulHeader(malformed), ServiceWireProtocolError);
+  // An empty Mesh violates the generated text bound inside the cold route.
+  const { instanceSpot } = parseServiceWireMessage('ServiceRecord', header);
+  instanceSpot.route.case_2.targetMeshName = '';
+  const malformed = encodeServiceRecord('instanceSpot', instanceSpot);
+  const parts = [malformed, application.payload];
+  assert.throws(() => decodeRouteMeshIngress(parts, false), ServiceWireValidationError);
   let ingress;
   const runtime = new ServiceStatefulRuntime(
     {
       setServiceIngress(handler) {
-        ingress = handler;
+        ingress = (parts) => {
+          let decoded;
+          try {
+            decoded = decodeRouteMeshIngress(parts, false);
+          } catch (error) {
+            assert.ok(error instanceof ServiceWireValidationError);
+            return 'protocolError';
+          }
+          return handler({ ...decoded, sourceRoutingId: 'source', parts });
+        };
       }
     },
     'target',
@@ -91,15 +92,7 @@ test('kind 2 malformed canonical route is rejected as protocolError before autho
     }
   });
   try {
-    assert.equal(
-      await ingress({
-        command: wire.M6bServiceWireCommand.instanceSpot,
-        flags: 0,
-        sourceRoutingId: 'source',
-        parts: [malformed, Buffer.alloc(0)]
-      }),
-      'protocolError'
-    );
+    assert.equal(await ingress(parts), 'protocolError');
     assert.equal(reads, 0);
   } finally {
     runtime.close();

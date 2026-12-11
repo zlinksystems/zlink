@@ -5,9 +5,6 @@ const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const {
-  decodeActorJoin28
-} = require('../../packages/framework/dist/runtime/protocol/service_wire_pilot_codec.generated');
-const {
   encodeStatefulReply
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
@@ -24,7 +21,8 @@ test('cross-node Join preserves DeadlineExceeded after replacement admission wit
     let delivered = 0;
     let terminal;
     f.target.raw.setServiceIngress((record) => {
-      const request = decodeActorJoin28(record.parts);
+      assert.equal(record.wire.command, 'actorJoin');
+      const request = record.wire.actorJoin;
       delivered++;
       terminal ??= [encodeStatefulReply(request.correlation, RequestResult.Rejected, 15)];
       f.target.raw.replyService(record, terminal);
@@ -87,7 +85,8 @@ test('cross-node Join receives one original 106/15 reply when both routes are ad
     let delivered = 0;
     let terminal;
     f.target.raw.setServiceIngress((record) => {
-      const request = decodeActorJoin28(record.parts);
+      assert.equal(record.wire.command, 'actorJoin');
+      const request = record.wire.actorJoin;
       delivered++;
       terminal ??= [encodeStatefulReply(request.correlation, RequestResult.Rejected, 15)];
       f.target.raw.replyService(record, terminal);

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
 import { decodeRoutingId, routingIdsEqual } from '../routing-id';
 import { encodeAuthorityKey } from './authority-key-codec';
@@ -23,16 +24,7 @@ export interface AuthorityRelocationFence {
 
 export interface AuthorityRelocation {
   readonly relocationId: string;
-  readonly phase:
-    | 'preparing'
-    | 'captured'
-    | 'prepared'
-    | 'committed'
-    | 'activating'
-    | 'activated'
-    | 'cleaning'
-    | 'completed'
-    | 'aborted';
+  readonly phase: (typeof phases)[number];
   readonly source: AuthorityRelocationFence;
   readonly target: (AuthorityRelocationFence & { readonly attemptGeneration: bigint }) | null;
   readonly coordinator: AuthorityRelocationFence & { readonly expectedStoreVersion: string };
@@ -40,16 +32,18 @@ export interface AuthorityRelocation {
   readonly applicationVersion: bigint;
 }
 
+const [, preparing, captured, prepared, committed, completed, aborted] =
+  RUNTIME_RULES['relocation-authority-phase-boundaries'];
 const phases = [
-  'preparing',
-  'captured',
-  'prepared',
-  'committed',
+  preparing,
+  captured,
+  prepared,
+  committed,
   'activating',
   'activated',
   'cleaning',
-  'completed',
-  'aborted'
+  completed,
+  aborted
 ] as const;
 
 export function hasReachedAuthorityRelocationPhase(
@@ -59,7 +53,7 @@ export function hasReachedAuthorityRelocationPhase(
   return (
     relocation !== undefined &&
     phases.indexOf(relocation.phase) >= phases.indexOf(boundary) &&
-    relocation.phase !== 'aborted'
+    relocation.phase !== aborted
   );
 }
 
@@ -67,7 +61,7 @@ export function isPreparedAuthorityRelocation(
   relocation: AuthorityRelocation | undefined,
   aggregateId: string
 ): relocation is AuthorityRelocation & { readonly phase: 'prepared' } {
-  return relocation?.relocationId === aggregateId && relocation.phase === 'prepared';
+  return relocation?.relocationId === aggregateId && relocation.phase === prepared;
 }
 
 export function commitAuthorityRelocation(

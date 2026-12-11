@@ -1,3 +1,5 @@
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
@@ -24,7 +26,6 @@ const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const {
-  M6bServiceWireCommand,
   decodeStatefulHeader,
   encodeStatefulReply
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
@@ -41,6 +42,8 @@ function descriptorFixture(t) {
     descriptorRevision: 1n,
     advertisedEndpoint: `inproc://${rid}`,
     channels: [],
+    spotTypes: [],
+    statefulCapabilities: [],
     state: 'serving',
     securityIdentity: 'default',
     applicationVersion: 1n,
@@ -89,8 +92,7 @@ function descriptorFixture(t) {
   const targetDecision = async (parts) => {
     targetReplies.length = 0;
     await targetIngress({
-      command: M6bServiceWireCommand.boundSessionBind,
-      flags: 0,
+      ...decodeRouteMeshIngress(parts, true),
       sourceRoutingId: 'session-node',
       sourceNodeGeneration: 3n,
       requestSequence: 1n,
@@ -115,7 +117,7 @@ function descriptorFixture(t) {
     routesSnapshot: () =>
       [...routes].map(([routingId, routeGeneration]) => ({ routingId, routeGeneration })),
     request: (_target, parts, _timeoutMs, onReply, onFailed, _recordReceived, onAdmitted) => {
-      const record = decodeStatefulHeader(parts[0]);
+      const record = decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0]));
       attempts.push(record);
       const actorGenerationMismatch =
         record.kind === 'boundSessionBind' && record.actor.actor.generation !== actor.generation;

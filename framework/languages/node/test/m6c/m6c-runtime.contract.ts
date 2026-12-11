@@ -256,7 +256,7 @@ function frozenRecord(
   return encodeFrozenSavedWork({
     source: frozenSources[sourceKind - 1],
     operationKind,
-    operationId: operationKind === undefined ? undefined : { high: 0n, low: operationLow },
+    operationId: operationKind === undefined && recordKind !== 9 ? undefined : { high: 0n, low: operationLow },
     replyRoute: replyRouteId === undefined ? undefined : { [`case_${route}`]: { replyRouteId } },
     body: { [`case_${recordKind}`]: body },
     metadata: metadata ? { items: [{ key: 'trace', value: 'abc' }] } : undefined
@@ -1357,7 +1357,7 @@ function relocationEnvelope(): ServiceRelocationEnvelope {
         queuedMessages: [
           {
             sequence: 1n,
-            payload: frozenRecord(9, 1, undefined, 0n, undefined, {
+            payload: frozenRecord(9, 1, undefined, 1n, undefined, {
               targetActor: frozenActorRoute, payloadDescriptor: frozenPayloadDescriptor
             }, true)
           }

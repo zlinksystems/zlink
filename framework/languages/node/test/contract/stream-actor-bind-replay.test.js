@@ -1,3 +1,4 @@
+const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -34,7 +35,7 @@ function bindFixture(request, initiallyReady = true) {
     async requestService(target, parts, timeoutMs, onAdmitted) {
       const attempt = {
         target, header: Buffer.from(parts[0]), timeoutMs, at: performance.now(),
-        record: decodeStatefulHeader(parts[0])
+        record: decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0]))
       };
       attempts.push(attempt);
       try { return await request(attempt, attempts.length, onAdmitted); }
