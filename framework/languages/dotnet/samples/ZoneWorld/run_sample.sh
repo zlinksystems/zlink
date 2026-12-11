@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # ZoneWorld (dotnet). Brings up the topology in the order §12 fixes, then runs the
-umask 077
 # scenario client against it.
+# D1 injection: ZLINK_SAMPLE_ZW_TEST_SE_OWNER=1 ZLINK_SAMPLE_ZW_TEST_HOLD_D1_SOURCE_LEAVE=1 ./run_sample.sh ZW-D1
+# (holds source leave to reproduce duplicate D1 announcements deterministically).
+# F3 injection: ZLINK_SAMPLE_ZW_TEST_SE_OWNER=1 ./run_sample.sh ZW-F3 (single SE owner).
+umask 077
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,6 +21,8 @@ B8_CHILD=0
 B8_PROVEN=0
 TRACE_STREAM="${ZLINK_SAMPLE_TRACE_STREAM:-0}"
 SPOT_DISCOVERY_TRACE="${ZLINK_SAMPLE_SPOT_DISCOVERY_TRACE:-1}"
+TEST_SE_OWNER="${ZLINK_SAMPLE_ZW_TEST_SE_OWNER:-0}"
+TEST_HOLD_D1_SOURCE_LEAVE="${ZLINK_SAMPLE_ZW_TEST_HOLD_D1_SOURCE_LEAVE:-0}"
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --browser-smoke)
@@ -56,6 +61,15 @@ while [[ "$#" -gt 0 ]]; do
   esac
 done
 
+if [[ "$TEST_HOLD_D1_SOURCE_LEAVE" == "1" && ( "$SCENARIO" != "ZW-D1" || "$TEST_SE_OWNER" != "1" ) ]]; then
+  echo "ZW-D1 source leave injection requires ZW-D1 and forced SE ownership." >&2
+  exit 2
+fi
+if [[ "$TEST_SE_OWNER" == "1" && "$SCENARIO" != "ZW-D1" && "$SCENARIO" != "ZW-F3" ]]; then
+  echo "Forced SE ownership requires a targeted ZW-D1 or ZW-F3 run." >&2
+  exit 2
+fi
+
 scenario_selected() {
   [[ "$SCENARIO" == "all" || ",${SCENARIO}," == *",$1,"* ]]
 }
@@ -66,6 +80,10 @@ RUN_ID="$(basename "$RUN_DIR")-$$-$RANDOM"
 LOG_DIR="$RUN_DIR/logs"
 CONFIG_DIR="$RUN_DIR/config"
 mkdir -p "$LOG_DIR" "$CONFIG_DIR"
+TEST_D1_SOURCE_LEAVE_FILE=null
+if [[ "$TEST_HOLD_D1_SOURCE_LEAVE" == "1" ]]; then
+  TEST_D1_SOURCE_LEAVE_FILE="\"$RUN_DIR/d1-source-leave-held\""
+fi
 
 PIDS=()
 REDIS_CONTAINER=""
@@ -136,8 +154,12 @@ else
 fi
 write_zone_node_config() {
   local name="$1" mesh_host="$2" mesh_port="$3" advertise_host="$4" fault_tick_zone="$5" disable_bots="$6" subscriber_only="$7" allow_empty_zone_set="${8:-false}"
+  local test_zone_claim=null
+  if [[ "$TEST_SE_OWNER" == "1" && "$name" == "zone-node-1" ]]; then
+    test_zone_claim='"zone-se"'
+  fi
   cat >"$CONFIG_DIR/$name.json" <<EOF
-{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"zoneNode":{"nodeId":"${name%-replacement}","zoneCapacity":$(case "${name%-replacement}" in zone-node-1) echo 1;; zone-node-2) echo 3;; *) echo 0;; esac),"meshEndpoint":"tcp://${mesh_host}:${mesh_port}","meshAdvertiseHost":${advertise_host},"faultTickZone":${fault_tick_zone},"disableBots":${disable_bots},"subscriberOnly":${subscriber_only},"allowEmptyZoneSet":${allow_empty_zone_set}}}
+{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"zoneNode":{"nodeId":"${name%-replacement}","zoneCapacity":$(case "${name%-replacement}" in zone-node-1) echo 1;; zone-node-2) echo 3;; *) echo 0;; esac),"meshEndpoint":"tcp://${mesh_host}:${mesh_port}","meshAdvertiseHost":${advertise_host},"faultTickZone":${fault_tick_zone},"disableBots":${disable_bots},"subscriberOnly":${subscriber_only},"allowEmptyZoneSet":${allow_empty_zone_set},"testZoneClaim":${test_zone_claim},"testD1SourceLeaveFile":${TEST_D1_SOURCE_LEAVE_FILE}}}
 EOF
 }
 
@@ -262,7 +284,7 @@ client_config() {
   local stream_trace=false
   [[ "$TRACE_STREAM" == "1" ]] && stream_trace=true
   cat >"$path" <<EOF
-{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"client":{"gatewayEndpoint":"${GATEWAY_ENDPOINT}","opsEndpoint":"${OPS_ENDPOINT}","scenarios":"${scenarios}","streamTrace":${stream_trace},"faultArmFile":"${RUN_DIR}/b8-block-command-44"}}
+{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"client":{"gatewayEndpoint":"${GATEWAY_ENDPOINT}","opsEndpoint":"${OPS_ENDPOINT}","scenarios":"${scenarios}","streamTrace":${stream_trace},"faultArmFile":"${RUN_DIR}/b8-block-command-44","testD1SourceLeaveFile":${TEST_D1_SOURCE_LEAVE_FILE}}}
 EOF
   printf '%s\n' "$path"
 }
@@ -494,7 +516,11 @@ if [[ "$B8_CHILD" == "1" ]]; then
     wait_for_log "session-route-proxy-$proxy_name" "proxy-ready"
   done
 fi
-if scenario_selected ZW-G2 && [[ "$G4_CHILD" == "0" ]]; then
+if [[ "$TEST_SE_OWNER" == "1" ]]; then
+  start zone-node-1 "$SERVER_BIN" --config "$CONFIG_DIR/zone-node-1.json"
+  wait_for_log zone-node-1 "topology=ready node=zone-node-1 zones=zone-se"
+  start zone-node-2 "$SERVER_BIN" --config "$CONFIG_DIR/zone-node-2.json"
+elif scenario_selected ZW-G2 && [[ "$G4_CHILD" == "0" ]]; then
   start zone-node-2 "$SERVER_BIN" --config "$CONFIG_DIR/zone-node-2.json"
   start zone-node-1 "$SERVER_BIN" --config "$CONFIG_DIR/zone-node-1.json"
 else
