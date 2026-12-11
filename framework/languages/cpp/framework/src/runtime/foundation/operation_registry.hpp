@@ -41,6 +41,7 @@ struct operation_registry_state_t;
 struct completion_payload_t
 {
     result_t<zlink::message_t> frame = result_t<zlink::message_t>::success ({});
+    protocol::operation_reply_value_t reply;
     std::shared_ptr<protocol::application_payload_t> application;
 
     completion_payload_t () = default;
@@ -50,9 +51,35 @@ struct completion_payload_t
     }
     completion_payload_t (result_t<zlink::message_t> frame) : frame (std::move (frame)) {}
     completion_payload_t (protocol::operation_reply_t reply) :
-        frame (result_t<zlink::message_t>::success (std::move (reply.head))),
-        application (std::move (reply.application))
+        reply (std::move (reply.value)), application (std::move (reply.application))
     {
+    }
+
+    completion_payload_t (protocol::reply_header_t status) : reply (status) {}
+
+    const protocol::reply_header_t *reply_status () const noexcept
+    {
+        return std::visit (
+          [] (const auto &value) -> const protocol::reply_header_t * {
+              using value_t = std::decay_t<decltype (value)>;
+              if constexpr (std::is_same_v<value_t, std::monostate>)
+                  return nullptr;
+              else if constexpr (std::is_same_v<value_t, protocol::reply_header_t>)
+                  return &value;
+              else
+                  return &value.header;
+          },
+          reply);
+    }
+
+    template <typename T> T take_typed_reply ()
+    {
+        if (auto *value = std::get_if<T> (&reply))
+            return std::move (*value);
+        T value{};
+        if (const auto *status = std::get_if<protocol::reply_header_t> (&reply))
+            value.header = *status;
+        return value;
     }
 };
 

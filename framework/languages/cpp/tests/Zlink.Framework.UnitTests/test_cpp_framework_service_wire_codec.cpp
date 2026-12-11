@@ -382,27 +382,32 @@ void verify_service_control_goldens (std::optional<protocol::command> only = std
     }
 }
 
+protocol::operation_reply_t project_reply (protocol::command request,
+                                           std::uint64_t correlation,
+                                           const std::vector<std::uint8_t> &head,
+                                           std::span<const std::uint8_t> actor_node = {})
+{
+    std::vector<zlink::message_t> frames;
+    frames.push_back (zlink::message_t::from (head));
+    return protocol::complete_service_infrastructure_reply (request, correlation,
+                                                            std::move (frames), actor_node);
+}
+
 void verify_actor_create_reply_canonical_union ()
 {
-    // Source: service-wire-v1.schema.json:3081 and the .NET reference
-    // codec's EncodeActorCreateReply at ZLinkServiceWireCodec.cs:598.
-    // The shared actor-create-v1 golden contains a request, not a reply.
-    const auto golden = from_hex ("5a4d0114000000000000000001000000000000000002"
-                                  "001403737263076163746f722d610000000000000005");
-    const auto decoded = protocol::decode_actor_create_reply (golden);
+    const auto golden = from_hex ("a201170801100122113a0f0a0d120b0a076163746f722d611005");
+    const std::vector<std::uint8_t> expected_node_routing_id{'s', 'r', 'c'};
+    const auto decoded = std::get<protocol::actor_create_reply_t> (
+      project_reply (protocol::command::actorCreate, 1, golden, expected_node_routing_id).value);
     assert (decoded.header.correlation == 1);
     assert (decoded.header.terminal_result == 0);
     assert (decoded.header.failure_code == 0);
     assert (decoded.result == protocol::actor_create_result_t::created);
-    const std::vector<std::uint8_t> expected_node_routing_id{'s', 'r', 'c'};
     assert (decoded.node_routing_id == expected_node_routing_id);
     assert (decoded.actor_id == "actor-a");
     assert (decoded.object_generation == 5);
-    assert (protocol::encode_actor_create_reply (
-              decoded.header.correlation, decoded.header.terminal_result,
-              decoded.header.failure_code, decoded.result, decoded.node_routing_id,
-              decoded.actor_id, decoded.object_generation)
-            == golden);
+    const auto encoded = protocol::encode_service_infrastructure_reply (decoded, nullptr);
+    assert (encoded.size () == 1 && encoded.front () == golden);
 }
 }
 
@@ -993,15 +998,22 @@ static void test_retained_multipart_wire_bytes ()
             put_u32 (expected, frozen_body.size ());
             expected.insert (expected.end (), frozen_body.begin (), frozen_body.end ());
             const auto request = protocol::encode_node_request_header (0x0102030405060708);
-            const auto reply = protocol::encode_reply_header (0x0102030405060708, 0, 0);
+            const auto reply = protocol::encode_route_mesh_reply (
+              protocol::command::boundSessionClose, {0x0102030405060708, 0, 0});
             const auto send = protocol::encode_node_send_header ();
             assert (request == from_hex ("5a4d0111000102030405060708"));
-            assert (reply == from_hex ("5a4d01140001020304050607080000000000000000"));
+            assert (reply == from_hex ("a2011008888e98a8c0e0808101100122024200"));
+            assert (zlink::framework::detail::backend::materialize_binding_part (reply).to_bytes ()
+                    == reply);
             assert (send == from_hex ("5a4d011000"));
             assert (protocol::encode_node_request_header_message (0x0102030405060708).to_bytes ()
                     == request);
-            assert (protocol::encode_reply_header_message (0x0102030405060708, 0, 0).to_bytes ()
-                    == reply);
+            assert (
+              std::get<protocol::reply_header_t> (
+                project_reply (protocol::command::boundSessionClose, 0x0102030405060708, reply)
+                  .value)
+                .correlation
+              == 0x0102030405060708);
             assert (protocol::encode_node_send_header_message ().to_bytes () == send);
             const auto native_payload = protocol::encode_application_payload_message (retained);
             assert (native_payload.to_bytes () == expected);
@@ -1377,27 +1389,20 @@ int main (int argc, char **argv)
     assert (decoded_channel_request.record.has_channel_request ());
     assert (decoded_channel_request.record.channel_request ().correlation () == correlation);
     assert (decoded_channel_request.record.channel_request ().channel_name () == "alpha");
-    const auto reply =
-      protocol::decode_reply_header (protocol::encode_reply_header (correlation, 0, 0));
+    const auto command = protocol::command::boundSessionClose;
+    const auto reply = std::get<protocol::reply_header_t> (
+      project_reply (command, correlation,
+                     protocol::encode_route_mesh_reply (command, {correlation, 0, 0}))
+        .value);
     assert (reply.correlation == correlation);
     assert (reply.terminal_result == 0);
     assert (reply.failure_code == 0);
 
-    // GOLDEN - service-wire-v1.schema.json reply(20) byte layout.
-    // `request-specific-tail` is a conditional-union WITHOUT `bodyLengthType`,
-    // so the tail is written inline: prefix(5) + u64 correlation +
-    // u32 terminalResult + u32 failureCode + tail. An empty tail therefore
-    // yields exactly 21 bytes with no u16 tail-length field. These vectors are
-    // byte-identical across C++/Java/Node/.NET.
-    const std::vector<std::uint8_t> golden_empty_tail_reply{
-      0x5a, 0x4d, 0x01, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-    assert (protocol::encode_reply_header (7, 0, 0) == golden_empty_tail_reply);
-    assert (golden_empty_tail_reply.size () == 21);
-    const std::vector<std::uint8_t> golden_failure_reply{0x5a, 0x4d, 0x01, 0x14, 0x00, 0x00, 0x00,
-                                                         0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00,
-                                                         0x00, 0x00, 0x66, 0x00, 0x00, 0x00, 0x0e};
-    assert (protocol::encode_reply_header (8, 102, 14) == golden_failure_reply);
+    const auto golden_empty_tail_reply = from_hex ("a201080807100122024200");
+    assert (protocol::encode_route_mesh_reply (command, {7, 0, 0}) == golden_empty_tail_reply);
+    assert (golden_empty_tail_reply.size () == 11);
+    const auto golden_failure_reply = from_hex ("a2010a08081067180f22024200");
+    assert (protocol::encode_route_mesh_reply (command, {8, 102, 14}) == golden_failure_reply);
 
     // Every ClientServer framework error mapping must be a canonical reply
     // header pair accepted by every language's service-wire decoder.
@@ -1417,9 +1422,12 @@ int main (int argc, char **argv)
                                   {protocol::request_terminal_result::internalError,
                                    protocol::framework_error_code::requestFailed}};
     for (const auto &[terminal_result, failure_code] : client_server_failure_pairs) {
-        const auto mapped = protocol::decode_reply_header (
-          protocol::encode_reply_header (correlation, static_cast<std::uint32_t> (terminal_result),
-                                         static_cast<std::uint32_t> (failure_code)));
+        const auto mapped = std::get<protocol::reply_header_t> (
+          project_reply (command, correlation,
+                         protocol::encode_route_mesh_reply (
+                           command, {correlation, static_cast<std::uint32_t> (terminal_result),
+                                     static_cast<std::uint32_t> (failure_code)}))
+            .value);
         assert (mapped.terminal_result == static_cast<std::uint32_t> (terminal_result));
         assert (mapped.failure_code == static_cast<std::uint32_t> (failure_code));
     }
@@ -1432,9 +1440,9 @@ int main (int argc, char **argv)
     for (const auto &[terminal_result, failure_code] : mismatched_reply_pairs) {
         bool encode_rejected = false;
         try {
-            static_cast<void> (protocol::encode_reply_header (
-              correlation, static_cast<std::uint32_t> (terminal_result),
-              static_cast<std::uint32_t> (failure_code)));
+            static_cast<void> (protocol::encode_route_mesh_reply (
+              command, {correlation, static_cast<std::uint32_t> (terminal_result),
+                        static_cast<std::uint32_t> (failure_code)}));
         }
         catch (const protocol::service_wire_error_t &) {
             encode_rejected = true;
@@ -1442,21 +1450,21 @@ int main (int argc, char **argv)
         assert (encode_rejected);
     }
 
-    const auto overwrite_u32 = [] (std::vector<std::uint8_t> &bytes, std::size_t offset,
-                                   std::uint32_t value) {
-        for (int shift = 24; shift >= 0; shift -= 8)
-            bytes[offset++] = static_cast<std::uint8_t> (value >> shift);
-    };
     for (const auto &[terminal_result, failure_code] : mismatched_reply_pairs) {
-        auto malformed = protocol::encode_reply_header (
-          correlation, 106,
-          static_cast<std::uint32_t> (protocol::framework_error_code::requestRejected));
-        overwrite_u32 (malformed, malformed.size () - 8,
-                       static_cast<std::uint32_t> (terminal_result));
-        overwrite_u32 (malformed, malformed.size () - 4, static_cast<std::uint32_t> (failure_code));
+        zlink::framework::service::v1::ServiceRecord record;
+        auto &malformed = *record.mutable_reply ();
+        malformed.set_correlation (correlation);
+        malformed.set_terminal_result (
+          static_cast<zlink::framework::service::v1::RequestTerminalResult> (
+            static_cast<std::uint32_t> (terminal_result) + 1));
+        malformed.set_failure_code (static_cast<zlink::framework::service::v1::FrameworkErrorCode> (
+          static_cast<std::uint32_t> (failure_code) + 1));
+        (void) malformed.mutable_tail ()->mutable_otherwise_case ();
+        const auto frame = record.SerializeAsString ();
         bool decode_rejected = false;
         try {
-            static_cast<void> (protocol::decode_reply_header (malformed));
+            static_cast<void> (
+              project_reply (command, correlation, {frame.begin (), frame.end ()}));
         }
         catch (const protocol::service_wire_error_t &) {
             decode_rejected = true;
@@ -1691,41 +1699,41 @@ int main (int argc, char **argv)
     assert (protocol::decode_user_spot_close_header (
               protocol::encode_user_spot_close_header (user_spot_close))
             == user_spot_close);
+    const auto create = [correlation] (protocol::user_spot_create_reply_t value) {
+        const auto frames = protocol::encode_service_infrastructure_reply (value, nullptr);
+        return std::get<protocol::user_spot_create_reply_t> (
+          project_reply (protocol::command::userSpotCreate, correlation, frames.front ()).value);
+    };
+    const auto close = [correlation] (protocol::user_spot_close_reply_t value) {
+        return std::get<protocol::user_spot_close_reply_t> (
+          project_reply (protocol::command::userSpotClose, correlation,
+                         protocol::encode_service_infrastructure_reply (value))
+            .value);
+    };
     const auto create_reply =
-      protocol::decode_user_spot_create_reply (protocol::encode_user_spot_create_reply (
-        correlation, 0, 0, protocol::user_spot_create_result_t::created, {'s', 'p', 'o', 't'}, 9));
+      create ({{correlation, 0, 0}, protocol::user_spot_create_result_t::created, "spot", 9});
     assert (create_reply.header.correlation == correlation);
     assert (create_reply.result == protocol::user_spot_create_result_t::created);
     assert (create_reply.object_generation == 9);
-    const auto close_reply = protocol::decode_user_spot_close_reply (
-      protocol::encode_user_spot_close_reply (correlation, 0, 0, true));
+    const auto close_reply = close ({{correlation, 0, 0}, true});
     assert (close_reply.closed);
     const auto stale_create_reply =
-      protocol::decode_user_spot_create_reply (protocol::encode_user_spot_create_reply (
-        correlation, 107,
-        static_cast<std::uint32_t> (protocol::framework_error_code::spotGenerationStale),
-        protocol::user_spot_create_result_t::rejected, {}, 0));
+      create ({{correlation, 107,
+                static_cast<std::uint32_t> (protocol::framework_error_code::spotGenerationStale)}});
     assert (stale_create_reply.header.failure_code == 33);
     const auto type_mismatch_create_reply =
-      protocol::decode_user_spot_create_reply (protocol::encode_user_spot_create_reply (
-        correlation, 107,
-        static_cast<std::uint32_t> (protocol::framework_error_code::spotTypeMismatch),
-        protocol::user_spot_create_result_t::rejected, {}, 0));
+      create ({{correlation, 107,
+                static_cast<std::uint32_t> (protocol::framework_error_code::spotTypeMismatch)}});
     assert (type_mismatch_create_reply.header.failure_code
             == static_cast<std::uint32_t> (protocol::framework_error_code::spotTypeMismatch));
-    const auto moving_close_reply =
-      protocol::decode_user_spot_close_reply (protocol::encode_user_spot_close_reply (
-        correlation, 107, static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving),
-        false));
+    const auto moving_close_reply = close (
+      {{correlation, 107, static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving)},
+       false});
     assert (moving_close_reply.header.failure_code
             == static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
-    const auto deadline_create_reply =
-      protocol::decode_user_spot_create_reply (protocol::encode_user_spot_create_reply (
-        correlation, 101, 0, protocol::user_spot_create_result_t::rejected, {}, 0));
+    const auto deadline_create_reply = create ({{correlation, 101, 0}});
     assert (deadline_create_reply.header.terminal_result == 101);
-    const auto busy_create_reply =
-      protocol::decode_user_spot_create_reply (protocol::encode_user_spot_create_reply (
-        correlation, 108, 0, protocol::user_spot_create_result_t::rejected, {}, 0));
+    const auto busy_create_reply = create ({{correlation, 108, 0}});
     assert (busy_create_reply.header.terminal_result == 108);
     auto trailing_user_spot_create = protocol::encode_user_spot_create_header (user_spot_create);
     trailing_user_spot_create.push_back (0);
@@ -2415,7 +2423,7 @@ int main (int argc, char **argv)
           protocol::command::actorCreate, 11,
           {zlink::message_t::from (encoded.front ()), application.service_frame ()->copy ()},
           creation.node_routing_id);
-        const auto decoded = protocol::decode_actor_create_reply (protocol::message_bytes (reply.head));
+        const auto decoded = std::get<protocol::actor_create_reply_t> (reply.value);
         assert (decoded.header.correlation == creation.header.correlation);
         assert (decoded.header.terminal_result == creation.header.terminal_result);
         assert (decoded.result == creation.result);
@@ -2495,40 +2503,41 @@ int main (int argc, char **argv)
         assert (rejected);
     }
 
-    // GOLDEN - reply(20).tail is an inline `request-specific-tail`
-    // conditional-union with no bodyLengthType (service-wire-v1.schema.json).
-    // decode_reply_header cannot know the original operation kind, so it
-    // MUST accept trailing tail bytes rather than rejecting them; the
-    // operation-specific decoder is responsible for validating the tail's
-    // structure. This mirrors Node's decodeReplyHeader (`frame.byteLength <
-    // 21` bound, no exact-length check) and .NET's equivalent.
     {
-        auto no_tail = protocol::encode_reply_header (correlation, 0, 0);
-        const auto decoded_no_tail = protocol::decode_reply_header (no_tail);
+        const auto close = protocol::command::boundSessionClose;
+        const auto bind = protocol::command::boundSessionBind;
+        const auto no_tail = protocol::encode_route_mesh_reply (close, {correlation, 0, 0});
+        const auto decoded_no_tail =
+          std::get<protocol::reply_header_t> (project_reply (close, correlation, no_tail).value);
         assert (decoded_no_tail.correlation == correlation);
         assert (decoded_no_tail.terminal_result == 0);
         assert (decoded_no_tail.failure_code == 0);
 
-        auto with_tail = protocol::encode_reply_header (correlation, 0, 0);
-        // Simulate an inline actorLookup-ok tail (arbitrary extra bytes);
-        // decode_reply_header must not throw merely because a tail follows.
-        with_tail.insert (with_tail.end (), {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08});
-        const auto decoded_with_tail = protocol::decode_reply_header (with_tail);
-        assert (decoded_with_tail.correlation == correlation);
-        assert (decoded_with_tail.terminal_result == 0);
-        assert (decoded_with_tail.failure_code == 0);
+        const protocol::stream_bind_reply_tail_t binding{19, 11};
+        const auto with_tail =
+          protocol::encode_service_binding_reply ({correlation, 0, 0}, binding, true);
+        const auto decoded_with_tail = std::get<protocol::stream_bind_reply_t> (
+          project_reply (bind, correlation, with_tail).value);
+        assert (decoded_with_tail.header.correlation == correlation);
+        assert (decoded_with_tail.header.terminal_result == 0);
+        assert (decoded_with_tail.header.failure_code == 0);
+        assert (decoded_with_tail.binding == binding);
 
-        // A frame truncated below the fixed 16-byte body is still rejected.
+        const auto expect_rejected = [correlation] (auto request, const auto &bytes) {
+            bool rejected = false;
+            try {
+                static_cast<void> (project_reply (request, correlation, bytes));
+            }
+            catch (const protocol::service_wire_error_t &) {
+                rejected = true;
+            }
+            assert (rejected);
+        };
         auto truncated = no_tail;
         truncated.pop_back ();
-        bool rejected = false;
-        try {
-            static_cast<void> (protocol::decode_reply_header (truncated));
-        }
-        catch (const protocol::service_wire_error_t &) {
-            rejected = true;
-        }
-        assert (rejected);
+        expect_rejected (close, truncated);
+        expect_rejected (close, with_tail);
+        expect_rejected (bind, no_tail);
     }
 
     for (const bool reply : {false, true}) {

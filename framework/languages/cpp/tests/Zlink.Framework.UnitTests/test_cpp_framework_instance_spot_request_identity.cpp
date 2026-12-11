@@ -88,17 +88,12 @@ void test_instance_spot_request_identity (test_context_t &test)
     if (completed.wait_for (1s) == std::future_status::ready) {
         const auto [terminal, payload] = completed.get ();
         if (terminal == fw::runtime::foundation::operation_terminal_t::completed && payload.frame) {
-            try {
-                const auto header = wire::decode_reply_header (
-                  wire::message_bytes (payload.frame.value ()));
-                has_infrastructure_reply =
-                  header.correlation == 1 && payload.application
-                  && payload.application->service_frame ()
-                  && payload.application->service_frame ()->data () == reply_address
-                  && payload.application->payload_bytes () == reply_bytes;
-            }
-            catch (const wire::service_wire_error_t &) {
-            }
+            const auto *header = payload.reply_status ();
+            has_infrastructure_reply =
+              header && header->correlation == 1 && payload.application
+              && payload.application->service_frame ()
+              && payload.application->service_frame ()->data () == reply_address
+              && payload.application->payload_bytes () == reply_bytes;
         }
     }
     test.require (replied && has_infrastructure_reply,
