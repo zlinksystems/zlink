@@ -185,7 +185,6 @@ struct actor_destroy_command_t
 };
 
 std::vector<std::uint8_t> encode_actor_destroy (const actor_destroy_command_t &command);
-actor_destroy_command_t decode_actor_destroy (std::span<const std::uint8_t> bytes);
 
 enum class bound_session_binding_state_t : std::uint8_t
 {
