@@ -469,15 +469,24 @@ void verify_frame_only_sink_rejects_typed_reply ()
           if (calls == 1) {
               assert (terminal == terminal_t::completed);
               assert (frame && frame.value ().size () == 1);
-          } else {
+          } else if (calls == 2) {
               assert (terminal == terminal_t::protocol_error);
               assert (!frame);
               assert (frame.error_kind () == zlink::framework::framework_error_kind_t::protocol_error);
+          } else {
+              assert (terminal == (calls == 3 ? terminal_t::timed_out : terminal_t::transport_failed));
+              assert (frame && frame.value ().size () == 0);
           }
       };
     sink (terminal_t::completed, zlink::message_t::allocate (1));
     sink (terminal_t::completed, runtime::protocol::reply_header_t{1, 0, 0});
-    assert (calls == 2);
+    sink (terminal_t::timed_out, runtime::protocol::reply_header_t{
+                                 1, static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::internalError),
+                                 static_cast<std::uint32_t> (runtime::protocol::framework_error_code::workerTimedOut)});
+    sink (terminal_t::transport_failed, runtime::protocol::reply_header_t{
+                                        1, static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::internalError),
+                                        static_cast<std::uint32_t> (runtime::protocol::framework_error_code::routeNotConnected)});
+    assert (calls == 4);
 }
 
 void verify_completion_callbacks_use_dispatcher ()

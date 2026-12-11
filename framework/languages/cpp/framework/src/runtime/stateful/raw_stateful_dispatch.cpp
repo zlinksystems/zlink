@@ -141,11 +141,9 @@ std::size_t retained_bytes (const raw_relocation_terminal_target_registration_t 
 {
     auto total = registration.request_source.owner_id.size ()
                  + registration.request_source.node_routing_id.size ();
-    const auto frames = protocol::encode_reply_relay_service_record (
-      registration.relay, registration.application_reply ? &*registration.application_reply : nullptr);
-    for (const auto &frame : frames)
-        total += frame.size ();
-    return total;
+    return total + protocol::reply_relay_wire_size (
+                     registration.relay, registration.application_reply
+                                           ? &*registration.application_reply : nullptr);
 }
 
 }
@@ -272,6 +270,8 @@ auto raw_stateful_dispatch_t::admit_accepted_ingress (const object_ref_t &owner,
 {
     admission.trace_admitted = detail::message_flow_tracer_t (_transport->dispatch_options ())
                                  .enabled_for (message_flow_outcome_t::admitted);
+    if (admission.trace_admitted && turn.frozen_record)
+        pending.frozen.application = turn.frozen_record->application;
     // The state lane places the turn in the same turn that takes its original, so a cut
     // of the owner's seal is wholly before or after both (relocation flow §4.2).
     return [this, &owner, &turn, &pending, &take, &admission,
@@ -1315,8 +1315,12 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
         turn.application_payload_bytes =
           protocol::application_payload_hwm_bytes (*frozen.application);
         frozen.canonical_bytes.clear ();
-        turn.frozen_record = frozen;
+        turn.frozen_record.emplace (std::move (frozen));
         turn.payload.clear ();
+        auto &staged = *turn.frozen_record;
+        auto application = std::exchange (staged.application, std::nullopt);
+        frozen = staged;
+        staged.application = std::move (application);
     }
     catch (...) {
         co_return stateful_error_t::invalid;

@@ -669,6 +669,7 @@ struct relocation_data_t
     relocation_role_t sender_role = relocation_role_t::source;
     relocation_object_t object;
     frozen_record_t record;
+    std::vector<std::uint8_t> received_frozen_bytes;
     friend bool operator== (const relocation_data_t &, const relocation_data_t &) = default;
 };
 
@@ -1050,8 +1051,6 @@ std::vector<std::uint8_t> encode_session_relocation_seal (const session_relocati
 std::vector<std::uint8_t>
 encode_session_relocation_sealed (const session_relocation_sealed_t &record);
 session_relocation_sealed_t decode_session_relocation_sealed (std::span<const std::uint8_t> bytes);
-std::vector<std::uint8_t> encode_reply_relay (const reply_relay_t &record);
-reply_relay_t decode_reply_relay (std::span<const std::uint8_t> bytes);
 std::vector<std::byte>
 encode_relocation_completion_reply (const reply_relay_t &relay,
                                     const std::optional<application_payload_t> &reply);
@@ -1066,9 +1065,6 @@ relocation_control_t decode_relocation_service_reply (std::span<const std::uint8
 /* CRC-32C (Castagnoli): poly 0x1EDC6F41, init 0xFFFFFFFF, reflected
  * input/output, xorout 0xFFFFFFFF, check("123456789") = 0xE3069283.
  * Shared checksum for relocation payload manifests and cutover boundaries. */
-std::uint32_t relocation_checksum_crc32c (std::span<const std::uint8_t> payload) noexcept;
-std::vector<std::uint8_t> encode_frozen_record (const frozen_record_t &record);
-frozen_record_t encode_frozen_application_record (frozen_application_record_t record);
 // Builds the validated frozen summary without allocating canonical relocation
 // bytes. The relocation owner encodes those bytes only when a snapshot is
 // actually retained or transmitted.
@@ -1099,8 +1095,6 @@ decode_application_part_views (std::span<const std::uint8_t> bytes, bool capture
 std::pmr::vector<std::span<const std::byte>> decode_application_part_views (
   std::span<const std::uint8_t> bytes, bool capture_flow, std::pmr::memory_resource *storage);
 
-application_payload_t::multipart_t decode_application_parts (zlink::message_t &&bytes,
-                                                             bool capture_flow = true);
 
 inline std::span<const std::uint8_t> message_bytes (const zlink::message_t &message) noexcept
 {

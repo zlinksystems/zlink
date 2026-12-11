@@ -113,7 +113,7 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
         // The Kernel restores object state; canonical raw intake installs each
         // saved payload together with its original terminal, before Ready.
         if (restored == stateful::stateful_error_t::none)
-            for (const auto &[target, data, participant_id] : saved_application)
+            for (auto &[target, data, participant_id] : saved_application)
                 if (!co_await stage_relocation_record (target, data, participant_id, writer,
                                                        *staging->replies))
                     throw framework_exception_t (framework_error_kind_t::internal_failure,
