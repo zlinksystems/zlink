@@ -59,7 +59,7 @@ test('restores a C++ and Java multipart Actor request with its original reply fe
       bytes: encodeMultipartPayload([header, body])
     }
   });
-  assert.equal(record.recordKind, 10);
+  assert.ok(record.wire.body.case_10);
 
   const packet = decodeQueuedHandoffPacket(
     { sequence: 2n, payload: record },

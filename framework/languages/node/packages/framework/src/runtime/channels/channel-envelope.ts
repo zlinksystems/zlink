@@ -1,3 +1,5 @@
+import { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
+export { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
 import { applicationMetadataInvalid } from '../foundation/service-metadata-codec';
 import type { Message } from '../../contracts/Common/Message';
 import type { ZLinkBackendMessageLike as MessageLike } from '../backend/runtime-values';
@@ -101,7 +103,6 @@ const EMPTY_PROTOBUF_METADATA: readonly Readonly<{ key: string; value: string }>
 //  allocation per outbound envelope.
 const EMPTY_OUTBOUND_METADATA: ReadonlyMap<string, string> = new Map();
 
-export const JSON_CONTENT_TYPE = 'application/json';
 export const BINARY_CONTENT_TYPE = 'application/octet-stream';
 
 export const enum ZLinkChannelMessageKind {

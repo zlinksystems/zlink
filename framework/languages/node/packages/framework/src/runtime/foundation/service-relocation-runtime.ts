@@ -1,3 +1,4 @@
+import { serviceWireEnumOrdinal } from './service-wire-constants';
 import { AUTHORITY_ENVELOPE_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException, ZLinkTimerOverrunPolicy } from '../../contracts';
 import { decodeAuthorityKey } from '../locations/authority-key-codec';
@@ -8,22 +9,29 @@ import type {
 import { zlink } from '../protocol/generated/service-wire-v1';
 import {
   projectRelocationSavedWork, relocationObjectFromWire, relocationObjectToWire,
-  type ServiceWireFrozenRecord, type ServiceWireRelocationObject
+  type ServiceWireFrozenRecord, type ServiceWireRelocationObject,
+  type ServiceWireSavedWorkAttachment
 } from './service-stateful-wire-codec';
 import {
   BOUNDS, createRelocationStreamValidator, validateRelocationRecordPayload
 } from '../protocol/generated/service_wire_validator.generated';
 import {
-  encodeDelimitedServiceWireMessage, parseServiceWireMessage, serviceWireFieldBytes,
+  encodeDelimitedServiceWireMessage, parseServiceWireMessage, receivedServiceWireBytes,
   ServiceWireValidationError, type RequiredServiceWireFields, type ServiceWireValue
 } from './service-wire-protobuf';
 const MAX_RELOCATION_GENERATION = BOUNDS.signed64Max;
 
 const { RelocationPhase, TimerOverrunPolicyKind } = zlink.framework.service.v1;
 // ZLAU's durable phase ordinals precede the protobuf enum numbering.
-const RELOCATION_PREPARING_PHASE = RelocationPhase.RELOCATION_PHASE_PREPARING - 1;
-export const RELOCATION_CAPTURED_PHASE = RelocationPhase.RELOCATION_PHASE_CAPTURED - 1;
-const RELOCATION_LAST_PHASE = RelocationPhase.RELOCATION_PHASE_ABORTED - 1;
+const RELOCATION_PREPARING_PHASE = serviceWireEnumOrdinal(
+  RelocationPhase.RELOCATION_PHASE_PREPARING, 'fromWire', RelocationPhase.RELOCATION_PHASE_PREPARING
+);
+export const RELOCATION_CAPTURED_PHASE = serviceWireEnumOrdinal(
+  RelocationPhase.RELOCATION_PHASE_CAPTURED, 'fromWire', RelocationPhase.RELOCATION_PHASE_PREPARING
+);
+const RELOCATION_LAST_PHASE = serviceWireEnumOrdinal(
+  RelocationPhase.RELOCATION_PHASE_ABORTED, 'fromWire', RelocationPhase.RELOCATION_PHASE_PREPARING
+);
 
 type RelocationTimerRegistration = RequiredServiceWireFields<
   zlink.framework.service.v1.RelocationTimerRegistration.$Properties
@@ -561,18 +569,18 @@ function projectServiceRelocationEnvelope(
   };
 }
 
-function joinRelocationAttachment(bytes: Uint8Array, message: ServiceWireValue) {
+function joinRelocationAttachment(message: ServiceWireValue) {
   return {
     message,
     metadataEncodedBytes: message.metadata === undefined
       ? 0
-      : serviceWireFieldBytes('JoinRelocationSavedWorkPayload', bytes, 1).byteLength
+      : receivedServiceWireBytes(message.metadata as object)!.byteLength
   };
 }
 
 const attachmentParsers = {
   JoinRelocationSavedWorkPayload(bytes: Uint8Array) {
-    return joinRelocationAttachment(bytes, parseServiceWireMessage('JoinRelocationSavedWorkPayload', bytes));
+    return joinRelocationAttachment(parseServiceWireMessage('JoinRelocationSavedWorkPayload', bytes));
   }
 };
 
@@ -602,11 +610,11 @@ function encodeRelocationStream(wire: RelocationStreamRecords): Buffer {
   const append = (
     header: ServiceWireValue,
     payload: Uint8Array = Buffer.alloc(0),
-    attachment?: ServiceWireValue
+    attachment?: ServiceWireSavedWorkAttachment
   ) => {
     const value = { ...header, payloadLength: payload.byteLength === 0 ? undefined : BigInt(payload.byteLength) };
     const error = validateRelocationRecordPayload(value, payload, attachment === undefined ? attachmentParsers : {
-      JoinRelocationSavedWorkPayload: (bytes) => joinRelocationAttachment(bytes, attachment)
+      JoinRelocationSavedWorkPayload: () => attachment
     });
     if ('rule' in error) throw new ServiceWireValidationError(error);
     if (byteLength + payload.byteLength > BOUNDS.relocationEnvelopeBytes) {
@@ -659,13 +667,13 @@ export function createServiceRelocationStreamDecoder(
   const timerRegistrations: Array<RelocationStreamRecords['timerRegistrations'][number]> = [];
   const pendingTimerTicks: Array<RelocationStreamRecords['pendingTimerTicks'][number]> = [];
   const sessionBindings: Array<RelocationStreamRecords['sessionBindings'][number]> = [];
-  let recordBytes: Uint8Array | undefined;
   const validator = createRelocationStreamValidator({
     declaredBytes,
     expectedCrc32c,
     parseHeader(header) {
-      recordBytes = Buffer.from(header.buffer, header.byteOffset, header.byteLength);
-      return parseServiceWireMessage('RelocationRecordHeader', recordBytes);
+      return parseServiceWireMessage(
+        'RelocationRecordHeader', Buffer.from(header.buffer, header.byteOffset, header.byteLength)
+      );
     },
     attachmentParsers,
     onRecord(header: ServiceWireValue, payload, attachment) {
@@ -678,12 +686,14 @@ export function createServiceRelocationStreamDecoder(
       }
       if (header.savedWork !== undefined) {
         const work = header.savedWork as { participantId: bigint; order: bigint; record: ServiceWireValue };
-        // RelocationRecordHeader.saved_work (4) contains SavedWorkEntry.record (3).
-        const frozenBytes = serviceWireFieldBytes('RelocationRecordHeader', recordBytes!, 4, 3);
+        const frozenBytes = receivedServiceWireBytes(work.record)!;
         savedWork.push({
           participantId: work.participantId,
           order: work.order,
-          frozenRecord: projectRelocationSavedWork(work.record, payload, frozenBytes, attachment)
+          frozenRecord: projectRelocationSavedWork(
+            work.record, payload, frozenBytes,
+            attachment === undefined ? undefined : joinRelocationAttachment(attachment)
+          )
         });
       }
       if (header.timerRegistration !== undefined) {

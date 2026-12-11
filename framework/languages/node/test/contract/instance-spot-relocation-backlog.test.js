@@ -99,7 +99,7 @@ function frozenRecord(
 }
 
 function assertFrozen(record, request) {
-  assert.equal(record.recordKind, 14);
+  assert.ok(record.wire.body.case_14);
   assert.equal(record.operationKind, request ? 12 : 0);
   assert.deepEqual(record.operationId, request ? requestOperation : sendOperation);
   assert.equal(record.replyRouteId, request ? 41n : undefined);
@@ -111,7 +111,7 @@ test('reads v2 Instance Spot frozen send and request records', () => {
     const bytes = instanceGolden[Number(request)];
     const decoded = readSavedWork(bytes);
     assertFrozen(decoded, request);
-    assert.equal(decoded.sourceSpotId, 'source-room');
+    assert.equal(decoded.wire.source.case_2.sourceSpotId, 'source-room');
     assert.equal(decoded.source.nodeGeneration, 7n);
     assert.equal(decoded.instanceSpot?.route.targetSpotId, 'room');
     assert.equal(decoded.instanceSpot?.route.objectGeneration, 17n);
@@ -310,6 +310,18 @@ function peerDescriptor(rid, lifecycleGeneration, ownerId, leaseGeneration) {
   return { rid, lifecycleGeneration, ownerId, leaseGeneration, state: 1 };
 }
 
+// Bitwise CRC-32C reference for the boundary checksum.
+function crc32cReference(bytes) {
+  let crc = 0xffff_ffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc >>> 1) ^ ((crc & 1) === 0 ? 0 : 0x82f6_3b78);
+    }
+  }
+  return (~crc) >>> 0;
+}
+
 function receiveControl(runtime, sender, frames) {
   return runtime.tryHandleControl('mesh', relocationControlIngress({
     kind: ReceiveKind.NodeSend,
@@ -414,16 +426,17 @@ for (const relay of [false, true]) {
           : [];
         const recordBytes = [];
         for (const frozenRecord of records) {
-          const command = wire.encodeMaintenanceRelocationFrames({ ...control, kind: 'data', frozenRecord });
-          recordBytes.push(wire.relocationDataRecordBytes(command[0]));
+          const { frame: command, recordBytes: encodedRecord } = wire.encodeMaintenanceRelocationData({ ...control, kind: 'data', frozenRecord });
+          recordBytes.push(encodedRecord);
           assert.equal(await receiveControl(stage.runtime, coordinator, command), true);
         }
         const cutover = {
           ...control,
           kind: 'cutover',
           boundaryRecordCount: BigInt(records.length),
-          boundaryChecksumCrc32c: computeBoundaryChecksum(recordBytes)
+          boundaryChecksumCrc32c: crc32cReference(Buffer.concat(recordBytes))
         };
+        assert.equal(computeBoundaryChecksum(recordBytes), cutover.boundaryChecksumCrc32c);
         if (relay) {
           assert.throws(
             () =>

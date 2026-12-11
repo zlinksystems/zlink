@@ -4,7 +4,7 @@ import type { RoutingId, ZLinkActorJoinOperationId } from '../../contracts';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 import { projectRelocationSavedWork, type ServiceWireFrozenRecord } from './service-stateful-wire-codec';
 import { CONSTANTS } from '../protocol/generated/service_wire_validator.generated';
-import { encodeServiceWireMessage, type ServiceWireValue } from './service-wire-protobuf';
+import { encodeServiceWireMessageWithFieldBytes, type ServiceWireValue } from './service-wire-protobuf';
 import { ServiceWireProtocolError } from './service-wire-m6a-codec';
 const ACTOR_ID_DIGEST_MAX_BYTES = 0xffff;
 
@@ -170,11 +170,12 @@ export function captureCanonicalActorJoinRecoverySavedWork(
     replyContentType: input.replyContentType,
     reply: input.reply
   };
+  const { bytes, fieldBytes } = encodeServiceWireMessageWithFieldBytes(
+    'JoinRelocationSavedWorkPayload', attachment, 'JoinRelocationSavedWorkMetadata'
+  );
   return projectRelocationSavedWork(
-    { source, body },
-    encodeServiceWireMessage('JoinRelocationSavedWorkPayload', attachment),
-    undefined,
-    attachment
+    { source, body }, bytes, undefined,
+    { message: attachment, metadataEncodedBytes: fieldBytes.byteLength }
   );
 }
 
@@ -190,7 +191,8 @@ function recoveryIdHex(value: { readonly high: bigint; readonly low: bigint }): 
 export function projectCanonicalActorJoinRecovery(
   frozen: ServiceWireFrozenRecord
 ): CanonicalActorJoinRecovery | undefined {
-  const { wire: record, attachment } = frozen;
+  const { wire: record } = frozen;
+  const attachment = frozen.attachment?.message;
   const body = record.body as ServiceWireValue;
   const header = body.joinRelocationSavedWork as {
     relocation: { high: bigint; low: bigint };

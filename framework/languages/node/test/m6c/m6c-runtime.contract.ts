@@ -4,6 +4,10 @@ import { encodeServiceUserSpotAuthorityPayload } from '../../packages/framework/
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { zlink } from '../../packages/framework/src/runtime/protocol/generated/service-wire-v1';
+import {
+  ServiceWireValidationError
+} from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { ZLinkSpotKind } from '../../packages/framework/src/contracts';
 import { ServiceMaintenanceRuntime } from '../../packages/framework/src/runtime/foundation/service-maintenance-runtime';
 import { ServiceMailbox } from '../../packages/framework/src/runtime/foundation/service-mailbox';
@@ -45,7 +49,7 @@ import {
   projectMaintenanceReplyRelayAck,
   decodeMaintenanceRelocationControl,
   projectSessionRelocationSeal,
-  encodeMaintenanceRelocationFrames,
+  encodeMaintenanceRelocationData,
   encodeMaintenanceReplyRelay,
   encodeMaintenanceReplyRelayAck,
   encodeSessionRelocationSeal
@@ -249,16 +253,15 @@ function frozenRecord(
   sourceKind: number,
   operationKind: number | undefined,
   operationLow: bigint,
-  replyRouteId: bigint | undefined,
+  replyRoute: zlink.framework.service.v1.IFrozenReplyRoute | undefined,
   body: Record<string, unknown>,
   metadata = false
 ): Buffer {
-  const route = operationKind === 13 ? 5 : (operationKind ?? 0) - 1;
   return encodeSavedWork({
     source: frozenSources[sourceKind - 1],
     operationKind,
     operationId: operationKind === undefined && recordKind !== 5 && recordKind !== 9 ? undefined : { high: 0n, low: operationLow },
-    replyRoute: replyRouteId === undefined ? undefined : { [`case_${route}`]: { replyRouteId } },
+    replyRoute,
     body: { [`case_${recordKind}`]: body },
     metadata: metadata ? { items: [{ key: 'trace', value: 'abc' }] } : undefined
   }, body.payloadDescriptor === undefined ? Buffer.alloc(0) : Buffer.of(1, 2));
@@ -269,27 +272,35 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
   const channel = { ...payload, channelName: 'channel' };
   const spot = { ...payload, targetSpot: frozenSpotRoute };
   const actor = { ...payload, targetActor: frozenActorRoute };
+  const {
+    MESH_OPERATION_KIND_NODE_REQUEST,
+    MESH_OPERATION_KIND_CHANNEL_REQUEST,
+    MESH_OPERATION_KIND_SPOT_REQUEST,
+    MESH_OPERATION_KIND_ACTOR_REQUEST,
+    MESH_OPERATION_KIND_ACTOR_JOIN,
+    MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST
+  } = zlink.framework.service.v1.MeshOperationKind;
   const writerVectors = [
     frozenRecord(1, 1, undefined, 0n, undefined, payload, true),
-    frozenRecord(2, 4, 2, 1n, 12n, payload, true),
+    frozenRecord(2, 4, MESH_OPERATION_KIND_NODE_REQUEST, 1n, { case_1: { replyRouteId: 12n } }, payload, true),
     frozenRecord(3, 2, undefined, 0n, undefined, channel, true),
-    frozenRecord(4, 3, 3, 2n, 13n, channel, true),
+    frozenRecord(4, 3, MESH_OPERATION_KIND_CHANNEL_REQUEST, 2n, { case_2: { replyRouteId: 13n } }, channel, true),
     frozenRecord(5, 1, undefined, 3n, undefined, spot, true),
-    frozenRecord(6, 4, 4, 4n, 14n, spot, true),
+    frozenRecord(6, 4, MESH_OPERATION_KIND_SPOT_REQUEST, 4n, { case_3: { replyRouteId: 14n } }, spot, true),
     frozenRecord(7, 2, undefined, 0n, undefined, { ...channel, topic: 'topic' }, true),
-    frozenRecord(8, 1, 8, 5n, undefined, { control: { case_1: { current: {
+    frozenRecord(8, 1, MESH_OPERATION_KIND_ACTOR_JOIN, 5n, undefined, { control: { case_1: { current: {
       actorId: 'actor', actorObjectGeneration: 3n, membershipSpotId: 'spot', membershipSpotObjectGeneration: 4n
     } } } }),
     frozenRecord(9, 3, undefined, 6n, undefined, actor, true),
-    frozenRecord(10, 4, 5, 7n, 15n, actor, true),
-    frozenRecord(11, 1, 5, 8n, 16n, { ...payload, terminalResult: 1 }),
+    frozenRecord(10, 4, MESH_OPERATION_KIND_ACTOR_REQUEST, 7n, { case_4: { replyRouteId: 15n } }, actor, true),
+    frozenRecord(11, 1, MESH_OPERATION_KIND_ACTOR_REQUEST, 8n, { case_4: { replyRouteId: 16n } }, { ...payload, terminalResult: 1 }),
     frozenRecord(12, 1, undefined, 0n, undefined, { destination: { case_1: { targetNodeRid: Buffer.from('node-t') } } }),
     frozenRecord(13, 1, undefined, 0n, undefined, { control: {
       phase: 5, role: 2, relocation: { high: 4n, low: 5n },
       object: { case_2: { spotId: 'spot-1', spotObjectGeneration: 9n, expectedAuthorityOwnerGeneration: 10n } },
       terminalResult: 1
     } }),
-    frozenRecord(14, 2, 13, 9n, 17n, {
+    frozenRecord(14, 2, MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST, 9n, { case_5: { replyRouteId: 17n } }, {
       ...payload, sourceNodeGeneration: 8n, operationKind: 3,
       route: { case_2: {
         targetNodeRid: Buffer.from('node-t'), targetNodeGeneration: 5n, targetSpotId: 'spot-1',
@@ -305,25 +316,30 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
   assert.deepEqual(writerVectors, records);
   for (const [index, record] of records.entries()) {
     const decoded = readSavedWork(record);
-    assert.equal(decoded.recordKind, index + 1);
+    assert.equal((decoded.wire.body as { selectedCase: string }).selectedCase, `case_${index + 1}`);
     assert.deepEqual(encodeSavedWork(decoded.wire, decoded.rawPayload!), record);
     assert.throws(() => readSavedWork(record.subarray(0, -1)), { name: 'ServiceWireValidationError' });
   }
   const boundRequest = readSavedWork(records[1]!);
-  assert.equal(boundRequest.sourceKind, 4);
-  assert.deepEqual(boundRequest.sourceActor, { actorId: 'actor-s', generation: 3n });
-  assert.equal(boundRequest.sourceSessionRid, 'session-s');
-  assert.equal(boundRequest.sourceBindingGeneration, 10n);
-  assert.equal(boundRequest.sourceSessionSequence, 11n);
+  const source = boundRequest.wire.source as { selectedCase: string; case_4: Record<string, unknown> };
+  assert.equal(source.selectedCase, 'case_4');
+  assert.equal(source.case_4.sourceActorId, 'actor-s');
+  assert.equal(source.case_4.sourceActorObjectGeneration, 3n);
+  assert.equal(Buffer.from(source.case_4.sourceSessionRid as Uint8Array).toString(), 'session-s');
+  assert.equal(source.case_4.sourceBindingGeneration, 10n);
+  assert.equal(source.case_4.sourceSessionSequence, 11n);
   assert.equal(boundRequest.replyRouteId, 12n);
   assert.throws(
     () => readSavedWork(encodeSavedWork({ ...boundRequest.wire, operationKind: 3 }, boundRequest.rawPayload!)),
     { name: 'ServiceWireValidationError' }
   );
-  assert.throws(() => readSavedWork(frozenRecord(2, 4, 2, 0n, 12n, payload, true)), {
-    name: 'ServiceWireValidationError'
-  });
-  const frames = encodeMaintenanceRelocationFrames({
+  assert.throws(
+    () => readSavedWork(frozenRecord(
+      2, 4, MESH_OPERATION_KIND_NODE_REQUEST, 0n, { case_1: { replyRouteId: 12n } }, payload, true
+    )),
+    { name: 'ServiceWireValidationError' }
+  );
+  const { frame: frames, recordBytes } = encodeMaintenanceRelocationData({
     kind: 'data',
     relocation: { high: 4n, low: 5n },
     targetAttemptGeneration: 6n,
@@ -339,6 +355,7 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
   });
   const decoded = decodeMaintenanceRelocationControl(frames);
   if (decoded.kind !== 'data') return assert.fail('Expected RelocationData.');
+  assert.deepEqual(recordBytes, boundRequest.recordBytes);
   assert.deepEqual(decoded.frozenRecord.recordBytes, boundRequest.recordBytes);
   assert.deepEqual(decoded.frozenRecord.wire, boundRequest.wire);
   assert.equal(decoded.frozenRecord.applicationPayload?.bytes, frames[1]);
@@ -440,10 +457,14 @@ test('canonical command 33 and 46 match the shared reply-relay byte fixture', ()
 
 test('active reply relay decoder rejects the v2 malformed vectors', () => {
   const fixture = JSON.parse(readFileSync(goldenPath('reply-relay-v2.json'), 'utf8')) as {
-    reject: { framesHex: string[] }[];
+    reject: { framesHex: string[]; rule: string }[];
   };
   for (const entry of fixture.reject) {
-    assert.throws(() => decodeMaintenanceReplyRelay(entry.framesHex.map((hex) => Buffer.from(hex, 'hex'))));
+    assert.throws(
+      () => decodeMaintenanceReplyRelay(entry.framesHex.map((hex) => Buffer.from(hex, 'hex'))),
+      (error: unknown) => error instanceof ServiceWireValidationError &&
+        error.rule === entry.rule && error.field === 'replyRelay.failureCode'
+    );
   }
 });
 
@@ -709,7 +730,7 @@ test('relocation envelope rejects malformed root and trailing stream bytes', () 
   malformedRoot[1] = 0;
   assert.throws(
     () => readRelocationStream(malformedRoot, 1n),
-    /relocation-stream|relocation-record|relocationRecordHeader/
+    { name: 'ServiceWireValidationError', rule: 'relocation-record-header', field: 'header' }
   );
   assert.throws(
     () => readRelocationStream(Buffer.concat([encoded, Buffer.of(0)]), 1n),

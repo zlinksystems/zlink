@@ -153,7 +153,7 @@ import {
 } from '../foundation/service-stateful-runtime';
 import {
   decodeMaintenanceReplyRelay,
-  relocationDataRecordBytes,
+  encodeMaintenanceRelocationData,
   projectMaintenanceRelocationControl,
   projectMaintenanceReplyRelay,
   projectMaintenanceReplyRelayAck,
@@ -1133,7 +1133,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     meshName: string,
     record: ReceiveRecord,
     wire: ServiceWireValue,
-    [head, payload]: readonly Uint8Array[],
+    [, payload]: readonly Uint8Array[],
     signal?: AbortSignal
   ): Promise<boolean> {
     const command = wire.command;
@@ -1195,7 +1195,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       this.acceptReplyRelayAck(projectMaintenanceReplyRelayAck(wire), record);
       return true;
     }
-    let request = projectMaintenanceRelocationControl(wire, head!, payload);
+    let request = projectMaintenanceRelocationControl(wire, payload);
     if (request === undefined) return false;
     // Ready(30) and Failed(53) are replies to Prepare(40), never independent
     // inbound controls. The source consumes them on Core's request reply leg.
@@ -3016,8 +3016,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             object,
             frozenRecord
           } satisfies ServiceMaintenanceRelocationData;
-          const frame = encodeMaintenanceRelocationFrames(data);
-          boundaryBatch.push({ frame, recordBytes: relocationDataRecordBytes(frame[0]!) });
+          boundaryBatch.push(encodeMaintenanceRelocationData(data));
         };
         if (freezeSpotRelay !== undefined) {
           for (const record of await freezeSpotRelay()) appendRelay(object, record);
