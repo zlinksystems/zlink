@@ -277,6 +277,10 @@ protobuf message but a sequence of records, and one record is the following byte
   `joinRelocationMetadataBytes` (262,144 bytes = 256 KiB), measured as serialized protobuf bytes. The relocation content type is one of
   `application/vnd.zlink.actor-relocation.recreate` and `application/vnd.zlink.actor-relocation.snapshot`. Language code uses the generated
   constants instead of restating these values.
+- **Join-relocation saved work (case 15) always carries `operation`, and the presence of `completion` alone requests the completion callback.** A routed
+  join is a terminal-once operation, so the source issues an operation ID even without a deferred completion ([OperationId](../00-foundation/02-glossary.en.md)).
+  When `completion` (an empty `JoinCompletionRequested`) is present the target runs the `onJoinCompleted` callback after recovery; when it is absent the target
+  does not (for example an internal Entry re-entry after a Spot leave). The target never infers the callback from whether an operation ID exists (PM decision 2026-12-11, #66).
 - **This section alone owns the limits.** The application state of one participant (the capture result) is at most 64 MiB and the relocation
   envelope (the whole stream bytes) is at most 256 MiB. All four languages use the same values. The source rejects at capture and the
   relocation result is `Blocked/StateIncompatible` ([Host relocation flow §13](../05-location-relocation/05-host-relocation-flow.en.md#13-relocate-completion-and-failure)).
