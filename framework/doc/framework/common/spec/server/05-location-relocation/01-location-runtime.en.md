@@ -557,7 +557,8 @@ number precision).
 
 The node that runs the creation reads the creation request record (§7) and verifies that its
 bytes have the length `requestEncodedSize` and the SHA-256 `requestSha256`. If the record is
-absent or either value differs, it doesn't run the factory and records the creation as failed.
+absent, either value differs, or the request content (application envelope) cannot be interpreted, it doesn't run the
+factory and records the creation as failed.
 An absent record is a failure of that creation, not a Store inconsistency (Corrupt). Those two
 values decide the request content's integrity, so the reference string carries no separate
 checksum segment.
@@ -1316,6 +1317,8 @@ The reservation batch writes
 it together with the authority record's `pendingCreation`, and the batch that removes
 `pendingCreation` (commit, reject, abort, stale reclaim, owner removal) deletes it together. Its
 lifetime is therefore that of `pendingCreation`, with no separate retention period.
+For an Actor or User Spot it is deleted together with `pendingCreation` whatever the `requestContentReference` value is (even
+unreadable or damaged).
 
 ```mermaid
 sequenceDiagram
