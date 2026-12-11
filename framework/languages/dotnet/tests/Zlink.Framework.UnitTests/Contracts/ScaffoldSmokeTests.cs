@@ -113,11 +113,6 @@ public sealed class ScaffoldSmokeTests
             .Where(path =>
                 !Path.GetRelativePath(sourceRoot, path)
                     .StartsWith($"Contracts{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                && !string.Equals(
-                    Path.GetRelativePath(sourceRoot, path),
-                    Path.Combine("Runtime", "Codecs", "ZLinkProtobufCodec.cs"),
-                    StringComparison.Ordinal
-                )
             )
             .Select(path => Path.GetRelativePath(sourceRoot, path))
             .Order(StringComparer.Ordinal)

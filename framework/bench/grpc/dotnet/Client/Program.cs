@@ -1,4 +1,3 @@
-using Zlink.Framework.Codecs;
 using System.Diagnostics;
 using System.Net;
 using System.Reflection;
@@ -15,7 +14,6 @@ using Systems.Zlink;
 using WithGrpcBench.Client;
 using WithGrpcBench.Shared;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework;
 using Zlink.Framework.Contracts.Channels;
 using Zlink.Framework.Contracts.Dispatch;
 
@@ -349,7 +347,6 @@ internal sealed class FrameworkBenchTransport : IBenchTransport, IBenchGameJsonT
         );
         builder.Services.AddZLinkFramework(framework =>
         {
-            framework.Codecs.Use(ZLinkProtobufCodec.Default);
             if (BenchDiagnostics.FlowTraceEnabled)
                 framework.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             var mesh = framework

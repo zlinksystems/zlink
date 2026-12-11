@@ -17,6 +17,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.messaging.ZLinkMessage;
+import systems.zlink.framework.runtime.internal.codecs.ZLinkProtobufMessageSerializer;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
@@ -95,11 +96,22 @@ final class ZLinkCodecSelectionConformanceTest {
     }
 
     private static void assertBuiltInCodecOrder(ZLinkCodecRegistration registration) {
-        List<String> orderedEntries = new ArrayList<>();
-        orderedEntries.add("application/json");
-        orderedEntries.addAll(registration.serializers().keySet());
-        assertEquals("application/json", orderedEntries.get(0));
-        assertEquals("application/x-protobuf", orderedEntries.get(1));
+        List<String> entries = registration.serializers().keySet().stream().toList();
+        assertFalse(entries.isEmpty());
+        assertEquals("application/x-protobuf", entries.get(0));
+    }
+
+    @Test
+    void builtInSelectionUsesProtobufForGeneratedMessagesAndJsonOtherwise() {
+        ZLinkCodecRegistration registration = new ZLinkCodecRegistration();
+
+        assertBuiltInCodecOrder(registration);
+        assertEquals(
+                "application/x-protobuf", registration.contentTypeFor(com.google.protobuf.StringValue.class));
+        assertSame(
+                ZLinkProtobufMessageSerializer.INSTANCE,
+                registration.serializerForSending(com.google.protobuf.StringValue.class, JSON));
+        assertSame(JSON, registration.serializerForSending(String.class, JSON));
     }
 
     @Test

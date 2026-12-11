@@ -56,7 +56,7 @@ test('plain objects use JSON while protobuf is a default receive content type', 
   assert.deepEqual(Probe.toObject(decoded), { text: 'reply', number: 2 });
 });
 
-test('generated protobuf request, send, and reply payloads round-trip without application codec registration', () => {
+test('payload codec round-trips generated protobuf payload and reply parts without application codec registration', () => {
   for (const part of ['payload', 'reply']) {
     const outgoing = Probe.create({ text: part, number: 9 });
     const encoded = payloadCodec.encodeFrameworkPayload(outgoing, registry, undefined, part);

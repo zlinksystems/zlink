@@ -1,4 +1,3 @@
-using Zlink.Framework.Codecs;
 using System.Diagnostics;
 using System.Text.Json;
 using Google.Protobuf;
@@ -8,7 +7,6 @@ using Microsoft.Extensions.Logging;
 using Systems.Zlink;
 using WithGrpcBench.Shared;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework;
 using Zlink.Framework.Contracts.Channels;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
@@ -28,7 +26,6 @@ internal static class BackpressureLocalProbe
         builder.Logging.AddConsole();
         builder.Services.AddZLinkFramework(framework =>
         {
-            framework.Codecs.Use(ZLinkProtobufCodec.Default);
             if (BenchDiagnostics.FlowTraceEnabled)
                 framework.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             framework

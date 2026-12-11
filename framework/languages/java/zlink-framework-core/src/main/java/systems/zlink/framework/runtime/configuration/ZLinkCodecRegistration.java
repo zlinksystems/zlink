@@ -25,6 +25,7 @@ public final class ZLinkCodecRegistration
         implements ZLinkCodecRegistryBuilder, ZLinkCodecRegistrar {
     private static final String DEFAULT_JSON_CONTENT_TYPE =
             systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile.CONTENT_TYPE;
+    private static final String PROTOBUF_CONTENT_TYPE = "application/x-protobuf";
     public static final String LEGACY_JSON_CONTENT_TYPE = "application/zlink-framework-json-v1";
     private static final PreparedNames DEFAULT_JSON_NAMES =
             new PreparedNames(null, null, DEFAULT_JSON_CONTENT_TYPE);
@@ -42,10 +43,10 @@ public final class ZLinkCodecRegistration
 
     public ZLinkCodecRegistration() {
         addSerializer(
-                "application/x-protobuf",
+                PROTOBUF_CONTENT_TYPE,
                 ZLinkProtobufMessageSerializer.INSTANCE,
                 ZLinkProtobufMessageSerializer::canSerialize);
-        addStreamCodec("application/x-protobuf", ZLinkStreamCodec.PROTOBUF);
+        addStreamCodec(PROTOBUF_CONTENT_TYPE, ZLinkStreamCodec.PROTOBUF);
     }
 
     @Override

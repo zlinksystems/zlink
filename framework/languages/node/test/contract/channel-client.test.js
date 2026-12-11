@@ -4228,6 +4228,74 @@ test('CDC-001 ZLinkFrameworkRuntimeHost JSON codec round-trips nested arrays and
   }
 });
 
+test('ZLinkFrameworkRuntimeHost sends generated protobuf messages for channels without codec registration', async () => {
+  const { root } = require('protobufjs').parse(`
+    syntax = "proto3";
+    package zlink.channel.test;
+    message CreateGame { string gameName = 1; repeated string players = 2; }
+  `);
+  root.resolveAll();
+  const CreateGame = root.lookupType('zlink.channel.test.CreateGame').ctor;
+  // The packet name comes from the constructor name; reflection-built constructors are anonymous.
+  Object.defineProperty(CreateGame, 'name', { value: 'CreateGame' });
+  let endpoint = 'tcp://127.0.0.1:0';
+  const calls = [];
+  const serverRegistration = framework.createFrameworkRegistration({
+    channels: {
+      play: {
+        server: { bind: endpoint },
+        requestHandlers: [
+          {
+            packetName: 'CreateGame',
+            messageType: { type: CreateGame },
+            handler: {
+              handle(payload, context) {
+                assert.equal(context.contentType, 'application/x-protobuf');
+                assert.ok(payload instanceof CreateGame);
+                calls.push([payload.gameName, [...payload.players]]);
+                // The request channel client has no declared reply type, so the reply is JSON.
+                return { created: payload.gameName, players: [...payload.players] };
+              }
+            }
+          }
+        ]
+      }
+    }
+  });
+  const serverRuntime = new framework.ZLinkFrameworkRuntimeHost({
+    registration: serverRegistration
+  });
+  await serverRuntime.start();
+  endpoint = serverRuntime.getListenerStatus('clientServer', 'play').endpoint;
+  const clientRegistration = framework.createFrameworkRegistration({
+    channels: {
+      play: { client: { manualConnections: [endpoint] } }
+    }
+  });
+  const clientRuntime = new framework.ZLinkFrameworkRuntimeHost({
+    registration: clientRegistration
+  });
+
+  try {
+    await clientRuntime.start();
+    const client = new framework.DefaultZLinkChannelClient(
+      clientRegistration,
+      clientRuntime.channelTransport
+    );
+    await waitForClientServerTargets(clientRuntime.clientServerRuntime, 'play', 1);
+    const reply = await client
+      .requestToChannel('play', CreateGame.create({ gameName: 'sample', players: ['p1', 'p2'] }))
+      .timeout(1000)
+      .submit();
+
+    assert.deepEqual(calls, [['sample', ['p1', 'p2']]]);
+    assert.deepEqual(reply, { created: 'sample', players: ['p1', 'p2'] });
+  } finally {
+    await clientRuntime.stop();
+    await serverRuntime.stop();
+  }
+});
+
 test('PUB-001 ZLinkFrameworkRuntimeHost delivers the same sequence to three fanout subscribers', async () => {
   const topic = 'ProfileChanged';
   const first = [];

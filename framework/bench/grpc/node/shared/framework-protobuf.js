@@ -8,7 +8,7 @@ const payloadType = root.lookupType('zlink.framework.bench.withgrpc.BenchPayload
 const BenchPayload = payloadType.ctor;
 
 function createBenchPayload(body) {
-  return BenchPayload.create({ body: Buffer.from(body) });
+  return BenchPayload.create({ body });
 }
 
 module.exports = { BenchPayload, createBenchPayload, payloadType };
