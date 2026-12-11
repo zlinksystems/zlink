@@ -8,8 +8,7 @@ namespace Zlink.Framework.Locations.Postgresql.Tests;
 [Collection("postgresql")]
 public sealed class PostgresqlAdminProcessTests
 {
-    private static readonly string ConnectionString =
-        Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_CONNECTION_STRING") ?? string.Empty;
+    private static string ConnectionString => PostgresqlTestDatabase.RequireConnection();
 
     // Bound for waiting on the admin process; longer than a few §4.1 update periods.
     private static readonly TimeSpan ProcessWait = PostgresqlAdminProcess.WaitTimeout;
@@ -17,17 +16,11 @@ public sealed class PostgresqlAdminProcessTests
     // §4.1 (08-location-store-postgresql.ko.md:148-163): one update advances the Store time by at most 1.01 s.
     private const long MaximumClockStepMs = 1010;
 
-    private static async Task<PostgresqlTestDatabase> NewScope()
-    {
-        Skip.If(
-            string.IsNullOrWhiteSpace(ConnectionString),
-            "ZLINK_POSTGRESQL_CONNECTION_STRING is required."
-        );
-        return await PostgresqlTestDatabase.CreateAsync(ConnectionString, initialize: false);
-    }
+    private static Task<PostgresqlTestDatabase> NewScope() =>
+        PostgresqlTestDatabase.CreateAsync(initialize: false);
 
     // §4.2: init creates absent §3.1 tables and the namespace Store clock, then exits with code 0.
-    [SkippableFact]
+    [PostgresqlFact]
     public async Task InitCreatesSchemaTablesAndClockAndExitsZero()
     {
         await using var scope = await NewScope();
@@ -51,7 +44,7 @@ public sealed class PostgresqlAdminProcessTests
     }
 
     // 08-location-store-postgresql.ko.md:181-183,195.
-    [SkippableFact]
+    [PostgresqlFact]
     public async Task InitRejectsExistingNamespaceWithExitCodeTwo()
     {
         await using var scope = await NewScope();
@@ -65,7 +58,7 @@ public sealed class PostgresqlAdminProcessTests
     }
 
     // 08-location-store-postgresql.ko.md:181-183,195.
-    [SkippableTheory]
+    [PostgresqlTheory]
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
@@ -98,7 +91,7 @@ public sealed class PostgresqlAdminProcessTests
     }
 
     // 08-location-store-postgresql.ko.md:181-183,193,195.
-    [SkippableFact]
+    [PostgresqlFact]
     public async Task ConcurrentInitSucceedsExactlyOnce()
     {
         await using var scope = await NewScope();
@@ -132,7 +125,7 @@ public sealed class PostgresqlAdminProcessTests
     }
 
     // 08-location-store-postgresql.ko.md:184-186,196.
-    [SkippableTheory]
+    [PostgresqlTheory]
     [InlineData("run")]
     [InlineData("cleanup")]
     public async Task MissingClockExitsThree(string command)
@@ -154,7 +147,7 @@ public sealed class PostgresqlAdminProcessTests
     }
 
     // 08-location-store-postgresql.ko.md:187-189.
-    [SkippableFact]
+    [PostgresqlFact]
     public async Task RunReportsDatabaseDisconnectAndResumesClockUpdates()
     {
         await using var owner = await NewScope();
@@ -227,7 +220,7 @@ public sealed class PostgresqlAdminProcessTests
     }
 
     // §4.1 and etcd §4.1: run's clock increases monotonically and each observed step is at most 1,010 ms.
-    [SkippableFact]
+    [PostgresqlFact]
     public async Task RunAdvancesClockWithinPerUpdateBoundAndStopsOnSigintWithZero()
     {
         Skip.If(
@@ -273,7 +266,7 @@ public sealed class PostgresqlAdminProcessTests
     }
 
     // 08-location-store-postgresql.ko.md:112-115,281-285,403.
-    [SkippableFact]
+    [PostgresqlFact]
     public async Task CleanupDeletesExpiredRowsAndPreservesRowsRewrittenDuringCleanup()
     {
         await using var scope = await NewScope();
@@ -400,7 +393,7 @@ public sealed class PostgresqlAdminProcessTests
     }
 
     // 08-location-store-postgresql.ko.md:194.
-    [SkippableFact]
+    [PostgresqlFact]
     public async Task InvalidFlagExitsOneBeforeConnecting()
     {
         await using var scope = await NewScope();
@@ -409,7 +402,7 @@ public sealed class PostgresqlAdminProcessTests
     }
 
     // 08-location-store-postgresql.ko.md:177-179,194.
-    [SkippableFact]
+    [PostgresqlFact]
     public async Task MalformedConfigExitsOneBeforeConnecting()
     {
         await using var scope = await NewScope();
@@ -420,7 +413,7 @@ public sealed class PostgresqlAdminProcessTests
     }
 
     // 08-location-store-postgresql.ko.md:177-179,194.
-    [SkippableFact]
+    [PostgresqlFact]
     public async Task MissingConfigFileExitsOne()
     {
         await using var scope = await NewScope();
@@ -433,7 +426,7 @@ public sealed class PostgresqlAdminProcessTests
     }
 
     // §4.2: database connection failure returns the specified database error code 4.
-    [SkippableFact]
+    [PostgresqlFact]
     public async Task UnreachableDatabaseExitsFour()
     {
         await using var scope = await NewScope();

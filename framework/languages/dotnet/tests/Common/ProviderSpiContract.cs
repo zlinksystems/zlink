@@ -60,10 +60,10 @@ internal static class ProviderSpiContract
             )
         );
         Assert.NotEqual(found.Version, sameValue.PutVersions[first]);
-        Assert.Equal("alpha"u8.ToArray(), found.Bytes.ToArray());
         var changedExpiry = Assert
             .IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(first))
             .Value;
+        Assert.Equal("alpha"u8.ToArray(), changedExpiry.Bytes.ToArray());
         Assert.NotNull(changedExpiry.ExpiresAt);
         Assert.Equal(sameValue.PutVersions[first], changedExpiry.Version);
         Assert.IsType<ZLinkStoreWriteResult.Conflict>(
@@ -248,8 +248,8 @@ internal static class ProviderSpiContract
                 .Bytes.ToArray()
         );
         await store.DeleteAsync(reference);
+        Assert.IsType<ZLinkBlobReadResult.Missing>(await store.ReadAsync(reference));
         await store.DeleteAsync(reference);
-        Assert.Equal("alpha"u8.ToArray(), found.Bytes.ToArray());
         Assert.IsType<ZLinkBlobReadResult.Missing>(await store.ReadAsync(reference));
         Assert.IsType<ZLinkBlobRenewResult.Missing>(
             await store.RenewAsync(reference, TimeSpan.FromMinutes(2))

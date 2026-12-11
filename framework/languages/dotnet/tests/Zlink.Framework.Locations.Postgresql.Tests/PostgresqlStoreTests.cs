@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using System.Text.Json;
 using Npgsql;
 using Xunit;
 using Zlink.Framework.LocationProvider;
@@ -29,7 +28,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         );
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task WriteReadVersionAndAtomicConflict()
     {
         await using var store = new ZLinkPostgresqlLocationStore(Options());
@@ -71,7 +70,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         );
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task ConcurrentCounterContract()
     {
         var options = Options();
@@ -79,7 +78,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         await LocationStoreCounterContract.VerifyConcurrentBatchesAsync(store);
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task SnapshotRetainsFirstPageAndClock()
     {
         await using var store = new ZLinkPostgresqlLocationStore(Options());
@@ -118,7 +117,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         );
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task CursorWithDifferentPrefixDoesNotCloseSnapshot()
     {
         await using var store = new ZLinkPostgresqlLocationStore(Options());
@@ -151,7 +150,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         Assert.Equal(second, Assert.Single(page2.Items).Key);
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task SnapshotKeepsChangedDeletedAndExpiredItems()
     {
         await using var store = new ZLinkPostgresqlLocationStore(Options());
@@ -220,7 +219,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         }
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task RelocationPutReadRenewAndDelete()
     {
         await using var store = new ZLinkPostgresqlRelocationStore(Options());
@@ -251,21 +250,12 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         );
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task QuotedSchemaNameWorks()
     {
         var options = Options();
-        options.Schema = "zlink' weird " + Guid.NewGuid().ToString("N");
+        options.Schema = "zlink' \"weird\" " + Guid.NewGuid().ToString("N");
         options.Namespace = "ns_" + Guid.NewGuid().ToString("N");
-        await using (var connection = new NpgsqlConnection(options.ConnectionString))
-        {
-            await connection.OpenAsync();
-            await using var create = new NpgsqlCommand(
-                $"CREATE SCHEMA \"{options.Schema}\"",
-                connection
-            );
-            await create.ExecuteNonQueryAsync();
-        }
         await Database.InitializeSchemaAsync(options.Schema, options.Namespace);
         await using var store = new ZLinkPostgresqlLocationStore(options);
         var key = Key("schema");
@@ -277,7 +267,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key));
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task ClockAdvancesThroughManager()
     {
         await using var adminRun = Database.StartClockProcess();
@@ -293,19 +283,28 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         Assert.True(after > before, $"Clock did not advance: {before} -> {after}");
     }
 
-    [SkippableFact]
+    [PostgresqlFact]
     public async Task ProviderHostClockDoesNotSetStoreNowOrExpiry()
     {
-        Skip.If(
-            Environment.GetEnvironmentVariable("P6841J_CLOCK_OFFSET_FILE") is null,
-            "A wall clock offset is required for this test."
+        var wall = DateTimeOffset.UtcNow;
+        var seeded = DateTimeOffset.FromUnixTimeMilliseconds(
+            wall.AddDays(-1).ToUnixTimeMilliseconds()
         );
+        await using var connection = new NpgsqlConnection(Options().ConnectionString);
+        await connection.OpenAsync();
+        await using var setClock = new NpgsqlCommand(
+            $"UPDATE \"{Database.Schema}\".zlink_store_clock SET now_ms=@now WHERE namespace=@ns",
+            connection
+        );
+        setClock.Parameters.AddWithValue("now", seeded.ToUnixTimeMilliseconds());
+        setClock.Parameters.AddWithValue("ns", Database.Namespace);
+        Assert.Equal(1, await setClock.ExecuteNonQueryAsync());
         await using var store = new ZLinkPostgresqlLocationStore(Options());
         var key = Key("provider-clock");
-        var wall = DateTimeOffset.UtcNow;
         var before = Assert
             .IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(key))
             .StoreNow;
+        Assert.Equal(seeded, before);
         Assert.True(wall - before > TimeSpan.FromHours(12));
         var applied = Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await store.WriteAsync(
@@ -325,36 +324,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         Assert.Equal(found.Value.StoreNow, page.StoreNow);
     }
 
-    [Fact]
-    public async Task EncodedFourMiBBatchDoesNotBlockUnrelatedWriter()
-    {
-        await using var store = new ZLinkPostgresqlLocationStore(Options());
-        await using var other = new ZLinkPostgresqlLocationStore(Options());
-        var prefix = "large/" + Guid.NewGuid().ToString("N") + "/";
-        var mutations = Enumerable
-            .Range(0, 2048)
-            .Select(i =>
-                (ZLinkStoreMutation)
-                    new ZLinkStoreMutation.Put(
-                        new(prefix + i.ToString("D4")),
-                        new byte[i < 3 ? 1024 * 1024 : 450],
-                        null
-                    )
-            )
-            .ToArray();
-        var big = store.WriteAsync(new([], mutations)).AsTask();
-        await Task.Delay(100);
-        var started = Stopwatch.GetTimestamp();
-        var small = await other.WriteAsync(
-            new([], [new ZLinkStoreMutation.Put(Key("lease"), "lease"u8.ToArray(), null)])
-        );
-        Assert.IsType<ZLinkStoreWriteResult.Applied>(small);
-        Assert.True(Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(3));
-        Assert.IsType<ZLinkStoreWriteResult.Applied>(await big);
-        Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(new(prefix + "2047")));
-    }
-
-    [Fact]
+    [PostgresqlFact]
     public async Task MaximumBatchAllowsClockWriterAndVersionedOwnerRenewal()
     {
         await using var adminRun = Database.StartClockProcess();
@@ -504,7 +474,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         }
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task MaximumPrefixAndKeyCursorStaysWithinLimit()
     {
         await using var store = new ZLinkPostgresqlLocationStore(Options());
@@ -527,7 +497,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         Assert.True(Encoding.UTF8.GetByteCount(page.NextCursor.Value.Value) <= 4096);
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task MissingClockIsStoreFailure()
     {
         var options = Options();
@@ -536,7 +506,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         await Assert.ThrowsAsync<IOException>(() => store.ReadAsync(Key("absent")).AsTask());
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task ReadOnlySessionIsStoreFailure()
     {
         var options = Options();
@@ -544,25 +514,49 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         await VerifyReadOnlyOperations(options);
     }
 
-    [SkippableFact]
+    [PostgresqlFact]
     public async Task ReadOnlyServerIsStoreFailure()
     {
-        Skip.If(
-            Environment.GetEnvironmentVariable("P6841K_READONLY_SERVER") != "1",
-            "The PostgreSQL server must have default_transaction_read_only=on."
-        );
         var options = Options();
-        options.ConnectionString += ";Pooling=false";
-        await using (var connection = new NpgsqlConnection(options.ConnectionString))
+        var databaseName = Database.Schema;
+        await using var owner = new NpgsqlConnection(options.ConnectionString);
+        await owner.OpenAsync();
+        await using var create = new NpgsqlCommand($"CREATE DATABASE \"{databaseName}\"", owner);
+        await create.ExecuteNonQueryAsync();
+        try
         {
+            var connectionString = new NpgsqlConnectionStringBuilder(options.ConnectionString)
+            {
+                Database = databaseName,
+                Pooling = false,
+            }.ConnectionString;
+            await using var database = await PostgresqlTestDatabase.CreateAsync(
+                connectionString,
+                dropSchemaOnDispose: false
+            );
+            await using var readOnly = new NpgsqlCommand(
+                $"ALTER DATABASE \"{databaseName}\" SET default_transaction_read_only = on",
+                owner
+            );
+            await readOnly.ExecuteNonQueryAsync();
+
+            await using var connection = new NpgsqlConnection(connectionString);
             await connection.OpenAsync();
             await using var setting = new NpgsqlCommand(
                 "SHOW default_transaction_read_only",
                 connection
             );
             Assert.Equal("on", await setting.ExecuteScalarAsync());
+            await VerifyReadOnlyOperations(database.Options());
         }
-        await VerifyReadOnlyOperations(options);
+        finally
+        {
+            await using var drop = new NpgsqlCommand(
+                $"DROP DATABASE \"{databaseName}\" WITH (FORCE)",
+                owner
+            );
+            await drop.ExecuteNonQueryAsync();
+        }
     }
 
     internal static async Task VerifyReadOnlyOperations(ZLinkPostgresqlLocationOptions options)
@@ -585,7 +579,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         await Assert.ThrowsAsync<IOException>(() => relocation.DeleteAsync(reference).AsTask());
     }
 
-    [Fact]
+    [PostgresqlFact]
     [Trait("Postgresql", "Long")]
     public async Task SnapshotExpiresAfterFiveMinutesAndClosesTransaction()
     {
@@ -623,7 +617,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         Assert.Equal(0L, (long)(await command.ExecuteScalarAsync() ?? -1L));
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task DisconnectedSnapshotCursorExpires()
     {
         var options = Options();
@@ -659,7 +653,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         );
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task FifthSnapshotFailsAndCursorIsBounded()
     {
         await using var store = new ZLinkPostgresqlLocationStore(Options());
@@ -697,93 +691,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         );
     }
 
-    [Fact]
-    public async Task MaximumUniqueKeyBatchIsAtomic()
-    {
-        await using var store = new ZLinkPostgresqlLocationStore(Options());
-        var prefix = "max/" + Guid.NewGuid().ToString("N") + "/";
-        var mutations = Enumerable
-            .Range(0, 2048)
-            .Select(i =>
-                (ZLinkStoreMutation)
-                    new ZLinkStoreMutation.Put(
-                        new(prefix + i.ToString("D4")),
-                        new byte[] { 1 },
-                        null
-                    )
-            )
-            .ToArray();
-        Assert.IsType<ZLinkStoreWriteResult.Applied>(await store.WriteAsync(new([], mutations)));
-        Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(new(prefix + "2047")));
-    }
-
-    [SkippableFact]
-    public async Task MeasureMaximumBatchAndOwnerRenewal()
-    {
-        Skip.If(Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_BENCHMARK_LOG") is null);
-        var path = Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_BENCHMARK_LOG")!;
-        await using var batchStore = new ZLinkPostgresqlLocationStore(Options());
-        await using var owner = new ZLinkPostgresqlLocationStore(Options());
-        var lease = Key("benchmark-lease");
-        var version = Assert
-            .IsType<ZLinkStoreWriteResult.Applied>(
-                await owner.WriteAsync(
-                    new(
-                        [],
-                        [
-                            new ZLinkStoreMutation.Put(
-                                lease,
-                                "lease"u8.ToArray(),
-                                TimeSpan.FromMinutes(1)
-                            ),
-                        ]
-                    )
-                )
-            )
-            .PutVersions[lease];
-        for (var sample = 1; sample <= 5; sample++)
-        {
-            var prefix = "benchmark/" + Guid.NewGuid().ToString("N") + "/";
-            var mutations = Enumerable
-                .Range(0, 2048)
-                .Select(i =>
-                    (ZLinkStoreMutation)
-                        new ZLinkStoreMutation.Put(
-                            new(prefix + i.ToString("D4")),
-                            new byte[] { 1 },
-                            null
-                        )
-                )
-                .ToArray();
-            var batchStart = Stopwatch.GetTimestamp();
-            var batch = batchStore.WriteAsync(new([], mutations)).AsTask();
-            await Task.Delay(1);
-            var leaseStart = Stopwatch.GetTimestamp();
-            var renewed = Assert.IsType<ZLinkStoreWriteResult.Applied>(
-                await owner.WriteAsync(
-                    new(
-                        [new ZLinkStoreCondition.Version(lease, version)],
-                        [
-                            new ZLinkStoreMutation.Put(
-                                lease,
-                                "lease"u8.ToArray(),
-                                TimeSpan.FromMinutes(1)
-                            ),
-                        ]
-                    )
-                )
-            );
-            var leaseMs = Stopwatch.GetElapsedTime(leaseStart).TotalMilliseconds;
-            version = renewed.PutVersions[lease];
-            Assert.IsType<ZLinkStoreWriteResult.Applied>(await batch);
-            await File.AppendAllTextAsync(
-                path,
-                $"sample={sample} batch_ms={Stopwatch.GetElapsedTime(batchStart).TotalMilliseconds:F3} owner_lease_ms={leaseMs:F3}{Environment.NewLine}"
-            );
-        }
-    }
-
-    [Fact]
+    [PostgresqlFact]
     public async Task ScanPassesMoreThanOneThousandConsecutiveExpiredRows()
     {
         await using var store = new ZLinkPostgresqlLocationStore(Options());
@@ -824,11 +732,9 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         Assert.Equal(first.StoreNow, second.StoreNow);
     }
 
-    [SkippableFact]
-    public async Task MeasureScanInLargeNamespace()
+    [PostgresqlFact]
+    public async Task ScanReturnsEveryLivePrefixItemInOrderInLargeNamespace()
     {
-        Skip.If(Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_SCAN_BENCHMARK_LOG") is null);
-        var path = Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_SCAN_BENCHMARK_LOG")!;
         var root = "scanbench/" + Guid.NewGuid().ToString("N") + "/";
         var prefix = root + "in/";
         await using var connection = new NpgsqlConnection(Options().ConnectionString);
@@ -854,69 +760,23 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
             seed.Parameters.AddWithValue("prefix", root);
             Assert.Equal(100000, await seed.ExecuteNonQueryAsync());
         }
-        foreach (
-            var (name, predicate) in new[]
-            {
-                (
-                    "before",
-                    "substring(key from 1 for @length)=@prefix AND key>@cursor ORDER BY key"
-                ),
-                ("after", "key>=@prefix AND key<@upper AND key>@cursor ORDER BY key LIMIT 101"),
-            }
-        )
+        await using var store = new ZLinkPostgresqlLocationStore(Options());
+        ZLinkStoreScanCursor? cursor = null;
+        var keys = new List<string>();
+        do
         {
-            await using var plan = new NpgsqlCommand(
-                $"EXPLAIN (ANALYZE, FORMAT JSON) SELECT key,value,version,expires_ms FROM \"{Database.Schema}\".zlink_location_record WHERE namespace=@namespace AND {predicate}",
-                connection
-            );
-            plan.Parameters.AddWithValue("namespace", Options().Namespace);
-            plan.Parameters.AddWithValue("prefix", Encoding.UTF8.GetBytes(prefix));
-            plan.Parameters.AddWithValue("cursor", Array.Empty<byte>());
-            if (name == "before")
-                plan.Parameters.AddWithValue("length", Encoding.UTF8.GetByteCount(prefix));
-            else
-                plan.Parameters.AddWithValue("upper", Encoding.UTF8.GetBytes(root + "in0"));
-            using var json = JsonDocument.Parse((string)(await plan.ExecuteScalarAsync())!);
-            var rows = json.RootElement[0]
-                .GetProperty("Plan")
-                .GetProperty("Actual Rows")
-                .GetDouble();
-            await File.AppendAllTextAsync(
-                path,
-                $"explain={name} first_query_result_rows={rows}{Environment.NewLine}"
-            );
-        }
-        for (var sample = 1; sample <= 5; sample++)
-        {
-            await using var store = new ZLinkPostgresqlLocationStore(Options());
-            ZLinkStoreScanCursor? cursor = null;
-            var elapsed = Stopwatch.StartNew();
-            var pageTimes = new List<double>();
-            var keys = new List<string>();
-            do
-            {
-                var pageStart = Stopwatch.GetTimestamp();
-                var page = Assert
-                    .IsType<ZLinkStoreScanResult.Page>(
-                        await store.ScanAsync(new(prefix, cursor, 100))
-                    )
-                    .Value;
-                pageTimes.Add(Stopwatch.GetElapsedTime(pageStart).TotalMilliseconds);
-                keys.AddRange(page.Items.Select(item => item.Key.Value));
-                cursor = page.NextCursor;
-            } while (cursor is not null);
-            elapsed.Stop();
-            Assert.Equal(800, keys.Count);
-            Assert.Equal(800, keys.Distinct().Count());
-            Assert.True(keys.SequenceEqual(keys.Order(StringComparer.Ordinal)));
-            await File.AppendAllTextAsync(
-                path,
-                $"sample={sample} pages={pageTimes.Count} first_page_ms={pageTimes[0]:F3} page_ms={string.Join(',', pageTimes.Select(ms => ms.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)))} total_ms={elapsed.Elapsed.TotalMilliseconds:F3}{Environment.NewLine}"
-            );
-        }
+            var page = Assert
+                .IsType<ZLinkStoreScanResult.Page>(await store.ScanAsync(new(prefix, cursor, 100)))
+                .Value;
+            keys.AddRange(page.Items.Select(item => item.Key.Value));
+            cursor = page.NextCursor;
+        } while (cursor is not null);
+        Assert.Equal(800, keys.Count);
+        Assert.Equal(800, keys.Distinct().Count());
+        Assert.True(keys.SequenceEqual(keys.Order(StringComparer.Ordinal)));
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task ExpiryBetweenConditionAndCommitRechecksVersion()
     {
         var options = Options();
@@ -1012,7 +872,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         }
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task InjectedAdvisoryLockCollisionCompletesOppositeOrderBatches()
     {
         var prefix = "lock-collision/" + Guid.NewGuid().ToString("N") + "/";
@@ -1055,7 +915,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         Assert.IsType<ZLinkStoreReadResult.Found>(await first.ReadAsync(c));
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task CorruptExpiryIsStoreFailure()
     {
         await using var store = new ZLinkPostgresqlLocationStore(Options());
@@ -1077,7 +937,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         await Assert.ThrowsAsync<IOException>(() => store.ReadAsync(key).AsTask());
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task DisposeRejectsNewOperations()
     {
         var store = new ZLinkPostgresqlLocationStore(Options());

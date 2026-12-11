@@ -12,7 +12,7 @@ namespace Zlink.Framework.Locations.Postgresql.Tests;
 [Collection("postgresql")]
 public sealed class PostgresqlProviderSpiContractTests : PostgresqlTestBase
 {
-    [Fact]
+    [PostgresqlFact]
     public async Task LocationSpi()
     {
         await using var adminRun = Database.StartClockProcess();
@@ -20,7 +20,7 @@ public sealed class PostgresqlProviderSpiContractTests : PostgresqlTestBase
         await ProviderSpiContract.LocationAsync(store);
     }
 
-    [Fact]
+    [PostgresqlFact]
     public async Task RelocationSpi()
     {
         await using var adminRun = Database.StartClockProcess();
@@ -29,7 +29,7 @@ public sealed class PostgresqlProviderSpiContractTests : PostgresqlTestBase
     }
 
     // .NET interfaces/08-authority-relocation.ko.md:251 and 08-location-store-postgresql.ko.md:328,333-338.
-    [Theory]
+    [PostgresqlTheory]
     [InlineData("zlink-provider-unreachable.invalid", false)]
     [InlineData("127.0.0.1", true)]
     public async Task UnreachableDatabaseIsOneProviderFailure(string host, bool refused)

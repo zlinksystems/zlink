@@ -7,6 +7,27 @@ namespace Zlink.Framework.Tests;
 
 public sealed class PostgresqlTestDatabase : IAsyncDisposable
 {
+    private const string ConnectionVariable = "ZLINK_POSTGRESQL_CONNECTION_STRING";
+    internal const string MissingConnection = ConnectionVariable + " is required.";
+
+    internal static string? ConfiguredConnection
+    {
+        get
+        {
+            var value = Environment.GetEnvironmentVariable(ConnectionVariable);
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+    }
+
+    internal static string? SkipReason =>
+        ConfiguredConnection is null
+        && Environment.GetEnvironmentVariable("ZLINK_REQUIRE_PG") != "1"
+            ? MissingConnection
+            : null;
+
+    internal static string RequireConnection() =>
+        ConfiguredConnection ?? throw new InvalidOperationException(MissingConnection);
+
     private readonly string _connectionString;
     private readonly string _directoryPath;
     private readonly bool _dropSchemaOnDispose;
@@ -36,11 +57,9 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
         bool dropSchemaOnDispose = true
     )
     {
-        connectionString ??= Environment.GetEnvironmentVariable(
-            "ZLINK_POSTGRESQL_CONNECTION_STRING"
-        );
+        connectionString ??= RequireConnection();
         if (string.IsNullOrWhiteSpace(connectionString))
-            throw new InvalidOperationException("ZLINK_POSTGRESQL_CONNECTION_STRING is required.");
+            throw new InvalidOperationException(MissingConnection);
 
         var database = new PostgresqlTestDatabase(connectionString, dropSchemaOnDispose);
         if (initialize)
@@ -166,10 +185,11 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
                 cleanupConnectionString.ConnectionString
             );
             await connection.OpenAsync();
+            using var identifiers = new NpgsqlCommandBuilder();
             foreach (var schema in _schemas)
             {
                 await using var drop = new NpgsqlCommand(
-                    $"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE",
+                    $"DROP SCHEMA IF EXISTS {identifiers.QuoteIdentifier(schema)} CASCADE",
                     connection
                 );
                 await drop.ExecuteNonQueryAsync();

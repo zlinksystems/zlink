@@ -7,12 +7,13 @@ public abstract class PostgresqlTestBase : IAsyncLifetime
 {
     private PostgresqlTestDatabase? _database;
 
-    protected virtual string? ConnectionString =>
-        Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_CONNECTION_STRING");
-
     protected PostgresqlTestDatabase Database =>
         _database
-        ?? throw new InvalidOperationException("The PostgreSQL test database is not initialized.");
+        ?? throw new InvalidOperationException(
+            PostgresqlTestDatabase.ConfiguredConnection is null
+                ? PostgresqlTestDatabase.MissingConnection
+                : "The PostgreSQL test database is not initialized."
+        );
 
     // Each call returns new options for this test's schema and namespace; tests mutate them freely.
     protected Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions Options() =>
@@ -20,7 +21,7 @@ public abstract class PostgresqlTestBase : IAsyncLifetime
 
     public virtual async Task InitializeAsync()
     {
-        if (ConnectionString is { Length: > 0 } connectionString)
+        if (PostgresqlTestDatabase.ConfiguredConnection is { } connectionString)
             _database = await PostgresqlTestDatabase.CreateAsync(connectionString);
     }
 
@@ -29,4 +30,14 @@ public abstract class PostgresqlTestBase : IAsyncLifetime
         if (_database is not null)
             await _database.DisposeAsync();
     }
+}
+
+internal sealed class PostgresqlFactAttribute : SkippableFactAttribute
+{
+    public PostgresqlFactAttribute() => Skip = PostgresqlTestDatabase.SkipReason;
+}
+
+internal sealed class PostgresqlTheoryAttribute : SkippableTheoryAttribute
+{
+    public PostgresqlTheoryAttribute() => Skip = PostgresqlTestDatabase.SkipReason;
 }
