@@ -49,7 +49,7 @@ public sealed class ClientServerLivenessLaneTests
 
         using var probe = Received.Create();
         Assert.True(liveDealer.Recv(probe));
-        Assert.True(ZLinkClientServerControlProtocol.TryDecodeLivenessProbe(probe.Parts, out _));
+        Assert.True(ClientServerControlProbe.TryDecodeLivenessProbe(probe.Parts, out _));
         Assert.Empty(failures.Failures);
         Assert.Equal(1, await identity.GetAdmittedPeerCountAsync());
     }
@@ -89,7 +89,7 @@ public sealed class ClientServerLivenessLaneTests
 
         using var probe = Received.Create();
         Assert.True(liveDealer.Recv(probe));
-        Assert.True(ZLinkClientServerControlProtocol.TryDecodeLivenessProbe(probe.Parts, out _));
+        Assert.True(ClientServerControlProbe.TryDecodeLivenessProbe(probe.Parts, out _));
         Assert.Same(failure, Assert.Single(failures.Failures));
         Assert.Equal(1, await identity.GetAdmittedPeerCountAsync());
     }
@@ -305,7 +305,7 @@ public sealed class ClientServerLivenessLaneTests
                 Assert.True(dealer.Recv(received));
                 if (index == accepted + 1)
                     Assert.True(
-                        ZLinkClientServerControlProtocol.TryDecodeLivenessProbe(
+                        ClientServerControlProbe.TryDecodeLivenessProbe(
                             received.Parts,
                             out _
                         )
@@ -389,9 +389,11 @@ public sealed class ClientServerLivenessLaneTests
             failures
         );
 
+        Assert.True(ZLinkClientServerControlProtocol.TryDecodeRecord(received.Parts, out var control));
         ZLinkChannelReceiveLoop.ReplyClientServerControl(
             router,
             received,
+            control,
             identity,
             failures,
             CancellationToken.None
@@ -405,7 +407,7 @@ public sealed class ClientServerLivenessLaneTests
             using var ack = Received.Create();
             Assert.True(dealer.Recv(ack));
             Assert.True(
-                ZLinkClientServerControlProtocol.TryDecodeLivenessAck(ack.Parts, out var actual)
+                ClientServerControlProbe.TryDecodeLivenessAck(ack.Parts, out var actual)
             );
             Assert.Equal(probeId, actual);
             Assert.Empty(failures.Failures);
@@ -545,7 +547,7 @@ public sealed class ClientServerLivenessLaneTests
                 if (!router.Recv(received, RecvFlags.DontWait))
                     continue;
                 Assert.True(
-                    ZLinkClientServerControlProtocol.TryDecodeLivenessProbe(
+                    ClientServerControlProbe.TryDecodeLivenessProbe(
                         received.Parts,
                         out var probeId
                     )

@@ -27,7 +27,7 @@ public sealed class ClientServerClientAckTests(Xunit.Abstractions.ITestOutputHel
         Assert.True(fixture.Router.Recv(received));
         Assert.NotNull(received.ReplyToken);
         Assert.True(
-            ZLinkClientServerControlProtocol.TryDecodeLivenessProbe(received.Parts, out var probeId)
+            ClientServerControlProbe.TryDecodeLivenessProbe(received.Parts, out var probeId)
         );
         Assert.Equal(47UL, probeId);
         Assert.False(probe.IsCompleted);
@@ -122,7 +122,7 @@ public sealed class ClientServerClientAckTests(Xunit.Abstractions.ITestOutputHel
         using var received = Received.Create();
         Assert.True(fixture.Router.Recv(received));
         Assert.True(
-            ZLinkClientServerControlProtocol.TryDecodeLivenessAck(received.Parts, out var id)
+            ClientServerControlProbe.TryDecodeLivenessAck(received.Parts, out var id)
         );
         Assert.Equal(23UL, id);
         using var duplicate = Received.Create();
@@ -357,7 +357,7 @@ public sealed class ClientServerClientAckTests(Xunit.Abstractions.ITestOutputHel
         var reply = await request.Reply;
         try
         {
-            Assert.True(ZLinkClientServerControlProtocol.TryDecodeLivenessAck(reply, out var id));
+            Assert.True(ClientServerControlProbe.TryDecodeLivenessAck(reply, out var id));
             Assert.Equal(43UL, id);
             Assert.Equal(0, fixture.Dealer.Submissions);
             Assert.Empty(fixture.Requests);
