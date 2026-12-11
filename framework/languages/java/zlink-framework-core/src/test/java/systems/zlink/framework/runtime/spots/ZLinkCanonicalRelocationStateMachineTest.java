@@ -1398,22 +1398,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     void completedTargetPublishPrefixReentrySubmitsTheFenceOnlyOnce() throws Exception {
         Fixture fixture = fixture();
         var request = fixture.request(new byte[] {1, 2, 3});
-        AtomicBoolean reentered = new AtomicBoolean();
-        fixture.endpoint.onPublish =
-                () -> {
-                    if (reentered.compareAndSet(false, true)) {
-                        var attempt = targetAttempt(fixture.target, request.fence());
-                        var publication = attempt.publication();
-                        assertNotNull(publication, "the owner claims publication before calling the endpoint");
-                        fixture.target.applyRecord(request.sourceNodeRid(),
-                                        ZLinkCanonicalRelocationProtocol.buildCutover(attempt.receivedCutover()),
-                                        null, com.google.protobuf.ByteString.EMPTY)
-                                .toCompletableFuture()
-                                .join();
-                        assertSame(publication, attempt.publication(),
-                                "reentry must preserve the exact owned publication stage");
-                    }
-                };
+        var reentered = observePublicationOnEndpointReentry(fixture, request);
 
         fixture.source
                 .stage(fixture.targetRid, request, Duration.ofSeconds(2), STAGE_DEADLINE)
@@ -1432,10 +1417,57 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 .toCompletableFuture()
                 .join();
 
+        assertTrue(reentered.get());
         assertEquals(
                 1,
                 fixture.endpoint.published.get(),
                 "the completed target prefix must not submit the same fence twice");
+    }
+
+    @Test
+    void completedStagePublishReentrySubmitsTheRetireEndpointOnlyOnce() throws Exception {
+        Fixture fixture = fixture();
+        var request = fixture.request(new byte[] {1});
+        var reentered = observePublicationOnEndpointReentry(fixture, request);
+
+        fixture.source
+                .stage(fixture.targetRid, request, Duration.ofSeconds(2), STAGE_DEADLINE)
+                .toCompletableFuture()
+                .join();
+        fixture.source
+                .publish(fixture.targetRid, request.fence(), Duration.ofSeconds(2))
+                .toCompletableFuture()
+                .join();
+
+        assertTrue(reentered.get());
+        assertEquals(
+                1,
+                fixture.endpoint.published.get(),
+                "inline publish after an empty boundary must observe the retained publication");
+    }
+
+    private static AtomicBoolean observePublicationOnEndpointReentry(
+            Fixture fixture, ZLinkSpotRetireControl.StageRequest request) {
+        AtomicBoolean reentered = new AtomicBoolean();
+        fixture.endpoint.onPublish =
+                () -> {
+                    if (reentered.compareAndSet(false, true)) {
+                        var attempt = targetAttempt(fixture.target, request.fence());
+                        var publication = attempt.publication();
+                        assertNotNull(publication, "the owner claims publication before calling the endpoint");
+                        fixture.target
+                                .applyRecord(
+                                        request.sourceNodeRid(),
+                                        ZLinkCanonicalRelocationProtocol.buildCutover(attempt.receivedCutover()),
+                                        null,
+                                        com.google.protobuf.ByteString.EMPTY)
+                                .toCompletableFuture()
+                                .join();
+                        assertSame(publication, attempt.publication(),
+                                "reentry must preserve the exact owned publication stage");
+                    }
+                };
+        return reentered;
     }
 
     /**
