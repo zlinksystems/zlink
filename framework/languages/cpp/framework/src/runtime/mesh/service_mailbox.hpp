@@ -208,7 +208,7 @@ struct service_mailbox_record_t
     std::unique_ptr<const protocol::relocation_control_t> relocation_control;
     std::unique_ptr<protocol::instance_spot_service_record_t> instance_spot;
     std::unique_ptr<protocol::actor_join_service_record_t> actor_join;
-    std::shared_ptr<const protocol::service_control_record_t> service_control;
+    mutable std::shared_ptr<const protocol::service_control_record_t> service_control;
     std::string service_channel;
     std::string multicast_topic;
     std::shared_ptr<const service_application_route_t> application_route;
@@ -276,6 +276,7 @@ struct service_mailbox_record_t
     void replace_parts (std::vector<zlink::message_t> parts)
     {
         _received.parts () = std::move (parts);
+        service_control.reset ();
         _service_header.reset ();
         _application_kind.reset ();
     }
