@@ -35,6 +35,11 @@ namespace zlink::framework::runtime::protocol
 struct service_control_record_t;
 }
 
+namespace zlink::framework::service::v1
+{
+class ServiceRecord;
+}
+
 namespace zlink::framework::runtime::mesh
 {
 
@@ -187,6 +192,8 @@ struct service_application_route_t
     std::variant<protocol::spot_message_header_t, protocol::actor_message_header_t> route;
     std::string packet_name;
     std::string content_type;
+
+    static service_application_route_t read (const service::v1::ServiceRecord &record);
 };
 
 struct service_mailbox_record_t
@@ -211,7 +218,7 @@ struct service_mailbox_record_t
     mutable std::shared_ptr<const protocol::service_control_record_t> service_control;
     std::string service_channel;
     std::string multicast_topic;
-    std::shared_ptr<const service_application_route_t> application_route;
+    mutable std::shared_ptr<const service_application_route_t> application_route;
     std::shared_ptr<const std::vector<std::uint8_t>> service_metadata;
     messaging::envelope_header_t envelope_header{.content_type = {}};
     service_mailbox_settlement_t transferred;
@@ -277,6 +284,7 @@ struct service_mailbox_record_t
     {
         _received.parts () = std::move (parts);
         service_control.reset ();
+        application_route.reset ();
         _service_header.reset ();
         _application_kind.reset ();
     }

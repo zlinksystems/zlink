@@ -123,11 +123,9 @@ void verify_stateful_claim_releases_after_one_shot_reply_terminal ()
     const std::string mailbox_owner = "actor:" + actor.key;
     assert (target.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
       mailbox_owner, mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {protocol::encode_actor_message_header (protocol::command::actorRequest, std::nullopt,
-                                                fence, operation, correlation),
-         protocol::encode_application_payload (
-           {"ActorRequest", "application/json", bytes ("request")})}),
+      zlink::framework::test::stateful_route_frames (
+        protocol::actor_message_header_t{operation, 0, correlation, {}, fence},
+        {"ActorRequest", "application/json", bytes ("request")}),
       source_routing_id, correlation, source_generation,
       std::make_pair (operation.high, operation.low))));
     assert (
@@ -370,10 +368,9 @@ void verify_source_wait_original (bool seal_first, bool reject, bool restore)
     int permits = 0;
     auto record = mesh::service_mailbox_record_t::from_parts (
       key, mesh::service_mailbox_domain_t::application,
-      detail::backend::materialize_binding_parts (
-        {protocol::encode_actor_message_header (protocol::command::actorSend, std::nullopt, fence,
-                                                {11, 12}),
-         protocol::encode_application_payload ({"Probe", "application/json", bytes ("body")})}),
+      zlink::framework::test::stateful_route_frames (
+        protocol::actor_message_header_t{{11, 12}, 0, std::nullopt, {}, fence},
+        {"Probe", "application/json", bytes ("body")}),
       source, std::nullopt, 7);
     record.before_application_handler = [&] { ++permits; };
     assert (target.mailbox ().try_enqueue (std::move (record)));

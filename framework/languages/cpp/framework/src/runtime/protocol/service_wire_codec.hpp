@@ -1068,6 +1068,15 @@ zlink::message_t encode_route_mesh_send (std::optional<std::string_view> channel
                                          const application_payload_t &application,
                                          std::size_t payload_size,
                                          std::optional<std::uint64_t> correlation = std::nullopt);
+zlink::message_t encode_route_mesh_spot (const spot_message_header_t &route,
+                                        const application_payload_t &application,
+                                        std::size_t payload_bytes);
+zlink::message_t encode_route_mesh_actor (const actor_message_header_t &route,
+                                         const application_payload_t &application,
+                                         std::size_t payload_bytes);
+zlink::message_t encode_bound_session_service_send (
+  const bound_session_send_t &send, const application_payload_t &application,
+  std::size_t payload_bytes);
 std::pmr::vector<std::span<const std::byte>> decode_service_multipart_views (
   std::span<const std::uint8_t> bytes, std::pmr::memory_resource *resource);
 std::vector<std::uint8_t> encode_route_mesh_reply (
@@ -1084,58 +1093,12 @@ std::vector<std::uint8_t> encode_node_send_header ();
 zlink::message_t encode_node_send_header_message ();
 std::vector<std::uint8_t> encode_node_request_header (std::uint64_t correlation);
 zlink::message_t encode_node_request_header_message (std::uint64_t correlation);
-std::uint64_t decode_node_request_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_channel_request_header (std::uint64_t correlation,
                                                          const std::string &channel_name);
 zlink::message_t encode_channel_request_header_message (std::uint64_t correlation,
                                                         const std::string &channel_name);
-struct channel_request_header_t
-{
-    std::uint64_t correlation;
-    std::string channel_name;
-};
-channel_request_header_t decode_channel_request_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_channel_send_header (const std::string &channel_name);
 zlink::message_t encode_channel_send_header_message (const std::string &channel_name);
-std::vector<std::uint8_t>
-encode_spot_message_header (command kind,
-                            const std::string &source_spot_id,
-                            const spot_route_fence_t &target,
-                            wire_operation_id_t operation,
-                            std::optional<std::uint64_t> correlation = std::nullopt,
-                            std::uint8_t message_follow_hop_count = 0);
-zlink::message_t
-encode_spot_message_header_message (command kind,
-                                    const std::string &source_spot_id,
-                                    const spot_route_fence_t &target,
-                                    wire_operation_id_t operation,
-                                    std::optional<std::uint64_t> correlation = std::nullopt,
-                                    std::uint8_t message_follow_hop_count = 0);
-spot_message_header_t decode_spot_message_header (std::span<const std::uint8_t> bytes,
-                                                  command expected_kind);
-std::vector<std::uint8_t> encode_actor_message_header (
-  command kind,
-  const std::optional<std::pair<std::string, std::uint64_t>> &source_actor,
-  const actor_route_fence_t &target,
-  wire_operation_id_t operation,
-  std::optional<std::uint64_t> correlation = std::nullopt,
-  std::uint8_t message_follow_hop_count = 0,
-  std::optional<actor_message_header_t::bound_session_source_t> bound_session_source =
-    std::nullopt);
-zlink::message_t encode_actor_message_header_message (
-  command kind,
-  const std::optional<std::pair<std::string, std::uint64_t>> &source_actor,
-  const actor_route_fence_t &target,
-  wire_operation_id_t operation,
-  std::optional<std::uint64_t> correlation = std::nullopt,
-  std::uint8_t message_follow_hop_count = 0,
-  std::optional<actor_message_header_t::bound_session_source_t> bound_session_source =
-    std::nullopt);
-actor_message_header_t decode_actor_message_header (std::span<const std::uint8_t> bytes,
-                                                    command expected_kind);
-std::vector<std::uint8_t> encode_bound_session_send (const bound_session_send_t &record);
-zlink::message_t encode_bound_session_send_message (const bound_session_send_t &record);
-bound_session_send_t decode_bound_session_send (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_bound_session_bind (const bound_session_bind_t &record);
 bound_session_bind_t decode_bound_session_bind (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_bound_session_replaced (const bound_session_replaced_t &record);
@@ -1190,10 +1153,6 @@ user_spot_create_header_t decode_user_spot_create_header (std::span<const std::u
 std::vector<std::uint8_t> encode_actor_create_header (const actor_create_header_t &record);
 actor_create_header_t decode_actor_create_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t>
-encode_instance_spot_activation_header (const instance_spot_activation_header_t &record);
-instance_spot_activation_header_t
-decode_instance_spot_activation_header (std::span<const std::uint8_t> bytes);
-std::vector<std::uint8_t>
 encode_instance_spot_follow_header (const instance_spot_activation_header_t &source,
                                     const spot_route_fence_t &target,
                                     std::uint8_t hop);
@@ -1206,7 +1165,6 @@ decode_instance_activation_recovery (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_user_spot_close_header (const user_spot_close_header_t &record);
 user_spot_close_header_t decode_user_spot_close_header (std::span<const std::uint8_t> bytes);
 service_wire_header_t decode_header (std::span<const std::uint8_t> bytes);
-std::string decode_channel_send_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_application_payload (const application_payload_t &payload);
 zlink::message_t encode_application_payload_message (const application_payload_t &payload);
 zlink::message_t

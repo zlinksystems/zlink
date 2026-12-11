@@ -85,14 +85,16 @@ struct raw_mesh_node_owner_test_access_t
         expected.advertised_endpoint = "tcp://127.0.0.1:1";
         owner.expect_peer (std::move (expected));
         const std::array<std::uint8_t, 1> target{'n'};
+        const protocol::application_payload_t application{
+          "request", "application/json", {123, 125}};
         return owner.request_with_header (
           target,
-          [] (std::uint64_t correlation) {
-              return protocol::encode_actor_message_header_message (
-                protocol::command::actorRequest, {}, {"actor", 3, {'n'}, 5, 7, 11},
-                {1, correlation}, correlation);
+          [application] (std::uint64_t correlation, std::size_t payload_size) {
+              return protocol::encode_route_mesh_actor (
+                {{1, correlation}, 0, correlation, {}, {"actor", 3, {'n'}, 5, 7, 11}}, application,
+                payload_size);
           },
-          {"request", "application/json", {123, 125}},
+          protocol::command::actorRequest, application,
           foundation::operation_registry_t::clock_t::now ()
             + (expired_deadline ? -std::chrono::hours (1) : std::chrono::hours (1)),
           std::move (callback), 17, true, {}, {}, {}, std::move (receiver));
@@ -119,7 +121,8 @@ struct raw_mesh_node_owner_test_access_t
                          raw_mesh_node_owner_t::physical_receiver_t receiver)
     {
         raw_mesh_node_owner_t::observe_request (std::move (registry), operation, 17,
-                                                std::move (result), std::move (receiver));
+                                                std::move (result), protocol::command::actorRequest,
+                                                std::move (receiver));
     }
 };
 }
@@ -508,9 +511,10 @@ class late_actor_fixture_t : public testing::Test
             ~payload_t () { ++released; }
         };
         auto payload = new payload_t{
-          wire::encode_reply_header (
-            17, static_cast<std::uint32_t> (wire::request_terminal_result::conflict),
-            static_cast<std::uint32_t> (wire::framework_error_code::actorLocationStale)),
+          wire::encode_route_mesh_reply (
+            wire::command::actorRequest,
+            {17, static_cast<std::uint32_t> (wire::request_terminal_result::conflict),
+             static_cast<std::uint32_t> (wire::framework_error_code::actorLocationStale)}),
           payload_releases};
         auto header = zlink::advanced::external_message_t::from (
           std::span<std::uint8_t> (payload->bytes),
@@ -1076,11 +1080,12 @@ TEST_F (late_actor_fixture_t, LateSuccessDecodesWithOwnedCodecAfterPublicTimeout
     header.content_type = "application/json";
     auto parts =
       fw::detail::encode_actor_reply (header, zlink::message_t::from (std::string ("\"late\"")));
-    auto payload =
-      wire::encode_application_payload (wire::application_payload_t::from_parts (parts.items ()));
+    const auto application = wire::application_payload_t::from_parts (parts.items ());
+    auto payload = wire::encode_service_payload_frame (application);
     fw::detail::backend::raw_request_completion_t completion{zlink::request_result_t::ok, {}};
-    completion.parts.push_back (zlink::message_t::from (wire::encode_reply_header (17, 0, 0)));
-    completion.parts.push_back (zlink::message_t::from (payload));
+    completion.parts.push_back (zlink::message_t::from (wire::encode_route_mesh_reply (
+      wire::command::actorRequest, {17, 0, 0}, &application, payload.size ())));
+    completion.parts.push_back (std::move (payload));
     rt::mesh::raw_mesh_node_owner_test_access_t::deliver (
       registry, operation.id,
       fw::result_t<fw::detail::backend::raw_request_completion_t>::success (std::move (completion)),
