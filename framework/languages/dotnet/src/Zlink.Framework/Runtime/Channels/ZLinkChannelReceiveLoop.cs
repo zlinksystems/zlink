@@ -99,7 +99,14 @@ internal sealed class ZLinkChannelReceiveLoop(
                                         received.RouteGeneration
                                     )
                                     .ConfigureAwait(false);
-                                var envelope = clientServerDispatcher.ReadHeader(received.Parts);
+                                var admittedMaximumMessageBytes = admitted.MaximumMessageBytes;
+                                var withinApplicationBound = admitted.Found
+                                    && ZLinkClientServerMessageBound.Fits(
+                                        received.Parts, admittedMaximumMessageBytes
+                                    );
+                                var envelope = withinApplicationBound
+                                    ? clientServerDispatcher.ReadHeader(received.Parts)
+                                    : default;
                                 if (envelope.Header is null)
                                 {
                                     var validControl = ZLinkClientServerControlProtocol.TryDecodeRecord(
@@ -116,13 +123,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                                 }
                                 if (!admitted.Found)
                                     continue;
-                                var admittedMaximumMessageBytes = admitted.MaximumMessageBytes;
-                                if (
-                                    !ZLinkClientServerMessageBound.Fits(
-                                        received.Parts,
-                                        admittedMaximumMessageBytes
-                                    )
-                                )
+                                if (!withinApplicationBound)
                                 {
                                     clientServerDispatcher.RejectMessageTooLarge(
                                         channelName,
