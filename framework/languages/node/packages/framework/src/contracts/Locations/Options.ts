@@ -1,4 +1,13 @@
 import type { ZLinkLocationOptionValues } from '../RouteMesh';
+import { RUNTIME_RULES } from '../../runtime/protocol/generated/service_wire_validator.generated';
+
+const [
+  ,
+  ownerLeaseRenewIntervalMs,
+  ownerLeaseTtlMs,
+  ownerLeaseRenewTimeoutMs,
+  ownerLeaseFencingMarginMs
+] = RUNTIME_RULES['owner-lease-timing-integrity'];
 
 export interface ZLinkLocationOptions {
   ownerLeaseRenewIntervalMs(value: number): this;
@@ -24,14 +33,14 @@ export type ZLinkLocationOptionOverrides = Partial<ZLinkLocationOptionValues> & 
 export const zlinkRuntimeDefaultLocationOptions: Readonly<
   ZLinkLocationOptionValues & { readonly listPageSize: number }
 > = {
-  ownerLeaseRenewIntervalMs: 5000,
-  ownerLeaseTtlMs: 30000,
+  ownerLeaseRenewIntervalMs,
+  ownerLeaseTtlMs,
   storeOutageRetention: false,
   pollingIntervalMs: 1000,
   listPageSize: 100,
   storeFailureGraceMs: 30000,
-  ownerLeaseFencingMarginMs: 5000,
-  ownerLeaseRenewTimeoutMs: 3000,
+  ownerLeaseFencingMarginMs,
+  ownerLeaseRenewTimeoutMs,
   routeCacheMaxAgeMs: 15000,
   messageFollowDurationMs: 30000,
   sessionRelocationSealTimeoutMs: 3000,
