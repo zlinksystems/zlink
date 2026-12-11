@@ -1371,6 +1371,7 @@ endif()
 if(ZLINK_WITH_QUIC_SERVER)
   foreach(quic_test test_stream_quic_lifetime test_stream_quic_packet)
     add_executable(${quic_test} integration/${quic_test}.cpp)
+    target_include_directories(${quic_test} PRIVATE "${ZLINK_CORE_SOURCE_DIR}/src/runtime")
     target_include_directories(${quic_test} SYSTEM PRIVATE
       "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
     set_source_files_properties("${ZLINK_MSQUIC_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)

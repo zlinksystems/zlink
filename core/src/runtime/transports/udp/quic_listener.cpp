@@ -3,6 +3,7 @@
 #include "utils/precompiled.hpp"
 
 #include "transports/udp/quic_listener.hpp"
+#include "transports/udp/quic_send_buffers.hpp"
 
 #include "core/session_base.hpp"
 #include "sockets/common/socket_base.hpp"
@@ -143,7 +144,7 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
 
         msg_t message;
         pipe_t::transport_read_t credit;
-        QUIC_BUFFER buffer = {};
+        std::vector<QUIC_BUFFER> buffers;
         std::list<send_t>::iterator position;
     };
 
@@ -228,18 +229,19 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
                 break;
             }
 
-            const size_t size = pending->message.size ();
-            if (size > UINT32_MAX) {
+            pending->position = pending;
+            pending->buffers = quic::make_send_buffers (
+              static_cast<uint8_t *> (pending->message.data ()),
+              pending->message.size ());
+            if (pending->buffers.empty ()) {
                 fail_stream ();
                 sends.erase (pending);
                 return;
             }
-
-            pending->position = pending;
-            pending->buffer = {static_cast<uint32_t> (size),
-                               static_cast<uint8_t *> (pending->message.data ())};
             if (QUIC_FAILED (owner._api->StreamSend (
-                  stream, &pending->buffer, 1, QUIC_SEND_FLAG_NONE, &*pending))) {
+                  stream, pending->buffers.data (),
+                  static_cast<uint32_t> (pending->buffers.size ()),
+                  QUIC_SEND_FLAG_NONE, &*pending))) {
                 fail_stream ();
                 sends.erase (pending);
                 return;

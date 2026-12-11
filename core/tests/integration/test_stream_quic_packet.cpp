@@ -2,9 +2,11 @@
 
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
+#include "transports/udp/quic_send_buffers.hpp"
 
 #include <msquic.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -20,6 +22,31 @@ constexpr int wait_ms = 3000;
 constexpr size_t frame_size = 65536;
 constexpr uint32_t client_window = 4096;
 using bytes_t = std::vector<uint8_t>;
+
+void test_quic_send_buffer_boundaries ()
+{
+    const auto base = reinterpret_cast<uint8_t *> (static_cast<uintptr_t> (0x1000));
+    const size_t max = UINT32_MAX;
+    const size_t sizes[] = {0, 1, max, max + 1, 2 * max + 1};
+    const size_t counts[] = {1, 1, 1, 2, 3};
+    for (size_t test = 0; test < sizeof sizes / sizeof sizes[0]; ++test) {
+        const auto buffers = zlink::quic::make_send_buffers (base, sizes[test]);
+        TEST_ASSERT_EQUAL_UINT (counts[test], buffers.size ());
+        size_t offset = 0;
+        for (size_t i = 0; i < buffers.size (); ++i) {
+            const size_t expected = sizes[test] == 0
+                                      ? 0
+                                      : std::min (sizes[test] - offset,
+                                                  static_cast<size_t> (UINT32_MAX));
+            TEST_ASSERT_EQUAL_UINT64 (expected, buffers[i].Length);
+            TEST_ASSERT_EQUAL_UINT64 (
+              reinterpret_cast<uintptr_t> (base) + offset,
+              reinterpret_cast<uintptr_t> (buffers[i].Buffer));
+            offset += expected;
+        }
+        TEST_ASSERT_EQUAL_UINT64 (sizes[test], offset);
+    }
+}
 
 void *context;
 void *server;
@@ -490,6 +517,7 @@ int main ()
 {
     setup_test_environment ();
     UNITY_BEGIN ();
+    RUN_TEST (test_quic_send_buffer_boundaries);
     RUN_TEST (test_bidi_packet_echo);
     RUN_TEST (test_receive_pause_and_resume);
     RUN_TEST (test_send_backpressure_and_writable);
