@@ -59,6 +59,9 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     void rollback ();
     void engine_error (bool handshaked_, zlink::i_engine::error_reason_t reason_);
     void engine_ready ();
+    //  Engine calls this once the READY finish (including the ROUTER peer
+    //  routing-id push and flush) is complete; returns the accepted lease.
+    void engine_ready_finished ();
     void connection_attempt_failed (
       int error_, uint32_t stage_, uint32_t kind_, uint32_t reason_, uint64_t connection_id_)
     {

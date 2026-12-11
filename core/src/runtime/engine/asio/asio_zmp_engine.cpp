@@ -370,6 +370,10 @@ bool zlink::asio_zmp_engine_t::handshake ()
         session ()->flush ();
     }
 
+    // READY is complete on the session side: bind and peer routing-id are
+    // published, so the accepted lease may return.
+    session ()->engine_ready_finished ();
+
     if (_has_handshake_timer)
         cancel_handshake_timer ();
     // A paired lane completing its own wire handshake is not sufficient for

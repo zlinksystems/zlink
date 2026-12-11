@@ -671,9 +671,14 @@ void zlink::session_base_t::engine_ready ()
         _socket->report_connection_attempt (options.connection_attempt_context (), true, 0,
                                             ZLINK_CONNECTION_STAGE_NONE, 0, 0,
                                             _engine->get_endpoint ().connection_id);
-    // The bind command was queued before this release. The socket mailbox
-    // therefore admits the READY pipe and synchronizes its current control
-    // state before the temporary executor is allowed to stop.
+}
+
+void zlink::session_base_t::engine_ready_finished ()
+{
+    // The bind command and the ROUTER peer routing-id frame (push and flush)
+    // were published before this release. The socket mailbox therefore admits
+    // the READY pipe and sees the routing-id activation before the temporary
+    // executor is allowed to stop.
 #ifdef ZLINK_BUILD_TESTS
     if (!_active)
         invoke_accepted_progress_test_hook (
