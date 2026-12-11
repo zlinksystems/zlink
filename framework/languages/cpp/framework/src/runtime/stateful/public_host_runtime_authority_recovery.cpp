@@ -134,7 +134,7 @@ task_t<std::size_t> public_host_runtime_t::recover_instance_spot_activations ()
             protocol::instance_activation_recovery_t recovery;
             try {
                 recovery =
-                  protocol::decode_instance_activation_recovery (*payload, capture_flow ());
+                  protocol::decode_instance_activation_recovery (*payload);
             }
             catch (const protocol::service_wire_error_t &) {
                 continue;

@@ -491,7 +491,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
              std::chrono::steady_clock::time_point) override
         {
             entered.set_value (
-              fw::runtime::protocol::decode_instance_activation_recovery (payload, false)
+              fw::runtime::protocol::decode_instance_activation_recovery (payload)
                 .activation.target.deadline_unix_ms);
             return fw::runtime::infrastructure_result ([&] { return release.task (); }).value ();
         }
