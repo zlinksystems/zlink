@@ -270,18 +270,25 @@ internal static class ZLinkActorHandoffIngress
         if (frame.RouteContext.BoundSession is not { } tail)
             return true;
 
-        var matchesBinding = state.TryGetBoundSessionForInbound(out var binding)
+        var hasBinding = state.TryGetBoundSessionForInbound(out var binding);
+        var followed = frame.RouteContext.MessageFollowHopCount != 0;
+        var matchesBinding = hasBinding
             && binding.BindingGeneration == tail.SourceBindingGeneration
             && binding.ObjectGeneration == frame.Actor.Generation
             && binding.SessionRid == frame.SourceSessionRid
-            && (frame.RouteContext.MessageFollowHopCount != 0
+            && (followed
                 || (binding.SessionNodeRid ?? frame.Actor.NodeRid) == frame.SourceNodeRid
                     && binding.SessionOwnerNodeGeneration == frame.SourceNodeGeneration);
+        // A bindingAbsent target receives the disconnect from the authenticated
+        // previous Actor owner. The control payload retains the Session identity.
+        var disconnectSource = followed
+            ? hasBinding ? binding.SessionNodeRid ?? frame.Actor.NodeRid : default
+            : frame.SourceNodeRid;
+        var disconnectGeneration = followed
+            ? binding.SessionOwnerNodeGeneration
+            : frame.SourceNodeGeneration;
         var disconnect = ZLinkActorBoundSessionRelay.IsSessionDisconnectedRelay(
-            frame.Header,
-            frame.Body.AsReadOnlySpan(),
-            matchesBinding ? binding.SessionNodeRid ?? frame.Actor.NodeRid : frame.SourceNodeRid,
-            matchesBinding ? binding.SessionOwnerNodeGeneration : frame.SourceNodeGeneration,
+            frame.Header, frame.Body.AsReadOnlySpan(), disconnectSource, disconnectGeneration,
             tail.SourceBindingGeneration
         );
         if (disconnect || matchesBinding && state.RecordRelocatedSessionAccepted(

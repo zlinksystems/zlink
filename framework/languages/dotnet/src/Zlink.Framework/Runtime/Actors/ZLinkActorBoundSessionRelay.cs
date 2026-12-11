@@ -36,9 +36,10 @@ internal static class ZLinkActorBoundSessionRelay
                 out var sessionOwnerNodeGeneration,
                 out var payloadBindingGeneration
             )
-            && sessionOwnerNodeRid == sourceNodeRid
-            && sessionOwnerNodeGeneration == sourceNodeGeneration
-            && payloadBindingGeneration == bindingGeneration;
+            && payloadBindingGeneration == bindingGeneration
+            && (sourceNodeRid.IsEmpty
+                || sessionOwnerNodeRid == sourceNodeRid
+                    && sessionOwnerNodeGeneration == sourceNodeGeneration);
     }
 
     private const int DisconnectedGenerationBytes = sizeof(ulong) * 2;
