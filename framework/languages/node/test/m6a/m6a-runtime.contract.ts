@@ -1335,12 +1335,9 @@ test('#2512 malformed requests recover only schema correlations and original rep
         }, 0, owner);
         assert.equal(result, outsideAdmission ? 'dropped' : 'protocolError', `${command}/${mode}`);
         assert.equal(replies, mode === 'request' ? 1 : 0, `${command}/${mode}`);
-        if (outsideAdmission) {
-          assert.equal(observed.length, diagnosticsBefore, `${command}/${mode}`);
-        } else {
-          assert.equal(observed.length, diagnosticsBefore + 1, `${command}/${mode}`);
-          assert.equal(observed.at(-1)!.replied, replies === 1, `${command}/${mode}`);
-        }
+        // 06-wire-protocol.ko.md:174-177 requires observing discarded records without a reply path.
+        assert.equal(observed.length, diagnosticsBefore + 1, `${command}/${mode}`);
+        assert.equal(observed.at(-1)!.replied, replies === 1, `${command}/${mode}`);
       }
     }
   } finally {
