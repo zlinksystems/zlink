@@ -1,5 +1,8 @@
+using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Service;
 
@@ -23,7 +26,7 @@ internal static partial class ZLinkServiceWireCodec
     //  Schema bounds relocationLogicalBytes / relocationChunkCount /
     //  relocationChunkBytes (service-wire-v1.schema.json) — the payload
     //  manifest and state-chunk fields must stay within these limits.
-    internal const ulong RelocationLogicalBytesBound = ServiceWireConstants.RelocationLogicalBytes;
+    internal const ulong RelocationLogicalBytesBound = ServiceWireValidator.BOUNDS.relocationEnvelopeBytes;
     internal const uint RelocationChunkCountBound = Protocol.ServiceWire.ServiceWireValidator.BOUNDS.relocationChunkCount;
     internal const uint RelocationChunkBytesBound = Protocol.ServiceWire.ServiceWireValidator.BOUNDS.relocationChunkBytes;
 
@@ -104,43 +107,74 @@ internal static partial class ZLinkServiceWireCodec
         ReadOnlyMemory<byte> ChunkData
     );
 
-    internal static byte[] EncodeRelocationPrepare(RelocationPrepareRecord record)
+    internal static byte[] EncodeRelocationPrepare(RelocationPrepareRecord record) =>
+        CreateRelocationPrepare(record).ToByteArray();
+
+    internal static Pb.ServiceRecord CreateRelocationPrepare(RelocationPrepareRecord record)
     {
-        ValidateRelocationCommon(
-            record.RelocationId,
-            record.TargetAttemptGeneration,
-            record.Coordinator
-        );
-        ValidateTarget(record.Target);
-        if (record.InitiatorRole != 1)
-            throw new ArgumentOutOfRangeException(nameof(record));
-        _ = ToGenerated(record.Object);
-        if (
-            record.SourceNodeRid.IsEmpty
-            || record.DeadlineUnixMs == 0
-            || record.SourceNodeGeneration == 0
-            || record.ApplicationVersion > long.MaxValue
-            || record.PayloadTotalLength > RelocationLogicalBytesBound
-            || record.PayloadChunkCount > RelocationChunkCountBound
-        )
-            throw new ArgumentOutOfRangeException(nameof(record));
-        return ServiceWirePilotCodec.EncodeRelocationPrepare40(
-            new(
-                ToGenerated(record.RelocationId),
-                record.TargetAttemptGeneration,
-                ToGenerated(record.Coordinator),
-                ToGenerated(record.Target),
-                ServiceWirePilotCodec.RelocationRole.Source,
-                ToGenerated(record.Object),
-                record.SourceNodeRid.ToBytes().ToArray(),
-                record.SourceNodeGeneration,
-                record.PayloadTotalLength,
-                record.PayloadChunkCount,
-                record.PayloadChecksumCrc32c,
-                checked((long)record.ApplicationVersion),
-                record.DeadlineUnixMs
-            )
-        );
+        var prepare = new Pb.RelocationPrepare
+        {
+            Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
+            TargetAttemptGeneration = record.TargetAttemptGeneration,
+            Coordinator = new()
+            {
+                CoordinatorOwnerId = record.Coordinator.OwnerId,
+                CoordinatorLeaseGeneration = record.Coordinator.LeaseGeneration,
+                CoordinatorNodeRid = ByteString.CopyFrom(record.Coordinator.NodeRid.ToBytes()),
+                CoordinatorNodeGeneration = record.Coordinator.NodeGeneration,
+                ExpectedAuthorityStoreVersion = record.Coordinator.ExpectedAuthorityStoreVersion,
+            },
+            Target = new()
+            {
+                TargetNodeRid = ByteString.CopyFrom(record.Target.NodeRid.ToBytes()),
+                TargetNodeGeneration = record.Target.NodeGeneration,
+                TargetOwnerId = record.Target.OwnerId,
+                TargetOwnerLeaseGeneration = record.Target.OwnerLeaseGeneration,
+            },
+            InitiatorRole = record.InitiatorRole == 1 ? Pb.RelocationRole.Source : default,
+            Object = record.Object.Kind switch
+            {
+                1 => new()
+                {
+                    Case1 = new()
+                    {
+                        ActorId = record.Object.ObjectId,
+                        ActorObjectGeneration = record.Object.ObjectGeneration,
+                        ExpectedAuthorityOwnerGeneration = record.Object.ExpectedAuthorityOwnerGeneration,
+                    },
+                },
+                2 => new()
+                {
+                    Case2 = new()
+                    {
+                        SpotId = record.Object.ObjectId,
+                        SpotObjectGeneration = record.Object.ObjectGeneration,
+                        ExpectedAuthorityOwnerGeneration = record.Object.ExpectedAuthorityOwnerGeneration,
+                    },
+                },
+                3 when record.Object.ExpectedAuthorityOwnerGeneration == 0 => new()
+                {
+                    Case3 = new()
+                    {
+                        InstanceType = record.Object.StableType,
+                        SpotId = record.Object.ObjectId,
+                        ObjectGeneration = record.Object.ObjectGeneration,
+                    },
+                },
+                _ => throw new ArgumentOutOfRangeException(nameof(record)),
+            },
+            SourceNodeRid = ByteString.CopyFrom(record.SourceNodeRid.ToBytes()),
+            SourceNodeGeneration = record.SourceNodeGeneration,
+            PayloadTotalLength = record.PayloadTotalLength,
+            PayloadChunkCount = record.PayloadChunkCount,
+            PayloadChecksumCrc32C = record.PayloadChecksumCrc32c,
+            ApplicationVersion = unchecked((long)record.ApplicationVersion),
+            DeadlineUnixMs = record.DeadlineUnixMs,
+        };
+        var wire = new Pb.ServiceRecord { RelocationPrepare = prepare };
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
+            throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
+        return wire;
     }
 
     internal static byte[] EncodeRelocationReady(RelocationReadyRecord record)
@@ -343,34 +377,72 @@ internal static partial class ZLinkServiceWireCodec
         ReadOnlySpan<byte> bytes,
         out RelocationPrepareRecord record,
         out DecodeError error
+    ) => TryDecodeRelocationPrepare(bytes, 1, out record, out error);
+
+    internal static bool TryDecodeRelocationPrepare(
+        ReadOnlySpan<byte> bytes,
+        int frameCount,
+        out RelocationPrepareRecord record,
+        out DecodeError error
     )
     {
         record = null!;
-        if (
-            !TryDecodeGenerated(
-                bytes,
-                ServiceWireConstants.Command.RelocationPrepare,
-                ServiceWirePilotCodec.DecodeRelocationPrepare40,
-                out var generated,
-                out error
-            )
-        )
+        Pb.ServiceRecord wire;
+        try
+        {
+            wire = Pb.ServiceRecord.Parser.ParseFrom(bytes);
+        }
+        catch (InvalidProtocolBufferException)
+        {
+            error = DecodeError.TruncatedField;
             return false;
+        }
+        if (wire.RelocationPrepare is not { } prepare)
+        {
+            error = DecodeError.UnknownCommand;
+            return false;
+        }
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = frameCount }) is not null)
+        {
+            error = DecodeError.InvalidField;
+            return false;
+        }
         record = new RelocationPrepareRecord(
-            FromGenerated(generated.Relocation),
-            generated.TargetAttemptGeneration,
-            FromGenerated(generated.Coordinator),
-            FromGenerated(generated.Target),
-            FromGeneratedRole(generated.InitiatorRole),
-            FromGenerated(generated.Object),
-            RoutingId.From(generated.SourceNodeRid),
-            generated.SourceNodeGeneration,
-            generated.PayloadTotalLength,
-            generated.PayloadChunkCount,
-            generated.PayloadChecksumCrc32c,
-            checked((ulong)generated.ApplicationVersion),
-            generated.DeadlineUnixMs
+            new(prepare.Relocation.High, prepare.Relocation.Low),
+            prepare.TargetAttemptGeneration,
+            new(
+                prepare.Coordinator.CoordinatorOwnerId,
+                prepare.Coordinator.CoordinatorLeaseGeneration,
+                RoutingId.From(prepare.Coordinator.CoordinatorNodeRid.Span),
+                prepare.Coordinator.CoordinatorNodeGeneration,
+                prepare.Coordinator.ExpectedAuthorityStoreVersion
+            ),
+            new(
+                RoutingId.From(prepare.Target.TargetNodeRid.Span),
+                prepare.Target.TargetNodeGeneration,
+                prepare.Target.TargetOwnerId,
+                prepare.Target.TargetOwnerLeaseGeneration
+            ),
+            1,
+            prepare.Object switch
+            {
+                { Case1: { } actor } => new(1, string.Empty, actor.ActorId,
+                    actor.ActorObjectGeneration, actor.ExpectedAuthorityOwnerGeneration),
+                { Case2: { } spot } => new(2, string.Empty, spot.SpotId,
+                    spot.SpotObjectGeneration, spot.ExpectedAuthorityOwnerGeneration),
+                { Case3: { } instance } => new(3, instance.InstanceType, instance.SpotId,
+                    instance.ObjectGeneration, 0),
+                _ => throw new InvalidDataException("Unknown relocation object identity."),
+            },
+            RoutingId.From(prepare.SourceNodeRid.Span),
+            prepare.SourceNodeGeneration,
+            prepare.PayloadTotalLength,
+            prepare.PayloadChunkCount,
+            prepare.PayloadChecksumCrc32C,
+            checked((ulong)prepare.ApplicationVersion),
+            prepare.DeadlineUnixMs
         );
+        error = DecodeError.None;
         return true;
     }
 
