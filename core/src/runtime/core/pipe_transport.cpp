@@ -48,7 +48,7 @@ void zlink::pipe_t::flush ()
     flush_unlocked ();
 }
 
-void zlink::pipe_t::process_activate_read ()
+void zlink::pipe_t::process_activate_read (bool outbox_wake_)
 {
     // Hot path: every message that finds the inbound reader asleep runs this
     // command. `_state` and `_in_active` are the inbound receive cluster:
@@ -62,7 +62,8 @@ void zlink::pipe_t::process_activate_read ()
     const lifecycle_state_t state = _state.load (std::memory_order_acquire);
     if (state != active && state != waiting_for_delimiter)
         return;
-    if (!_in_active.load (std::memory_order_acquire)) {
+    // An outbox wake also reaches a session with unread reliable input.
+    if (outbox_wake_ || !_in_active.load (std::memory_order_acquire)) {
         _in_active.store (true, std::memory_order_release);
         _sink->read_activated (this);
         return;

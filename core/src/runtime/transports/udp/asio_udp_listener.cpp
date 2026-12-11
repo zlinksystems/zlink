@@ -281,16 +281,9 @@ class udp_stream_engine_t final : public i_engine
 #else
             constexpr bool fail_allocation = false;
 #endif
-            if (fail_allocation || packet.init_size (6 + frame.body.size ()) != 0)
+            if (fail_allocation || stream_unreliable_outbox_t::init_unreliable_packet (
+                                     &packet, frame) != 0)
                 throw std::bad_alloc ();
-            auto *data = static_cast<unsigned char *> (packet.data ());
-            put_uint16 (data, frame.header_length);
-            put_uint32 (data + 2, static_cast<uint32_t> (frame.body.size () - frame.header_length));
-            if (!frame.body.empty ())
-                memcpy (data + 6, frame.body.data (), frame.body.size ());
-            const zlink_stream_udp_message_info_t info = {
-              0, frame.sequence, frame.binding_generation, frame.channel, 1};
-            packet.set_stream_udp_message_info (info);
             // Reliable input remains pending on HWM. An unreliable input may be dropped.
             if (_pending_in.size () == 0)
                 (void) _session->push_msg (&packet);

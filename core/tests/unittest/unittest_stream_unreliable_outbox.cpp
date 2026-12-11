@@ -132,6 +132,46 @@ void test_latest_per_channel_and_round_robin ()
     TEST_ASSERT_EQUAL_UINT8 (9, second.bytes[1]);
 }
 
+void test_datagram_queue_replacement_and_shrunk_path ()
+{
+    struct observable_outbox_t : outbox_t
+    {
+        const zlink::unreliable::ChannelMetrics &metrics () const
+        {
+            return _outgoing.Metrics ();
+        }
+    };
+
+    observable_outbox_t outbox;
+    const uint8_t old[] = {1, 2};
+    const uint8_t latest[] = {3, 4};
+    const uint8_t oversized[] = {5, 6, 7};
+    TEST_ASSERT_EQUAL_INT (0, outbox.submit (7, 0x1234, 1, old, sizeof old));
+    TEST_ASSERT_EQUAL_INT (0, outbox.submit (7, 0x2345, 2, latest, sizeof latest));
+    std::vector<uint8_t> wire;
+    TEST_ASSERT_TRUE (outbox.take_datagram (wire));
+    const uint8_t expected[] = {0x23, 0x45, 0, 2, 3, 4};
+    const size_t generation_offset = 6;
+    TEST_ASSERT_EQUAL_UINT (generation_offset + sizeof expected, wire.size ());
+    TEST_ASSERT_EQUAL_UINT8 (7, wire[1]);
+    TEST_ASSERT_EQUAL_MEMORY (expected, wire.data () + generation_offset, sizeof expected);
+    TEST_ASSERT_EQUAL_UINT64 (1, outbox.metrics ().replaced);
+    TEST_ASSERT_EQUAL_UINT (0, outbox.pending_count ());
+
+    TEST_ASSERT_EQUAL_INT (0, outbox.submit (9, 0, 1, oversized, sizeof oversized));
+    outbox.set_datagram_limit (zlink::unreliable::ChannelLayer::PrefixBytes + sizeof latest);
+    TEST_ASSERT_TRUE (outbox.take_datagram (wire));
+    TEST_ASSERT_TRUE (wire.empty ());
+    TEST_ASSERT_EQUAL_UINT64 (1, outbox.metrics ().discarded);
+
+    TEST_ASSERT_EQUAL_INT (0, outbox.submit (7, 0, 1, latest, sizeof latest));
+    outbox.close ();
+    TEST_ASSERT_EQUAL_UINT64 (2, outbox.metrics ().discarded);
+    TEST_ASSERT_FALSE (outbox.take_datagram (wire));
+    TEST_ASSERT_EQUAL_INT (-1, outbox.submit (7, 0, 1, latest, sizeof latest));
+    TEST_ASSERT_EQUAL_INT (ENOTCONN, errno);
+}
+
 void test_allocation_failure_keeps_the_slot ()
 {
     outbox_t outbox;
@@ -313,6 +353,7 @@ int main ()
     RUN_TEST (test_take_emits_plain_stream_packet_without_unreliable_prefix);
     RUN_TEST (test_submit_validation_order);
     RUN_TEST (test_latest_per_channel_and_round_robin);
+    RUN_TEST (test_datagram_queue_replacement_and_shrunk_path);
     RUN_TEST (test_allocation_failure_keeps_the_slot);
     RUN_TEST (test_park_and_wake_handshake);
     RUN_TEST (test_close_drops_pending_slots);

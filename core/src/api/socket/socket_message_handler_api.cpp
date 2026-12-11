@@ -105,7 +105,7 @@ zlink_config_result_t zlink_stream_get_udp_message_info (
         errno = EINVAL;
         return ZLINK_CONFIG_INVALID_ARGUMENT;
     }
-#ifdef ZLINK_HAVE_UDP
+#if defined(ZLINK_HAVE_UDP) || defined(ZLINK_WITH_QUIC_SERVER)
     auto info = message->stream_udp_message_info ();
 #else
     zlink_stream_udp_message_info_t info = {};

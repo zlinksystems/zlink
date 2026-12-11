@@ -666,7 +666,7 @@ class pipe_t ZLINK_FINAL : public object_t,
                              uint64_t epoch_) ZLINK_OVERRIDE;
     void process_peer_weight (uint32_t weight_,
                               uint64_t connection_id_) ZLINK_OVERRIDE;
-    void process_activate_read () ZLINK_OVERRIDE;
+    void process_activate_read (bool outbox_wake_) ZLINK_OVERRIDE;
     void process_activate_write (uint64_t generation_,
                                  uint64_t msgs_read_,
                                  uint64_t bytes_read_) ZLINK_OVERRIDE;

@@ -92,7 +92,7 @@ void zlink::object_t::process_command (const command_t &cmd_)
 {
     switch (cmd_.type) {
         case command_t::activate_read:
-            process_activate_read ();
+            process_activate_read (cmd_.args.activate_read.outbox_wake);
             break;
 
         case command_t::activate_write:
@@ -402,10 +402,11 @@ bool zlink::object_t::send_bind (own_t *destination_, pipe_t *pipe_, bool inc_se
     return true;
 }
 
-void zlink::object_t::send_activate_read (pipe_t *destination_)
+void zlink::object_t::send_activate_read (pipe_t *destination_, bool outbox_wake_)
 {
     command_t cmd;
     cmd.type = command_t::activate_read;
+    cmd.args.activate_read.outbox_wake = outbox_wake_;
     if (prepare_pipe_command (destination_, cmd))
         send_prepared_command (cmd);
 }
@@ -612,7 +613,7 @@ void zlink::object_t::process_bind (pipe_t *)
     zlink_assert (false);
 }
 
-void zlink::object_t::process_activate_read ()
+void zlink::object_t::process_activate_read (bool)
 {
     zlink_assert (false);
 }
