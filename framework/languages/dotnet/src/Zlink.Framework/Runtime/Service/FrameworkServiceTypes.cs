@@ -363,11 +363,11 @@ internal readonly record struct ActorMessageFollowIngress(
 {
     // The receive turn owns the payload; the follow adapter retains parts after admission.
     internal ZLinkMultipartPayloadView? PayloadView { get; init; }
-    internal EarlyActorRequestAdmission? EarlyAdmission { get; init; }
+    internal EarlyActorIngressAdmission? EarlyAdmission { get; init; }
     internal Protocol.ServiceWireV1.BoundSessionTail? BoundSession { get; init; }
 }
 
-internal sealed record EarlyActorRequestAdmission(
+internal sealed record EarlyActorIngressAdmission(
     Func<bool> IsCurrent,
     Action Reject,
     Action? OnAccepted,
@@ -926,7 +926,8 @@ internal struct MeshReceiveRecord
         bool instanceIntent = false,
         ServiceWireCodec.InstanceRouteV1Case0? readyInstanceRoute = null,
         ZlinkSubmitException? submitFailure = null,
-        ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null
+        ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null,
+        Protocol.ServiceWireV1.ServiceRecord? actorPacket = null
     )
     {
         Kind = kind;
@@ -944,7 +945,7 @@ internal struct MeshReceiveRecord
         PartCount = partCount;
         TerminalResult = terminalResult;
         FailureErrno = failureErrno;
-        _kindData = readyInstanceRoute ?? (object?)kindData;
+        _kindData = readyInstanceRoute ?? (object?)actorPacket ?? kindData;
         InstanceIntent = instanceIntent;
         _replyRoute = reply ?? (object?)nativeApplicationReply;
         _terminalReply = terminalReply;
@@ -991,8 +992,8 @@ internal struct MeshReceiveRecord
     // Ingress records carry the payload size once it is known. This keeps the
     // mailbox and dispatch pump from rediscovering envelope boundaries.
     internal ulong? ApplicationPayloadBytes { get; set; }
-    internal Protocol.ServiceWireV1.BoundSessionTail? BoundSession { get; init; }
-    internal ActorRef TargetActor { get; init; }
+    internal Protocol.ServiceWireV1.ServiceRecord? ActorPacket =>
+        _kindData as Protocol.ServiceWireV1.ServiceRecord;
     internal SpotTargetAdmission? SpotTargetAdmission => KindData as SpotTargetAdmission;
 
     public ActorControlRecord? ActorControl => KindData as ActorControlRecord;
