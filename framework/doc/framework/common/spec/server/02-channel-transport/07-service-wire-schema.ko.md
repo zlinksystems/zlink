@@ -79,7 +79,7 @@ package는 `zlink.framework.service.v1`이고 C# namespace는 `Zlink.Framework.R
   다른 의미로 재사용하지 않는다. 어떤 ID가 reserved인지와 그 이유는 [06 §3](06-wire-protocol.ko.md#3-command-space)의 command 표가 소유하고,
   `.proto`의 `reserved` 선언은 그 표와 같아야 한다([§12](#12-검증-요구)의 생성 검사가 대조한다).
 - **첫 frame은 head와 metadata를 함께 담는다.** metadata는 command message의 `MetadataFrame` 필드이며 필드가 있으면
-  metadata가 있는 것이다. frame 구조를 정하는 flag byte는 없다([06 §2](06-wire-protocol.ko.md#2-record-framing과-decode)).
+  metadata가 있는 것이다. entry가 없는 `MetadataFrame`은 validator가 거부한다 — 없는 metadata는 필드를 두지 않는 한 가지로만 쓴다. frame 구조를 정하는 flag byte는 없다([06 §2](06-wire-protocol.ko.md#2-record-framing과-decode)).
 - **metadata를 허용하지 않는 command는 `.proto`에 `metadata` 필드가 없다.** 금지를 schema가 표현하므로 별도 validator 규칙을 두지 않는다.
 - **application payload는 `ServiceRecord`에 담지 않는다.** payload는 첫 frame 옆의 별도 frame이며 그 내용은 serializer가 만든
   raw bytes다. Framework는 payload bytes를 `ServiceRecord`나 다른 envelope 안으로 복사하지 않는다. payload의 packet name과
@@ -125,6 +125,8 @@ package는 `zlink.framework.service.v1`이고 C# namespace는 `Zlink.Framework.R
   바로 둔다. wrapper는 필드마다 tag·길이·할당을 더하기 때문이다. 이름 붙은 타입의 범위·형식 규칙은 validator가 필드별로
   적용하고, 이름은 `.proto` 주석과 validator 규칙 이름으로 남긴다. 둘 이상의 필드로 이루어진 값(`OperationId`, `RelocationId`
   같은 identity)은 message로 둔다.
+- **"없음"은 필드가 없는 것 하나로만 표현한다.** 0·빈 문자열·빈 message를 "없음"의 다른 표기로 쓰지 않는다. "없음"이 뜻을 가지는
+  필드는 `optional`이나 message 필드로 두고, 옛 형식의 legacy 0·빈 값·0/0 identity 표기는 쓰지 않는다.
 - **`oneof`만 쓰고, `map`을 쓰지 않는다.** map은 중복과 순서를 숨기기 때문에 repeated entry를 쓴다. 정렬과 유일은 [§7](#7-closed-enum과-값의-검증)의 검사다.
 
 ## 7. Closed enum과 값의 검증
@@ -174,7 +176,7 @@ service wire는 host 사이의 내부 wire이며 버전이 `hello`에서 같음�
 저장소에 남는 bytes는 프로세스보다 오래 살아 형식 판별과 무결성이 필요하다. 그래서 envelope는 유지하고 body만 protobuf로 바꾼다.
 
 - **envelope.** magic 4 byte, formatVersion 1 byte, flags 2 byte(big-endian), body 길이 4 byte(big-endian), protobuf body, 그리고 magic부터
-  body까지를 덮는 CRC-32C(Castagnoli) 4 byte(big-endian)다.
+  body까지를 덮는 CRC-32C(Castagnoli) 4 byte(big-endian)다. 정의한 flag bit는 없으므로 flags가 0이 아니면 거부한다.
 - **formatVersion은 `2`다.** 옛 format 1 값은 "인식하지 못하는 format은 명시적으로 실패"([Redis Location Store §10](../05-location-relocation/02-location-store-redis.ko.md#10-검증-요구))로 처리되며 변환 경로가 없다.
 - **protobuf body로 바뀌는 durable format은 셋이며 이름이 `-v2`로 끝난다.** `instance-activation-recovery-v2`(`ZLIA`),
   `relocation-data-chunk-v2`(`ZLTC`), `relocation-manifest-v2`(`ZLTM`). 이름의 숫자는 formatVersion과 같다. body는 각각 같은 이름의 protobuf message다.

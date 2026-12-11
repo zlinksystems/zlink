@@ -90,7 +90,8 @@ The field number inside the oneof is the command ID, and each command has its ow
   never reused for another meaning. Which IDs are reserved and why is owned by the command table of
   [06 §3](06-wire-protocol.en.md#3-command-space); the `.proto` `reserved` declarations must match it (the generation check of [§12](#12-verification-requirements) compares them).
 - **The first frame carries the head and the metadata together.** Metadata is a `MetadataFrame` field of the command
-  message, and metadata is present when the field is present. There is no flag byte that determines the frame
+  message, and metadata is present when the field is present. The validator rejects a `MetadataFrame` with no entries; absent
+  metadata has one form only, the absent field. There is no flag byte that determines the frame
   structure ([06 §2](06-wire-protocol.en.md#2-record-framing-and-decode)).
 - **A command that does not allow metadata has no `metadata` field in the `.proto`.** The schema expresses the
   prohibition, so there is no separate validator rule.
@@ -149,6 +150,9 @@ there is no per-field table.
   directly as the field's scalar type, because a wrapper adds a tag, a length, and an allocation per field. The validator
   applies the range and format rules of a named type per field, and the name survives in the `.proto` comment and the
   validator rule name. A value made of more than one field (an identity such as `OperationId` or `RelocationId`) is a message.
+- **"Absent" has one form only: the field is not there.** 0, an empty string, or an empty message is not another spelling of
+  "absent". A field where absence carries meaning is `optional` or a message field; the legacy forms (0, empty value, 0/0 identity)
+  are not used.
 - **Only `oneof` is used, and `map` is not.** A map hides duplicates and order, so repeated entries are used. Sorting and
   uniqueness are the checks in [§7](#7-closed-enums-and-value-validation).
 
@@ -217,7 +221,7 @@ Bytes that remain in storage outlive the process and need format identification 
 the body becomes protobuf.
 
 - **The envelope.** A 4-byte magic, a 1-byte formatVersion, 2-byte flags (big-endian), a 4-byte body length (big-endian), the
-  protobuf body, and a 4-byte CRC-32C (Castagnoli) (big-endian) covering from the magic through the body.
+  protobuf body, and a 4-byte CRC-32C (Castagnoli) (big-endian) covering from the magic through the body. No flag bit is defined, so nonzero flags are rejected.
 - **formatVersion is `2`.** A format 1 value is handled by "an unrecognized format fails explicitly"
   ([Redis Location Store §10](../05-location-relocation/02-location-store-redis.en.md#10-verification-requirements)), and there is no conversion path.
 - **Three durable formats get a protobuf body, and their names end with `-v2`.** `instance-activation-recovery-v2` (`ZLIA`),
