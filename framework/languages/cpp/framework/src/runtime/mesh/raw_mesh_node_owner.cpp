@@ -22,6 +22,7 @@
 #include "runtime/transport/listener_identity.hpp"
 
 #include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/protocol/instance_spot_service_record.hpp"
 
 #include <service_wire_pilot_codec.hpp>
 
@@ -2397,13 +2398,15 @@ task_t<bool> raw_mesh_node_owner_t::send_instance_spot_follow (
   const protocol::spot_route_fence_t &target,
   std::uint8_t hop,
   std::optional<std::vector<std::uint8_t>> metadata,
-  zlink::message_t payload)
+  protocol::application_payload_t application)
 {
+    auto payload = protocol::encode_service_payload_frame (application);
+    auto header = protocol::encode_instance_spot_follow_service_record (
+      source, target, hop, metadata, application.packet_name (), application.content_type (),
+      payload.size ());
     co_return co_await send_with_header_result (
-      target.target_node_routing_id,
-      detail::backend::materialize_binding_part (
-        protocol::encode_instance_spot_follow_header (source, target, hop)),
-      std::move (payload), {}, false, std::move (metadata), target.target_node_generation)
+      target.target_node_routing_id, detail::backend::materialize_binding_part (std::move (header)),
+      std::move (payload), {}, false, {}, target.target_node_generation)
       == zlink::submit_result_t::ok;
 }
 
@@ -2412,12 +2415,12 @@ raw_mesh_node_owner_t::relay_instance_spot_send (protocol::instance_spot_activat
                                                  std::optional<std::vector<std::uint8_t>> metadata,
                                                  protocol::application_payload_t application)
 {
+    auto payload = protocol::encode_service_payload_frame (application);
+    auto wire = protocol::encode_instance_spot_service_record (
+      header, metadata, application.packet_name (), application.content_type (), payload.size ());
     co_return co_await send_with_header_result (
-      header.target.target_node_routing_id,
-      detail::backend::materialize_binding_part (
-        protocol::encode_instance_spot_activation_header (header)),
-      std::move (application), {}, false, std::move (metadata),
-      header.target.target_node_generation)
+      header.target.target_node_routing_id, detail::backend::materialize_binding_part (std::move (wire)),
+      std::move (payload), {}, false, {}, header.target.target_node_generation)
       == zlink::submit_result_t::ok;
 }
 
@@ -2484,11 +2487,19 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
         correlation = take_reply_route_id_locked ();
     }
     request.reply_route_id = correlation;
-    detail::backend::raw_message_t parts{
-      protocol::encode_instance_spot_activation_header (request)};
-    if (metadata)
-        parts.push_back (std::move (*metadata));
-    parts.push_back (protocol::encode_application_payload (application_payload));
+    detail::backend::raw_message_t parts;
+    if (target_routing_id == local.node_routing_id) {
+        parts.push_back (protocol::encode_instance_spot_activation_header (request));
+        if (metadata)
+            parts.push_back (std::move (*metadata));
+        parts.push_back (protocol::encode_application_payload (application_payload));
+    } else {
+        auto payload = protocol::encode_raw_application_payload (application_payload);
+        parts.push_back (protocol::encode_instance_spot_service_record (
+          request, metadata, application_payload.packet_name (), application_payload.content_type (),
+          payload.size ()));
+        parts.push_back (std::move (payload));
+    }
     const auto id = operation_id (local.lifecycle_generation, correlation);
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
     auto relocated_reply_packer = [correlation] (std::uint32_t terminal_result,
@@ -2542,27 +2553,24 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
             return;
         }
         try {
-            constexpr std::size_t header_part_count = 1;
-            constexpr std::size_t reply_with_payload_part_count = 2;
-            const auto reply_parts = detail::backend::copy_binding_parts (completion.parts);
-            if (reply_parts.empty () || reply_parts.size () > reply_with_payload_part_count)
-                throw protocol::service_wire_error_t (
-                  "Instance Spot activation reply has an invalid part count");
-            const auto reply = protocol::decode_reply_header (reply_parts.front ());
-            if (reply.correlation != correlation)
-                throw protocol::service_wire_error_t (
-                  "Instance Spot activation reply correlation does not match");
-            if (reply.terminal_result
-                  != static_cast<std::uint32_t> (protocol::request_terminal_result::ok)
-                && reply_parts.size () != header_part_count)
-                throw protocol::service_wire_error_t (
-                  "failed Instance Spot activation reply carries a payload");
-            if (reply_parts.size () == reply_with_payload_part_count)
-                (void) protocol::decode_application_payload (reply_parts[header_part_count], false);
+            const auto &parts = completion.parts;
+            if (parts.empty ())
+                throw protocol::service_wire_error_t ("Instance Spot activation reply has no head");
+            std::pair<std::string, std::string> descriptor;
+            const auto reply = protocol::decode_instance_spot_service_reply (
+              correlation, protocol::message_bytes (parts.front ()), parts.size (),
+              parts.size () > 1 ? std::optional{parts[1].size ()} : std::nullopt, descriptor);
             std::optional<zlink::message_t> payload;
-            if (reply_parts.size () == reply_with_payload_part_count)
-                payload =
-                  detail::backend::materialize_binding_part (reply_parts[header_part_count]);
+            if (parts.size () == 2) {
+                auto application =
+                  descriptor.first == protocol::framework_multipart_packet_name
+                    && descriptor.second == protocol::framework_multipart_content_type
+                    ? protocol::application_payload_t::from_parts (
+                        protocol::decode_service_multipart (parts[1].copy ()))
+                    : protocol::application_payload_t{
+                        std::move (descriptor.first), std::move (descriptor.second), parts[1].to_bytes ()};
+                payload = protocol::encode_application_payload_message (application);
+            }
             (void) operations->complete (id,
                                          relocated_reply_packer (reply.terminal_result,
                                                                  reply.failure_code,

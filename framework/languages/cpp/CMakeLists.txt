@@ -1480,6 +1480,24 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIER unit
     TIMEOUT 30)
 
+  add_executable(test_cpp_framework_instance_spot_service_record
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_service_record.cpp)
+  target_include_directories(test_cpp_framework_instance_spot_service_record PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  target_compile_definitions(test_cpp_framework_instance_spot_service_record PRIVATE
+    ZLINK_SERVICE_WIRE_GOLDEN_DIR="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden")
+  target_link_libraries(test_cpp_framework_instance_spot_service_record PRIVATE
+    zlink::framework protobuf::libprotobuf nlohmann_json::nlohmann_json)
+  add_dependencies(test_cpp_framework_instance_spot_service_record zlink_framework_service_wire_proto)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_instance_spot_service_record
+    COMMAND test_cpp_framework_instance_spot_service_record
+    LABELS "framework-unit;framework-foundation;protocol"
+    TIER unit
+    TIMEOUT 30)
+
   add_executable(test_cpp_framework_service_wire_proto_roundtrip
     tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_proto_roundtrip.cpp)
   target_compile_definitions(test_cpp_framework_service_wire_proto_roundtrip PRIVATE
@@ -2276,7 +2294,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_replay_identity.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_spot_host_relocation)
   target_include_directories(test_cpp_framework_spot_host_relocation PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
+  add_dependencies(test_cpp_framework_spot_host_relocation zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_spot_host_relocation PRIVATE opentelemetry-cpp::metrics)
   target_compile_definitions(test_cpp_framework_spot_host_relocation PRIVATE ZLINK_TEST_CHECK_CORE_CONTEXTS)
   set_tests_properties(test_cpp_framework_spot_host_relocation PROPERTIES

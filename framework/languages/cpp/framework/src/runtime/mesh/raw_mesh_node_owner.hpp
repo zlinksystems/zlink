@@ -417,7 +417,7 @@ class raw_mesh_node_owner_t
                                const protocol::spot_route_fence_t &target,
                                std::uint8_t hop,
                                std::optional<std::vector<std::uint8_t>> metadata,
-                               zlink::message_t payload);
+                               protocol::application_payload_t application);
     task_t<bool>
     send_instance_spot_activation (const std::vector<std::uint8_t> &target_routing_id,
                                    protocol::instance_spot_activation_header_t request,
