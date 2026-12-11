@@ -453,36 +453,27 @@ public sealed class ActorRelocationProtocolTests
         bool withPayload
     )
     {
-        var frames = ServiceWirePilotCodec.EncodeActorJoin28(
-            new(
-                42,
-                new ServiceWirePilotCodec.Fence(
-                    "actor-1",
-                    7,
-                    RoutingId.From("source-node").ToBytes().ToArray(),
-                    11,
-                    3,
-                    5
-                ),
-                false,
-                new ServiceWirePilotCodec.Fence(
-                    "target-spot",
-                    9,
-                    RoutingId.From("target-node").ToBytes().ToArray(),
-                    12,
-                    4,
-                    6
-                ),
-                withPayload
-                    ? new ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1(
-                        "JoinRequest",
-                        "application/json",
-                        [1, 2, 3]
-                    )
-                    : null
-            )
+        var request = new ActorJoinRequest(
+            42,
+            new ActorRef("actor-1", 7, "mesh", RoutingId.From("source-node")),
+            11,
+            3,
+            5,
+            false,
+            "target-spot",
+            9,
+            RoutingId.From("target-node"),
+            12,
+            4,
+            6
         );
-        var parts = frames.Select(Message.From).ToArray();
+        ZLinkApplicationPayloadEnvelope? application = withPayload
+            ? new("JoinRequest", "application/json", new byte[] { 1, 2, 3 })
+            : null;
+        var head = ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application);
+        Message[] parts = application is { } payload
+            ? [Message.From(head), Message.From(payload.Payload)]
+            : [Message.From(head)];
         try
         {
             var canonical = ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin(parts, "mesh");
@@ -510,7 +501,7 @@ public sealed class ActorRelocationProtocolTests
     [Fact]
     public void Malformed_canonical_actor_join_falls_back_without_dropping_legacy_dispatch()
     {
-        using var malformed = Message.From(new byte[] { 90, 77, 1, 28, 0, 0 });
+        using var malformed = Message.From(new byte[] { 0xe2, 0x01, 0x02, 0x08 });
 
         Assert.Null(ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin([malformed], "mesh"));
     }

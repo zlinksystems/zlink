@@ -1,3 +1,5 @@
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
@@ -112,13 +114,15 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
     {
         await using var fixture = await WireAdmissionFixture.CreateAsync();
         var request = fixture.CreateRequest();
-        var malformed = ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request);
-        Array.Resize(ref malformed, malformed.Length - 1);
-        Assert.Throws<EndOfStreamException>(() =>
-            ServiceWirePilotCodec.DecodeActorJoin28([malformed])
+        var malformed = Pb.ServiceRecord.Parser.ParseFrom(
+            ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request)
         );
+        malformed.ActorJoin.Actor.ActorObjectGeneration = 0;
+        var bytes = malformed.ToByteArray();
+        using (var frame = Message.From(bytes))
+            Assert.Null(ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin([frame], "mesh"));
 
-        var reply = await fixture.SendAsync(request, malformed);
+        var reply = await fixture.SendAsync(request, bytes);
 
         AssertTerminal(
             reply,
@@ -137,17 +141,33 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
     {
         await using var fixture = await WireAdmissionFixture.CreateAsync();
         var request = fixture.CreateRequest();
-        var head = new byte[13];
-        head[0] = 0x5a;
-        head[1] = 0x4d;
-        head[2] = 1;
-        head[3] = command;
-        head[4] = 0xff;
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(
-            head.AsSpan(5),
-            request.Correlation
-        );
-        var reply = await fixture.SendAsync(request, head);
+        var correlation = request.Correlation;
+        Pb.ServiceRecord invalid = (ServiceWireConstants.Command)command switch
+        {
+            ServiceWireConstants.Command.NodeRequest => new()
+            {
+                NodeRequest = new() { Correlation = correlation },
+            },
+            ServiceWireConstants.Command.ChannelRequest => new()
+            {
+                ChannelRequest = new() { Correlation = correlation },
+            },
+            ServiceWireConstants.Command.SpotRequest => new()
+            {
+                SpotRequest = new() { Correlation = correlation },
+            },
+            ServiceWireConstants.Command.ActorRequest => new()
+            {
+                ActorRequest = new() { Correlation = correlation },
+            },
+            ServiceWireConstants.Command.ActorJoin => new()
+            {
+                ActorJoin = new() { Correlation = correlation },
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(command)),
+        };
+
+        var reply = await fixture.SendAsync(request, invalid.ToByteArray());
         AssertTerminal(
             reply,
             RequestResult.ProtocolError,
@@ -160,12 +180,15 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
     {
         await using var fixture = await WireAdmissionFixture.CreateAsync();
         var request = fixture.CreateRequest();
-        byte[] head = [0x5a, 0x4d, 1, 19, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
-        await fixture.AssertDiscardedAsync(head);
-        await fixture.AssertOneWayDiscardedAsync(head.Concat(new byte[] { 0xff }).ToArray());
-        var validCorrelation = head.Concat(new byte[] { 0xff }).ToArray();
+        var correlatedInvalid = new Pb.ServiceRecord
+        {
+            ChannelRequest = new() { Correlation = request.Correlation },
+        }.ToByteArray();
+
+        await fixture.AssertDiscardedAsync(correlatedInvalid[..^1], correlatedInvalid);
+        await fixture.AssertOneWayDiscardedAsync(correlatedInvalid);
         AssertTerminal(
-            await fixture.SendAsync(request, validCorrelation),
+            await fixture.SendAsync(request, correlatedInvalid),
             RequestResult.ProtocolError,
             ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
         );
@@ -236,12 +259,13 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         ActorJoinRequest request
     )
     {
+        var application = new ZLinkApplicationPayloadEnvelope(
+            "JoinRequest", "application/json", "{}"u8.ToArray()
+        );
         using var head = Message.From(
-            ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request)
+            ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application)
         );
-        using var payload = Message.From(
-            ZLinkApplicationPayloadEnvelopeCodec.Encode("JoinRequest", "application/json", "{}"u8)
-        );
+        using var payload = Message.From(application.Payload);
         return source
             .Request()
             .Message(head)
@@ -260,14 +284,11 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
     {
         try
         {
-            var part = Assert.Single(parts);
-            Assert.True(
-                ZLinkServiceWireCodec.TryDecodeReply(
-                    part.AsReadOnlyMemory().Span,
-                    out var reply,
-                    out var error
-                )
-            );
+            Assert.Single(parts);
+            Assert.True(ZLinkServiceWireCodec.TryDecodeActorJoinReply(
+                parts, out var reply, out var completion, out var error
+            ));
+            Assert.Null(completion);
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
             Assert.Equal((int)expectedResult, reply.TerminalResult);
             Assert.Equal((uint)expectedCode, reply.FailureCode);
@@ -567,16 +588,13 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             byte[]? head = null
         )
         {
+            var application = new ZLinkApplicationPayloadEnvelope(
+                "JoinRequest", "application/json", "{}"u8.ToArray()
+            );
             using var requestHead = Message.From(
-                head ?? ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request)
+                head ?? ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application)
             );
-            using var payload = Message.From(
-                ZLinkApplicationPayloadEnvelopeCodec.Encode(
-                    "JoinRequest",
-                    "application/json",
-                    "{}"u8
-                )
-            );
+            using var payload = Message.From(application.Payload);
             var replyTask = _source
                 .Request()
                 .Message(requestHead)
@@ -588,7 +606,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             return await replyTask;
         }
 
-        internal async Task AssertDiscardedAsync(byte[] head)
+        internal async Task AssertDiscardedAsync(byte[] head, byte[] correlatedInvalid)
         {
             await using var monitor = Runtime.GetSpotNodeRuntime(MeshName).Node.OpenMeshMonitor();
             var errors = monitor.Status().ProtocolErrors;
@@ -603,7 +621,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             var failure = await Assert.ThrowsAsync<ZlinkRequestException>(() => pending);
             Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, failure.Result);
             AssertTerminal(
-                await SendAsync(CreateRequest(), head.Concat(new byte[] { 0xff }).ToArray()),
+                await SendAsync(CreateRequest(), correlatedInvalid),
                 RequestResult.ProtocolError,
                 ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
             );

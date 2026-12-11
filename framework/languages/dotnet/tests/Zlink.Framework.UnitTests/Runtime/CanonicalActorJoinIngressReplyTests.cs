@@ -266,13 +266,13 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         await using var runtime = await ConnectedRuntime.CreateAsync(null);
         var target = new CountingRelocationTarget();
         runtime.Target.SetCanonicalRelocationTarget(target);
-        var envelope = new ZLinkRelocationEnvelope(
-            Guid.NewGuid(),
+        var inventory = new ZLinkRelocationEnvelope(
+            Guid.ParseExact("00000000000000010000000000000001", "N"),
             1,
             new byte[32],
             [
                 new ZLinkRelocationParticipantEnvelope(
-                    new ZLinkAuthorityKey("actor:mesh:actor"),
+                    ZLinkActorAuthorityPayloadCodec.AuthorityKey("actor"),
                     ZLinkPlacementObjectKind.Actor,
                     1,
                     1,
@@ -282,7 +282,10 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
                 ),
             ]
         );
-        var payload = ZLinkRelocationTransferPayload.Create(envelope, 64 * 1024);
+        var payload = ZLinkRelocationTransferPayload.Create(
+            ZLinkCanonicalActorRelocationWriter.CreateInitial(inventory, applicationVersion: 1),
+            64 * 1024
+        );
         var prepare = new ZLinkServiceWireCodec.RelocationPrepareRecord(
             new(1, 1),
             1,
@@ -1028,15 +1031,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         var acceptedReply = await acceptedReplyTask.WaitAsync(TimeSpan.FromSeconds(2));
         try
         {
-            var reply = DecodeReply(acceptedReply, acceptedRequest.Correlation);
-            Assert.True(
-                ZLinkServiceWireCodec.TryDecodeActorJoinReply(
-                    reply,
-                    out var completion,
-                    out var error
-                )
-            );
-            Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
+            _ = DecodeJoinReply(acceptedReply, acceptedRequest.Correlation, out var completion);
             Assert.Equal(ActorJoinResult.Accepted, completion!.JoinResult);
             Assert.Equal(targetSpotId, completion.Spot!.Value.SpotId);
             Assert.Equal(targetSpot.LifecycleGeneration, completion.Spot.Value.SpotGeneration);
@@ -1068,13 +1063,13 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         var errorReply = await errorReplyTask.WaitAsync(TimeSpan.FromSeconds(2));
         try
         {
-            var reply = DecodeReply(errorReply, errorRequest.Correlation);
+            var reply = DecodeJoinReply(errorReply, errorRequest.Correlation, out var completion);
             Assert.Equal((int)RequestResult.InternalError, reply.TerminalResult);
             Assert.Equal(
                 (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed,
                 reply.FailureCode
             );
-            Assert.Empty(reply.Tail);
+            Assert.Null(completion);
         }
         finally
         {
@@ -1090,13 +1085,13 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             .WaitAsync(TimeSpan.FromSeconds(2));
         try
         {
-            var reply = DecodeReply(rejectedReply, rejectedRequest.Correlation);
+            var reply = DecodeJoinReply(rejectedReply, rejectedRequest.Correlation, out var completion);
             Assert.Equal((int)RequestResult.ProtocolError, reply.TerminalResult);
             Assert.Equal(
                 (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
                 reply.FailureCode
             );
-            Assert.Empty(reply.Tail);
+            Assert.Null(completion);
         }
         finally
         {
@@ -1276,15 +1271,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         var nextReply = await nextReplyTask.WaitAsync(TimeSpan.FromSeconds(2));
         try
         {
-            var reply = DecodeReply(nextReply, nextRequest.Correlation);
-            Assert.True(
-                ZLinkServiceWireCodec.TryDecodeActorJoinReply(
-                    reply,
-                    out var completion,
-                    out var error
-                )
-            );
-            Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
+            _ = DecodeJoinReply(nextReply, nextRequest.Correlation, out var completion);
             Assert.Equal(ActorJoinResult.Accepted, completion!.JoinResult);
             Assert.Equal(3, Volatile.Read(ref attempts));
         }
@@ -1365,15 +1352,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         var replacementReply = await replacementReplyTask.WaitAsync(TimeSpan.FromSeconds(2));
         try
         {
-            var reply = DecodeReply(replacementReply, replacementRequest.Correlation);
-            Assert.True(
-                ZLinkServiceWireCodec.TryDecodeActorJoinReply(
-                    reply,
-                    out var completion,
-                    out var error
-                )
-            );
-            Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
+            _ = DecodeJoinReply(replacementReply, replacementRequest.Correlation, out var completion);
             Assert.Equal(ActorJoinResult.Accepted, completion!.JoinResult);
             Assert.Equal(2, Volatile.Read(ref attempts));
         }
@@ -1820,17 +1799,9 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         var parts = await replyTask.WaitAsync(TimeSpan.FromSeconds(2));
         try
         {
-            var reply = DecodeReply(parts, request.Correlation);
+            var reply = DecodeJoinReply(parts, request.Correlation, out var completion);
             if (acceptedResult == SubmitResult.Ok)
             {
-                Assert.True(
-                    ZLinkServiceWireCodec.TryDecodeActorJoinReply(
-                        reply,
-                        out var completion,
-                        out var decodeError
-                    )
-                );
-                Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, decodeError);
                 Assert.Equal(ActorJoinResult.Accepted, completion!.JoinResult);
             }
             else
@@ -1876,16 +1847,13 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         ActorJoinRequest request
     )
     {
+        var application = new ZLinkApplicationPayloadEnvelope(
+            "ZLinkFrameworkActorJoinRequest", "application/json", "{}"u8.ToArray()
+        );
         using var head = Message.From(
-            ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request)
+            ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application)
         );
-        using var payload = Message.From(
-            ZLinkApplicationPayloadEnvelopeCodec.Encode(
-                "ZLinkFrameworkActorJoinRequest",
-                "application/json",
-                "{}"u8
-            )
-        );
+        using var payload = Message.From(application.Payload);
         return source
             .Request()
             .Message(head)
@@ -1907,6 +1875,21 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             .Timeout(TimeSpan.FromSeconds(2))
             .Async(CancellationToken.None)
             .Reply;
+    }
+
+    private static ZLinkServiceWireCodec.ReplyRecord DecodeJoinReply(
+        IReadOnlyList<Message> parts,
+        ulong correlation,
+        out ActorJoinReplyCompletion? completion
+    )
+    {
+        Assert.Single(parts);
+        Assert.True(ZLinkServiceWireCodec.TryDecodeActorJoinReply(
+            parts, out var reply, out completion, out var error
+        ));
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
+        Assert.Equal(correlation, reply.Correlation);
+        return reply;
     }
 
     private static ZLinkServiceWireCodec.ReplyRecord DecodeReply(
