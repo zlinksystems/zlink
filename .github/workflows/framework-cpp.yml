@@ -122,7 +122,6 @@ jobs:
       CORE_QUIC: ${{ matrix.quic }}
       QUIC_OPENSSL_VERSION: "3.5.10"
       QUIC_OPENSSL_SHA256: "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
-      QUIC_OPENSSL_PREFIX: ${{ runner.temp }}/framework-cpp-quic-openssl
     steps:
       - uses: actions/checkout@v5
 
@@ -143,9 +142,19 @@ jobs:
             { grep -l -r packages.microsoft.com /etc/apt/sources.list.d/ || true; } | xargs -r sudo rm -f
           fi
           sudo apt-get -o DPkg::Lock::Timeout=600 update
+          # The same packages as the Framework job's Core build. QUIC ON adds
+          # none: OpenSSL builds with perl and make (build-essential), msquic
+          # needs no nasm on Linux, and libnuma is optional.
           sudo apt-get -o DPkg::Lock::Timeout=600 install -y \
-            build-essential cmake ninja-build git pkg-config curl ca-certificates \
-            openssl libssl-dev libnuma1 perl python3-venv
+            build-essential cmake ninja-build git pkg-config curl openssl libssl-dev
+
+      - name: Resolve the static OpenSSL prefix for msquic
+        if: matrix.quic == 'ON'
+        shell: bash
+        run: |
+          # Outside RUNNER_TEMP: a self-hosted runner keeps RUNNER_TEMP between
+          # jobs, and the cache restores into a clean directory per version.
+          echo "QUIC_OPENSSL_PREFIX=${RUNNER_TOOL_CACHE}/framework-cpp-quic-openssl-${QUIC_OPENSSL_VERSION}-${QUIC_OPENSSL_SHA256:0:12}" >> "${GITHUB_ENV}"
 
       - name: Cache static OpenSSL for msquic
         if: matrix.quic == 'ON'
@@ -168,6 +177,7 @@ jobs:
           curl --fail --silent --show-error --location --output "${archive}" "${url}"
           printf '%s  %s\n' "${QUIC_OPENSSL_SHA256}" "${archive}" | sha256sum --check
           tar -xzf "${archive}" --strip-components=1
+          rm -rf -- "${QUIC_OPENSSL_PREFIX}"
           ./Configure no-shared no-tests -fPIC --prefix="${QUIC_OPENSSL_PREFIX}" --libdir=lib
           make -j"${BUILD_PARALLEL}"
           make install_sw
