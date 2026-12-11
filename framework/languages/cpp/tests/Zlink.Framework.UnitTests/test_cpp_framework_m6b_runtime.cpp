@@ -133,6 +133,7 @@ int main (int argc, char **argv)
     verify_bound_session_push_uses_session_registry_when_gateway_projection_rejects ();
     verify_bound_session_push_admission_uses_only_session_owned_fields ();
     verify_bound_session_push_source_does_not_prejudge_current_binding ();
+    verify_bound_session_push_to_local_session_owner_uses_local_admission ();
     verify_spot_id_contract ();
     verify_spot_route_fence_admission_precedes_body_decode ();
     verify_public_host_route_fence_reads_store_without_second_cache (false);

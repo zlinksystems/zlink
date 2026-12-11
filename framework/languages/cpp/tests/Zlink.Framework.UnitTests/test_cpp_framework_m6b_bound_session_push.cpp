@@ -268,4 +268,74 @@ void verify_bound_session_push_source_does_not_prejudge_current_binding ()
         .result ();
     assert (!submitted || submitted.value () != zlink::submit_result_t::not_found);
 }
+
+// A node is never its own peer: a push whose Session owner is this node (an
+// Actor relocated onto its Session owner, before route update command 44)
+// goes to the local Session owner admission instead of a peer send. A
+// current binding is delivered; a stale binding generation is accepted by the
+// mailbox and refused by the Session owner admission (no delivery), as a
+// remote push is.
+void verify_bound_session_push_to_local_session_owner_uses_local_admission ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+
+    auto session_owner = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = descriptor ("fw06-local-owner"),
+        .runtime_failures =
+          std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()}});
+    const auto self = session_owner->status ().routing_id ();
+    const stateful::object_ref_t bound_actor{
+      stateful::object_kind_t::actor, "fw06-local-actor", 7, 11, "m6b-mesh", self.to_string ()};
+    const auto connection = session_owner->sessions ().open ("fw06-local-session");
+    const auto [bind_error, binding] =
+      session_owner->sessions ().bind_remote (connection, bound_actor, 13, 17);
+    assert (bind_error == stateful::stateful_error_t::none);
+
+    std::atomic_int deliveries{0};
+    session_owner->configure_bound_session_operations (host::bound_session_operations_t{
+      .bind =
+        [] (const protocol::bound_session_bind_t &, const zlink::routing_id_t &, std::uint64_t,
+            const zlink::framework::location_owner_token_t &,
+            std::function<bool (std::uint32_t, std::uint32_t,
+                                std::optional<protocol::stream_bind_reply_tail_t>)>) {
+            using bind_result_t = host::bound_session_bind_operation_result_t;
+            return zlink::framework::task_t<bind_result_t> (
+              zlink::framework::result_t<bind_result_t>::success (bind_result_t{}));
+        },
+      .send =
+        [&deliveries] (const protocol::bound_session_send_t &, std::vector<zlink::message_t>) {
+            deliveries.fetch_add (1, std::memory_order_acq_rel);
+            return stateful::stateful_error_t::none;
+        },
+      .replaced = [] (const protocol::bound_session_replaced_t &) {},
+      .commit_relocation_route = [] (const protocol::session_relocation_route_t &,
+                                     const stateful::stream_binding_t &,
+                                     const stateful::stream_binding_t &) { return false; },
+      .prepare_relocation_target_route = [] (const protocol::session_relocation_route_t &,
+                                             std::uint64_t) { return true; }});
+
+    const auto actor = actor_ref_access_t::make (
+      node_rid_t::from_string (self.to_string ()), "player", "fw06-local-actor", 7);
+    const auto noop_dispatch = [] (const host::ready_record_t &, const host::receive_record_t &,
+                                   std::vector<zlink::message_t>, auto) {};
+    const auto push = [&] (std::uint64_t binding_generation) {
+        const auto submitted =
+          session_owner
+            ->send_bound_session (actor, self, binding_generation, 11, 13,
+                                  {zlink::message_t::from (std::string ("{}"))})
+            .result ();
+        (void) session_owner->dispatch_ready (noop_dispatch).result ();
+        return submitted;
+    };
+
+    const auto current = push (binding.binding_generation);
+    assert (current && current.value () == zlink::submit_result_t::ok);
+    assert (deliveries.load (std::memory_order_acquire) == 1);
+    // Stale binding generation: admitted to the mailbox (ok), refused by the Session owner.
+    const auto stale = push (binding.binding_generation + 1);
+    assert (stale && stale.value () == zlink::submit_result_t::ok);
+    assert (deliveries.load (std::memory_order_acquire) == 1);
+}
 }
