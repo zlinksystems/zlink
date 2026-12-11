@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/spot_authority_fixture.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
@@ -920,6 +921,7 @@ class SpotWideAuthorityRelocation : public ActorAuthorityRelocation
         request.key = {placement_object_kind_t::user_spot, "golden-spot"};
         request.intent.stable_type = "Game.Spot";
         request.target = source;
+        request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
         request.capacity_bundle = {
           0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "Game.Spot", 1}};
         const auto reserved = repository.reserve (request).result ().value ();

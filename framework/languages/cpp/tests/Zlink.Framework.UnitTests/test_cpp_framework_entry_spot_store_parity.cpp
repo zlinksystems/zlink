@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/spot_authority_fixture.hpp"
 #include "../support/redis_location_options.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
@@ -68,7 +69,7 @@ write_results_t write_sequence (location_repository_t &store, placement_object_k
         request.key = {spot_kind, entry_id};
         request.intent.stable_type = "room";
         request.target = {"play", node_rid_t::from_string ("node-a"), 1, first_owner};
-        request.creating_payload = {std::byte{1}};
+        request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
         request.capacity_bundle = {0, 1, spot_type_capacity_delta_t{spot_kind, "room", 1}};
         return store.reserve (request).result ().value ();
     };
