@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using Npgsql;
 using Zlink.Framework.LocationProvider;
+using static Zlink.Framework.Locations.Postgresql.PostgresqlStorageFormat;
 using static Zlink.Framework.Locations.Postgresql.PostgresqlStore;
 
 namespace Zlink.Framework.Locations.Postgresql;
@@ -122,7 +123,7 @@ public sealed partial class ZLinkPostgresqlLocationStore
             while (true)
             {
                 var sql =
-                    $"SELECT key,value,version,expires_ms FROM {store.Records} WHERE namespace=@p0 AND key>=@p1 AND key>@p2"
+                    $"SELECT key,value,version,expires_ms FROM {store.Tables.Records} WHERE namespace=@p0 AND key>=@p1 AND key>@p2"
                     + (upper is null ? "" : " AND key<@p3")
                     + (upper is null ? " ORDER BY key LIMIT @p3" : " ORDER BY key LIMIT @p4");
                 object[] args = upper is null

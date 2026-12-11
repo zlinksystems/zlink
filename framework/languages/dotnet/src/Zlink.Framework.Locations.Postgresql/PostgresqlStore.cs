@@ -3,25 +3,25 @@ using System.Globalization;
 using System.Text;
 using Npgsql;
 using Zlink.Framework.LocationProvider;
+using static Zlink.Framework.Locations.Postgresql.PostgresqlStorageFormat;
 
 namespace Zlink.Framework.Locations.Postgresql;
 
 public sealed class ZLinkPostgresqlLocationOptions
 {
     public string ConnectionString { get; set; } = string.Empty;
-    public string Schema { get; set; } = "zlink";
+    public string Schema { get; set; } = DefaultSchema;
     public string Namespace { get; set; } = string.Empty;
-    public TimeSpan OperationTimeout { get; set; } = TimeSpan.FromSeconds(5);
+    public TimeSpan OperationTimeout { get; set; } =
+        TimeSpan.FromMilliseconds(DefaultOperationTimeoutMs);
 }
 
 internal sealed class PostgresqlStore : IAsyncDisposable
 {
-    internal const long MaxTime = PostgresqlStorageFormat.MaxTime;
     internal const int MaxPageBytes = 4 * 1024 * 1024;
-    internal static readonly UTF8Encoding Utf8 = PostgresqlStorageFormat.Utf8;
     internal readonly NpgsqlDataSource Source;
     internal readonly string Namespace;
-    internal readonly string Schema;
+    internal readonly PostgresqlTables Tables;
     private readonly TimeSpan timeout;
     private readonly object lifetime = new();
     private int active;
@@ -32,44 +32,22 @@ internal sealed class PostgresqlStore : IAsyncDisposable
     internal PostgresqlStore(ZLinkPostgresqlLocationOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        int namespaceBytes;
         try
         {
-            namespaceBytes = Utf8.GetByteCount(options.Namespace);
-            _ = Utf8.GetByteCount(options.Schema);
-        }
-        catch (EncoderFallbackException e)
-        {
-            throw new ArgumentException(
-                "Invalid PostgreSQL Store option encoding.",
-                nameof(options),
-                e
+            var connection = ValidateOptions(
+                options.ConnectionString,
+                options.Schema,
+                options.Namespace,
+                options.OperationTimeout
             );
-        }
-        if (
-            string.IsNullOrWhiteSpace(options.ConnectionString)
-            || string.IsNullOrEmpty(options.Namespace)
-            || options.Namespace.Contains('\0')
-            || namespaceBytes > 64
-            || string.IsNullOrEmpty(options.Schema)
-            || options.Schema.Contains('\0')
-            || options.OperationTimeout <= TimeSpan.Zero
-        )
-            throw new ArgumentException("Invalid PostgreSQL Store options.", nameof(options));
-        try
-        {
-            Source = NpgsqlDataSource.Create(options.ConnectionString);
+            Source = NpgsqlDataSource.Create(connection.ConnectionString);
         }
         catch (Exception e) when (e is ArgumentException or NpgsqlException)
         {
-            throw new ArgumentException(
-                "Invalid PostgreSQL connection string.",
-                nameof(options),
-                e
-            );
+            throw new ArgumentException("Invalid PostgreSQL Store options.", nameof(options), e);
         }
         Namespace = options.Namespace;
-        Schema = "\"" + options.Schema.Replace("\"", "\"\"") + "\"";
+        Tables = new(options.Schema);
         timeout = options.OperationTimeout;
     }
 
@@ -102,8 +80,7 @@ internal sealed class PostgresqlStore : IAsyncDisposable
 
     internal static async Task CheckPrimary(NpgsqlConnection connection, CancellationToken token)
     {
-        await using var command = Command(connection, null, "SELECT " + PrimaryPredicate);
-        if (await command.ExecuteScalarAsync(token) is not true)
+        if (!await IsWritablePrimary(connection, token))
             throw PrimaryFailure(connection);
     }
 
@@ -189,26 +166,6 @@ internal sealed class PostgresqlStore : IAsyncDisposable
         }
     }
 
-    internal static NpgsqlCommand Command(
-        NpgsqlConnection connection,
-        NpgsqlTransaction? transaction,
-        string sql,
-        params object[] args
-    )
-    {
-        var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = 0 };
-        for (var i = 0; i < args.Length; i++)
-            command.Parameters.AddWithValue("p" + i, args[i]);
-        return command;
-    }
-
-    internal string Clock => Schema + ".zlink_store_clock";
-    internal string Records => Schema + ".zlink_location_record";
-    internal string Blobs => Schema + ".zlink_relocation_blob";
-    internal string Versions => Schema + ".zlink_location_version";
-    internal const string PrimaryPredicate =
-        "NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'";
-
     internal async Task<long> Now(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -220,7 +177,7 @@ internal sealed class PostgresqlStore : IAsyncDisposable
         await using var command = Command(
             connection,
             transaction,
-            $"SELECT now_ms FROM {Clock} WHERE namespace=@p0"
+            $"SELECT now_ms FROM {Tables.Clock} WHERE namespace=@p0"
                 + (checkPrimary ? $" AND {PrimaryPredicate}" : "")
                 + (share ? " FOR SHARE" : ""),
             Namespace

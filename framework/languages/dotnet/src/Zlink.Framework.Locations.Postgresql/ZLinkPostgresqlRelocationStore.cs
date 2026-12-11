@@ -1,5 +1,6 @@
 using Npgsql;
 using Zlink.Framework.LocationProvider;
+using static Zlink.Framework.Locations.Postgresql.PostgresqlStorageFormat;
 using static Zlink.Framework.Locations.Postgresql.PostgresqlStore;
 
 namespace Zlink.Framework.Locations.Postgresql;
@@ -58,7 +59,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 var insert = Command(
                     connection,
                     transaction,
-                    $"INSERT INTO {store.Blobs}(namespace,reference,payload,expires_ms) VALUES(@p0,@p1,@p2,@p3) ON CONFLICT DO NOTHING",
+                    $"INSERT INTO {store.Tables.Blobs}(namespace,reference,payload,expires_ms) VALUES(@p0,@p1,@p2,@p3) ON CONFLICT DO NOTHING",
                     store.Namespace,
                     key,
                     payload,
@@ -78,7 +79,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 var query = Command(
                     connection,
                     transaction,
-                    $"SELECT payload,expires_ms FROM {store.Blobs} WHERE namespace=@p0 AND reference=@p1 FOR UPDATE",
+                    $"SELECT payload,expires_ms FROM {store.Tables.Blobs} WHERE namespace=@p0 AND reference=@p1 FOR UPDATE",
                     store.Namespace,
                     key
                 )
@@ -98,7 +99,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 await using var update = Command(
                     connection,
                     transaction,
-                    $"UPDATE {store.Blobs} SET payload=@p2,expires_ms=@p3 WHERE namespace=@p0 AND reference=@p1",
+                    $"UPDATE {store.Tables.Blobs} SET payload=@p2,expires_ms=@p3 WHERE namespace=@p0 AND reference=@p1",
                     store.Namespace,
                     key,
                     payload,
@@ -111,7 +112,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 await using var update = Command(
                     connection,
                     transaction,
-                    $"UPDATE {store.Blobs} SET expires_ms=@p2 WHERE namespace=@p0 AND reference=@p1",
+                    $"UPDATE {store.Tables.Blobs} SET expires_ms=@p2 WHERE namespace=@p0 AND reference=@p1",
                     store.Namespace,
                     key,
                     expires
@@ -146,7 +147,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                     await using var command = Command(
                         connection,
                         transaction,
-                        $"SELECT c.now_ms,b.payload,b.expires_ms FROM {store.Clock} c LEFT JOIN {store.Blobs} b ON b.namespace=c.namespace AND b.reference=@p1 WHERE c.namespace=@p0 AND {PrimaryPredicate}",
+                        $"SELECT c.now_ms,b.payload,b.expires_ms FROM {store.Tables.Clock} c LEFT JOIN {store.Tables.Blobs} b ON b.namespace=c.namespace AND b.reference=@p1 WHERE c.namespace=@p0 AND {PrimaryPredicate}",
                         store.Namespace,
                         key
                     );
@@ -204,7 +205,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 var query = Command(
                     connection,
                     transaction,
-                    $"SELECT expires_ms FROM {store.Blobs} WHERE namespace=@p0 AND reference=@p1 FOR UPDATE",
+                    $"SELECT expires_ms FROM {store.Tables.Blobs} WHERE namespace=@p0 AND reference=@p1 FOR UPDATE",
                     store.Namespace,
                     key
                 )
@@ -223,7 +224,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 var update = Command(
                     connection,
                     transaction,
-                    $"UPDATE {store.Blobs} SET expires_ms=@p2 WHERE namespace=@p0 AND reference=@p1 AND expires_ms>@p3",
+                    $"UPDATE {store.Tables.Blobs} SET expires_ms=@p2 WHERE namespace=@p0 AND reference=@p1 AND expires_ms>@p3",
                     store.Namespace,
                     key,
                     expires,
@@ -255,7 +256,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                     await using var command = Command(
                         connection,
                         transaction,
-                        $"DELETE FROM {store.Blobs} WHERE namespace=@p0 AND reference=@p1",
+                        $"DELETE FROM {store.Tables.Blobs} WHERE namespace=@p0 AND reference=@p1",
                         store.Namespace,
                         key
                     );

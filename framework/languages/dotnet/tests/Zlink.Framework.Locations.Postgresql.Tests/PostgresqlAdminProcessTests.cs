@@ -107,11 +107,11 @@ public sealed class PostgresqlAdminProcessTests
         await blocker.OpenAsync();
         await using var gate = await blocker.BeginTransactionAsync();
         await using var hold = new NpgsqlCommand(
-            "SELECT pg_advisory_xact_lock(hashtextextended(@ns,0))",
+            "SELECT pg_advisory_xact_lock(0, hashtext(CAST(@schema AS name)::text))",
             blocker,
             gate
         );
-        hold.Parameters.AddWithValue("ns", scope.Namespace);
+        hold.Parameters.AddWithValue("schema", scope.Schema);
         await hold.ExecuteNonQueryAsync();
 
         await using var first = scope.StartProcess("init");

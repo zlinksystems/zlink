@@ -3,6 +3,7 @@ using System.Text;
 using Npgsql;
 using Zlink.Framework.Internal;
 using Zlink.Framework.LocationProvider;
+using static Zlink.Framework.Locations.Postgresql.PostgresqlStorageFormat;
 using static Zlink.Framework.Locations.Postgresql.PostgresqlStore;
 
 namespace Zlink.Framework.Locations.Postgresql;
@@ -47,7 +48,7 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
                     await using var command = Command(
                         connection,
                         null,
-                        $"SELECT c.now_ms,r.value,r.version,r.expires_ms FROM {store.Clock} c LEFT JOIN {store.Records} r ON r.namespace=c.namespace AND r.key=@p1 WHERE c.namespace=@p0 AND {PrimaryPredicate}",
+                        $"SELECT c.now_ms,r.value,r.version,r.expires_ms FROM {store.Tables.Clock} c LEFT JOIN {store.Tables.Records} r ON r.namespace=c.namespace AND r.key=@p1 WHERE c.namespace=@p0 AND {PrimaryPredicate}",
                         store.Namespace,
                         bytes
                     );
@@ -184,18 +185,13 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
                     sql.Append("(@p").Append(i + 1).Append("::bytea)");
                 }
                 sql.Append(
-                    $") SELECT c.now_ms,k.key,r.value,r.version,r.expires_ms FROM {store.Clock} c CROSS JOIN keys k LEFT JOIN {store.Records} r ON r.namespace=c.namespace AND r.key=k.key WHERE c.namespace=@p0"
+                    $") SELECT c.now_ms,k.key,r.value,r.version,r.expires_ms FROM {store.Tables.Clock} c CROSS JOIN keys k LEFT JOIN {store.Tables.Records} r ON r.namespace=c.namespace AND r.key=k.key WHERE c.namespace=@p0"
                 );
                 var args = new object[keys.Length + 1];
                 args[0] = store.Namespace;
                 for (var i = 0; i < keys.Length; i++)
                     args[i + 1] = Key(keys[i].Value);
-                await using var command = Command(
-                    connection,
-                    transaction,
-                    sql.ToString(),
-                    args
-                );
+                await using var command = Command(connection, transaction, sql.ToString(), args);
                 await using var reader = await command.ExecuteReaderAsync(token);
                 long? observed = null;
                 while (await reader.ReadAsync(token))
@@ -276,7 +272,7 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
                 await using var command = Command(
                     connection,
                     transaction,
-                    $"INSERT INTO {store.Records}(namespace,key,value,version,expires_ms) "
+                    $"INSERT INTO {store.Tables.Records}(namespace,key,value,version,expires_ms) "
                         + "SELECT @p0,key,value,nextval(@p4::regclass),NULLIF(expiry,-1) "
                         + "FROM unnest(@p1::bytea[],@p2::bytea[],@p3::bigint[]) AS input(key,value,expiry) "
                         + "ON CONFLICT(namespace,key) DO UPDATE SET value=EXCLUDED.value,version=EXCLUDED.version,expires_ms=EXCLUDED.expires_ms RETURNING key,version",
@@ -284,7 +280,7 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
                     putKeys.ToArray(),
                     putValues.ToArray(),
                     putExpiries.ToArray(),
-                    store.Versions
+                    store.Tables.Versions
                 );
                 await using var reader = await command.ExecuteReaderAsync(token);
                 while (await reader.ReadAsync(token))
@@ -300,7 +296,7 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
                 await using var command = Command(
                     connection,
                     transaction,
-                    $"DELETE FROM {store.Records} WHERE namespace=@p0 AND key=ANY(@p1::bytea[])",
+                    $"DELETE FROM {store.Tables.Records} WHERE namespace=@p0 AND key=ANY(@p1::bytea[])",
                     store.Namespace,
                     deleteKeys.ToArray()
                 );

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Npgsql;
 using Zlink.Framework.Locations.Postgresql;
+using static Zlink.Framework.Locations.Postgresql.PostgresqlStorageFormat;
 
 if (args.Length != 3 || args[1] != "--config" || args[0] is not ("init" or "run" or "cleanup"))
 {
@@ -18,18 +19,12 @@ try
             File.ReadAllText(args[2], new UTF8Encoding(false, true)),
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true }
         ) ?? throw new ArgumentException();
-    if (
-        string.IsNullOrWhiteSpace(config.ConnectionString)
-        || string.IsNullOrEmpty(config.Namespace)
-        || PostgresqlStorageFormat.Utf8.GetByteCount(config.Namespace) > 64
-        || config.Namespace.Contains('\0')
-        || string.IsNullOrEmpty(config.Schema)
-        || config.Schema.Contains('\0')
-        || config.OperationTimeout <= 0
-        || config.OperationTimeout > TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMillisecond
-    )
-        throw new ArgumentException();
-    var builder = new NpgsqlConnectionStringBuilder(config.ConnectionString);
+    var builder = ValidateOptions(
+        config.ConnectionString,
+        config.Schema,
+        config.Namespace,
+        TimeSpan.FromTicks(checked(config.OperationTimeout * TimeSpan.TicksPerMillisecond))
+    );
     if (config.PasswordFile is not null)
         builder.Password = File.ReadAllText(config.PasswordFile).TrimEnd('\r', '\n');
     config = config with { ConnectionString = builder.ConnectionString };
@@ -40,6 +35,7 @@ catch (Exception e)
                 or IOException
                 or UnauthorizedAccessException
                 or JsonException
+                or OverflowException
                 or NpgsqlException
                 or System.Security.SecurityException
     )
@@ -47,11 +43,7 @@ catch (Exception e)
     Console.Error.WriteLine("Invalid configuration.");
     return 1;
 }
-var schema = "\"" + config.Schema.Replace("\"", "\"\"") + "\"";
-var clock = schema + ".zlink_store_clock";
-var records = schema + ".zlink_location_record";
-var blobs = schema + ".zlink_relocation_blob";
-var versions = schema + ".zlink_location_version";
+var tables = new PostgresqlTables(config.Schema);
 using var shutdown = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
 {
@@ -87,22 +79,12 @@ try
         return await Cleanup();
     return await Run();
 
-    async Task<NpgsqlConnection> Open(CancellationToken token)
+    async Task<NpgsqlConnection> Open(NpgsqlDataSource source, CancellationToken token)
     {
-        var connection = await dataSource.OpenConnectionAsync(token);
+        var connection = await source.OpenConnectionAsync(token);
         try
         {
-            await using var command = Command(
-                connection,
-                null,
-                "SELECT pg_is_in_recovery(),current_setting('transaction_read_only')"
-            );
-            await using var reader = await command.ExecuteReaderAsync(token);
-            if (
-                !await reader.ReadAsync(token)
-                || reader.GetBoolean(0)
-                || reader.GetString(1) != "off"
-            )
+            if (!await IsWritablePrimary(connection, token))
                 throw new NotWritablePrimary();
             return connection;
         }
@@ -111,18 +93,6 @@ try
             await connection.DisposeAsync();
             throw;
         }
-    }
-    NpgsqlCommand Command(
-        NpgsqlConnection connection,
-        NpgsqlTransaction? transaction,
-        string sql,
-        params object[] values
-    )
-    {
-        var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = 0 };
-        for (var i = 0; i < values.Length; i++)
-            command.Parameters.AddWithValue("p" + i, values[i]);
-        return command;
     }
     async Task<(long Now, long Revision)> ReadClock(
         NpgsqlConnection connection,
@@ -133,7 +103,7 @@ try
         await using var command = Command(
             connection,
             transaction,
-            $"SELECT now_ms,clock_revision FROM {clock} WHERE namespace=@p0",
+            $"SELECT now_ms,clock_revision FROM {tables.Clock} WHERE namespace=@p0",
             config.Namespace
         );
         await using var reader = await command.ExecuteReaderAsync(token);
@@ -141,7 +111,7 @@ try
             throw new MissingClock();
         var now = reader.GetInt64(0);
         var revision = reader.GetInt64(1);
-        if (now is < 0 or > PostgresqlStorageFormat.MaxTime || revision < 0)
+        if (now is < 0 or > MaxTime || revision < 0)
             throw new InvalidOperationException();
         return (now, revision);
     }
@@ -155,14 +125,15 @@ try
     async Task<int> Init()
     {
         using var timeout = Timeout();
-        await using var connection = await Open(timeout.Token);
+        await using var connection = await Open(dataSource, timeout.Token);
         await using var transaction = await connection.BeginTransactionAsync(timeout.Token);
+        // Key by the actual PostgreSQL schema name, including identifier truncation.
         await using (
             var lockCommand = Command(
                 connection,
                 transaction,
-                "SELECT pg_advisory_xact_lock(hashtextextended(@p0,0))",
-                config.Namespace
+                "SELECT pg_advisory_xact_lock(0, hashtext(CAST(@p0 AS name)::text))",
+                config.Schema
             )
         )
             await lockCommand.ExecuteNonQueryAsync(timeout.Token);
@@ -171,13 +142,13 @@ try
                 connection,
                 transaction,
                 $"""
-                CREATE SCHEMA IF NOT EXISTS {schema};
-                CREATE TABLE IF NOT EXISTS {clock}(namespace text PRIMARY KEY,now_ms bigint NOT NULL,clock_revision bigint NOT NULL);
-                CREATE TABLE IF NOT EXISTS {records}(namespace text NOT NULL,key bytea NOT NULL,value bytea NOT NULL,version bigint NOT NULL,expires_ms bigint NULL,PRIMARY KEY(namespace,key));
-                CREATE INDEX IF NOT EXISTS zlink_location_record_expiry ON {records}(namespace,expires_ms) WHERE expires_ms IS NOT NULL;
-                CREATE TABLE IF NOT EXISTS {blobs}(namespace text NOT NULL,reference bytea NOT NULL,payload bytea NOT NULL,expires_ms bigint NOT NULL,PRIMARY KEY(namespace,reference));
-                CREATE INDEX IF NOT EXISTS zlink_relocation_blob_expiry ON {blobs}(namespace,expires_ms);
-                CREATE SEQUENCE IF NOT EXISTS {versions} AS bigint MINVALUE 1 NO CYCLE;
+                CREATE SCHEMA IF NOT EXISTS {tables.Schema};
+                CREATE TABLE IF NOT EXISTS {tables.Clock}(namespace text PRIMARY KEY,now_ms bigint NOT NULL,clock_revision bigint NOT NULL);
+                CREATE TABLE IF NOT EXISTS {tables.Records}(namespace text NOT NULL,key bytea NOT NULL,value bytea NOT NULL,version bigint NOT NULL,expires_ms bigint NULL,PRIMARY KEY(namespace,key));
+                CREATE INDEX IF NOT EXISTS zlink_location_record_expiry ON {tables.Records}(namespace,expires_ms) WHERE expires_ms IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS {tables.Blobs}(namespace text NOT NULL,reference bytea NOT NULL,payload bytea NOT NULL,expires_ms bigint NOT NULL,PRIMARY KEY(namespace,reference));
+                CREATE INDEX IF NOT EXISTS zlink_relocation_blob_expiry ON {tables.Blobs}(namespace,expires_ms);
+                CREATE SEQUENCE IF NOT EXISTS {tables.Versions} AS bigint MINVALUE 1 NO CYCLE;
                 """
             )
         )
@@ -186,7 +157,7 @@ try
             var check = Command(
                 connection,
                 transaction,
-                $"SELECT EXISTS(SELECT 1 FROM {clock} WHERE namespace=@p0) OR EXISTS(SELECT 1 FROM {records} WHERE namespace=@p0) OR EXISTS(SELECT 1 FROM {blobs} WHERE namespace=@p0)",
+                $"SELECT EXISTS(SELECT 1 FROM {tables.Clock} WHERE namespace=@p0) OR EXISTS(SELECT 1 FROM {tables.Records} WHERE namespace=@p0) OR EXISTS(SELECT 1 FROM {tables.Blobs} WHERE namespace=@p0)",
                 config.Namespace
             )
         )
@@ -196,7 +167,7 @@ try
             var insert = Command(
                 connection,
                 transaction,
-                $"INSERT INTO {clock}(namespace,now_ms,clock_revision) VALUES(@p0,@p1,0)",
+                $"INSERT INTO {tables.Clock}(namespace,now_ms,clock_revision) VALUES(@p0,@p1,0)",
                 config.Namespace,
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             )
@@ -207,160 +178,194 @@ try
     }
     async Task<int> Run()
     {
+        // Cleanup must not consume the clock updater's last pooled connection.
+        await using var cleanupSource = NpgsqlDataSource.Create(config.ConnectionString);
+        Task<CleanupPhase?>? pending = null;
         var lastCleanup = Stopwatch.GetTimestamp();
-        while (!shutdown.IsCancellationRequested)
+        CleanupPhase? phase = null;
+        try
         {
-            try
+            while (!shutdown.IsCancellationRequested)
             {
-                using var timeout = Timeout();
-                await using var connection = await Open(timeout.Token);
-                var (now, revision) = await ReadClock(connection, null, timeout.Token);
-                var started = Stopwatch.GetTimestamp();
-                await Task.Delay(TimeSpan.FromSeconds(1), shutdown.Token);
-                using var checkTimeout = Timeout();
-                var (current, currentRevision) = await ReadClock(
-                    connection,
-                    null,
-                    checkTimeout.Token
-                );
-                if (shutdown.IsCancellationRequested)
-                    break;
-                if (revision == currentRevision)
-                {
-                    var elapsed =
-                        Stopwatch.GetElapsedTime(started).Ticks / TimeSpan.TicksPerMillisecond;
-                    var increment = Math.Min(elapsed, 1000);
-                    var wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    if (wall > now + increment)
-                        increment = Math.Min(increment + 10, wall - now);
-                    if (increment > 0 && now <= PostgresqlStorageFormat.MaxTime - increment)
-                    {
-                        using var updateTimeout = Timeout();
-                        await using var update = Command(
-                            connection,
-                            null,
-                            $"UPDATE {clock} SET now_ms=@p1,clock_revision=@p2 WHERE namespace=@p0 AND clock_revision=@p3",
-                            config.Namespace,
-                            now + increment,
-                            revision + 1,
-                            revision
-                        );
-                        await update.ExecuteNonQueryAsync(updateTimeout.Token);
-                    }
-                }
-                if (
-                    !shutdown.IsCancellationRequested
-                    && Stopwatch.GetElapsedTime(lastCleanup) >= TimeSpan.FromSeconds(60)
-                )
-                {
-                    using var cleanupTimeout = Timeout();
-                    await CleanupPage(connection, cleanupTimeout.Token);
-                    lastCleanup = Stopwatch.GetTimestamp();
-                }
-            }
-            catch (MissingClock)
-            {
-                Console.Error.WriteLine("Store clock is missing.");
-                return 3;
-            }
-            catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception e)
-                when (e
-                        is NpgsqlException
-                            or IOException
-                            or TimeoutException
-                            or OperationCanceledException
-                            or InvalidOperationException
-                            or System.Net.Sockets.SocketException
-                )
-            {
-                if (shutdown.IsCancellationRequested)
-                    break;
-                Console.Error.WriteLine("PostgreSQL Store operation failed.");
                 try
                 {
+                    using var timeout = Timeout();
+                    await using var connection = await Open(dataSource, timeout.Token);
+                    var (now, revision) = await ReadClock(connection, null, timeout.Token);
+                    var started = Stopwatch.GetTimestamp();
                     await Task.Delay(TimeSpan.FromSeconds(1), shutdown.Token);
+                    using var checkTimeout = Timeout();
+                    var (_, currentRevision) = await ReadClock(
+                        connection,
+                        null,
+                        checkTimeout.Token
+                    );
+                    if (shutdown.IsCancellationRequested)
+                        break;
+                    if (revision == currentRevision)
+                    {
+                        var elapsed =
+                            Stopwatch.GetElapsedTime(started).Ticks / TimeSpan.TicksPerMillisecond;
+                        var increment = Math.Min(elapsed, 1000);
+                        var wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        if (wall > now + increment)
+                            increment = Math.Min(increment + 10, wall - now);
+                        if (increment > 0 && now <= MaxTime - increment)
+                        {
+                            using var updateTimeout = Timeout();
+                            await using var update = Command(
+                                connection,
+                                null,
+                                $"UPDATE {tables.Clock} SET now_ms=@p1,clock_revision=@p2 WHERE namespace=@p0 AND clock_revision=@p3",
+                                config.Namespace,
+                                now + increment,
+                                revision + 1,
+                                revision
+                            );
+                            await update.ExecuteNonQueryAsync(updateTimeout.Token);
+                        }
+                    }
+                    if (pending is { IsCompleted: true })
+                    {
+                        var completed = pending;
+                        pending = null;
+                        phase = await completed;
+                    }
+                    if (
+                        phase is null
+                        && Stopwatch.GetElapsedTime(lastCleanup) >= TimeSpan.FromSeconds(60)
+                    )
+                    {
+                        lastCleanup = Stopwatch.GetTimestamp();
+                        phase = CleanupPhase.Records;
+                    }
+                    if (pending is null && phase is { } next && !shutdown.IsCancellationRequested)
+                        pending = RunCleanupPage(cleanupSource, next);
                 }
-                catch (OperationCanceledException)
+                catch (MissingClock)
+                {
+                    Console.Error.WriteLine("Store clock is missing.");
+                    return 3;
+                }
+                catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
                 {
                     break;
                 }
+                catch (Exception e) when (IsOperationFailure(e))
+                {
+                    if (shutdown.IsCancellationRequested)
+                        break;
+                    Console.Error.WriteLine("PostgreSQL Store operation failed.");
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(1), shutdown.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                }
             }
+            return 0;
         }
-        return 0;
+        finally
+        {
+            if (pending is not null)
+                await pending;
+        }
     }
+
+    async Task<CleanupPhase?> RunCleanupPage(NpgsqlDataSource source, CleanupPhase phase)
+    {
+        try
+        {
+            return await CleanupPage(source, phase);
+        }
+        catch (Exception e) when (IsOperationFailure(e))
+        {
+            Console.Error.WriteLine("PostgreSQL Store operation failed.");
+            return phase;
+        }
+    }
+
     async Task<int> Cleanup()
     {
-        using var timeout = Timeout();
-        await using var connection = await Open(timeout.Token);
-        await CleanupPage(connection, timeout.Token);
+        CleanupPhase? phase = CleanupPhase.Records;
+        while (phase is { } next)
+            phase = await CleanupPage(dataSource, next);
         return 0;
     }
-    async Task CleanupPage(NpgsqlConnection connection, CancellationToken token)
+
+    async Task<CleanupPhase?> CleanupPage(NpgsqlDataSource source, CleanupPhase phase)
     {
+        using var timeout = Timeout();
+        var token = timeout.Token;
+        await using var connection = await Open(source, token);
         var (now, _) = await ReadClock(connection, null, token);
-        while (true)
-        {
-            var batch = new List<(byte[] Key, long Version)>();
-            await using (
-                var find = Command(
-                    connection,
-                    null,
-                    $"SELECT key,version FROM {records} WHERE namespace=@p0 AND expires_ms<=@p1 ORDER BY expires_ms LIMIT 1000",
-                    config.Namespace,
-                    now
-                )
-            )
-            await using (var reader = await find.ExecuteReaderAsync(token))
-                while (await reader.ReadAsync(token))
-                    batch.Add((reader.GetFieldValue<byte[]>(0), reader.GetInt64(1)));
-            if (batch.Count == 0)
-                break;
-            await using var transaction = await connection.BeginTransactionAsync(token);
-            var locks = PostgresqlStorageFormat.OrderedUniqueLocks(
-                batch.Select(row => PostgresqlStorageFormat.LockNumber(config.Namespace, row.Key))
-            );
-            await using (
-                var acquire = Command(
-                    connection,
-                    transaction,
-                    PostgresqlStorageFormat.AcquireLocksSql,
-                    locks
-                )
-            )
-                await acquire.ExecuteNonQueryAsync(token);
-            await using (
-                var delete = Command(
-                    connection,
-                    transaction,
-                    $"DELETE FROM {records} AS record USING unnest(@p1::bytea[],@p2::bigint[]) AS expired(key,version) "
-                        + "WHERE record.namespace=@p0 AND record.key=expired.key AND record.version=expired.version AND record.expires_ms<=@p3",
-                    config.Namespace,
-                    batch.Select(row => row.Key).ToArray(),
-                    batch.Select(row => row.Version).ToArray(),
-                    now
-                )
-            )
-                await delete.ExecuteNonQueryAsync(token);
-            await transaction.CommitAsync(token);
-            if (batch.Count < 1000)
-                break;
-        }
-        while (true)
-        {
-            await using var delete = Command(
+        if (phase == CleanupPhase.Records)
+            return await CleanupRecordPage(connection, now, token)
+                ? CleanupPhase.Records
+                : CleanupPhase.Blobs;
+
+        await using var delete = Command(
+            connection,
+            null,
+            $"DELETE FROM {tables.Blobs} WHERE namespace=@p0 AND reference IN (SELECT reference FROM {tables.Blobs} WHERE namespace=@p0 AND expires_ms<=@p1 LIMIT 1000) AND expires_ms<=@p1",
+            config.Namespace,
+            now
+        );
+        return await delete.ExecuteNonQueryAsync(token) == 1000 ? CleanupPhase.Blobs : null;
+    }
+
+    async Task<bool> CleanupRecordPage(
+        NpgsqlConnection connection,
+        long now,
+        CancellationToken token
+    )
+    {
+        var batch = new List<(byte[] Key, long Version)>();
+        await using (
+            var find = Command(
                 connection,
                 null,
-                $"DELETE FROM {blobs} WHERE namespace=@p0 AND reference IN (SELECT reference FROM {blobs} WHERE namespace=@p0 AND expires_ms<=@p1 LIMIT 1000) AND expires_ms<=@p1",
+                $"SELECT key,version FROM {tables.Records} WHERE namespace=@p0 AND expires_ms<=@p1 ORDER BY expires_ms LIMIT 1000",
                 config.Namespace,
                 now
-            );
-            if (await delete.ExecuteNonQueryAsync(token) < 1000)
-                break;
-        }
+            )
+        )
+        await using (var reader = await find.ExecuteReaderAsync(token))
+            while (await reader.ReadAsync(token))
+                batch.Add((reader.GetFieldValue<byte[]>(0), reader.GetInt64(1)));
+        if (batch.Count == 0)
+            return false;
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        var locks = PostgresqlStorageFormat.OrderedUniqueLocks(
+            batch.Select(row => PostgresqlStorageFormat.LockNumber(config.Namespace, row.Key))
+        );
+        await using (
+            var acquire = Command(
+                connection,
+                transaction,
+                PostgresqlStorageFormat.AcquireLocksSql,
+                locks
+            )
+        )
+            await acquire.ExecuteNonQueryAsync(token);
+        await using (
+            var delete = Command(
+                connection,
+                transaction,
+                $"DELETE FROM {tables.Records} AS record USING unnest(@p1::bytea[],@p2::bigint[]) AS expired(key,version) "
+                    + "WHERE record.namespace=@p0 AND record.key=expired.key AND record.version=expired.version AND record.expires_ms<=@p3",
+                config.Namespace,
+                batch.Select(row => row.Key).ToArray(),
+                batch.Select(row => row.Version).ToArray(),
+                now
+            )
+        )
+            await delete.ExecuteNonQueryAsync(token);
+        await transaction.CommitAsync(token);
+        return batch.Count == 1000;
     }
 }
 catch (MissingClock)
@@ -368,27 +373,33 @@ catch (MissingClock)
     Console.Error.WriteLine("Store clock is missing.");
     return 3;
 }
-catch (Exception e)
-    when (e
-            is NotWritablePrimary
-                or NpgsqlException
-                or IOException
-                or TimeoutException
-                or OperationCanceledException
-                or InvalidOperationException
-                or System.Net.Sockets.SocketException
-    )
+catch (Exception e) when (e is NotWritablePrimary || IsOperationFailure(e))
 {
     Console.Error.WriteLine("PostgreSQL Store operation failed.");
     return 4;
 }
 
+static bool IsOperationFailure(Exception e) =>
+    e
+        is NpgsqlException
+            or IOException
+            or TimeoutException
+            or OperationCanceledException
+            or InvalidOperationException
+            or System.Net.Sockets.SocketException;
+
+internal enum CleanupPhase
+{
+    Records,
+    Blobs,
+}
+
 internal sealed record Config
 {
     public string ConnectionString { get; init; } = string.Empty;
-    public string Schema { get; init; } = "zlink";
+    public string Schema { get; init; } = DefaultSchema;
     public string Namespace { get; init; } = string.Empty;
-    public long OperationTimeout { get; init; } = 5000;
+    public long OperationTimeout { get; init; } = DefaultOperationTimeoutMs;
     public string? PasswordFile { get; init; }
 }
 
