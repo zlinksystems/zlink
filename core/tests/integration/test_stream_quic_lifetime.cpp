@@ -8,17 +8,23 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
 
+#include <dirent.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 namespace
 {
@@ -75,6 +81,8 @@ void *monitor;
 const QUIC_API_TABLE *quic;
 HQUIC registration;
 client_t clients[2];
+std::deque<client_t> limit_clients;
+int connection_limit = 32;
 tls_test_files_t tls_files;
 uint16_t port;
 int relay;
@@ -124,9 +132,8 @@ void terminate_context ()
     context = nullptr;
 }
 
-void start_client (client_t &client_, const char *alpn_ = alpn,
-                   bool datagrams_ = true, uint16_t port_ = 0,
-                   uint32_t version_ = 0)
+void open_client_configuration (client_t &client_, const char *alpn_,
+                                bool datagrams_, uint32_t version_)
 {
     auto name = protocol (alpn_);
     QUIC_SETTINGS settings = {};
@@ -151,14 +158,26 @@ void start_client (client_t &client_, const char *alpn_ = alpn,
     TEST_ASSERT_EQUAL_UINT (
       QUIC_STATUS_SUCCESS,
       quic->ConfigurationLoadCredential (client_.configuration, &credentials));
+}
+
+void start_client_connection (client_t &client_, HQUIC configuration_, uint16_t port_)
+{
     TEST_ASSERT_EQUAL_UINT (
       QUIC_STATUS_SUCCESS,
       quic->ConnectionOpen (registration, client_t::on_connection, &client_,
                             &client_.connection));
     TEST_ASSERT_TRUE (QUIC_SUCCEEDED (
-      quic->ConnectionStart (client_.connection, client_.configuration,
+      quic->ConnectionStart (client_.connection, configuration_,
                              QUIC_ADDRESS_FAMILY_INET, "127.0.0.1",
                              port_ ? port_ : port)));
+}
+
+void start_client (client_t &client_, const char *alpn_ = alpn,
+                   bool datagrams_ = true, uint16_t port_ = 0,
+                   uint32_t version_ = 0)
+{
+    open_client_configuration (client_, alpn_, datagrams_, version_);
+    start_client_connection (client_, client_.configuration, port_);
 }
 
 void bind_server (int linger_ = 0, int cap_ = 0, bool client_cert_ = false)
@@ -226,22 +245,23 @@ void expect_quiet ()
 }
 
 zlink_routing_id_t check_ready (const zlink_monitor_event_t &accepted,
-                                const zlink_monitor_event_t &ready)
+                                const zlink_monitor_event_t &ready,
+                                uint64_t count_ = 1)
 {
     TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_CONNECTION_READY, ready.event);
     TEST_ASSERT_NOT_EQUAL (0, accepted.connection_id);
     TEST_ASSERT_EQUAL_UINT64 (accepted.connection_id, ready.connection_id);
-    TEST_ASSERT_EQUAL_UINT64 (1, ready.value);
+    TEST_ASSERT_EQUAL_UINT64 (count_, ready.value);
     TEST_ASSERT_TRUE (ready.flags & ZLINK_MONITOR_EVENT_FLAG_CONNECTION_READY_EDGE);
     TEST_ASSERT_EQUAL_UINT (4, ready.routing_id.size);
     return ready.routing_id;
 }
 
-zlink_routing_id_t expect_ready ()
+zlink_routing_id_t expect_ready (uint64_t count_ = 1)
 {
     const auto accepted = expect_event (ZLINK_EVENT_ACCEPTED);
     TEST_ASSERT_EQUAL_UINT (0, accepted.routing_id.size);
-    return check_ready (accepted, expect_event (ZLINK_EVENT_CONNECTION_READY));
+    return check_ready (accepted, expect_event (ZLINK_EVENT_CONNECTION_READY), count_);
 }
 
 void expect_ready_count_zero ()
@@ -403,21 +423,100 @@ void test_missing_client_certificate ()
     expect_quiet ();
 }
 
-void test_connection_limit ()
+size_t fd_count ()
 {
-    bind_server (0, 1);
-    start_client (clients[0]);
-    const auto first = expect_ready ();
-    start_client (clients[1]);
-    wait_until ([] { return clients[1].stopped.load (); });
-    TEST_ASSERT_FALSE (clients[1].connected);
-    TEST_ASSERT_FALSE (clients[0].stopped);
-    expect_quiet ();
-    quic->ConnectionShutdown (clients[0].connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
-    const auto disconnected = expect_event (ZLINK_EVENT_DISCONNECTED);
-    TEST_ASSERT_EQUAL_MEMORY (first.data, disconnected.routing_id.data, first.size);
-    expect_ready_count_zero ();
-    expect_quiet ();
+    DIR *directory = opendir ("/proc/self/fd");
+    TEST_ASSERT_NOT_NULL (directory);
+    size_t count = 0;
+    while (const auto *entry = readdir (directory)) {
+        if (entry->d_name[0] != '.')
+            ++count;
+    }
+    TEST_ASSERT_EQUAL_INT (0, closedir (directory));
+    return count - 1; // Exclude the directory descriptor.
+}
+
+unsigned long rss_kib ()
+{
+    FILE *file = fopen ("/proc/self/smaps_rollup", "r");
+    if (!file)
+        return 0;
+    char line[128];
+    unsigned long kib = 0;
+    while (fgets (line, sizeof line, file)) {
+        if (sscanf (line, "Rss: %lu kB", &kib) == 1)
+            break;
+    }
+    fclose (file);
+    return kib;
+}
+
+uint64_t active_client_connections ()
+{
+    uint64_t counters[QUIC_PERF_COUNTER_MAX] = {};
+    uint32_t size = sizeof counters;
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, quic->GetParam (
+      nullptr, QUIC_PARAM_GLOBAL_PERF_COUNTERS, &size, counters));
+    return counters[QUIC_PERF_COUNTER_CONN_ACTIVE];
+}
+
+void test_connection_limit_reclaims_resources ()
+{
+    bind_server (0, connection_limit);
+    auto &configuration = clients[0].configuration;
+    open_client_configuration (clients[0], alpn, true, 0);
+    limit_clients.resize (connection_limit);
+    std::vector<zlink_routing_id_t> routes (limit_clients.size ());
+    const size_t idle_fds = fd_count ();
+    const auto idle_rss = rss_kib ();
+    TEST_ASSERT_EQUAL_UINT64 (0, active_client_connections ());
+
+    // Refilling the same listener verifies that every slot from the first
+    // wave was returned, including the last slot needed in the second wave.
+    for (int wave = 1; wave <= 2; ++wave) {
+        for (size_t i = 0; i < limit_clients.size (); ++i) {
+            start_client_connection (limit_clients[i], configuration, port);
+            routes[i] = expect_ready (i + 1);
+        }
+        const auto open_rss = rss_kib ();
+        const size_t open_fds = fd_count ();
+        TEST_ASSERT_EQUAL_UINT64 (limit_clients.size (), active_client_connections ());
+
+        auto &overflow = clients[1];
+        start_client_connection (overflow, configuration, port);
+        wait_until ([&] { return overflow.stopped.load () || overflow.connected.load (); });
+        // 08-stream.ko.md:148-149 fixes only that the extra connection does
+        // not complete and emits no Core event, not the transport status.
+        TEST_ASSERT_FALSE (overflow.connected);
+        expect_quiet ();
+        reset_client (overflow);
+
+        for (size_t i = 0; i < limit_clients.size (); ++i) {
+            TEST_ASSERT_FALSE (limit_clients[i].stopped);
+            quic->ConnectionShutdown (limit_clients[i].connection,
+                                      QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+            const auto disconnected = expect_event (ZLINK_EVENT_DISCONNECTED);
+            TEST_ASSERT_EQUAL_UINT (routes[i].size, disconnected.routing_id.size);
+            TEST_ASSERT_EQUAL_MEMORY (routes[i].data, disconnected.routing_id.data, routes[i].size);
+            const auto ready = expect_event (ZLINK_EVENT_CONNECTION_READY);
+            TEST_ASSERT_EQUAL_UINT64 (limit_clients.size () - i - 1, ready.value);
+        }
+        for (auto &client : limit_clients) {
+            wait_until ([&] { return client.stopped.load (); });
+            reset_client (client);
+        }
+        wait_until ([] { return active_client_connections () == 0; });
+        // MsQuic closes datapath sockets on its own thread after the
+        // connection counters drop, so wait for the descriptors themselves.
+        wait_until ([&] { return fd_count () == idle_fds; });
+        const size_t closed_fds = fd_count ();
+        const auto closed_rss = rss_kib ();
+        printf ("QUIC limit=%d wave=%d RSS_KiB idle=%lu open=%lu closed=%lu "
+                "FDs idle=%zu open=%zu closed=%zu active_client_handles_closed=0\n",
+                connection_limit, wave, idle_rss, open_rss, closed_rss,
+                idle_fds, open_fds, closed_fds);
+        TEST_ASSERT_EQUAL_UINT64 (idle_fds, closed_fds);
+    }
 }
 
 void test_options_and_bind ()
@@ -669,6 +768,9 @@ void tearDown ()
         terminate_context ();
     for (auto &client : clients)
         reset_client (client);
+    for (auto &client : limit_clients)
+        reset_client (client);
+    limit_clients.clear ();
     if (registration)
         quic->RegistrationClose (registration);
     registration = nullptr;
@@ -688,6 +790,19 @@ int main (int argc_, char **argv_)
         RUN_TEST (exit_with_live_quic_connection);
         return UNITY_END ();
     }
+    if (argc_ == 2 && strcmp (argv_[1], "--connection-limit-1000") == 0) {
+        connection_limit = 1000;
+        const auto initial_rss = rss_kib ();
+        RUN_TEST (test_connection_limit_reclaims_resources);
+        printf ("QUIC fixture RSS_KiB before_setup=%lu after_teardown=%lu\n",
+                initial_rss, rss_kib ());
+#ifdef __GLIBC__
+        // Report allocator-retained pages separately from untrimmed RSS.
+        malloc_trim (0);
+        printf ("QUIC fixture RSS_KiB after_malloc_trim=%lu\n", rss_kib ());
+#endif
+        return UNITY_END ();
+    }
     RUN_TEST (test_exit_without_context_term);
     RUN_TEST (test_version_negotiation_after_reopen);
     RUN_TEST (test_options_and_bind);
@@ -697,7 +812,7 @@ int main (int argc_, char **argv_)
     RUN_TEST (test_close_on_connect);
     RUN_TEST (test_datagram_required);
     RUN_TEST (test_missing_client_certificate);
-    RUN_TEST (test_connection_limit);
+    RUN_TEST (test_connection_limit_reclaims_resources);
     RUN_TEST (test_close_during_handshake);
     RUN_TEST (test_context_term_with_zero_linger);
     RUN_TEST (test_context_term_with_finite_linger);

@@ -221,7 +221,8 @@ void zlink::object_t::process_command (const command_t &cmd_)
             process_quic_callback (cmd_.args.quic_callback.event,
                                    cmd_.args.quic_callback.subject,
                                    cmd_.args.quic_callback.data,
-                                   cmd_.args.quic_callback.status);
+                                   cmd_.args.quic_callback.status,
+                                   cmd_.args.quic_callback.max_datagram_wire_size);
             process_seqnum ();
             break;
 
@@ -669,7 +670,8 @@ void zlink::object_t::process_term_ack ()
 }
 
 #ifdef ZLINK_WITH_QUIC_SERVER
-void zlink::object_t::process_quic_callback (unsigned char, void *, void *, uint32_t)
+void zlink::object_t::process_quic_callback (unsigned char, void *, void *, uint32_t,
+                                            uint16_t)
 {
     zlink_assert (false);
 }

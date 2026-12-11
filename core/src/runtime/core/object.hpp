@@ -147,7 +147,8 @@ class object_t
     virtual void process_conn_failed ();
 #ifdef ZLINK_WITH_QUIC_SERVER
     virtual void process_quic_callback (unsigned char event_, void *subject_,
-                                        void *data_, uint32_t status_);
+                                        void *data_, uint32_t status_,
+                                        uint16_t max_datagram_wire_size_);
     virtual void process_quic_disconnected (pipe_t *pipe_, uint64_t reason_);
 #endif
     virtual void process_transport_pair_owner_request (

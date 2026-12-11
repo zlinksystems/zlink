@@ -587,12 +587,14 @@ bool quic_listener_t::reserve_slot ()
     return false;
 }
 
-void quic_listener_t::post (callback_event event_, void *subject_, QUIC_STATUS status_, void *data_)
+void quic_listener_t::post (callback_event event_, void *subject_, QUIC_STATUS status_,
+                            void *data_, uint16_t max_datagram_wire_size_)
 {
     command_t command;
     command.destination = this;
     command.type = command_t::quic_callback;
-    command.args.quic_callback = {subject_, data_, status_, static_cast<unsigned char> (event_)};
+    command.args.quic_callback = {subject_, data_, status_, max_datagram_wire_size_,
+                                  static_cast<unsigned char> (event_)};
     // ListenerClose.md and ConnectionClose.md make Close the final call on
     // the handle. Once Close returns its callbacks can no longer post here.
     inc_seqnum ();
@@ -644,6 +646,7 @@ QUIC_STATUS QUIC_API quic_listener_t::on_connection (
               handle_, QUIC_PARAM_CONN_DATAGRAM_SEND_ENABLED, &size, &datagrams);
             if (QUIC_SUCCEEDED (status) && datagrams)
                 owner.post (callback_event::datagram_limit, &connection,
+                            QUIC_STATUS_SUCCESS, nullptr,
                             quic::initial_datagram_limit (*owner._api, handle_));
             owner.post (callback_event::connected, &connection,
                         QUIC_SUCCEEDED (status) && datagrams ? QUIC_STATUS_SUCCESS
@@ -673,6 +676,7 @@ QUIC_STATUS QUIC_API quic_listener_t::on_connection (
         case QUIC_CONNECTION_EVENT_DATAGRAM_STATE_CHANGED: {
             const auto &state = event_->DATAGRAM_STATE_CHANGED;
             owner.post (callback_event::datagram_limit, &connection,
+                        QUIC_STATUS_SUCCESS, nullptr,
                         state.SendEnabled ? state.MaxSendLength : 0);
             break;
         }
@@ -816,7 +820,8 @@ void quic_listener_t::finish (connection_t &connection_)
 }
 
 void quic_listener_t::process_quic_callback (unsigned char event_, void *subject_,
-                                            void *data_, uint32_t status_)
+                                            void *data_, uint32_t status_,
+                                            uint16_t max_datagram_wire_size_)
 {
     const auto event = static_cast<callback_event> (event_);
     switch (event) {
@@ -858,7 +863,7 @@ void quic_listener_t::process_quic_callback (unsigned char event_, void *subject
             }
             break;
         case callback_event::datagram_limit:
-            connection.outbox->set_datagram_limit (status_);
+            connection.outbox->set_datagram_limit (max_datagram_wire_size_);
             break;
         case callback_event::datagram_received: {
             const std::unique_ptr<connection_t::datagram_input_t> input (
