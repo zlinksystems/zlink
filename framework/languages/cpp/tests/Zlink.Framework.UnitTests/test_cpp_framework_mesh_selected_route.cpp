@@ -7,6 +7,7 @@
 // the new route admits through a new handshake, even when Core keeps the old
 // pipe as a standby and never reports it disconnected.
 
+#include "runtime/protocol/service_record_codec.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 
@@ -392,19 +393,32 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
         const auto admitted = target.topology ().peer (peer.node_routing_id);
         return admitted && admitted->ready;
     }));
-    for (const auto command : {17, 19, 22, 25, 28}) {
-        const bool protobuf = command == 17 || command == 19;
-        std::vector<std::uint8_t> head;
-        if (protobuf) {
-            protocol::application_payload_t payload{"Packet", "application/json", {}};
-            head = protocol::encode_route_mesh_send (
-              command == 19 ? std::optional<std::string_view>{"test"} : std::nullopt,
-              payload, 0, UINT64_MAX).to_bytes ();
-        } else {
-            head = protocol::encode_node_request_header (UINT64_MAX);
-            head[3] = static_cast<std::uint8_t> (command);
-            head[4] = 0xff;
+    namespace pb = zlink::framework::service::v1;
+    for (const auto command : {protocol::command::nodeRequest, protocol::command::channelRequest,
+                               protocol::command::spotRequest, protocol::command::actorRequest,
+                               protocol::command::actorJoin}) {
+        pb::ServiceRecord record;
+        switch (command) {
+            case protocol::command::nodeRequest:
+                record.mutable_node_request ()->set_correlation (UINT64_MAX);
+                break;
+            case protocol::command::channelRequest:
+                record.mutable_channel_request ()->set_correlation (UINT64_MAX);
+                break;
+            case protocol::command::spotRequest:
+                record.mutable_spot_request ()->set_correlation (UINT64_MAX);
+                break;
+            case protocol::command::actorRequest:
+                record.mutable_actor_request ()->set_correlation (UINT64_MAX);
+                break;
+            case protocol::command::actorJoin:
+                record.mutable_actor_join ()->set_correlation (UINT64_MAX);
+                break;
+            default:
+                FAIL () << "unexpected test command";
         }
+        const auto encoded = record.SerializeAsString ();
+        std::vector<std::uint8_t> head (encoded.begin (), encoded.end ());
         auto request = port.request (bytes ("decode-target"), {head}, 2s);
         bool rejected = false;
         ASSERT_TRUE (pump_until ({}, [&] {
@@ -420,18 +434,15 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
         const auto &completion = request.result ().value ();
         ASSERT_EQ (zlink::request_result_t::ok, completion.terminal);
         ASSERT_EQ (1u, completion.parts.size ());
-        const auto bytes = protocol::message_bytes (completion.parts.front ());
-        const auto reply = protobuf
-                             ? protocol::decode_route_mesh_reply (
-                                 static_cast<protocol::command> (command), UINT64_MAX, bytes, 1, {})
-                             : protocol::decode_reply_header (bytes);
+        const auto reply_head = protocol::message_bytes (completion.parts.front ());
+        const auto reply = protocol::decode_route_mesh_reply (command, UINT64_MAX, reply_head, 1, {});
         EXPECT_EQ (UINT64_MAX, reply.correlation);
         EXPECT_EQ (104u, reply.terminal_result);
         EXPECT_EQ (16u, reply.failure_code);
         EXPECT_EQ (
           0u, target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application));
 
-        head.resize (protobuf ? head.size () - 1 : 12);
+        head.pop_back ();
         auto truncated = port.request (bytes ("decode-target"), {head}, 20ms);
         rejected = false;
         ASSERT_TRUE (pump_until ({}, [&] {
@@ -447,8 +458,10 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
         ASSERT_TRUE (truncated.result ());
         EXPECT_EQ (zlink::request_result_t::timed_out, truncated.result ().value ().terminal);
     }
-    auto one_way = protocol::encode_node_request_header (UINT64_MAX);
-    one_way[4] = 0xff;
+    pb::ServiceRecord record;
+    record.mutable_node_request ()->set_correlation (UINT64_MAX);
+    const auto encoded = record.SerializeAsString ();
+    const std::vector<std::uint8_t> one_way (encoded.begin (), encoded.end ());
     ASSERT_TRUE (port.send (bytes ("decode-target"), {one_way}).result ().value ());
     bool rejected = false;
     ASSERT_TRUE (pump_until ({}, [&] {

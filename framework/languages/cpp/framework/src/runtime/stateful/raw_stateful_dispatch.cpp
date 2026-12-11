@@ -587,15 +587,18 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
         co_return co_await complete_relocated_source_async (owner, sequence, relay, std::nullopt);
     }
 
-    auto complete = foundation::completion_sink_t::with_reply (
-      [this, owner, sequence, operation = application.operation,
-                     reply_route = application.reply_route_id] (
-                      foundation::operation_terminal_t terminal,
-                      foundation::completion_payload_t completion_payload) {
-        auto bytes = std::move (completion_payload.frame.value ());
+    auto complete = foundation::completion_sink_t::with_reply ([this, owner, sequence,
+                                                                operation = application.operation,
+                                                                reply_route =
+                                                                  application.reply_route_id] (
+                                                                 foundation::operation_terminal_t
+                                                                   terminal,
+                                                                 foundation::completion_payload_t
+                                                                   completion_payload) {
+        const auto *failed = completion_payload.reply_status ();
         // A hop with no observed terminal retains the original delivery for
         // authority settlement. An explicit application failure is a reply.
-        if (terminal != foundation::operation_terminal_t::completed && bytes.is_empty ())
+        if (terminal != foundation::operation_terminal_t::completed && !failed)
             return;
         std::optional<protocol::application_payload_t> reply;
         protocol::reply_relay_t relay{
@@ -604,14 +607,13 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
             if (completion_payload.application)
                 reply = std::move (*completion_payload.application);
         } else {
-            const auto failed = protocol::decode_reply_header (protocol::message_bytes (bytes));
-            relay.terminal_result = failed.terminal_result;
-            relay.failure_code = static_cast<protocol::framework_error_code> (failed.failure_code);
+            relay.terminal_result = failed->terminal_result;
+            relay.failure_code = static_cast<protocol::framework_error_code> (failed->failure_code);
         }
         auto completion = std::make_shared<task_t<bool>> (
           complete_relocated_source_async (owner, sequence, relay, reply));
         detail::observe_task_completion (*completion, [completion] (const result_t<bool> &) {});
-      });
+    });
     bool sent = false;
     if (owner.kind == object_kind_t::actor) {
         protocol::actor_route_fence_t target{owner.key, owner.object_generation,      {},

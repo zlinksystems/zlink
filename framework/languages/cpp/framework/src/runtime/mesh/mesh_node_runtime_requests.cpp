@@ -407,17 +407,18 @@ void mesh_node_runtime_t::submit_node_request_reply (const zlink::routing_id_t &
 {
     runtime::foundation::operation_registry_t::callback_t completion;
     try {
-        completion = runtime::foundation::operation_registry_t::callback_t (
+        completion = runtime::foundation::completion_sink_t::with_reply (
           receiver.complete.template capture<runtime::foundation::operation_terminal_t,
-                                             result_t<zlink::message_t>> (
-            [host = _node, complete = receiver.complete.borrow (),
-             admitted = receiver.admitted] (runtime::foundation::operation_terminal_t terminal,
-                                            result_t<zlink::message_t> payload) mutable {
+                                             runtime::foundation::completion_payload_t> (
+            [host = _node, complete = receiver.complete.borrow (), admitted = receiver.admitted] (
+              runtime::foundation::operation_terminal_t terminal,
+              runtime::foundation::completion_payload_t payload) mutable {
                 try {
-                    const auto &message = payload.value ();
-                    const auto status = runtime::messaging::request_failure_mapper_t{}
-                                          .operation_reply_status (terminal, message)
-                                          .value ();
+                    const auto &message = payload.frame.value ();
+                    const auto status =
+                      runtime::messaging::request_failure_mapper_t{}
+                        .operation_reply_status (terminal, payload.reply_status ())
+                        .value ();
                     if (const auto failure = request_completion_failure (
                           status.terminal_result, status.failure_code, "MeshNode request"))
                         std::rethrow_exception (failure);

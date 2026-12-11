@@ -544,33 +544,16 @@ task_t<bool> public_host_runtime_t::activate_instance_spot_remote (
       target_node.to_bytes (), std::move (request), std::move (metadata),
       std::move (application_payload), timeout,
       foundation::completion_sink_t::with_reply (
-      [completion = std::move (completion)] (
-        foundation::operation_terminal_t terminal,
-        foundation::completion_payload_t reply_payload) mutable {
-          auto packed = std::move (reply_payload.frame.value ());
-          protocol::reply_header_t reply{};
-          std::optional<protocol::application_payload_t> application_reply;
-          if (terminal == foundation::operation_terminal_t::completed) {
-              try {
-                  reply = protocol::decode_reply_header (protocol::message_bytes (packed));
-                  if (reply_payload.application)
-                      application_reply = std::move (*reply_payload.application);
-              }
-              catch (const protocol::service_wire_error_t &) {
-                  //  Spec 32-framework-error-model:91-92 — a reply that can't
-                  //  be processed is ProtocolError, not a transport failure.
-                  //  Synthesize the protocolError wire terminal; the sink's
-                  //  reply_header_exception mapper classifies it.
-                  reply = {};
-                  reply.terminal_result = 104;
-                  //  requestProtocolError(16): the schema integrity rule
-                  //  forbids a typed terminal with failure none.
-                  reply.failure_code = 16;
-                  application_reply.reset ();
-              }
-          }
-          completion (terminal, reply, std::move (application_reply));
-      }));
+        [completion =
+           std::move (completion)] (foundation::operation_terminal_t terminal,
+                                    foundation::completion_payload_t reply_payload) mutable {
+            const auto *reply = reply_payload.reply_status ();
+            std::optional<protocol::application_payload_t> application_reply;
+            if (reply_payload.application)
+                application_reply = std::move (*reply_payload.application);
+            completion (terminal, reply ? *reply : protocol::reply_header_t{},
+                        std::move (application_reply));
+        }));
 }
 
 task_t<bool> public_host_runtime_t::send_instance_spot_activation_remote (
@@ -605,31 +588,12 @@ public_host_runtime_t::create_user_spot_remote (const zlink::routing_id_t &targe
                           std::nullopt);
               return;
           }
-          auto packed = std::move (reply_payload.frame.value ());
-          protocol::user_spot_create_reply_t reply{};
           std::optional<protocol::application_payload_t> application_reply;
-          if (terminal == foundation::operation_terminal_t::completed) {
-              try {
-                  reply = protocol::decode_user_spot_create_reply (protocol::message_bytes (packed));
-                  if (reply_payload.application)
-                      application_reply = std::move (*reply_payload.application);
-              }
-              catch (const protocol::service_wire_error_t &) {
-                  //  Spec 32-framework-error-model:91-92 — a reply that can't
-                  //  be processed is ProtocolError, not a transport failure.
-                  //  Synthesize the protocolError wire terminal so the
-                  //  consumer-side mapper classifies it correctly; the
-                  //  completed terminal is kept so the reply header is read.
-                  reply = {};
-                  reply.header.terminal_result = 104;
-                  //  requestProtocolError(16): the schema integrity rule
-                  //  forbids a typed terminal with failure none.
-                  reply.header.failure_code = 16;
-                  application_reply.reset ();
-              }
-          }
+          if (reply_payload.application)
+              application_reply = std::move (*reply_payload.application);
           completion (terminal,
-                      result_t<protocol::user_spot_create_reply_t>::success (std::move (reply)),
+                      result_t<protocol::user_spot_create_reply_t>::success (
+                        reply_payload.take_typed_reply<protocol::user_spot_create_reply_t> ()),
                       std::move (application_reply));
       }));
 }
@@ -680,29 +644,11 @@ public_host_runtime_t::create_actor_remote (zlink::routing_id_t target_node,
       [completion = std::move (completion)] (
         foundation::operation_terminal_t terminal,
         foundation::completion_payload_t reply_payload) mutable {
-          auto packed = std::move (reply_payload.frame.value ());
-          protocol::actor_create_reply_t reply;
           std::optional<protocol::application_payload_t> application_reply;
-          if (terminal == foundation::operation_terminal_t::completed) {
-              try {
-                  reply = protocol::decode_actor_create_reply (protocol::message_bytes (packed));
-                  if (reply_payload.application)
-                      application_reply = std::move (*reply_payload.application);
-              }
-              catch (const protocol::service_wire_error_t &) {
-                  //  Spec 32-framework-error-model:91-92 — a reply that can't
-                  //  be processed is ProtocolError, not a transport failure.
-                  //  Synthesize the protocolError wire terminal so the
-                  //  consumer-side mapper classifies it correctly.
-                  reply = {};
-                  reply.header.terminal_result = 104;
-                  //  requestProtocolError(16): the schema integrity rule
-                  //  forbids a typed terminal with failure none.
-                  reply.header.failure_code = 16;
-                  application_reply.reset ();
-              }
-          }
-          completion (terminal, std::move (reply), std::move (application_reply));
+          if (reply_payload.application)
+              application_reply = std::move (*reply_payload.application);
+          completion (terminal, reply_payload.take_typed_reply<protocol::actor_create_reply_t> (),
+                      std::move (application_reply));
       }));
 }
 
@@ -716,29 +662,13 @@ public_host_runtime_t::close_user_spot_remote (const zlink::routing_id_t &target
         throw std::invalid_argument ("User Spot close completion is required");
     co_return co_await _transport->request_user_spot_close (
       target_node.to_bytes (), std::move (request), deadline,
-      [completion = std::move (completion)] (
-        foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto packed = std::move (completion_payload.value ());
-          protocol::user_spot_close_reply_t reply;
-          if (terminal == foundation::operation_terminal_t::completed) {
-              try {
-                  reply = protocol::decode_user_spot_close_reply (protocol::message_bytes (packed));
-              }
-              catch (const protocol::service_wire_error_t &) {
-                  //  Spec 32-framework-error-model:91-92 — a reply that can't
-                  //  be processed is ProtocolError, not a transport failure.
-                  //  Synthesize the protocolError wire terminal so the
-                  //  consumer-side mapper classifies it correctly.
-                  reply = {};
-                  reply.header.terminal_result = 104;
-                  //  requestProtocolError(16): the schema integrity rule
-                  //  forbids a typed terminal with failure none.
-                  reply.header.failure_code = 16;
-              }
-          }
-          completion (terminal, std::move (reply));
-      });
+      foundation::completion_sink_t::with_reply (
+        [completion =
+           std::move (completion)] (foundation::operation_terminal_t terminal,
+                                    foundation::completion_payload_t reply_payload) mutable {
+            completion (terminal,
+                        reply_payload.take_typed_reply<protocol::user_spot_close_reply_t> ());
+        }));
 }
 
 spot_handle_t public_host_runtime_t::entry_spot ()

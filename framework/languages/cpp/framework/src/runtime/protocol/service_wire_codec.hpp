@@ -4,6 +4,7 @@
 #include "runtime/mesh/service_topology_registry.hpp"
 #include "runtime/operations/call_id.hpp"
 #include "runtime/protocol/application_envelope_encoder.hpp"
+#include "runtime/protocol/operation_reply.hpp"
 
 #include <service_wire_constants.hpp>
 #include <service_wire_pilot_codec.hpp>
@@ -809,29 +810,6 @@ struct session_relocation_route_t
                             const session_relocation_route_t &) = default;
 };
 
-struct reply_header_t
-{
-    static constexpr std::size_t encoded_size =
-      prefix_size + sizeof (std::uint64_t) + 2 * sizeof (std::uint32_t);
-    std::uint64_t correlation;
-    std::uint32_t terminal_result;
-    std::uint32_t failure_code;
-};
-
-struct stream_bind_reply_tail_t
-{
-    std::uint64_t binding_generation = 0;
-    std::uint64_t authority_owner_generation = 0;
-    std::optional<std::string> rejection_message;
-    friend bool operator== (const stream_bind_reply_tail_t &,
-                            const stream_bind_reply_tail_t &) = default;
-};
-struct stream_bind_reply_t
-{
-    reply_header_t header;
-    std::optional<stream_bind_reply_tail_t> binding;
-};
-
 struct user_spot_reservation_fence_t
 {
     std::string reservation_id;
@@ -937,43 +915,6 @@ struct user_spot_close_header_t
 
     friend bool operator== (const user_spot_close_header_t &,
                             const user_spot_close_header_t &) = default;
-};
-
-enum class user_spot_create_result_t : std::uint8_t
-{
-    existing = 1,
-    created = 2,
-    rejected = 3
-};
-
-struct user_spot_create_reply_t
-{
-    reply_header_t header;
-    user_spot_create_result_t result = user_spot_create_result_t::rejected;
-    std::string spot_id;
-    std::uint64_t object_generation = 0;
-};
-
-enum class actor_create_result_t : std::uint8_t
-{
-    existing = 1,
-    created = 2,
-    rejected = 3
-};
-
-struct actor_create_reply_t
-{
-    reply_header_t header;
-    actor_create_result_t result = actor_create_result_t::rejected;
-    std::vector<std::uint8_t> node_routing_id;
-    std::string actor_id;
-    std::uint64_t object_generation = 0;
-};
-
-struct user_spot_close_reply_t
-{
-    reply_header_t header;
-    bool closed = false;
 };
 
 /* service-wire-v1.schema.json: actor-join-result enum
@@ -1148,7 +1089,6 @@ instance_activation_recovery_t
 decode_instance_activation_recovery (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_user_spot_close_header (const user_spot_close_header_t &record);
 user_spot_close_header_t decode_user_spot_close_header (std::span<const std::uint8_t> bytes);
-service_wire_header_t decode_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_application_payload (const application_payload_t &payload);
 zlink::message_t encode_application_payload_message (const application_payload_t &payload);
 zlink::message_t
@@ -1200,40 +1140,6 @@ client_server_server_admission_t
 decode_client_server_server_admission (std::span<const std::uint8_t> bytes, command expected_kind);
 std::vector<std::uint8_t> encode_reject (std::uint32_t reason);
 std::uint32_t decode_reject (std::span<const std::uint8_t> bytes);
-std::vector<std::uint8_t> encode_reply_header (std::uint64_t correlation,
-                                               std::uint32_t terminal_result,
-                                               std::uint32_t failure_code);
-zlink::message_t encode_reply_header_message (std::uint64_t correlation,
-                                              std::uint32_t terminal_result,
-                                              std::uint32_t failure_code);
-reply_header_t decode_reply_header (std::span<const std::uint8_t> bytes);
-std::vector<std::uint8_t>
-encode_stream_bind_reply (std::uint64_t correlation,
-                          std::uint32_t terminal_result,
-                          std::uint32_t failure_code,
-                          std::optional<stream_bind_reply_tail_t> binding);
-stream_bind_reply_t decode_stream_bind_reply (std::span<const std::uint8_t> bytes);
-std::vector<std::uint8_t> encode_user_spot_create_reply (std::uint64_t correlation,
-                                                         std::uint32_t terminal_result,
-                                                         std::uint32_t failure_code,
-                                                         user_spot_create_result_t result,
-                                                         const std::string &spot_id,
-                                                         std::uint64_t object_generation);
-user_spot_create_reply_t decode_user_spot_create_reply (std::span<const std::uint8_t> bytes);
-std::vector<std::uint8_t>
-encode_actor_create_reply (std::uint64_t correlation,
-                           std::uint32_t terminal_result,
-                           std::uint32_t failure_code,
-                           actor_create_result_t result,
-                           const std::vector<std::uint8_t> &node_routing_id,
-                           const std::string &actor_id,
-                           std::uint64_t object_generation);
-actor_create_reply_t decode_actor_create_reply (std::span<const std::uint8_t> bytes);
-std::vector<std::uint8_t> encode_user_spot_close_reply (std::uint64_t correlation,
-                                                        std::uint32_t terminal_result,
-                                                        std::uint32_t failure_code,
-                                                        bool closed);
-user_spot_close_reply_t decode_user_spot_close_reply (std::span<const std::uint8_t> bytes);
 
 std::vector<std::uint8_t> encode_liveness (command kind, std::uint64_t probe_id);
 liveness_record_t decode_liveness (std::span<const std::uint8_t> bytes);

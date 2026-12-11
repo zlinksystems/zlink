@@ -21,7 +21,8 @@ bound_session_bind_request (const mesh::service_node_descriptor_t &target, std::
 void complete_bound_session_bind (
   mesh::raw_mesh_node_owner_t &source,
   mesh::raw_mesh_node_owner_t &target,
-  std::future<std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>> &completion,
+  std::future<std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>>
+    &completion,
   std::string_view expected_actor)
 {
     std::shared_ptr<mesh::service_mailbox_claim_t> claim;
@@ -59,9 +60,9 @@ void complete_bound_session_bind (
     assert (completion.wait_for (0ms) == std::future_status::ready);
     const auto settled = completion.get ();
     assert (settled.first == foundation::operation_terminal_t::completed);
-    const auto reply = protocol::decode_reply_header (settled.second);
-    assert (reply.terminal_result == 0 && reply.failure_code == 0);
+    const auto *reply = settled.second.reply_status ();
+    assert (reply && reply->terminal_result == 0 && reply->failure_code == 0);
     if (accepted)
-        assert (protocol::decode_stream_bind_reply (settled.second).binding == accepted);
+        assert (std::get<protocol::stream_bind_reply_t> (settled.second.reply).binding == accepted);
 }
 }

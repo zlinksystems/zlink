@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include "native_call_counter.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include <zlink/framework.hpp>
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -39,15 +40,11 @@ using fw::tests::native_call_scope_t;
 bool service_control_message (const void *data, std::size_t size) noexcept
 {
     const auto bytes = std::span (static_cast<const std::uint8_t *> (data), size);
-    if (bytes.size () < wire::prefix_size
-        || !std::equal (std::begin (wire::magic), std::end (wire::magic), bytes.begin ())
-        || bytes[sizeof (wire::magic)] != wire::wire_major)
+    fw::service::v1::ServiceRecord record;
+    if (!wire::parse_service_record_head (bytes, record))
         return false;
-    const auto header = wire::decode_header (bytes);
-    return header.kind == wire::command::hello || header.kind == wire::command::admit
-           || header.kind == wire::command::reject || header.kind == wire::command::update
-           || header.kind == wire::command::livenessProbe
-           || header.kind == wire::command::livenessAck;
+    return record.has_hello () || record.has_admit () || record.has_reject ()
+           || record.has_update () || record.has_liveness_probe () || record.has_liveness_ack ();
 }
 
 TEST (RequestNativeCounts, BorrowedCodecViewDoesNotInitializeAnUnusedNativeMessage)

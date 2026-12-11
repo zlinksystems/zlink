@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/mesh/route_mesh_connection_policy.hpp"
 #include "metric_test_reader.hpp"
 #include "mailbox_claim_fixture.hpp"
@@ -241,12 +242,9 @@ void verify_node_request_requires_remote_admission ()
     }
     assert (claim && claim->records.size () == 1);
     const auto &request = (*claim->records.front ());
-    assert (protocol::decode_header (protocol::message_bytes (request.parts ().front ())).kind
-            == protocol::command::nodeRequest);
+    assert (request.service_header ().kind == protocol::command::nodeRequest);
     assert (request.correlation && *request.correlation == 4242);
-    assert (protocol::decode_application_payload (protocol::message_bytes (request.parts ().at (1)))
-              .payload_bytes ()
-            == bytes ("request"));
+    assert (request.parts ().at (1).to_bytes () == bytes ("request"));
     assert (target.reply (request, {"DeferredReply", "application/json", bytes ("reply")}));
     assert (target.mailbox ().release (*claim));
 
@@ -260,8 +258,7 @@ void verify_node_request_requires_remote_admission ()
     assert (future.wait_for (0ms) == std::future_status::ready);
     const auto result = future.get ();
     assert (result.first == foundation::operation_terminal_t::completed);
-    assert (protocol::decode_application_payload (result.second).payload_bytes ()
-            == bytes ("reply"));
+    assert (result.second == bytes ("reply"));
     source.close ();
     target.close ();
 }
@@ -301,8 +298,10 @@ void verify_unadmitted_request_is_dropped_without_framework_queue ()
     zlink::received_t hello;
     assert (source.recv (hello) == 0);
     assert (hello.parts ().size () == 1);
-    assert (protocol::decode_header (hello.parts ().front ().to_bytes ()).kind
-            == protocol::command::hello);
+    service::v1::ServiceRecord record;
+    assert (protocol::parse_service_record_head (protocol::message_bytes (hello.parts ().front ()),
+                                                 record));
+    assert (record.has_hello ());
 
     // MeshNode §7.1: admission rejection is silent; only the original native deadline ends it.
     assert (await_native_request_terminal (std::move (request)).result ().value ()

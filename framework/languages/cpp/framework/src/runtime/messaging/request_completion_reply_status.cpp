@@ -7,7 +7,7 @@ namespace zlink::framework::runtime::messaging
 {
 result_t<request_wire_failure_t>
 request_failure_mapper_t::operation_reply_status (foundation::operation_terminal_t terminal,
-                                                  const zlink::message_t &payload) const
+                                                  const protocol::reply_header_t *reply) const
 {
     using operation_terminal_t = foundation::operation_terminal_t;
     using result_type = result_t<request_wire_failure_t>;
@@ -24,19 +24,15 @@ request_failure_mapper_t::operation_reply_status (foundation::operation_terminal
         case operation_terminal_t::route_unavailable:
             status = zlink::request_result_t::not_connected;
             break;
+        case operation_terminal_t::protocol_error:
+            status = zlink::request_result_t::protocol_error;
+            break;
         default:
             break;
     }
 
-    if (!payload.is_empty ()) {
-        try {
-            const auto reply = protocol::decode_reply_header (protocol::message_bytes (payload));
-            return result_type::success ({reply.terminal_result, reply.failure_code});
-        }
-        catch (const protocol::service_wire_error_t &) {
-            status = zlink::request_result_t::protocol_error;
-        }
-    }
+    if (reply)
+        return result_type::success ({reply->terminal_result, reply->failure_code});
     return result_type::success ({static_cast<std::uint32_t> (status), 0});
 }
 } // namespace zlink::framework::runtime::messaging

@@ -1876,7 +1876,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_include_directories(test_cpp_framework_m6b_runtime PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_dependencies(test_cpp_framework_m6b_runtime zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_m6b_runtime PRIVATE
     opentelemetry-cpp::metrics
     zlink_framework_m6b_runtime
@@ -3840,7 +3842,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-regression;channel;topology;liveness")
   target_use_zlink_gtest_main(test_cpp_framework_mesh_selected_route)
   target_include_directories(test_cpp_framework_mesh_selected_route PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${CMAKE_CURRENT_BINARY_DIR} ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_dependencies(test_cpp_framework_mesh_selected_route zlink_framework_service_wire_proto)
+  target_link_libraries(test_cpp_framework_mesh_selected_route PRIVATE protobuf::libprotobuf)
   add_zlink_framework_test(
     test_cpp_framework_durable_head_supply
     tests/Zlink.Framework.UnitTests/test_cpp_framework_durable_head_supply.cpp
@@ -4456,7 +4460,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_sources(test_cpp_framework_reply_codec_cost PRIVATE
     tests/support/allocation_counter.cpp)
   target_include_directories(test_cpp_framework_reply_codec_cost PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${CMAKE_CURRENT_BINARY_DIR} ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_dependencies(test_cpp_framework_reply_codec_cost zlink_framework_service_wire_proto)
+  target_link_libraries(test_cpp_framework_reply_codec_cost PRIVATE protobuf::libprotobuf)
   add_zlink_framework_test(
     test_cpp_framework_management_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_management_cost.cpp
@@ -4510,7 +4516,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       "framework-unit;framework-contract;framework-regression;messaging" "unit")
     target_use_zlink_gtest_main(test_cpp_framework_request_native_counts)
     target_sources(test_cpp_framework_request_native_counts PRIVATE tests/support/native_call_counter.cpp)
-    target_include_directories(test_cpp_framework_request_native_counts PRIVATE ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    target_include_directories(test_cpp_framework_request_native_counts PRIVATE
+      ${CMAKE_CURRENT_BINARY_DIR} ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    add_dependencies(test_cpp_framework_request_native_counts zlink_framework_service_wire_proto)
+    target_link_libraries(test_cpp_framework_request_native_counts PRIVATE protobuf::libprotobuf)
     foreach(_native_call IN ITEMS zlink_msg_init zlink_msg_init_size zlink_msg_init_data zlink_msg_copy zlink_msg_close zlink_poller_wait)
       target_link_options(test_cpp_framework_request_native_counts PRIVATE "-Wl,--wrap=${_native_call}")
     endforeach()

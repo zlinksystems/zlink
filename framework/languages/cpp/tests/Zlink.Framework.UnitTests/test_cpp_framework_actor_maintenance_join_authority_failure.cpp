@@ -74,16 +74,17 @@ TEST (NativeIntake, RawAuthorityFailurePreservesTerminalKind)
           actor_id, 1, pair.target_wire.node_routing_id, pair.target_wire.lifecycle_generation,
           1,        1};
         using reply_t =
-          std::pair<rt::foundation::operation_terminal_t, fw::result_t<zlink::message_t>>;
+          std::pair<rt::foundation::operation_terminal_t, rt::foundation::completion_payload_t>;
         std::promise<reply_t> completion;
         auto reply = completion.get_future ();
         ASSERT_TRUE (
           pair.source->transport ()
             .request_to_actor (pair.target_wire.node_routing_id, std::nullopt, fence,
                                {"Probe", "application/json", {'{', '}'}}, wait_budget,
-                               [&] (auto terminal, fw::result_t<zlink::message_t> payload) {
-                                   completion.set_value ({terminal, std::move (payload)});
-                               })
+                               rt::foundation::completion_sink_t::with_reply (
+                                 [&] (auto terminal, rt::foundation::completion_payload_t payload) {
+                                     completion.set_value ({terminal, std::move (payload)});
+                                 }))
             .result ()
             .value ());
         while (reply.wait_for (0ms) != std::future_status::ready
@@ -92,11 +93,12 @@ TEST (NativeIntake, RawAuthorityFailurePreservesTerminalKind)
         ASSERT_EQ (reply.wait_for (0ms), std::future_status::ready);
         const auto [terminal, payload] = reply.get ();
         EXPECT_EQ (terminal, rt::foundation::operation_terminal_t::transport_failed);
-        ASSERT_TRUE (payload);
-        const auto header = wire::decode_reply_header (payload.value ().to_bytes ());
+        ASSERT_TRUE (payload.frame);
+        const auto *header = payload.reply_status ();
+        ASSERT_NE (header, nullptr);
         EXPECT_EQ (
           rt::messaging::request_failure_mapper_t{}
-            .reply_header_exception (header.terminal_result, header.failure_code, "authority")
+            .reply_header_exception (header->terminal_result, header->failure_code, "authority")
             .kind (),
           expected);
         EXPECT_EQ (queries, 1);
@@ -114,7 +116,8 @@ TEST_P (ReceiveClaimAuthorityFailure, UnexpectedFailureKeepsTerminalAndProcesses
     namespace st = rt::stateful;
     namespace wire = rt::protocol;
     using authority_t = std::optional<st::accepted_record_authority_t>;
-    using reply_t = std::pair<rt::foundation::operation_terminal_t, fw::result_t<zlink::message_t>>;
+    using reply_t =
+      std::pair<rt::foundation::operation_terminal_t, rt::foundation::completion_payload_t>;
     const auto [spot, failed_index, suspended] = GetParam ();
     constexpr int record_count = 4;
     fw::task_completion_source_t<authority_t> authority;
@@ -153,10 +156,10 @@ TEST_P (ReceiveClaimAuthorityFailure, UnexpectedFailureKeepsTerminalAndProcesses
     std::array<std::future<reply_t>, record_count> replies;
     for (int index = 0; index < record_count; ++index) {
         replies[index] = (*completions)[index].get_future ();
-        const auto complete = [completions, index] (auto terminal,
-                                                    fw::result_t<zlink::message_t> payload) {
-            (*completions)[index].set_value ({terminal, std::move (payload)});
-        };
+        auto complete = rt::foundation::completion_sink_t::with_reply (
+          [completions, index] (auto terminal, rt::foundation::completion_payload_t payload) {
+              (*completions)[index].set_value ({terminal, std::move (payload)});
+          });
         const wire::wire_operation_id_t operation{1, static_cast<std::uint64_t> (index + 1)};
         rt::messaging::envelope_header_t envelope;
         envelope.kind = rt::messaging::message_kind_t::request;
@@ -172,12 +175,12 @@ TEST_P (ReceiveClaimAuthorityFailure, UnexpectedFailureKeepsTerminalAndProcesses
                    pair.target_wire.node_routing_id, "claim-source-" + std::to_string (index),
                    {actor_id, 1, pair.target_wire.node_routing_id,
                     pair.target_wire.lifecycle_generation, 1, 1},
-                   payload, wait_budget, complete, operation)
+                   payload, wait_budget, std::move (complete), operation)
                : pair.source->transport ().request_to_actor (
                    pair.target_wire.node_routing_id, std::nullopt,
                    {actor_id, 1, pair.target_wire.node_routing_id,
                     pair.target_wire.lifecycle_generation, 1, 1},
-                   payload, wait_budget, complete, operation);
+                   payload, wait_budget, std::move (complete), operation);
         ASSERT_TRUE (sent.result ().value ());
     }
     auto &mailbox = pair.target->transport ().mailbox ();
@@ -232,16 +235,18 @@ TEST_P (ReceiveClaimAuthorityFailure, UnexpectedFailureKeepsTerminalAndProcesses
     ASSERT_EQ (replies[failed_index].wait_for (0ms), std::future_status::ready);
     const auto [terminal, payload] = replies[failed_index].get ();
     EXPECT_EQ (terminal, rt::foundation::operation_terminal_t::transport_failed);
-    ASSERT_TRUE (payload);
-    const auto header = wire::decode_reply_header (payload.value ().to_bytes ());
-    EXPECT_EQ (header.terminal_result,
+    ASSERT_TRUE (payload.frame);
+    const auto *header = payload.reply_status ();
+    ASSERT_NE (header, nullptr);
+    EXPECT_EQ (header->terminal_result,
                static_cast<std::uint32_t> (wire::request_terminal_result::internalError));
-    EXPECT_EQ (header.failure_code,
+    EXPECT_EQ (header->failure_code,
                static_cast<std::uint32_t> (wire::framework_error_code::requestFailed));
-    EXPECT_EQ (rt::messaging::request_failure_mapper_t{}
-                 .reply_header_exception (header.terminal_result, header.failure_code, "authority")
-                 .kind (),
-               fw::framework_error_kind_t::internal_failure);
+    EXPECT_EQ (
+      rt::messaging::request_failure_mapper_t{}
+        .reply_header_exception (header->terminal_result, header->failure_code, "authority")
+        .kind (),
+      fw::framework_error_kind_t::internal_failure);
 }
 
 INSTANTIATE_TEST_SUITE_P (NativeIntake,
