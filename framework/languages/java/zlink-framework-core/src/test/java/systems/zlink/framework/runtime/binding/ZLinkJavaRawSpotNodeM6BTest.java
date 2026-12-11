@@ -2961,7 +2961,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         .join();
                 assertEquals(1, deliveries.get());
 
-                // The local Session owner refusing the binding is an admission failure.
+                // The local Session owner refusing a stale binding ends Unavailable.
                 node.setBoundSessionSendHandler(
                         (source, sourceGeneration, command, payload) ->
                                 CompletableFuture.completedFuture(false));
@@ -2973,7 +2973,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                 .toCompletableFuture()
                                                 .join());
                 assertEquals(
-                        SubmitResult.NOT_ADMITTED,
+                        SubmitResult.NOT_CONNECTED,
                         ((ZlinkSubmitException) refused.getCause()).getResult());
             }
         }
