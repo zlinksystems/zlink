@@ -416,9 +416,12 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
+    // Upper bound on how long a poll may wait before the test is declared hung.
+    private static readonly TimeSpan PollHangLimit = TimeSpan.FromSeconds(10);
+
     private static async Task PollAsync(Func<bool> condition)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var deadline = new CancellationTokenSource(PollHangLimit);
         while (!condition())
             await Task.Delay(10, deadline.Token);
     }
