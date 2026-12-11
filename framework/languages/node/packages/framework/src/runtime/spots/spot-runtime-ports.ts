@@ -14,6 +14,7 @@ import type {
   ZLinkDeferredJoinCompletion
 } from '../actors';
 import type { ZLinkActorHandoffDispatch } from '../actors/actor-handoff';
+import type { decodeRemoteBoundSessionResponsePayload } from '../actors/bound-session-wire';
 import type { ZLinkActorResponseOptions } from './spot-actor-packet-dispatch';
 import type { ZLinkRemoteActorJoinActor } from './spot-remote-codec';
 import type { ZLinkBackendSpotNode } from '../backend/contracts';
@@ -85,14 +86,8 @@ export interface ZLinkSpotBoundSessionRuntime {
     signal?: AbortSignal
   ): Promise<void>;
   receiveRoutedBoundSessionResponse(
-    actorId: string,
-    packetName: string,
-    requestSeq: bigint,
-    message: unknown,
-    replyOptions: ZLinkActorResponseOptions,
-    actorPacketTarget?: unknown,
-    signal?: AbortSignal
-  ): Promise<void>;
+    response: ReturnType<typeof decodeRemoteBoundSessionResponsePayload>
+  ): Promise<boolean>;
   receiveRoutedBoundSessionError(
     actorId: string,
     packetName: string,

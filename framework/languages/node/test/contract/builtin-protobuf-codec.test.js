@@ -470,3 +470,79 @@ test('a failed Writer probe warns once per class across repeated selections and 
     ['@zlink-systems/framework', 'zlink.runtime.codec.protobuf_detection_failed', SeverityNumber.WARN, 'SecondDto']
   ]);
 });
+
+test('remote Actor replies preserve generated Protobuf across two MeshNodes', { timeout: 30000 }, async (t) => {
+  const { Probe } = require(createPbjsFixture(t)('remote-reply.js', ['--no-convert'])).zlink.codec.generated;
+  const framework = require('../../packages/framework/dist/internal');
+  const { ZLinkBoundSessionRelay } =
+    require('../../packages/framework/dist/runtime/host/bound-session-relay');
+  const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
+  const {
+    decodeStreamFrame, decodeStreamHeader, ZLinkStreamCodec, ZLinkStreamMessageKind
+  } = require('../../packages/framework/dist/runtime/streams/protocol');
+  const clock = fixedRidHostClock(t);
+  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const meshName = 'protobuf-relay';
+  const actorId = 'remote-protobuf-actor';
+
+  async function start(nodeRid) {
+    const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
+      builder.addLocationStore(store);
+      builder.configureLocations().ownerLeaseFencingMarginMs(1).pollingIntervalMs(20);
+      builder.configureDispatch().messageFlow('normal');
+      builder.addRouteMesh(meshName).listen('tcp://127.0.0.1:0').routingId(nodeRid);
+    });
+    let relay;
+    const host = new framework.ZLinkFrameworkRuntimeHost({ registration }, {
+      createBoundSessionRelay(options) {
+        relay = new ZLinkBoundSessionRelay(options);
+        return relay;
+      }
+    });
+    t.after(() => host.stop());
+    await host.start();
+    await finishFixedRidHostStartup(host, clock, framework.ZLinkFrameworkRuntimeState.Preparing);
+    assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
+    return { host, node: host.requirePrimaryMeshNode(), relay };
+  }
+
+  const sessionOwner = await start('session-owner');
+  const actorOwner = await start('actor-owner');
+  const readinessBudget = framework.DEFAULT_REQUEST_TIMEOUT_MS;
+  await actorOwner.node.waitForPeerRoute(
+    'session-owner',
+    sessionOwner.node.status().lifecycleGeneration,
+    BigInt(Date.now() + readinessBudget),
+    AbortSignal.timeout(readinessBudget)
+  );
+
+  const received = Promise.withResolvers();
+  const streamRuntime = sessionOwner.host.streamBindingRuntime;
+  const context = streamRuntime.createSessionContext({
+    sessionId: 'protobuf-session',
+    routingId: 'protobuf-session',
+    async submitRaw(message) {
+      received.resolve(Buffer.from(message.data()));
+      return { status: 'submitted' };
+    }
+  });
+  await streamRuntime.routes.bind(context, { actorId }, 'protobuf-binding');
+
+  const response = new Probe({ text: 'remote reply', number: 7 });
+  await actorOwner.relay.boundSessions.sendActorResponse(
+    { context: { actorId } },
+    'ProbeRequest',
+    73n,
+    response,
+    { metadata: new Map([['reply-origin', 'actor-owner']]), compressPayload: false },
+    { routerChannelId: meshName, targetNodeRid: 'session-owner', spotId: 'session-owner' }
+  );
+
+  const frame = decodeStreamFrame(await received.promise);
+  const header = decodeStreamHeader(frame.header);
+  assert.equal(header.kind, ZLinkStreamMessageKind.Response);
+  assert.equal(header.requestSeq, 73n);
+  assert.equal(header.metadata.get('reply-origin'), 'actor-owner');
+  assert.equal(header.codec, ZLinkStreamCodec.Protobuf);
+  assert.deepEqual([...frame.payload], [...Probe.encode(response).finish()]);
+});

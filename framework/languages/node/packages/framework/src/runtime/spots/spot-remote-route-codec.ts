@@ -32,16 +32,6 @@ export interface ZLinkRemoteBoundSessionSend {
   readonly actorPacketTarget?: unknown;
 }
 
-export interface ZLinkRemoteBoundSessionResponse {
-  readonly actorId: string;
-  readonly message: unknown;
-  readonly packetName: string;
-  readonly requestSeq: bigint;
-  readonly metadata: ReadonlyMap<string, string>;
-  readonly compressPayload: boolean;
-  readonly actorPacketTarget?: unknown;
-}
-
 export interface ZLinkRemoteBoundSessionError {
   readonly actorId: string;
   readonly error: unknown;
@@ -133,25 +123,14 @@ export function decodeRemoteBoundSessionResponse(
   parts: readonly Message[],
   codecs?: ZLinkChannelEnvelopeCodecRegistry,
   flowEnabled = true
-): ZLinkRemoteBoundSessionResponse | undefined {
-  const decoded = decodeRemoteBoundSessionControl(
-    parts,
-    ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET,
-    codecs,
-    flowEnabled
-  );
-  if (decoded === undefined) {
+): ReturnType<typeof decodeRemoteBoundSessionResponsePayload> | undefined {
+  try {
+    const multipart = decodeMultipartPayload(parts, codecs, flowEnabled);
+    if (multipart.packetName !== ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET) return undefined;
+    return decodeRemoteBoundSessionResponsePayload(multipart.payload);
+  } catch {
     return undefined;
   }
-  return {
-    actorId: decoded.actorId,
-    message: decoded.payload.message,
-    packetName: decoded.packetName,
-    requestSeq: decoded.requestSeq,
-    metadata: decoded.metadata,
-    compressPayload: decoded.payload.compressPayload === true,
-    actorPacketTarget: decoded.actorPacketTarget
-  };
 }
 
 export function decodeRemoteBoundSessionError(
@@ -159,23 +138,21 @@ export function decodeRemoteBoundSessionError(
   codecs?: ZLinkChannelEnvelopeCodecRegistry,
   flowEnabled = true
 ): ZLinkRemoteBoundSessionError | undefined {
-  const decoded = decodeRemoteBoundSessionControl(
-    parts,
-    ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET,
-    codecs,
-    flowEnabled
-  );
-  if (decoded === undefined) {
+  try {
+    const multipart = decodeMultipartPayload(parts, codecs, flowEnabled);
+    if (multipart.packetName !== ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET) return undefined;
+    const error = decodeRemoteBoundSessionErrorPayload(multipart.payload);
+    return {
+      actorId: error.actorId,
+      packetName: error.boundPacketName,
+      requestSeq: error.requestSeq,
+      metadata: metadataOf(error.metadata),
+      error: error.error,
+      actorPacketTarget: error.actorPacketTarget
+    };
+  } catch {
     return undefined;
   }
-  return {
-    actorId: decoded.actorId,
-    error: decoded.payload.error,
-    packetName: decoded.packetName,
-    requestSeq: decoded.requestSeq,
-    metadata: decoded.metadata,
-    actorPacketTarget: decoded.actorPacketTarget
-  };
 }
 
 export function decodeRemoteActorPacketRelay(
@@ -225,46 +202,6 @@ function decodeForwardedActorRef(
   return actorRef === undefined || messageFollowContext === undefined
     ? actorRef
     : attachActorMessageFollowContext(actorRef, messageFollowContext);
-}
-
-function decodeRemoteBoundSessionControl(
-  parts: readonly Message[],
-  packetName: string,
-  codecs?: ZLinkChannelEnvelopeCodecRegistry,
-  flowEnabled = true
-):
-  | {
-      readonly actorId: string;
-      readonly packetName: string;
-      readonly requestSeq: bigint;
-      readonly metadata: ReadonlyMap<string, string>;
-      readonly payload: {
-        readonly message?: unknown;
-        readonly error?: unknown;
-        readonly compressPayload?: unknown;
-      };
-      readonly actorPacketTarget?: unknown;
-    }
-  | undefined {
-  try {
-    const multipart = decodeMultipartPayload(parts, codecs, flowEnabled);
-    if (multipart.packetName !== packetName) return undefined;
-    const payload = multipart.payload as Record<string, unknown>;
-    const decoded =
-      packetName === ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET
-        ? decodeRemoteBoundSessionResponsePayload(payload)
-        : decodeRemoteBoundSessionErrorPayload(payload);
-    return {
-      actorId: decoded.actorId,
-      packetName: decoded.boundPacketName,
-      requestSeq: decoded.requestSeq,
-      metadata: metadataOf(decoded.metadata),
-      payload,
-      actorPacketTarget: decoded.actorPacketTarget
-    };
-  } catch {
-    return undefined;
-  }
 }
 
 function decodeMultipartPayload(

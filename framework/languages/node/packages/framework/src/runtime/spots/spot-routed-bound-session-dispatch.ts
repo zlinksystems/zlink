@@ -7,7 +7,7 @@ import {
   decodeRemoteBoundSessionSend
 } from './spot-remote-route-codec';
 import { hasReplyToken, submitRoutePayloadReply, submitRouteReply } from './spot-route-replies';
-import type { ZLinkActorResponseOptions } from './spot-actor-packet-dispatch';
+import type { ZLinkSpotBoundSessionRuntime } from './spot-runtime-ports';
 import { createInboundFlow, runWithFlow } from '../diagnostics/flow-context';
 import type { ZLinkDispatchErrorReporter } from '../channels';
 
@@ -22,15 +22,7 @@ interface ZLinkSpotRoutedBoundSessionDispatchOptions {
     actorPacketTarget?: unknown,
     signal?: AbortSignal
   ) => Promise<void>;
-  readonly routedBoundSessionResponseReceiver?: (
-    actorId: string,
-    packetName: string,
-    requestSeq: bigint,
-    message: unknown,
-    replyOptions: ZLinkActorResponseOptions,
-    actorPacketTarget?: unknown,
-    signal?: AbortSignal
-  ) => Promise<void>;
+  readonly routedBoundSessionResponseReceiver?: ZLinkSpotBoundSessionRuntime['receiveRoutedBoundSessionResponse'];
   readonly routedBoundSessionErrorReceiver?: (
     actorId: string,
     packetName: string,
@@ -82,17 +74,7 @@ export class ZLinkSpotRoutedBoundSessionDispatch {
       this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
     );
     if (boundSessionResponse !== undefined) {
-      await this.options.routedBoundSessionResponseReceiver?.(
-        boundSessionResponse.actorId,
-        boundSessionResponse.packetName,
-        boundSessionResponse.requestSeq,
-        boundSessionResponse.message,
-        {
-          metadata: boundSessionResponse.metadata,
-          compressPayload: boundSessionResponse.compressPayload
-        },
-        boundSessionResponse.actorPacketTarget
-      );
+      await this.options.routedBoundSessionResponseReceiver?.(boundSessionResponse);
       this.replyOk(received);
       return true;
     }

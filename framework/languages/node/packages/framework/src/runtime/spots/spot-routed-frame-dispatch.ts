@@ -14,15 +14,13 @@ import type { ZLinkDispatchErrorReporter } from '../channels';
 import type { ZLinkChannelEnvelopeCodecRegistry } from '../channels/channel-envelope';
 import { decodeRemoteActorPacketRelay } from './spot-remote-route-codec';
 import { ZLinkSpotActorPacketRelayDispatch } from './spot-actor-packet-relay-dispatch';
-import type {
-  ZLinkActorPacketDelivery,
-  ZLinkActorResponseOptions
-} from './spot-actor-packet-dispatch';
+import type { ZLinkActorPacketDelivery } from './spot-actor-packet-dispatch';
 import { ZLinkSpotRoutePacketDispatch } from './spot-route-packet-dispatch';
 import { ZLinkSpotRoutedActorAdmission } from './spot-routed-actor-admission';
 import { ZLinkSpotRoutedBoundSessionDispatch } from './spot-routed-bound-session-dispatch';
 import type { ZLinkSpotHandlerRegistration } from './spot-handler-registry';
 import type { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
+import type { ZLinkSpotBoundSessionRuntime } from './spot-runtime-ports';
 import type { ZLinkApplicationWorkClaim } from '../admission';
 
 interface ZLinkRoutedFrameAdmissionTarget {
@@ -45,15 +43,7 @@ interface ZLinkSpotRoutedFrameDispatchOptions {
     actorPacketTarget?: unknown,
     signal?: AbortSignal
   ) => Promise<void>;
-  readonly routedBoundSessionResponseReceiver?: (
-    actorId: string,
-    packetName: string,
-    requestSeq: bigint,
-    message: unknown,
-    replyOptions: ZLinkActorResponseOptions,
-    actorPacketTarget?: unknown,
-    signal?: AbortSignal
-  ) => Promise<void>;
+  readonly routedBoundSessionResponseReceiver?: ZLinkSpotBoundSessionRuntime['receiveRoutedBoundSessionResponse'];
   readonly routedBoundSessionErrorReceiver?: (
     actorId: string,
     packetName: string,

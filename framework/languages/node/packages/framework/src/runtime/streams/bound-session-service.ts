@@ -11,6 +11,7 @@ import type { ZLinkBackendActorRef, ZLinkBackendActorSessionNode } from '../back
 import {
   encodeStreamHeader,
   resolvePacketName,
+  streamFrameWithActorSlot,
   ZLinkStreamCodec,
   ZLinkStreamHeaderFlags,
   ZLinkStreamMessageKind
@@ -209,6 +210,15 @@ export class ZLinkBoundSessionService {
     );
   }
 
+  async sendLocalBoundSessionResponseFrame(actorId: string, bytes: Buffer): Promise<boolean> {
+    const route = await this.routes.route(actorId);
+    if (route === undefined) return false;
+    const frame = ZLinkBindingMessage.fromOwned(
+      route.actorSlot === undefined ? bytes : streamFrameWithActorSlot(bytes, route.actorSlot)
+    );
+    return await this.submitLocalBoundSessionFrame(actorId, route, frame, 'response');
+  }
+
   async sendLocalBoundSessionError(
     actorId: string,
     packetName: string,
@@ -395,6 +405,15 @@ export class ZLinkBoundSessionService {
       undefined,
       this.actorSlot(route)
     );
+    return await this.submitLocalBoundSessionFrame(actorId, route, frame, operationName);
+  }
+
+  private async submitLocalBoundSessionFrame(
+    actorId: string,
+    route: ZLinkStreamActorSessionRoute,
+    frame: Message,
+    operationName: string
+  ): Promise<boolean> {
     try {
       const result = await this.routes.submitCurrent(actorId, route.bindingToken, (current) =>
         captureBoundSessionSubmission(current.context, actorId)(frame)

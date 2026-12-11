@@ -2945,7 +2945,13 @@ test('actor response compression reaches local, native, and remote bound-session
   let localAccepted = true;
   let remoteBoundSessionTarget;
   let actorStateAvailable = true;
+  const frameMessages = new framework.ZLinkStreamBindingRuntime({});
   const streamRuntime = {
+    createJsonFrameMessage: frameMessages.createJsonFrameMessage.bind(frameMessages),
+    async sendLocalBoundSessionResponseFrame(...args) {
+      streamCalls.push({ kind: 'frame', args });
+      return true;
+    },
     sendLocalBoundSessionResponse(...args) {
       streamCalls.push({ kind: 'local', args });
       return localAccepted;
@@ -3005,8 +3011,13 @@ test('actor response compression reaches local, native, and remote bound-session
   };
   await relay.sendActorResponse(actor, 'Move', 43n, { accepted: 'remote' }, replyOptions);
   assert.equal(remotePayloads.length, 1);
-  assert.equal(remotePayloads[0].compressPayload, true);
-  assert.deepEqual(remotePayloads[0].metadata, { 'reply-trace-id': 'reply:actor-compress' });
+  const remoteFrame = decodeFrame(Buffer.from(remotePayloads[0].frame, 'base64'));
+  assert.notEqual(remoteFrame.header.flags & connector.ZlinkStreamHeaderFlags.PayloadCompressed, 0);
+  assert.equal(remoteFrame.header.metadata.get('reply-trace-id'), 'reply:actor-compress');
+  assert.equal(remoteFrame.header.requestSeq, 43n);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(unpickleLz4(remoteFrame.payload))), {
+    accepted: 'remote'
+  });
 
   actorStateAvailable = false;
   await relay.sendActorResponse(
@@ -3024,7 +3035,10 @@ test('actor response compression reaches local, native, and remote bound-session
     }
   );
   assert.equal(remotePayloads.length, 2);
-  assert.deepEqual(remotePayloads[1].message, { accepted: 'after-transfer' });
+  const afterTransfer = decodeFrame(Buffer.from(remotePayloads[1].frame, 'base64'));
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(unpickleLz4(afterTransfer.payload))), {
+    accepted: 'after-transfer'
+  });
 
   actorStateAvailable = true;
   const requestBoundSessionTarget = {
@@ -3047,19 +3061,13 @@ test('actor response compression reaches local, native, and remote bound-session
     framework.ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET
   );
 
-  localAccepted = true;
-  await relay.receiveRemoteBoundSessionResponse({
-    packetName: framework.ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET,
-    actorId: 'actor-compress',
-    boundPacketName: 'Move',
-    requestSeq: '44',
-    message: { accepted: 'remote-received' },
-    metadata: { 'reply-trace-id': 'reply:remote-received' },
-    compressPayload: true
-  });
+  assert.deepEqual(await relay.receiveRemoteBoundSessionResponse(remotePayloads[1]), { ok: true });
   const receivedCall = streamCalls.at(-1);
-  assert.equal(receivedCall.kind, 'local');
-  assert.equal(receivedCall.args[5], true);
+  assert.equal(receivedCall.kind, 'frame');
+  assert.deepEqual(receivedCall.args, [
+    'actor-compress',
+    Buffer.from(remotePayloads[1].frame, 'base64')
+  ]);
 });
 
 test('runtime host remote bound session send submits a routed Session command', async () => {
