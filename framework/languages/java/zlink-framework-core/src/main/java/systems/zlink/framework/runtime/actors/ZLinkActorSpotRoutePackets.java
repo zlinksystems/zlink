@@ -16,9 +16,7 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.List;
-import java.util.Objects;
 
 public final class ZLinkActorSpotRoutePackets {
     public static final String ADMISSION_PHASE = "admission";
@@ -28,7 +26,6 @@ public final class ZLinkActorSpotRoutePackets {
     public static final String ACTOR_PACKET_NAME = "__zlink.actor.packet";
     public static final String HANDOFF_DIRECT_REPLY_ACK = "__zlink.actor.handoff.directAck";
 
-    private static final int TRANSFER_REQUEST_FIELD_COUNT = 33;
     private static final int ACTOR_PACKET_MIN_PART_COUNT = 5;
     private static final int HANDOFF_ARRIVAL_PART = ACTOR_PACKET_MIN_PART_COUNT;
     private static final int ACCEPTED_JOURNAL_PART = HANDOFF_ARRIVAL_PART + 1;
@@ -36,69 +33,6 @@ public final class ZLinkActorSpotRoutePackets {
     private static final int ACTOR_REF_FIELD_COUNT = 3;
 
     private ZLinkActorSpotRoutePackets() {}
-
-    public static TransferRequest decodeTransferRequest(Message message) {
-        String[] fields = message.toUtf8String().split("\n", -1);
-        if (fields.length != TRANSFER_REQUEST_FIELD_COUNT
-                || (!ADMISSION_PHASE.equals(fields[0]) && !COMMIT_PHASE.equals(fields[0]))
-                || fields[1].isBlank()
-                || fields[3].isBlank()
-                || fields[4].isBlank()
-                || fields[5].isBlank()
-                || fields[7].isBlank()
-                || fields[8].isBlank()
-                || fields[9].isBlank()
-                || (fields[10].isBlank() != fields[11].isBlank())) {
-            throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "invalid actor Spot transfer request");
-        }
-        try {
-            return new TransferRequest(
-                    fields[0],
-                    fields[1],
-                    Long.parseLong(fields[2]),
-                    fields[3],
-                    fields[4],
-                    RoutingId.from(fields[5]),
-                    Long.parseUnsignedLong(fields[6]),
-                    RoutingId.from(fields[7]),
-                    fields[8],
-                    fields[9],
-                    fields[10].isBlank() ? null : RoutingId.from(fields[10]),
-                    fields[11].isBlank() ? null : RoutingId.from(fields[11]),
-                    fields[12].isBlank() ? null : fields[12],
-                    Integer.parseInt(fields[13]),
-                    Boolean.parseBoolean(fields[14]),
-                    Long.parseUnsignedLong(fields[15]),
-                    Long.parseUnsignedLong(fields[16]),
-                    Long.parseUnsignedLong(fields[17]),
-                    Long.parseUnsignedLong(fields[18]),
-                    Long.parseUnsignedLong(fields[19]),
-                    Long.parseUnsignedLong(fields[20]),
-                    !fields[21].isBlank()
-                            ? new RelocationManifest(
-                                    Base64.getDecoder().decode(fields[21]),
-                                    Long.parseUnsignedLong(fields[22]),
-                                    Long.parseUnsignedLong(fields[24]),
-                                    Long.parseUnsignedLong(fields[25]),
-                                    Long.parseUnsignedLong(fields[26]),
-                                    Long.parseUnsignedLong(fields[27]),
-                                    Long.parseUnsignedLong(fields[28]),
-                                    fields[23].isBlank()
-                                            ? new byte[0]
-                                            : Base64.getDecoder().decode(fields[23]))
-                            : null,
-                    !fields[29].isBlank() ? Base64.getDecoder().decode(fields[29]) : new byte[0],
-                    Long.parseUnsignedLong(fields[30]),
-                    Long.parseUnsignedLong(fields[31]),
-                    Long.parseUnsignedLong(fields[32]));
-        } catch (IllegalArgumentException error) {
-            throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                    "invalid actor Spot transfer request",
-                    error);
-        }
-    }
 
     public static List<Message> createActorPacketParts(
             ZLinkBackendActorRef actorRef,
@@ -260,41 +194,6 @@ public final class ZLinkActorSpotRoutePackets {
                 RoutingId.from(fields[0]), fields[1], Long.parseUnsignedLong(fields[2]));
     }
 
-    record RelocationManifest(
-            byte[] root,
-            long checksumCrc32c,
-            long operationIdHigh,
-            long operationIdLow,
-            long aggregateIdHigh,
-            long aggregateIdLow,
-            long aggregateGeneration,
-            byte[] rawReply) {
-        RelocationManifest {
-            root = Objects.requireNonNull(root, "root").clone();
-            if (root.length == 0) {
-                throw new IllegalArgumentException("invalid direct Actor Join relocation manifest");
-            }
-            rawReply = Objects.requireNonNull(rawReply, "rawReply").clone();
-            if (operationIdHigh == 0 && operationIdLow == 0) {
-                throw new IllegalArgumentException(
-                        "direct Actor Join operation identity is missing");
-            }
-            if ((aggregateIdHigh == 0 && aggregateIdLow == 0) || aggregateGeneration <= 0) {
-                throw new IllegalArgumentException("direct Join aggregate fence is missing");
-            }
-        }
-
-        @Override
-        public byte[] root() {
-            return root.clone();
-        }
-
-        @Override
-        public byte[] rawReply() {
-            return rawReply.clone();
-        }
-    }
-
     public record TransferRequest(
             String phase,
             String transferId,
@@ -317,116 +216,10 @@ public final class ZLinkActorSpotRoutePackets {
             long coreFinalSequence,
             long coreReserveMessageCount,
             long coreReserveByteCount,
-            RelocationManifest relocationManifest,
             byte[] sessionRouteCommand44,
             long actorNodeGeneration,
             long authorityOwnerGeneration,
             long ownerLeaseGeneration) {
-        public TransferRequest(
-                String phase,
-                String transferId,
-                long timeoutMillis,
-                String actorId,
-                String actorType,
-                RoutingId actorNodeRid,
-                long actorGeneration,
-                RoutingId sourceEntrySpotNodeRid,
-                String sourceEntrySpotId,
-                String sourceEntryRouterChannelId,
-                RoutingId sourceNodeRid,
-                RoutingId sourceSessionRid,
-                String adapterKey,
-                int backlogCount,
-                boolean coreTransfer,
-                long coreTransferIdHigh,
-                long coreTransferIdLow,
-                long coreMembershipEpoch,
-                long coreFinalSequence,
-                long coreReserveMessageCount,
-                long coreReserveByteCount,
-                RelocationManifest relocationManifest,
-                byte[] sessionRouteCommand44) {
-            this(
-                    phase,
-                    transferId,
-                    timeoutMillis,
-                    actorId,
-                    actorType,
-                    actorNodeRid,
-                    actorGeneration,
-                    sourceEntrySpotNodeRid,
-                    sourceEntrySpotId,
-                    sourceEntryRouterChannelId,
-                    sourceNodeRid,
-                    sourceSessionRid,
-                    adapterKey,
-                    backlogCount,
-                    coreTransfer,
-                    coreTransferIdHigh,
-                    coreTransferIdLow,
-                    coreMembershipEpoch,
-                    coreFinalSequence,
-                    coreReserveMessageCount,
-                    coreReserveByteCount,
-                    relocationManifest,
-                    sessionRouteCommand44,
-                    0L,
-                    0L,
-                    0L);
-        }
-
-        public TransferRequest(
-                String phase,
-                String transferId,
-                long timeoutMillis,
-                String actorId,
-                String actorType,
-                RoutingId actorNodeRid,
-                long actorGeneration,
-                RoutingId sourceEntrySpotNodeRid,
-                String sourceEntrySpotId,
-                String sourceEntryRouterChannelId,
-                RoutingId sourceNodeRid,
-                RoutingId sourceSessionRid,
-                String adapterKey,
-                int backlogCount,
-                boolean coreTransfer,
-                long coreTransferIdHigh,
-                long coreTransferIdLow,
-                long coreMembershipEpoch,
-                long coreFinalSequence,
-                long coreReserveMessageCount,
-                long coreReserveByteCount,
-                RelocationManifest relocationManifest) {
-            this(
-                    phase,
-                    transferId,
-                    timeoutMillis,
-                    actorId,
-                    actorType,
-                    actorNodeRid,
-                    actorGeneration,
-                    sourceEntrySpotNodeRid,
-                    sourceEntrySpotId,
-                    sourceEntryRouterChannelId,
-                    sourceNodeRid,
-                    sourceSessionRid,
-                    adapterKey,
-                    backlogCount,
-                    coreTransfer,
-                    coreTransferIdHigh,
-                    coreTransferIdLow,
-                    coreMembershipEpoch,
-                    coreFinalSequence,
-                    coreReserveMessageCount,
-                    coreReserveByteCount,
-                    relocationManifest,
-                    new byte[0],
-                    0L,
-                    0L,
-                    0L);
-        }
-
         public TransferRequest {
             sessionRouteCommand44 =
                     sessionRouteCommand44 == null ? new byte[0] : sessionRouteCommand44.clone();
@@ -460,7 +253,6 @@ public final class ZLinkActorSpotRoutePackets {
                     coreFinalSequence,
                     coreReserveMessageCount,
                     coreReserveByteCount,
-                    relocationManifest,
                     sessionRouteCommand44,
                     actorNodeGeneration,
                     authorityOwnerGeneration,
