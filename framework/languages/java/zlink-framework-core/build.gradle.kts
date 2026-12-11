@@ -91,6 +91,12 @@ sourceSets {
     }
 }
 
+tasks.named<Test>("test") {
+    // Tests compile against the unshaded protobuf API. The self dependency
+    // through test fixtures also contributes the published shadow artifact.
+    classpath = sourceSets.main.get().output + classpath
+}
+
 val verifyPublicContractModuleBoundary by tasks.registering {
     description =
         "Verifies that JPMS exports application contracts but hides runtime internals."

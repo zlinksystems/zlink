@@ -24,6 +24,7 @@ import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.io.ByteArrayOutputStream;
+import zlink.framework.channel.v1.ChannelHeaderV1;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.IOException;
@@ -63,7 +64,43 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                 }
             }
         }
+        addMetadataAndUtf8Tests(tests);
         return tests.stream();
+    }
+
+    private static void addMetadataAndUtf8Tests(List<DynamicTest> tests) throws IOException {
+        final String name = "protobuf-validator-boundaries-v2.json";
+        var fixture = JSON.readTree(ZLinkWireFiles.golden(name).toFile());
+        for (var row : fixture.required("metadata")) {
+            tests.add(dynamicTest(name + ": metadata size " + row.required("encodedBytes").asInt(), () -> {
+                String key = row.required("key").asText();
+                String value = row.required("unit").asText().repeat(row.required("repeat").asInt());
+                var channel = ChannelHeaderV1.ChannelHeader.newBuilder()
+                        .addMetadata(ChannelHeaderV1.MetadataEntry.newBuilder().setKey(key).setValue(value))
+                        .build();
+                assertEquals(row.required("encodedBytes").asInt(), channel.getSerializedSize());
+                var metadata = ServiceWireV1.MetadataFrame.newBuilder()
+                        .addItems(ServiceWireV1.MetadataEntry.newBuilder().setKey(key).setValue(value))
+                        .build();
+                var parsed = ServiceWireV1.MetadataFrame.parseFrom(metadata.toByteArray());
+                assertEquals(metadata, parsed);
+                var error = ServiceWireValidator.validate(parsed);
+                if (row.required("error").isNull()) assertNull(error);
+                else assertEquals(row.required("error").asText(), error.rule());
+            }));
+        }
+        for (var row : fixture.required("wireUtf8")) {
+            tests.add(dynamicTest(name + ": UTF-8 " + row.required("hex").asText(), () -> {
+                byte[] encoded = hex(row, "hex");
+                if (row.required("value").isNull()) {
+                    assertThrows(InvalidProtocolBufferException.class,
+                            () -> ServiceWireV1.MetadataEntry.parseFrom(encoded));
+                } else {
+                    assertEquals(row.required("value").asText(),
+                            ServiceWireV1.MetadataEntry.parseFrom(encoded).getKey());
+                }
+            }));
+        }
     }
 
     private static void checkV2Golden(JsonNode row) throws Exception {
@@ -461,7 +498,7 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
     @Test
     void finalGeneratedCodecConformsToEveryIndexedFixture() throws Exception {
         JsonNode fixtures = fixtureIndex().path("fixtures");
-        assertEquals(9, fixtures.size());
+        assertEquals(10, fixtures.size());
         int canonicalCount = 0;
         int malformedCount = 0;
         for (JsonNode indexed : fixtures) {
@@ -527,8 +564,8 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                 }
             }
         }
-        assertEquals(11, canonicalCount);
-        assertEquals(12, malformedCount);
+        assertEquals(14, canonicalCount);
+        assertEquals(19, malformedCount);
         JsonNode operationCases = fixtureIndex().path("operationCases");
         assertEquals(100, operationCases.size());
         Map<String, Set<String>> boundaryPairs = new HashMap<>();
