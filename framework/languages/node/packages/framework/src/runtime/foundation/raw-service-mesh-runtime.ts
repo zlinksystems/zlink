@@ -1283,11 +1283,18 @@ export class RawServiceMeshRuntime {
       throw error;
     }
     const result = this.dispatchReceived(received, header, nowMs, applicationJobOwner);
-    return result instanceof Promise
-      ? result.then((value) =>
-          value === 'protocolError' ? this.reportProtocolError(received, header.wire) : value
-        )
-      : result === 'protocolError' ? this.reportProtocolError(received, header.wire) : result;
+    if (result instanceof Promise) return this.finishDispatch(result, received, header.wire);
+    return result === 'protocolError' ? this.reportProtocolError(received, header.wire) : result;
+  }
+
+  private finishDispatch(
+    result: Promise<RawServicePumpResult>,
+    received: ZLinkRawReceivedRecord,
+    wire: ServiceWireValue
+  ): Promise<RawServicePumpResult> {
+    return result.then((value) =>
+      value === 'protocolError' ? this.reportProtocolError(received, wire) : value
+    );
   }
 
   private dispatchReceived(
