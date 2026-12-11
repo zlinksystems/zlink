@@ -836,7 +836,8 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                         Math.max(0L, advertisedReceiveChunkLimitBytes),
                         CANONICAL_ACTOR_JOIN_CONTENT_TYPE,
                         request.toByteArray(),
-                        replyContentType);
+                        replyContentType,
+                        deferred.get());
         return services.actors()
                 .relocateActorJoin(goal, remaining)
                 .thenApply(

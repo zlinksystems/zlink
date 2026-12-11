@@ -25,6 +25,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -358,7 +359,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                 + " null")
                                                                 .clone();
 
-                                                byte[] actorJoinRecovery = null;
+                                                ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery = null;
                                                 if (directJoin != null) {
                                                     String relocationContentType =
                                                             admission.owned().snapshotPolicy()
@@ -451,9 +452,10 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                     directJoin
                                                                                             .replyContentType(),
                                                                                     directJoin
-                                                                                            .rawReply()));
+                                                                                            .rawReply(),
+                                                                                    directJoin.completionRequested()));
                                                 }
-                                                final byte[] capturedActorJoinRecovery =
+                                                final ZLinkServiceFrozenRecordCodec.WireRecord capturedActorJoinRecovery =
                                                         actorJoinRecovery;
                                                 Optional<ZLinkSpotRetireControl.SessionRouteFence>
                                                         capturedRoute =

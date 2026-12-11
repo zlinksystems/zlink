@@ -1099,7 +1099,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             0L,
                             "application/json",
                             new byte[0],
-                            "application/x-zlink-multipart");
+                            "application/x-zlink-multipart",
+                            true);
 
             link.readyHook.set(
                     () -> {
@@ -1514,11 +1515,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             assertEquals(
                     List.of(3L, 4L),
                     savedWork.stream().map(value -> value.sequence()).toList(),
-                    "captured journal sequence must remain unshifted before ZLJR");
+                    "captured journal sequence must remain unshifted before the Join attachment");
             assertTrue(
-                    ZLinkActorJoinRecoveryCodec.isRecoverySavedWork(
-                            savedWork.getLast().frozenRecord()),
-                    "ZLJR must append after the captured journal");
+                    savedWork.getLast().joinRecovery() != null,
+                    "Join attachment must append after the captured journal");
             assertEquals(
                     List.of(3L),
                     ZLinkCanonicalActorRelocationEnvelope.decode(
@@ -2103,6 +2103,26 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         return null;
     }
 
+    private static byte[] rewriteSessionBinding(ZLinkServiceRelocationEnvelopeCodec.Envelope value,
+            systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec.RelocationSessionBinding binding)
+            throws java.io.IOException {
+        var input = com.google.protobuf.CodedInputStream.newInstance(value.canonicalBytes());
+        var bytes = new java.io.ByteArrayOutputStream();
+        var output = com.google.protobuf.CodedOutputStream.newInstance(bytes);
+        while (!input.isAtEnd()) {
+            var header = zlink.framework.service.v1.ServiceWireV1.RelocationRecordHeader.parseFrom(input.readByteArray());
+            byte[] payload = input.readRawBytes((int) header.getPayloadLength());
+            if (header.hasSessionBinding() && header.getSessionBinding().getParticipantId() == binding.participantId()) {
+                header = header.toBuilder().setSessionBinding(
+                        header.getSessionBinding().toBuilder().setBindingGeneration(binding.bindingGeneration())).build();
+            }
+            output.writeMessageNoTag(header);
+            output.writeRawBytes(payload);
+        }
+        output.flush();
+        return bytes.toByteArray();
+    }
+
     private enum Scenario {
         NORMAL(LeaveMode.DELIVER),
         JOINED_YIELD(LeaveMode.DELIVER),
@@ -2339,27 +2359,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             binding.sessionOwnerLeaseGeneration(),
                             binding.sessionRid(),
                             binding.bindingGeneration() + 1);
-            byte[] changedPayload =
-                    org.junit.jupiter.api.Assertions.assertDoesNotThrow(
-                            () -> {
-                                var value =
-                                        systems.zlink.framework.runtime.protocol
-                                                .ServiceWirePilotCodec.decodeRelocationEnvelopeV1(
-                                                List.of(original.relocationPayload()));
-                                return systems.zlink.framework.runtime.protocol
-                                        .ServiceWirePilotCodec.encodeRelocationEnvelopeV1(
-                                        new systems.zlink.framework.runtime.protocol
-                                                .ServiceWirePilotCodec.RelocationEnvelopeV1(
-                                                value.relocationHigh(),
-                                                value.relocationLow(),
-                                                value.object(),
-                                                value.applicationVersion(),
-                                                value.applicationStates(),
-                                                value.savedWork(),
-                                                value.timerRegistrations(),
-                                                value.pendingTimerTicks(),
-                                                List.of(changedBinding)));
-                            });
+            var originalEnvelope = ZLinkServiceRelocationEnvelopeCodec.decode(original.relocationPayload());
+            byte[] changedPayload = org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+                    () -> rewriteSessionBinding(originalEnvelope, changedBinding));
             var checksum = new java.util.zip.CRC32C();
             checksum.update(changedPayload);
             var changedPrepare =

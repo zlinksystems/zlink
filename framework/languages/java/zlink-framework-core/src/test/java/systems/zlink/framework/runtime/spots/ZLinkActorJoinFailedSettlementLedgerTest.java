@@ -185,7 +185,8 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                             0L,
                             "application/json",
                             new byte[0],
-                            "application/x-zlink-multipart");
+                            "application/x-zlink-multipart",
+                            true);
 
             var submission =
                     join.relocate(goal, TIMEOUT)

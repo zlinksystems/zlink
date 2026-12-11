@@ -2,7 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
-import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 
@@ -69,7 +69,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             byte[] state,
             List<ZLinkSerialExecutionQueue.QueuedRecord> journal,
             byte[] timerEnvelope,
-            byte[] actorJoinRecovery) {
+            ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery) {
         return encode(
                 relocationId,
                 actorId,
@@ -93,7 +93,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             byte[] state,
             List<ZLinkSerialExecutionQueue.QueuedRecord> journal,
             byte[] timerEnvelope,
-            byte[] actorJoinRecovery) {
+            ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery) {
         return encode(
                 relocationId,
                 actorId,
@@ -118,7 +118,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             byte[] state,
             List<ZLinkSerialExecutionQueue.QueuedRecord> journal,
             byte[] timerEnvelope,
-            byte[] actorJoinRecovery,
+            ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery,
             List<ServiceWirePilotCodec.RelocationSessionBinding> bindings) {
         Objects.requireNonNull(relocationId, "relocationId");
         Objects.requireNonNull(actorId, "actorId");
@@ -137,11 +137,6 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
                 new ArrayList<>(ZLinkSpotTimerRelocationEnvelope.canonicalize(timerEnvelope));
         timers.sort(Comparator.comparing(ZLinkSpotTimerRelocationEnvelope.CanonicalTimer::name));
         boolean hasActorJoinRecovery = actorJoinRecovery != null;
-        byte[] recovery = hasActorJoinRecovery ? actorJoinRecovery.clone() : null;
-        if (hasActorJoinRecovery && !ZLinkActorJoinRecoveryCodec.isRecoverySavedWork(recovery)) {
-            throw new IllegalArgumentException(
-                    "Actor Join recovery saved work is not canonical ZLJR");
-        }
         long acceptedBoundary = records.isEmpty() ? 0 : records.getLast().sequence();
         long actorJoinRecoverySequence = 0;
         if (hasActorJoinRecovery) {
@@ -164,11 +159,6 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
                         new ServiceWirePilotCodec.RelocationSavedWork(
                                 PARTICIPANT_ID, record.sequence(), record.payload()));
             }
-        }
-        if (hasActorJoinRecovery) {
-            work.add(
-                    new ServiceWirePilotCodec.RelocationSavedWork(
-                            PARTICIPANT_ID, actorJoinRecoverySequence, recovery));
         }
         var registrations =
                 timers.stream()
@@ -218,7 +208,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
                             work,
                             registrations,
                             pending,
-                            bindings));
+                            bindings), PARTICIPANT_ID, actorJoinRecoverySequence, actorJoinRecovery);
         } catch (IOException failure) {
             throw new IllegalArgumentException("canonical Actor relocation envelope", failure);
         }
@@ -241,10 +231,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
         }
         List<ZLinkSerialExecutionQueue.QueuedRecord> journal =
                 root.savedWork().stream()
-                        .filter(
-                                value ->
-                                        !ZLinkActorJoinRecoveryCodec.isRecoverySavedWork(
-                                                value.frozenRecord()))
+                        .filter(value -> value.joinRecovery() == null)
                         .map(
                                 value -> {
                                     if (value.participantId() != PARTICIPANT_ID) {

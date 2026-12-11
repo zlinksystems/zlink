@@ -537,7 +537,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     }
 
     /**
-     * Claims the approval-only command-28 admission with the durable ZLJR identity carried by
+     * Claims the approval-only command-28 admission with the case 15 identity carried by
      * command 40. Returns false only for ordinary Actor relocation, where neither side of that
      * identity exists.
      */
@@ -553,7 +553,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
         if (decoded.isEmpty()) {
             if (candidate != null) {
                 throw recoveryRejected(
-                        "canonical Actor Join relocation is missing ZLJR saved work", null);
+                        "canonical Actor Join relocation is missing Join saved work", null);
             }
             return false;
         }
@@ -656,12 +656,14 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         candidate.targetSpot(),
                         candidate.joined(),
                         reply,
-                        candidate.preparationDeadline());
+                        candidate.preparationDeadline(),
+                        recovery.completionRequested());
         Admission previous = admissions.putIfAbsent(relocationId, claimed);
         if (previous != null
                 && (!previous.operationId().equals(claimed.operationId())
                         || !previous.actorId().equals(claimed.actorId())
-                        || !previous.targetSpotId().equals(claimed.targetSpotId()))) {
+                        || !previous.targetSpotId().equals(claimed.targetSpotId())
+                        || previous.completionRequested() != claimed.completionRequested())) {
             throw recoveryRejected("canonical Actor Join recovery claim conflicts", null);
         }
         return true;
@@ -858,6 +860,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             Admission admission,
             ZLinkStandaloneActorRelocationStagingOwner.Staged staged,
             Throwable lifecycleFailure) {
+        if (!admission.completionRequested()) return CompletableFuture.completedFuture(null);
         ZLinkActorRuntime.PreparedTransferredActor prepared = prepared(staged);
         ZLinkActor actor = prepared.actor();
         ZLinkActorJoinCompletion completion;
