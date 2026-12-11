@@ -44,7 +44,7 @@ constexpr size_t kAlpnLength = sizeof kAlpn - 1;
 constexpr uint64_t kAlpnMismatchCode = NGTCP2_CRYPTO_ERROR + 120;
 constexpr uint8_t kTlsAlertNoApplicationProtocol = 120;
 
-constexpr uint64_t kWindowBytes = 64 * 1024;
+constexpr uint64_t kReceiveWindowBytes = 2 * kMaxFrameBytes;
 constexpr uint64_t kMaxDatagramFrameSize = 65535;
 constexpr size_t kTxBufferBytes = 1500;
 constexpr size_t kRxBufferBytes = 65536;
@@ -319,11 +319,14 @@ bool Io::CreateConnection() {
     settings.max_tx_udp_payload_size = NGTCP2_MAX_PMTUD_UDP_PAYLOAD_SIZE;
 
     // The server may open no stream; the client opens one bidirectional stream. The receive windows
-    // are opened further only for bytes the application takes out with poll.
+    // are opened further only for bytes the application takes out with poll. ngtcp2 sends
+    // MAX_STREAM_DATA and MAX_DATA only when window < 4 * increase (ngtcp2_conn.c:3298-3312).
+    // After draining complete frames, the remaining 3/4 window must fit one maximum frame:
+    // W >= 4F/3; 2F leaves room for the unsent 1/4 window plus one frame.
     ngtcp2_transport_params params;
     ngtcp2_transport_params_default(&params);
-    params.initial_max_stream_data_bidi_local = kWindowBytes;
-    params.initial_max_data = kWindowBytes;
+    params.initial_max_stream_data_bidi_local = kReceiveWindowBytes;
+    params.initial_max_data = kReceiveWindowBytes;
     params.initial_max_stream_data_bidi_remote = 0;
     params.initial_max_stream_data_uni = 0;
     params.initial_max_streams_bidi = 0;
@@ -520,6 +523,14 @@ void Io::HandleReadError(int result) {
         return;
     }
     default:
+        // A packet can carry the peer's CONNECTION_CLOSE followed by a frame ngtcp2 rejects (msquic
+        // closing right after the handshake sends CONNECTION_CLOSE then HANDSHAKE_DONE). The close was
+        // already applied: ngtcp2 entered draining (conn_recv_connection_close, ngtcp2_conn.c:6203).
+        // rx.ccerr alone cannot tell: its zero value is a TRANSPORT NO_ERROR.
+        if (ngtcp2_conn_in_draining_period2(conn_)) {
+            Finish(ClassifyPeerClose());
+            return;
+        }
         AbortWithLibError(ngtcp2_err_is_fatal(result) ? ZLINK_QUIC_INTERNAL : ZLINK_QUIC_PROTOCOL_ERROR, result);
         return;
     }
