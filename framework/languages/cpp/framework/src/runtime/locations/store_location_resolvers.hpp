@@ -104,6 +104,7 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
     {
         authority_snapshot_t snapshot;
         std::optional<std::chrono::steady_clock::time_point> owner_admission_deadline;
+        std::optional<user_spot_authority_state_t> spot_state;
     };
 
     struct resolved_actor_address_t
@@ -140,11 +141,10 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
     task_t<bool> creation_target_is_live (const object_creation_target_t &target);
 
     task_t<std::optional<ready_authority_t>>
-    admit_ready_authority (authority_read_result_t read, bool actor, bool instance_intent = false);
+    admit_ready_authority (authority_read_result_t read, std::optional<std::string_view> spot_id,
+                           bool instance_intent = false);
 
     static void apply_authority (spot_address_t &address, const authority_snapshot_t &authority);
-
-    static std::optional<std::string> decode_spot_id (const std::vector<std::byte> &payload);
 
     static std::string router_channel_for (const location_options_t &options,
                                            const std::string &mesh_name);
