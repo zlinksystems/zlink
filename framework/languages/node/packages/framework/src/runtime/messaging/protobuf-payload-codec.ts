@@ -13,16 +13,31 @@ type ProtobufMessageConstructor = Function & {
 
 type ProtobufReflectionTypeLike = {
   fields: Record<string, unknown>;
-  ctor?: unknown;
+  fieldsArray: readonly ProtobufReflectionFieldLike[];
+  ctor: Function;
   encode?: unknown;
   decode?: unknown;
 };
 
+type ProtobufReflectionFieldLike = {
+  name: string;
+  type: string;
+  map?: boolean;
+  repeated: boolean;
+  resolvedType?: unknown;
+  resolve(): ProtobufReflectionFieldLike;
+};
+
+type ByteField = {
+  name: string;
+  map: boolean;
+  repeated: boolean;
+  children?: readonly ByteField[];
+};
+
 const logger = logs.getLogger(TELEMETRY_INSTRUMENTATION_NAME);
-// The registry's bounded selection cache stores the selected codec. Keep the
-// probe result weakly by constructor so encoding, decoding, and other registry
-// instances reuse it even for types beyond the selection cache's limit.
-const staticProtobufTypes = new WeakMap<Function, boolean | 'probing'>();
+// Keep reflection byte paths and static Writer probe results across registries.
+const protobufTypes = new WeakMap<Function, readonly ByteField[] | boolean | 'probing'>();
 
 export const FRAMEWORK_PROTOBUF_CONTENT_TYPE = ZlinkStreamContentType.Protobuf;
 
@@ -40,29 +55,118 @@ export const frameworkProtobufMessageSerializer: ZLinkMessageSerializer = {
       throw new TypeError('The declared payload type is not a protobufjs generated message class.');
     }
     const bytes = payload.view();
-    const decoded = protobufType.decode(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
-    return ownDecodedBytes(decoded, bytes.buffer) as T;
+    const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const cached = protobufTypes.get(protobufType);
+    if (cached === true) {
+      // pbjs static modules have no reflection metadata. BufferReader takes
+      // wire slices through Buffer.slice, which delegates to this view's subarray.
+      input.subarray = copyWireSlice;
+      return protobufType.decode(input) as T;
+    }
+    const decoded = protobufType.decode(input);
+    const fields = typeof cached === 'object' ? cached : planByteFields(protobufType.$type!);
+    if (fields.length !== 0) ownDecodedBytes(decoded as Record<string, unknown>, fields, input.buffer);
+    return decoded as T;
   }
 };
 
-// protobufjs may return views of the reader buffer for bytes fields. Keep the
-// decoded message shape and copy only the ranges that still borrow the input.
-function ownDecodedBytes(value: unknown, input: ArrayBufferLike): unknown {
-  if (value instanceof Uint8Array) {
-    if (value.buffer !== input) return value;
-    const owned = Buffer.allocUnsafeSlow(value.byteLength);
-    owned.set(value);
-    return owned;
+function planByteFields(root: ProtobufReflectionTypeLike): readonly ByteField[] {
+  const plans = new Map<Function, ByteField[]>();
+  const parents = new Map<readonly ByteField[], ByteField[][]>();
+  const reachesBytes = new Set<readonly ByteField[]>();
+
+  function visit(type: ProtobufReflectionTypeLike): readonly ByteField[] {
+    const cached = protobufTypes.get(type.ctor);
+    if (typeof cached === 'object') return cached;
+    const pending = plans.get(type.ctor);
+    if (pending !== undefined) return pending;
+
+    const fields: ByteField[] = [];
+    plans.set(type.ctor, fields);
+    for (const field of type.fieldsArray) {
+      const isBytes = field.type === 'bytes';
+      const resolved = isBytes ? undefined : field.resolve().resolvedType;
+      const messageType = isReflectionTypeLike(resolved) ? resolved : undefined;
+      if (!isBytes && messageType === undefined) continue;
+      const shape = { name: field.name, map: field.map === true, repeated: field.repeated };
+      if (messageType === undefined) {
+        fields.push(shape);
+        reachesBytes.add(fields);
+        continue;
+      }
+      const cachedChildren = protobufTypes.get(messageType.ctor);
+      const children = typeof cachedChildren === 'object' ? cachedChildren : visit(messageType);
+      fields.push({ ...shape, children });
+      if (typeof cachedChildren === 'object' && children.length !== 0) reachesBytes.add(children);
+      const incoming = parents.get(children);
+      if (incoming === undefined) parents.set(children, [fields]);
+      else incoming.push(fields);
+    }
+    return fields;
   }
-  if (value !== null && typeof value === 'object') {
-    const fields = value as Record<string, unknown>;
-    for (const name of Object.getOwnPropertyNames(fields)) {
-      const field = fields[name];
-      const owned = ownDecodedBytes(field, input);
-      if (!Object.is(owned, field)) fields[name] = owned;
+
+  const rootFields = visit(root);
+  // Mark paths backwards from bytes leaves so cycles without bytes are pruned.
+  for (const fields of reachesBytes) {
+    for (const parent of parents.get(fields) ?? []) reachesBytes.add(parent);
+  }
+  for (const [constructor, fields] of plans) {
+    let count = 0;
+    for (const field of fields) {
+      if (field.children === undefined || reachesBytes.has(field.children)) fields[count++] = field;
+    }
+    fields.length = count;
+    protobufTypes.set(constructor, fields);
+  }
+  return rootFields;
+}
+
+function ownDecodedBytes(message: Record<string, unknown>, fields: readonly ByteField[], input: ArrayBufferLike): void {
+  for (const { name, map, repeated, children } of fields) {
+    if (!Object.prototype.hasOwnProperty.call(message, name)) continue;
+    const value = message[name];
+    if (value == null) continue;
+    if (map) {
+      const entries = value as Record<string, unknown>;
+      for (const key in entries) {
+        if (Object.prototype.hasOwnProperty.call(entries, key)) {
+          ownByteField(entries, key, children, input);
+        }
+      }
+    } else if (repeated) {
+      const entries = value as unknown[];
+      for (let index = 0; index < entries.length; index++) {
+        ownByteField(entries, index, children, input);
+      }
+    } else {
+      ownByteField(message, name, children, input);
     }
   }
-  return value;
+}
+
+function ownByteField(
+  container: Record<string, unknown> | unknown[],
+  key: string | number,
+  children: readonly ByteField[] | undefined,
+  input: ArrayBufferLike
+): void {
+  const fields = container as Record<string | number, unknown>;
+  const value = fields[key];
+  if (children !== undefined) {
+    if (value != null) ownDecodedBytes(value as Record<string, unknown>, children, input);
+  } else if (value instanceof Uint8Array && value.buffer === input) {
+    fields[key] = copyBytes(value);
+  }
+}
+
+function copyWireSlice(this: Buffer, start?: number, end?: number): Buffer {
+  return copyBytes(Buffer.prototype.subarray.call(this, start, end));
+}
+
+function copyBytes(value: Uint8Array): Buffer {
+  const owned = Buffer.allocUnsafeSlow(value.byteLength);
+  owned.set(value);
+  return owned;
 }
 
 export function isProtobufjsGeneratedMessageType(type: Type): boolean {
@@ -84,7 +188,7 @@ function protobufMessageTypeFromDeclaredType(type: unknown): ProtobufMessageCons
   return isGeneratedConstructor(type) ? type : undefined;
 }
 
-function isReflectionTypeLike(value: unknown): value is ProtobufReflectionTypeLike & { ctor: unknown } {
+function isReflectionTypeLike(value: unknown): value is ProtobufReflectionTypeLike {
   if (value === null || typeof value !== 'object') return false;
   const candidate = value as Partial<ProtobufReflectionTypeLike>;
   return (
@@ -125,7 +229,7 @@ function probeStaticProtobufType(
   encode: ProtobufMessageConstructor['encode'] | undefined,
   prototype: unknown
 ): boolean {
-  const cached = staticProtobufTypes.get(constructor);
+  const cached = protobufTypes.get(constructor);
   if (cached === true || cached === false) return cached;
   if (cached === 'probing') {
     throw new TypeError('Protobuf Writer detection cannot re-enter for the same class.');
@@ -133,7 +237,7 @@ function probeStaticProtobufType(
 
   let matches = false;
   let reason = 'invalid_writer';
-  staticProtobufTypes.set(constructor, 'probing');
+  protobufTypes.set(constructor, 'probing');
   try {
     if (encode !== undefined && prototype !== null && typeof prototype === 'object') {
       const writer: unknown = encode.call(constructor, Object.create(prototype));
@@ -151,7 +255,7 @@ function probeStaticProtobufType(
   } catch {
     reason = 'encode_probe_threw';
   }
-  staticProtobufTypes.set(constructor, matches);
+  protobufTypes.set(constructor, matches);
   if (!matches) {
     logger.emit({
       eventName: 'zlink.runtime.codec.protobuf_detection_failed',

@@ -107,6 +107,64 @@ test('decoded protobuf byte fields own exactly their bytes after the input is re
   assert.deepEqual(fields.map((field) => [...field]), [[9, 2], [3], [4, 5, 6], [7]]);
 });
 
+test('protobuf decode calculates byte paths once per constructor, including through recursive messages', () => {
+  const root = protobuf.parse(`
+    syntax = "proto3";
+    message Scalar { uint32 value = 1; Scalar next = 2; }
+    message Branch { Tree tree = 1; bytes data = 2; }
+    message Tree {
+      repeated Branch branches = 1;
+      map<string, Branch> mapped = 2;
+      Scalar scalar = 3;
+    }
+  `).root;
+  const tree = root.lookupType('Tree');
+  const scalar = root.lookupType('Scalar');
+  const cases = [
+    [tree, {
+      branches: [{ tree: { mapped: { child: { data: [3] } } } }],
+      mapped: { root: { data: [5] } },
+      scalar: { next: { value: 7 } }
+    }, (decoded, input) => {
+      const nested = decoded.branches[0].tree.mapped.child.data;
+      const mapped = decoded.mapped.root.data;
+      assert.notEqual(nested.buffer, input.buffer);
+      assert.notEqual(mapped.buffer, input.buffer);
+      assert.deepEqual([...nested, ...mapped], [3, 5]);
+      assert.equal(decoded.scalar.next.value, 7);
+    }],
+    [scalar, { next: { value: 11 } }, (decoded) => assert.equal(decoded.next.value, 11)]
+  ];
+  // Set up protobufjs's own codecs before counting Framework schema reads.
+  const fixtures = cases.map(([reflection, value, check]) => {
+    const wire = reflection.encode(value).finish();
+    const Constructor = reflection.ctor;
+    const fields = reflection.fieldsArray;
+    return { reflection, Constructor, fields, wire, check };
+  }).map(({ reflection, Constructor, fields, wire, check }) => {
+    let pathCalculations = 0;
+    Object.defineProperty(reflection, 'fieldsArray', {
+      get() {
+        pathCalculations++;
+        return fields;
+      }
+    });
+    const input = Buffer.alloc(wire.length);
+    input.set(wire);
+    return { reflection, Constructor, input, check, assertCalculatedOnce: () => assert.equal(pathCalculations, 1) };
+  });
+  for (const { reflection, Constructor, input, check, assertCalculatedOnce } of fixtures) {
+    for (const declaration of [Constructor, reflection]) {
+      const message = ZLinkBufferMessage.fromOwned(input);
+      check(payloadCodec.decodeFrameworkPayloadMessage(
+        message, registry, declaration, 'application/x-protobuf'
+      ), input);
+      message.close();
+      assertCalculatedOnce();
+    }
+  }
+});
+
 test('protobufjs reflection Type declarations resolve their generated message constructor', () => {
   const encoded = payloadCodec.encodeFrameworkPayload(
     Probe.create({ text: 'reflection', number: 1 }),
@@ -156,6 +214,7 @@ function createPbjsFixture(t) {
     package zlink.codec.generated;
     message Probe { string text = 1; uint32 number = 2; }
     message GetStatusRequest {}
+    message BytesProbe { bytes data = 1; }
   `);
   return (filename, options = []) => {
     const output = path.join(directory, filename);
@@ -212,7 +271,7 @@ test('a bundled and minified pbjs static-module class uses the built-in codec', 
     platform: 'node',
     format: 'cjs'
   });
-  const { Probe: MinifiedProbe, GetStatusRequest } = require(minified).zlink.codec.generated;
+  const { Probe: MinifiedProbe, GetStatusRequest, BytesProbe } = require(minified).zlink.codec.generated;
   const encoded = payloadCodec.encodeFrameworkPayload(new MinifiedProbe({ text: 'hi', number: 7 }), registry);
 
   assert.equal(encoded.contentType, 'application/x-protobuf');
@@ -225,6 +284,15 @@ test('a bundled and minified pbjs static-module class uses the built-in codec', 
   const empty = payloadCodec.encodeFrameworkPayload(new GetStatusRequest(), registry);
   assert.equal(empty.contentType, 'application/x-protobuf');
   assert.deepEqual([...empty.message.data()], []);
+
+  const input = Buffer.from([0x0a, 0x02, 0x08, 0x09]);
+  const incoming = ZLinkBufferMessage.fromOwned(input);
+  const withBytes = payloadCodec.decodeFrameworkPayloadMessage(incoming, registry, BytesProbe, encoded.contentType);
+  incoming.close();
+  input.fill(0);
+  assert.deepEqual([...withBytes.data], [8, 9]);
+  assert.equal(withBytes.data.buffer.byteLength, 2);
+  assert.equal(withBytes.data.byteOffset, 0);
 });
 
 test('ordinary classes with static encode and decode stay on the JSON fallback', () => {
