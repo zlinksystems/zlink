@@ -162,7 +162,8 @@ interface ZLinkChannelInfrastructureHandler {
       readonly routingId: unknown;
       readonly replyToken: unknown | null;
     },
-    router: ZLinkBackendRouterSocket
+    router: ZLinkBackendRouterSocket,
+    applicationHeader?: ZLinkChannelEnvelopeHeader
   ): boolean;
 }
 
@@ -453,13 +454,13 @@ export class ZLinkChannelReceiveLoop {
   }):
     | { readonly kind: 'consumed'; readonly closeReceived: boolean }
     | { readonly kind: 'application'; readonly decodedHeader?: ZLinkChannelEnvelopeHeader } {
-    if (this.infrastructureHandler?.(received, this.router) === true) {
-      return { kind: 'consumed', closeReceived: true };
-    }
     const decodedHeader = tryDecodeChannelHeader(
       received.parts,
       this.dispatcher.flowEnabled?.() ?? true
     );
+    if (this.infrastructureHandler?.(received, this.router, decodedHeader) === true) {
+      return { kind: 'consumed', closeReceived: true };
+    }
     if (
       decodedHeader === undefined &&
       this.spotRouteBridge?.handleRouterReceived(

@@ -1,6 +1,5 @@
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { routingIdsEqual } from '../routing-id';
-import type { Message } from '../../contracts/Common/Message';
 import { ZLINK_DEFAULT_PUBLIC_WEIGHT } from '../../contracts/Configuration/RegistrationBuilderPolicy';
 import {
   ZLinkFrameworkRuntimeState,
@@ -15,7 +14,6 @@ import {
 } from '../../contracts/Locations/Options';
 import { ZLINK_PROVIDER_MAX_PAGE_SIZE } from '../../contracts/Locations/Stores';
 import type { ZLinkBackendDealerSocket } from '../backend/contracts';
-import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
 import { isBackendRequestTimeoutError } from '../backend/runtime-values';
 import { type ZLinkFrameworkRegistration, ZLinkConfigurationException } from '../configuration';
 
@@ -27,10 +25,8 @@ import {
   ZLinkChannelSocketRegistry
 } from './channel-socket-registry';
 import {
-  decodeClientServerControl,
   DEFAULT_CLIENT_SERVER_MESSAGE_LIMIT,
-  encodeClientServerHello,
-  normalizeClientServerMessageLimit,
+  requestClientServerAdmission,
   type ZLinkClientServerAdmission
 } from './client-server-service-wire';
 
@@ -346,9 +342,10 @@ export class ZLinkClientServerLocationRuntime {
     }
     let retryAdmission = false;
     try {
-      const admission = await requestAdmission(
+      const admission = await requestClientServerAdmission(
         current.dealer,
-        current.target.descriptor,
+        current.target.descriptor.channelName,
+        current.target.descriptor.securityIdentity,
         this.options.ownerLeaseRenewTimeoutMs
       );
       const admittedDescriptor = await this.lane.run(() => {
@@ -526,51 +523,6 @@ function sameDescriptor(
   );
 }
 
-function requestAdmission(
-  dealer: ZLinkBackendDealerSocket,
-  descriptor: ZLinkClientServerServerDescriptor,
-  timeoutMs: number
-): Promise<ZLinkClientServerAdmission> {
-  const message = RuntimeMessage.from(
-    encodeClientServerHello({
-      channelName: descriptor.channelName,
-      securityIdentity: descriptor.securityIdentity,
-      normalizedEffectiveMaxMessageBytes: normalizeClientServerMessageLimit(dealer.maxMessageSize)
-    })
-  );
-  return dealer.request(message, timeoutMs).then(
-    (parts) => {
-      try {
-        if (parts.length !== 1) {
-          throw new ZLinkConfigurationException(
-            `ClientServer '${descriptor.channelName}' admission reply must contain exactly one part.`
-          );
-        }
-        const first = parts[0]!;
-        const record = decodeClientServerControl(first.data());
-        if (record.kind === 'reject') {
-          throw new ZLinkConfigurationException(
-            `ClientServer '${descriptor.channelName}' admission was rejected (${record.reason}).`
-          );
-        }
-        if (record.kind !== 'admit') {
-          throw new ZLinkConfigurationException(
-            `ClientServer '${descriptor.channelName}' admission reply has an invalid command.`
-          );
-        }
-        return record.admission;
-      } finally {
-        message.close();
-        closeMessages(parts);
-      }
-    },
-    (error) => {
-      message.close();
-      throw error;
-    }
-  );
-}
-
 function requireMatchingAdmission(
   expected: ZLinkClientServerServerDescriptor,
   actual: ZLinkClientServerAdmission
@@ -589,8 +541,4 @@ function requireMatchingAdmission(
       `ClientServer '${expected.channelName}' admission does not match its descriptor.`
     );
   }
-}
-
-function closeMessages(parts: readonly Message[]): void {
-  for (const part of parts) part.close();
 }

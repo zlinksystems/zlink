@@ -36,7 +36,10 @@ export class ServiceWireValidationError extends Error {
   readonly rule: string;
   readonly field: string;
 
-  constructor({ rule, field }: ValidationError) {
+  constructor(
+    { rule, field }: ValidationError,
+    readonly record?: ServiceWireValue
+  ) {
     super(`Service wire validation failed for ${field} (${rule}).`);
     this.name = 'ServiceWireValidationError';
     this.rule = rule;
@@ -79,7 +82,8 @@ export function serviceWireEncodedSize(name: string, value: ServiceWireValue): n
 export function validateServiceWireMessage(
   name: ServiceWireMessage,
   value: ServiceWireValue,
-  context: ValidatorContext
+  context: ValidatorContext,
+  record?: ServiceWireValue
 ): void {
   // The generated entry points describe valid contexts in their types. The validator
   // also accepts incomplete contexts so it can report the rule that rejects them.
@@ -88,7 +92,7 @@ export function validateServiceWireMessage(
     context: ValidatorContext
   ) => ValidationError | null;
   const error = validate(value, { serializedSize: serviceWireEncodedSize, ...context });
-  if (error !== null) throw new ServiceWireValidationError(error);
+  if (error !== null) throw new ServiceWireValidationError(error, record);
 }
 
 export function decodeServiceWireRecord(
@@ -99,10 +103,11 @@ export function decodeServiceWireRecord(
   const payload = parts.at(1);
   if (head === undefined) throw new ServiceWireParseError('ServiceRecord', 'Missing head frame.');
   const value = parseServiceWireMessage('ServiceRecord', head);
-  validateServiceWireMessage('ServiceRecord', value, {
-    ...context,
-    frameCount: parts.length,
-    payloadBytes: payload?.byteLength
-  });
+  validateServiceWireMessage(
+    'ServiceRecord',
+    value,
+    { ...context, frameCount: parts.length, payloadBytes: payload?.byteLength },
+    value
+  );
   return { value, payload };
 }

@@ -148,22 +148,27 @@ test('ClientServer server ordinary receive refreshes only its peer and expires a
   admitServerPeer(sockets, router, 'active');
   admitServerPeer(sockets, router, 'silent');
   const beforeReceive = performance.now();
-  const message = Message.from('ordinary-message');
+  const { encodeChannelEnvelopeParts, decodeChannelHeader } =
+    require('../../packages/framework/dist/runtime/channels/channel-envelope');
+  const parts = encodeChannelEnvelopeParts(3, 'orders', 'notice', { text: 'ordinary-message' })
+    .map((part) => Message.from(part));
   try {
     assert.equal(
       sockets.tryHandleClientServerControl(
         'orders',
         {
-          parts: [message],
+          parts,
           routingId: RoutingId.from('active'),
           replyToken: null
         },
-        router
+        router,
+        undefined,
+        decodeChannelHeader(parts)
       ),
       false
     );
   } finally {
-    message.close();
+    for (const part of parts) part.close();
   }
   const afterReceive = performance.now();
   await sockets.tickClientServerLiveness(beforeReceive + 15_000);
@@ -211,22 +216,27 @@ test('ClientServer server receive from another routing id does not refresh this 
   const beforeReceive = performance.now();
   peers.get('active').liveness.deadlineMs = beforeReceive + 1_000;
   peers.get('other').liveness.deadlineMs = beforeReceive + 1_000;
-  const message = Message.from('ordinary-message');
+  const { encodeChannelEnvelopeParts, decodeChannelHeader } =
+    require('../../packages/framework/dist/runtime/channels/channel-envelope');
+  const parts = encodeChannelEnvelopeParts(3, 'orders', 'notice', { text: 'ordinary-message' })
+    .map((part) => Message.from(part));
   try {
     assert.equal(
       sockets.tryHandleClientServerControl(
         'orders',
         {
-          parts: [message],
+          parts,
           routingId: RoutingId.from('other'),
           replyToken: null
         },
-        router
+        router,
+        undefined,
+        decodeChannelHeader(parts)
       ),
       false
     );
   } finally {
-    message.close();
+    for (const part of parts) part.close();
   }
   const afterReceive = performance.now();
   await sockets.tickClientServerLiveness(beforeReceive + 2_000);
