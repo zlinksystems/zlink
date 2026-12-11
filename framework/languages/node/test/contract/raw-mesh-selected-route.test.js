@@ -576,9 +576,9 @@ for (const admittedGeneration of [undefined, 11n]) {
         Buffer.from([0])
       ];
       for (const { parts, requestSeq, expected } of [
-        { parts: [], requestSeq: 1n, expected: 'protocolError' },
-        { parts: [Buffer.alloc(0)], requestSeq: 1n, expected: 'protocolError' },
-        { parts: [Buffer.from([0])], requestSeq: 1n, expected: 'protocolError' },
+        { parts: [], requestSeq: 1n, expected: 'dropped' },
+        { parts: [Buffer.alloc(0)], requestSeq: 1n, expected: 'dropped' },
+        { parts: [Buffer.from([0])], requestSeq: 1n, expected: 'dropped' },
         { parts: update, requestSeq: 1n, expected: 'protocolError' },
         { parts: update, expected: 'dropped' },
         { parts: request, requestSeq: 1n, expected: 'dropped' }

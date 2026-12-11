@@ -1276,9 +1276,20 @@ export class RawServiceMeshRuntime {
     try {
       header = decodeRouteMeshIngress(received.parts, received.requestSeq !== undefined);
     } catch (error) {
-      if (error instanceof ServiceWireParseError) return this.reportProtocolError(received, undefined);
-      if (error instanceof ServiceWireValidationError || error instanceof RouteMeshCategoryError) {
-        return this.reportProtocolError(received, error.record);
+      if (
+        error instanceof ServiceWireParseError ||
+        error instanceof ServiceWireValidationError ||
+        error instanceof RouteMeshCategoryError
+      ) {
+        const wire = error instanceof ServiceWireParseError ? undefined : error.record;
+        const result = this.reportProtocolError(received, wire);
+        if (
+          (wire === undefined || serviceRecordCommand(wire) === undefined) &&
+          this.topology.claimIngress(received.sourceRid, received.routeGeneration, false) === undefined
+        ) {
+          return 'dropped';
+        }
+        return result;
       }
       throw error;
     }
@@ -1526,12 +1537,7 @@ export class RawServiceMeshRuntime {
         reply: received.reply,
         requestSequence: received.requestSeq
       };
-      const accepted = this.mailbox.tryEnqueue({
-        ...ingress,
-        owner: this.nodeMailboxOwner,
-        domain: 'infrastructure',
-        ingress
-      });
+      const accepted = this.enqueueInfrastructureIngress(ingress);
       return accepted ? 'infrastructure' : 'dropped';
     }
     if (!isApplicationEnvelopeCommand(command)) return 'protocolError';
@@ -1542,6 +1548,28 @@ export class RawServiceMeshRuntime {
     return job instanceof Promise
       ? this.enqueuePendingOrdinaryRecord(job, received, owner, body.correlation, command)
       : this.enqueueOrdinaryRecord(received, owner, body.correlation, command, job);
+  }
+
+  receiveLocalInfrastructureControl(parts: readonly Buffer[]): boolean {
+    const { command, wire } = decodeRouteMeshIngress(parts, false);
+    if (!isBareInfrastructureControl(command)) return false;
+    const { nodeRoutingId, lifecycleGeneration } = this.topology.localDescriptor();
+    return this.enqueueInfrastructureIngress({
+      command,
+      wire,
+      parts,
+      sourceRoutingId: nodeRoutingId,
+      sourceNodeGeneration: lifecycleGeneration
+    });
+  }
+
+  private enqueueInfrastructureIngress(ingress: RawServiceIngressRecord): boolean {
+    return this.mailbox.tryEnqueue({
+      ...ingress,
+      owner: this.nodeMailboxOwner,
+      domain: 'infrastructure',
+      ingress
+    });
   }
 
   private enqueuePendingOrdinaryRecord(

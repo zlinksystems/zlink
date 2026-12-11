@@ -199,7 +199,7 @@ test('raw service reply transfers owned bytes directly to the binding reply capa
   try {
     const input = {
       owner: 'local',
-      domain: 'application',
+      domain: 'infrastructure',
       sourceRoutingId: 'source',
       requestSequence: 1n,
       parts: [Buffer.from('service request')],
@@ -209,7 +209,7 @@ test('raw service reply transfers owned bytes directly to the binding reply capa
     };
     f.runtime.mailbox.tryEnqueue(input);
     const ready = f.backend.createReadyBatch(1);
-    f.backend.drainReady(ReadyDomain.Application, ready);
+    f.backend.drainReady(ReadyDomain.Infrastructure, ready);
     const claim = ready.takeClaim(0);
     const result = claim.recvBatch(f.backend.createReceiveBatch(1, 1));
     try {
@@ -429,20 +429,25 @@ test('remote reply decode and completion add no standalone fresh backing', (t) =
   const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
   const constants = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
   const {
+    decodeStatefulReply,
+    encodeStatefulReply
+  } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+  const {
     ZLinkNodeRawMeshBackend
   } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
   const { closeMeshCompletion } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
-  const slabReply = wire.encodeMultipartApplicationPayload(
-    [Buffer.from('remote reply')],
-    constants.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-    constants.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-  );
+  const slabReply = wire.encodeMultipartPayload([Buffer.from('remote reply')]);
   const bindingMultipartReply = Buffer.from(slabReply);
-  const slabStatefulReply = wire.encodeApplicationPayload({
-    packetName: 'reply',
-    contentType: 'application/octet-stream',
-    payload: Buffer.from('remote stateful reply')
+  const multipartHeader = encodeStatefulReply(2n, 0, 0, undefined, {
+    packetName: constants.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+    contentType: constants.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
   });
+  const statefulHeader = encodeStatefulReply(1n, 0, 0, undefined, {
+    packetName: 'reply',
+    contentType: 'application/octet-stream'
+  });
+  const slabStatefulReply = allocatePayloadBytes(Buffer.byteLength('remote stateful reply'));
+  slabStatefulReply.write('remote stateful reply');
   const bindingStatefulReply = Buffer.from(slabStatefulReply);
   const backend = new ZLinkNodeRawMeshBackend(
     'mesh',
@@ -460,7 +465,8 @@ test('remote reply decode and completion add no standalone fresh backing', (t) =
     return allocate.call(Buffer, length, ...args);
   });
 
-  const statefulDecoded = wire.decodeApplicationPayload(bindingStatefulReply);
+  const statefulDecoded = decodeStatefulReply([statefulHeader, bindingStatefulReply], 1n, 'actorRequest').payload;
+  assert.equal(statefulDecoded.payload, bindingStatefulReply);
   assert.equal(statefulDecoded.payload.toString(), 'remote stateful reply');
   assert.notStrictEqual(statefulDecoded.payload.buffer, slabStatefulReply.buffer);
   assert.notStrictEqual(statefulDecoded.payload.buffer, allocatePayloadBytes(1).buffer);
@@ -476,7 +482,8 @@ test('remote reply decode and completion add no standalone fresh backing', (t) =
     closeMeshCompletion(statefulCompletion);
   }
 
-  const multipartDecoded = wire.decodeApplicationPayloadView(bindingMultipartReply);
+  const multipartDecoded = decodeStatefulReply([multipartHeader, bindingMultipartReply], 2n, 'nodeRequest').payload;
+  assert.equal(multipartDecoded.payload, bindingMultipartReply);
   const multipartCompletion = materializeRemoteCompletion(backend, multipartDecoded, 2n);
   try {
     assert.equal(multipartCompletion.parts[0].data().toString(), 'remote reply');

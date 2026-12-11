@@ -547,6 +547,10 @@ function projectServiceRelocationEnvelope(
   });
   if (aggregateId === undefined) throw new TypeError('Invalid relocation identity.');
   positiveBigInt(aggregateGeneration, 'aggregate generation');
+  if (generated.applicationStates.length === 0 ||
+      (generated.object.kind !== 'userSpot' && generated.applicationStates.length !== 1)) {
+    throw new TypeError('Relocation application-state inventory does not match its root.');
+  }
   const bindings = new Map(
     generated.sessionBindings.map((binding) => [binding.participantId, binding])
   );
@@ -560,21 +564,28 @@ function projectServiceRelocationEnvelope(
     }
     const binding = bindings.get(state.participantId);
     return {
-      ...wireParticipant(state.participantId, state.hasState, Buffer.from(state.payload)),
+      ...wireParticipant(state.participantId, state.hasState, state.payload),
       ...(binding === undefined ? {} : { sessionBinding: binding })
     };
   });
   const byId = new Map(participants.map((value) => [value.participantId!, value]));
+  const participant = (id: bigint) => {
+    const value = byId.get(id);
+    if (value === undefined) {
+      throw new TypeError('Relocation record names an unknown participant.');
+    }
+    return value;
+  };
   for (const work of generated.savedWork) {
-    byId.get(work.participantId)!.queuedMessages.push({
+    participant(work.participantId).queuedMessages.push({
       sequence: work.order,
-      payload: Buffer.from(work.frozenRecord)
+      payload: work.frozenRecord
     });
   }
   for (const timer of generated.timerRegistrations) {
     const dueAtUnixMs = unixMilliseconds(timer.nextScheduledAtUnixMilliseconds);
     const intervalMs = unixMilliseconds(timer.periodMilliseconds);
-    byId.get(timer.participantId)!.timers.push({
+    participant(timer.participantId).timers.push({
       timerId: timer.name,
       handlerType: timer.handlerType,
       // The wire anchors the nominal schedule by its next due time: the next
@@ -591,9 +602,11 @@ function projectServiceRelocationEnvelope(
     });
   }
   for (const tick of generated.pendingTimerTicks) {
-    const timer = byId
-      .get(tick.participantId)!
-      .timers.find((value) => value.timerId === tick.timerName)!;
+    const timer = participant(tick.participantId)
+      .timers.find((value) => value.timerId === tick.timerName);
+    if (timer === undefined) {
+      throw new TypeError('Relocation pending tick names an unknown timer.');
+    }
     (timer.pendingTicks as ServiceRelocationPendingTimerTick[]).push({
       order: tick.order,
       deliveryIndex: tick.deliveryIndex,
@@ -883,7 +896,7 @@ function unixMilliseconds(value: bigint): number {
 function wireParticipant(
   participantId: bigint,
   applicationStatePresent: boolean,
-  applicationState: Buffer
+  applicationState: Uint8Array
 ): ServiceRelocationParticipant & {
   queuedMessages: ServiceRelocationQueuedMessage[];
   timers: ServiceRelocationTimer[];

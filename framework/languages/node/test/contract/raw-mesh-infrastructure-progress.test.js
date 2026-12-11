@@ -8,8 +8,14 @@ const {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
-const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
-const { encodeServiceRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  SERVICE_WIRE_REQUIRED_CAPABILITY,
+  ServiceWireCommand
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+const {
+  decodeServiceWireRecord,
+  encodeServiceRecord
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 
 const {
   ZLinkRuntimeTaskRunner,
@@ -136,8 +142,31 @@ test('backpressured control submission stays submitted when route absence settle
         : Promise.reject(cause)
     );
     try {
-      const result = await h.runtime.sendControl('peer', [encodeServiceRecord('reject', { reason: 2 })]);
-      assert.equal(result, true, `Backpressured must be submitted (late=${late})`);
+      const routeGeneration = 1n;
+      const peer = {
+        ...h.runtime.topology.localDescriptor(),
+        nodeRoutingId: 'peer',
+        advertisedEndpoint: 'inproc://infra-progress-peer'
+      };
+      assert.equal(h.runtime.topology.admit(
+        peer,
+        routeGeneration,
+        undefined,
+        () => h.runtime.liveness.admit('peer', routeGeneration, 0),
+        ServiceWireCommand.admit
+      ), 'admitted');
+      h.records.push({
+        sourceRid: 'peer',
+        sourceRoute: Buffer.from('peer'),
+        routeGeneration,
+        parts: [encodeServiceRecord('livenessProbe', { probeId: 1n })],
+        close() {}
+      });
+      const result = await h.runtime.pumpOne(0);
+      assert.equal(result, 'infrastructure', `Backpressured ACK must be submitted (late=${late})`);
+      assert.equal(h.sent.length, 1);
+      assert.equal(h.sent[0][0], 'peer');
+      assert.equal(decodeServiceWireRecord(h.sent[0][1]).value.livenessAck.probeId, 1n);
       reject?.(cause);
       await turn();
     } finally {

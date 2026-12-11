@@ -551,10 +551,13 @@ test('local loopback Spot request admits before the Close authority commit', asy
     dispatched++;
     return 'application';
   };
-  const ingress = {
-    parts: [encodeSpotHeader('spotRequest', 'source-spot', fence, 1n), Buffer.alloc(0)]
-  };
-  await owner.submitLocalRequest(ingress, { id: 1n }, 'spotRequest');
+  const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+  const descriptor = { packetName: 'Fixture', contentType: 'application/octet-stream' };
+  const parts = [
+    encodeSpotHeader('spotRequest', 'source-spot', fence, 1n, undefined, 0, descriptor),
+    Buffer.alloc(0)
+  ];
+  await owner.submitLocalRequest({ ...decodeRouteMeshIngress(parts, true), parts }, { id: 1n }, 'spotRequest');
   assert.equal(dispatched, 1);
 });
 

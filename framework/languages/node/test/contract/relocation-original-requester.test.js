@@ -672,7 +672,8 @@ for (const local of [false, true]) {
             Buffer.from('{}')
           ]
         };
-        assert.equal(await ingressHandler({ ...ingress, wire: decodeServiceWireRecord(ingress.parts).value }), 'application');
+        ingress.wire = decodeServiceWireRecord(ingress.parts).value;
+        assert.equal(await ingressHandler(ingress), 'application');
         assert.equal(reads, 0);
         assert.equal(
           await queued.sourcePreparationOwner.prepareDispatch(queued, new AbortController().signal),

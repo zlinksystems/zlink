@@ -262,7 +262,7 @@ test('Instance activation public request observes existing remote submission adm
     requestToMissingInstanceSpot(target, parts, deadline, _source, _metadata, onAdmitted) {
       operation = runtime.requestToMissingInstanceSpotFrame(
         target,
-        Buffer.from('{}'),
+        { packetName: 'Fixture', contentType: 'application/json', payload: Buffer.from('{}') },
         deadline,
         undefined,
         undefined,

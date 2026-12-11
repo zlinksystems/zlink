@@ -67,10 +67,10 @@ test('direct multipart decoding rejects every truncated frame and closes partial
     assert.throws(() => require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec').decodeMultipartParts(frame.subarray(0, end), part => part), wire.ServiceWireProtocolError);
   }
   const mutations = [
-    bytes => { bytes[0] = 0; },
-    bytes => { bytes.writeUInt32BE(0, bytes.length - 18); },
-    bytes => { bytes.writeUInt32BE(0xffffffff, bytes.length - 18); },
-    bytes => { bytes.writeUInt32BE(0xffffffff, bytes.length - 14); }
+    bytes => { bytes.writeUInt32BE(0, 0); },
+    bytes => { bytes.writeUInt32BE(0xffffffff, 0); },
+    bytes => { bytes.writeUInt32BE(0xffffffff, 4); },
+    bytes => { bytes.writeUInt32BE(0xffffffff, 11); }
   ];
   for (const mutate of mutations) {
     const bad = Buffer.from(frame); mutate(bad);

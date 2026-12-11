@@ -2,7 +2,7 @@ const { inspectRuntime } = require('../../packages/framework/dist/runtime/intern
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
-const { encodeServiceRelocationEnvelope } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
+const { decodeServiceRelocationEnvelope, encodeServiceRelocationEnvelope } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
 const { ZLinkNativeFallbackBoundSession } = require('../../packages/framework/dist/runtime/streams/native-fallback-bound-session');
 const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
 
@@ -56,7 +56,7 @@ function fixture() {
     spotManager: () => undefined,
     requestPeerReconcile: async (mesh, peer) => { events.push('reconcile'); requested.resolve(); }
   });
-  runtime.targetAssemblies.set('attempt', { assembly: { fail() {}, payload: async () => encodeServiceRelocationEnvelope(envelope, 1n) } });
+  runtime.targetAssemblies.set('attempt', { assembly: { fail() {}, payload: async () => decodeServiceRelocationEnvelope(encodeServiceRelocationEnvelope(envelope, 1n), 1n, 'actor') } });
   runtime.resolveTargetParticipantInventory = async (_mesh, _request, decoded) => ({
     envelope: {
       ...decoded,

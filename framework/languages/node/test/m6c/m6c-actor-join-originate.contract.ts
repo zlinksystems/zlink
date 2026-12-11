@@ -197,7 +197,8 @@ test('canonical Actor Join uses the current authority fence when a previous-owne
           kind: 'actorJoin',
           joinResult: 0,
           spot: targetSpot.ref,
-          membershipEpoch: 1n
+          membershipEpoch: 1n,
+          receiveChunkLimitBytes: 32 * 1024
         }),
         true
       );
