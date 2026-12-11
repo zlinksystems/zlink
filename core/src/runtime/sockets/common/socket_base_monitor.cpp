@@ -428,13 +428,9 @@ void zlink::socket_base_t::event_bind_failed (const endpoint_uri_pair_t &endpoin
 }
 
 void zlink::socket_base_t::event_accepted (const endpoint_uri_pair_t &endpoint_uri_pair_,
-                                           zlink::fd_t fd_,
-                                           const unsigned char *routing_id_,
-                                           size_t routing_id_size_)
+                                           zlink::fd_t fd_)
 {
-    uint64_t values[] = {static_cast<uint64_t> (fd_)};
-    event (endpoint_uri_pair_, routing_id_, routing_id_size_, values, 1,
-           ZLINK_EVENT_ACCEPTED);
+    event_scalar (endpoint_uri_pair_, ZLINK_EVENT_ACCEPTED, static_cast<uint64_t> (fd_));
 }
 
 #ifdef ZLINK_WITH_QUIC_SERVER

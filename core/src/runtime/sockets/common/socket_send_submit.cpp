@@ -501,14 +501,6 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
                   NULL, !logical_wait_registered);
             }
             admission_errno = errno;
-#ifdef ZLINK_WITH_QUIC_SERVER
-            // A STREAM RID cannot become writable again after its QUIC
-            // connection has closed. No completion wait can change that result.
-            if (admission_rc != 0 && admission_errno == ENOTCONN
-                && options.type == ZLINK_CORE_SOCKET_STREAM
-                && stream_missing_route_errno () == ENOTCONN)
-                return -1;
-#endif
 
             if (transient_raw_target && admission_rc != 0
                 && retryable_logical_send_errno (admission_errno)) {

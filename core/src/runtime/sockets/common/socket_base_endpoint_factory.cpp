@@ -65,9 +65,6 @@ int zlink::socket_base_t::bind_transport_listener (const std::string &protocol_,
             return -1;
         }
         endpoint_runtime ().set_last_endpoint (listener->local_address ());
-#ifdef ZLINK_WITH_QUIC_SERVER
-        endpoint_runtime ().bound_quic.store (true, std::memory_order_release);
-#endif
         add_endpoint (make_unconnected_bind_endpoint_pair (listener->local_address ()),
                       listener, NULL);
         options.connected = true;

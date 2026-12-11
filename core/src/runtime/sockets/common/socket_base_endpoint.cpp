@@ -744,15 +744,6 @@ int zlink::socket_base_t::create_resolved_connect_session (
     return 0;
 }
 
-int zlink::socket_base_t::stream_missing_route_errno () const
-{
-#ifdef ZLINK_WITH_QUIC_SERVER
-    if (endpoint_runtime ().bound_quic.load (std::memory_order_acquire))
-        return ENOTCONN;
-#endif
-    return EHOSTUNREACH;
-}
-
 bool zlink::socket_base_t::socket_has_endpoint_history () const
 {
     return !endpoint_runtime ().last_endpoint_uri ().empty ();

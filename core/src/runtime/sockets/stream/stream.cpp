@@ -267,6 +267,7 @@ void zlink::stream_t::xpipe_terminated (pipe_t *pipe_)
     const uint32_t server_routing_id = pipe_->get_server_socket_routing_id ();
 
     pipe_->close_stream_route ();
+    pipe_->stream_packet_state ().reset ();
     //  The engine may still be tearing down on its io thread; no later
     //  submit may queue a slot for this connection.
     if (pipe_->unreliable_outbox)
@@ -845,7 +846,7 @@ int zlink::stream_t::xsend (
 
         pipe_t *const out = find_route (shard, routing_id);
         if (!out) {
-            errno = stream_missing_route_errno ();
+            errno = EHOSTUNREACH;
             return -1;
         }
 
@@ -877,7 +878,7 @@ int zlink::stream_t::xsend (
             route_shard_t &shard = route_shard_for (routing_id);
             pipe_t *const route_pipe = find_route (shard, routing_id);
             if (!route_pipe) {
-                errno = stream_missing_route_errno ();
+                errno = EHOSTUNREACH;
                 return -1;
             }
 
@@ -976,7 +977,7 @@ int zlink::stream_t::xsend_routed (
     route_shard_t &shard = route_shard_for (routing_id);
     pipe_t *const out = find_route (shard, routing_id);
     if (!out) {
-        errno = stream_missing_route_errno ();
+        errno = EHOSTUNREACH;
         return -1;
     }
     uint64_t pair_id = 0;
@@ -1026,7 +1027,7 @@ int zlink::stream_t::xselect_routed_submit_target (
     route_shard_t &shard = route_shard_for (routing_id);
     pipe_t *const route_pipe = find_route (shard, routing_id);
     if (!route_pipe) {
-        errno = stream_missing_route_errno ();
+        errno = EHOSTUNREACH;
         return -1;
     }
     copy_routing_id_from_bytes (router_rid_or_null_->data,
@@ -1356,9 +1357,6 @@ void zlink::stream_t::maybe_emit_connect_event (pipe_t *pipe_)
 
     unsigned char routing_id_data[4];
     put_uint32 (routing_id_data, resolved_routing_id);
-    if (pipe_->stream_accept_at_ready)
-        event_accepted (pipe_->get_endpoint_pair (), retired_fd, routing_id_data,
-                        sizeof routing_id_data);
     event_connection_ready_changed (pipe_->get_endpoint_pair (), routing_id_data,
                                     sizeof (routing_id_data));
 }

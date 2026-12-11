@@ -8,7 +8,6 @@
 #include "sockets/common/socket_base.hpp"
 
 #include <cstring>
-#include <mutex>
 #include <new>
 
 namespace
@@ -21,24 +20,29 @@ constexpr int handshake_timer_id = 1;
 
 QUIC_STATUS configure_server_version (const QUIC_API_TABLE &api_)
 {
-    // The binding reads global version settings before selecting a listener.
-    // Set them once per lifetime of the private msquic library. Replacing
-    // them during another listener's operation can free worker-visible data.
-    static std::mutex sync;
-    const std::lock_guard<std::mutex> lock (sync);
-    uint32_t size = 0;
-    const auto status = api_.GetParam (
-      nullptr, QUIC_PARAM_GLOBAL_VERSION_SETTINGS, &size, nullptr);
-    if (status != QUIC_STATUS_BUFFER_TOO_SMALL)
-        return status;
-    if (size > sizeof (QUIC_VERSION_SETTINGS))
-        return QUIC_STATUS_SUCCESS;
+    // msquic/src/core/binding.c:1225 checks the version and queues VN
+    // before listener selection at binding.c:530. Listener configuration
+    // version settings are unavailable at that point.
 
     const uint32_t v1 = 1;
     const QUIC_VERSION_SETTINGS versions = {&v1, &v1, &v1, 1, 1, 1};
     return api_.SetParam (
       nullptr, QUIC_PARAM_GLOBAL_VERSION_SETTINGS, sizeof versions, &versions);
 }
+
+struct msquic_server_api_t
+{
+    msquic_server_api_t () : status (MsQuicOpen2 (&api))
+    {
+        if (QUIC_SUCCEEDED (status))
+            status = configure_server_version (*api);
+    }
+
+    ~msquic_server_api_t () { MsQuicClose (api); }
+
+    const QUIC_API_TABLE *api = nullptr;
+    QUIC_STATUS status;
+};
 
 std::string udp_uri (const QUIC_ADDR &address_)
 {
@@ -85,7 +89,7 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
     void plug (io_thread_t *, session_base_t *session_) override
     {
         session = session_;
-        session->engine_ready (true);
+        session->engine_ready ();
     }
 
     void terminate () override
@@ -127,7 +131,7 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
         // Block submissions and RID publication on this route. The socket
         // owner resets its packet parser when it detaches the pipe.
         if (route)
-            route->close_stream_route (false);
+            route->close_stream_route ();
     }
 
     void shutdown (QUIC_CONNECTION_SHUTDOWN_FLAGS flags_)
@@ -178,8 +182,6 @@ quic_listener_t::~quic_listener_t ()
         _api->ConfigurationClose (_configuration);
     if (_registration)
         _api->RegistrationClose (_registration);
-    if (_api)
-        MsQuicClose (_api);
 }
 
 int quic_listener_t::set_local_address (const char *address_)
@@ -237,9 +239,11 @@ int quic_listener_t::set_local_address (const char *address_)
         }
     }
 
-    QUIC_STATUS status = MsQuicOpen2 (&_api);
-    if (QUIC_SUCCEEDED (status))
-        status = configure_server_version (*_api);
+    // The last API close clears the global version settings
+    // (msquic/src/core/library.c:740,868). Keep one API reference for all binds.
+    static const msquic_server_api_t server_api;
+    _api = server_api.api;
+    QUIC_STATUS status = server_api.status;
     if (QUIC_SUCCEEDED (status))
         status = _api->RegistrationOpen (&registration, &_registration);
     if (QUIC_SUCCEEDED (status))
@@ -400,6 +404,7 @@ void quic_listener_t::admit (connection_t &connection_)
     connection_.stop_handshake_timer ();
     auto *session = session_base_t::create (_io_thread, false, _socket, options, nullptr);
     launch_child (session);
+    _socket->event_accepted (connection_.endpoint, retired_fd);
     // This listener and the passive session share the I/O thread. Attach
     // before the next callback command can tear down the connection.
     session->process_attach (&connection_);

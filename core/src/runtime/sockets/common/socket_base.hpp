@@ -729,10 +729,7 @@ class socket_base_t : public own_t,
     void event_connect_retried (const endpoint_uri_pair_t &endpoint_uri_pair_, int interval_);
     void event_listening (const endpoint_uri_pair_t &endpoint_uri_pair_, zlink::fd_t fd_);
     void event_bind_failed (const endpoint_uri_pair_t &endpoint_uri_pair_, int err_);
-    void event_accepted (const endpoint_uri_pair_t &endpoint_uri_pair_,
-                         zlink::fd_t fd_,
-                         const unsigned char *routing_id_ = NULL,
-                         size_t routing_id_size_ = 0);
+    void event_accepted (const endpoint_uri_pair_t &endpoint_uri_pair_, zlink::fd_t fd_);
 #ifdef ZLINK_WITH_QUIC_SERVER
     void process_quic_disconnected (pipe_t *pipe_, uint64_t reason_) override;
 #endif
@@ -822,7 +819,6 @@ class socket_base_t : public own_t,
     void set_auto_hwm_policy_enabled (bool enabled_);
     int configure_internal_monitor_queue (uint64_t hwm_bytes_);
     bool socket_has_endpoint_history () const;
-    int stream_missing_route_errno () const;
     bool socket_has_manual_connect_endpoints () const;
     uint32_t local_peer_weight () const;
     int socket_id () const;

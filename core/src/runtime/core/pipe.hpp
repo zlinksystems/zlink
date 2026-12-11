@@ -309,7 +309,7 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool mark_connection_ready_event_emitted ();
     stream_packet_state_t &stream_packet_state ();
     mutex_t &transport_sync ();
-    void close_stream_route (bool reset_packet_state_ = true);
+    void close_stream_route ();
     bool stream_route_closed () const;
 
     //  Returns true if there is at least one message to read in the pipe.
@@ -565,8 +565,6 @@ class pipe_t ZLINK_FINAL : public object_t,
     // Initialized by session_base before the socket-side pipe is published.
     // STREAM routes only: the connection's zlink_stream_send_unreliable queue.
     std::shared_ptr<class stream_unreliable_outbox_t> unreliable_outbox;
-    // The engine supplies this before the BIND command transfers the pipe.
-    bool stream_accept_at_ready = false;
     // Sends activate_read to the session-side reader once. Called from the
     // socket owner turn after an unreliable submit found the engine parked.
     void wake_peer_reader ();
