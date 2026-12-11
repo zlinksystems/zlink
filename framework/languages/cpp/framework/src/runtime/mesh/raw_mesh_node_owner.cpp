@@ -21,7 +21,7 @@
 #include "runtime/dispatch/blocking_task.hpp"
 #include "runtime/transport/listener_identity.hpp"
 
-#include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 
 #include <service_wire_pilot_codec.hpp>
 
@@ -2828,7 +2828,7 @@ raw_mesh_pump_result_t raw_mesh_node_owner_t::dispatch_admission_record (
   const std::vector<std::uint8_t> &source_routing_id,
   std::uint64_t route_generation,
   protocol::command kind,
-  std::span<const std::uint8_t> bytes,
+  std::optional<service_node_descriptor_t> incoming,
   service_liveness_registry_t::clock_t::time_point now)
 {
     std::vector<std::function<void ()>> notifications;
@@ -2842,7 +2842,6 @@ raw_mesh_pump_result_t raw_mesh_node_owner_t::dispatch_admission_record (
 
             const auto connection_id = route_connection_id (route_generation);
             if (kind == protocol::command::reject) {
-                (void) protocol::decode_reject (bytes);
                 auto publication = _topology.disconnect_on_lane (source_routing_id, connection_id);
                 if (publication.second)
                     notifications.push_back (std::move (publication.second));
@@ -2854,8 +2853,7 @@ raw_mesh_pump_result_t raw_mesh_node_owner_t::dispatch_admission_record (
                 && !_topology.claim_ingress_peer (source_routing_id, route_generation, false))
                 return;
 
-            const auto descriptor =
-              protocol::decode_route_mesh_admission (bytes, kind, source_routing_id);
+            const auto &descriptor = *incoming;
             const auto expected_peers = _topology.expected_peers ();
             const auto found = expected_peers->find (source_routing_id);
             const auto *expected = found == expected_peers->end () ? nullptr : &found->second;
@@ -2869,7 +2867,8 @@ raw_mesh_pump_result_t raw_mesh_node_owner_t::dispatch_admission_record (
                         && expected->lifecycle_generation != descriptor.lifecycle_generation))) {
                 log_admission_rejection (_options, "expected_route_mismatch", intent_endpoint,
                                          descriptor.advertised_endpoint);
-                (void) submit_header_only_on_lane (source_routing_id, protocol::encode_reject (3));
+                (void) submit_header_only_on_lane (source_routing_id, protocol::encode_service_reject (
+                    ::zlink::framework::service::v1::REJECT_REASON_IDENTITY_MISMATCH));
                 return;
             }
             auto publication = _topology.admit_on_lane (
@@ -2886,31 +2885,30 @@ raw_mesh_pump_result_t raw_mesh_node_owner_t::dispatch_admission_record (
                 && result != peer_admission_result_t::duplicate_connection) {
                 log_admission_rejection (_options, admission_rejection_reason (result),
                                          intent_endpoint, descriptor.advertised_endpoint);
-                const auto reason = result == peer_admission_result_t::mesh_mismatch      ? 2u
-                                    : result == peer_admission_result_t::stale_descriptor ? 7u
-                                                                                          : 11u;
+                namespace pb = ::zlink::framework::service::v1;
+                const auto reason =
+                  result == peer_admission_result_t::mesh_mismatch
+                    ? pb::REJECT_REASON_TOPOLOGY_MISMATCH
+                    : result == peer_admission_result_t::stale_descriptor
+                        ? pb::REJECT_REASON_DESCRIPTOR_REVISION_STALE
+                        : pb::REJECT_REASON_DUPLICATE_CONNECTION;
                 (void) submit_header_only_on_lane (source_routing_id,
-                                                   protocol::encode_reject (reason));
+                                                   protocol::encode_service_reject (reason));
                 return;
             }
 
             auto &hello = _routes.find (source_routing_id)->second.hello;
             if (kind == protocol::command::hello) {
-                auto local = _topology.local_descriptor ();
                 // The exchange owns the descriptor until the remote ADMIT.
-                if (!hello.empty ())
-                    local = protocol::decode_route_mesh_admission (hello, protocol::command::hello,
-                                                                   local.node_routing_id);
+                const auto local = hello ? *hello : _topology.local_descriptor ();
                 (void) submit_header_only_on_lane (
                   source_routing_id,
                   protocol::encode_route_mesh_admission (protocol::command::admit, local));
             } else {
-                if (kind == protocol::command::admit && !hello.empty ()) {
-                    const auto sent = std::exchange (hello, {});
+                if (kind == protocol::command::admit && hello) {
+                    const auto sent = std::exchange (hello, std::nullopt);
                     const auto local = _topology.local_descriptor ();
-                    if (sent
-                        != protocol::encode_route_mesh_admission (protocol::command::hello,
-                                                                  local)) {
+                    if (*sent != local) {
                         const auto peer = _topology.peer (source_routing_id);
                         if (peer)
                             send_descriptor_update_on_lane (local, {*peer});
@@ -3335,10 +3333,10 @@ void raw_mesh_node_owner_t::submit_pending_hellos_on_lane ()
         if (!route_needs_hello_on_lane (rid, route.generation))
             continue;
         pending = true;
-        if (route.hello.empty ())
-            route.hello = protocol::encode_route_mesh_admission (protocol::command::hello,
-                                                                 _topology.local_descriptor ());
-        (void) submit_header_only_on_lane (rid, route.hello);
+        if (!route.hello)
+            route.hello = _topology.local_descriptor ();
+        (void) submit_header_only_on_lane (
+          rid, protocol::encode_route_mesh_admission (protocol::command::hello, *route.hello));
     }
     _liveness.set_admission_pending_owned (pending);
 }

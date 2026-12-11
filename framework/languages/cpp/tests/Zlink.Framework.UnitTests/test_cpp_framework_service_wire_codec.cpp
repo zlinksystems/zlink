@@ -1451,9 +1451,6 @@ int main (int argc, char **argv)
     for (const auto kind :
          {protocol::command::hello, protocol::command::admit, protocol::command::update}) {
         const auto encoded = protocol::encode_route_mesh_admission (kind, admission_descriptor);
-        // The RouteMesh schema does not reserve four bytes for a message-size
-        // limit; the v12+v13 capability advertisement is part of this wire size.
-        assert (encoded.size () == 201);
         assert (protocol::decode_route_mesh_admission (encoded, kind,
                                                        admission_descriptor.node_routing_id)
                 == admission_descriptor);
@@ -2605,28 +2602,15 @@ int main (int argc, char **argv)
     assert (decoded_ack.kind == protocol::command::livenessAck);
     assert (decoded_ack.probe_id == probe_id);
 
-    for (auto malformed : std::vector<std::vector<std::uint8_t>>{
+    for (const auto &malformed : std::vector<std::vector<std::uint8_t>>{
            std::vector<std::uint8_t> (probe.begin (), probe.end () - 1),
            [&] {
                auto value = probe;
                value.push_back (0);
                return value;
            }(),
-           [&] {
-               auto value = probe;
-               value[0] = 0;
-               return value;
-           }(),
-           [&] {
-               auto value = probe;
-               value[4] = 1;
-               return value;
-           }(),
-           protocol::encode_liveness (protocol::command::livenessProbe, 1)}) {
-        if (malformed.back () == 1 && malformed.size () == probe.size ()) {
-            for (std::size_t index = 5; index < malformed.size (); ++index)
-                malformed[index] = 0;
-        }
+           {0},
+           {0x2a, 0x02, 0x08, 0x00}}) {
         bool rejected = false;
         try {
             static_cast<void> (protocol::decode_liveness (malformed));

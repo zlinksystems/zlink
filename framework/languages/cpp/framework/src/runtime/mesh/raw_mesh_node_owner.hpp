@@ -726,7 +726,7 @@ class raw_mesh_node_owner_t
     dispatch_admission_record (const std::vector<std::uint8_t> &source_routing_id,
                                std::uint64_t route_generation,
                                protocol::command kind,
-                               std::span<const std::uint8_t> bytes,
+                               std::optional<service_node_descriptor_t> descriptor,
                                service_liveness_registry_t::clock_t::time_point now);
     bool route_current_locked (const std::vector<std::uint8_t> &node_routing_id,
                                std::uint64_t route_generation) const;
@@ -779,7 +779,7 @@ class raw_mesh_node_owner_t
     {
         std::uint64_t generation;
         // The admission exchange retains its first HELLO until ADMIT or route end.
-        std::vector<std::uint8_t> hello;
+        std::optional<service_node_descriptor_t> hello;
     };
     std::map<std::vector<std::uint8_t>, selected_route_t, raw_mesh_byte_vector_less_t> _routes;
     std::map<std::string,
