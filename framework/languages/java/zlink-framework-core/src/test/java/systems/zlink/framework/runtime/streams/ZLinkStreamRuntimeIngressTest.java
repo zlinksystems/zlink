@@ -3665,9 +3665,8 @@ final class ZLinkStreamRuntimeIngressTest {
 
         assertEquals(
                 ServiceWirePilotCodec.SessionSealResult.BINDING_ABSENT,
-                ServiceWirePilotCodec.decodeSessionRelocationSealed43(
-                                accepted.get(5, TimeUnit.SECONDS))
-                        .sealResult());
+                codec.decodeSessionRelocationSealed(accepted.get(5, TimeUnit.SECONDS))
+                        .result());
         var failure =
                 assertThrows(
                         java.util.concurrent.ExecutionException.class,
@@ -4037,7 +4036,7 @@ final class ZLinkStreamRuntimeIngressTest {
                                 new ZLinkServiceM6BWireCodec().encodeSessionRelocationSeal(seal))
                         .toCompletableFuture()
                         .join();
-        return ServiceWirePilotCodec.decodeSessionRelocationSealed43(reply).sealResult();
+        return new ZLinkServiceM6BWireCodec().decodeSessionRelocationSealed(reply).result();
     }
 
     @Test
