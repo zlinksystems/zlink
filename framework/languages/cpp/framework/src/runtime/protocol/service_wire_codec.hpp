@@ -1173,8 +1173,6 @@ encode_client_server_server_admission (command kind,
                                        const client_server_server_admission_t &admission);
 client_server_server_admission_t
 decode_client_server_server_admission (std::span<const std::uint8_t> bytes, command expected_kind);
-liveness_record_t decode_client_server_liveness (std::span<const std::uint8_t> head);
-std::vector<std::uint8_t> encode_client_server_liveness (command kind, std::uint64_t probe_id);
 std::vector<std::uint8_t> encode_reject (std::uint32_t reason);
 std::uint32_t decode_reject (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_reply_header (std::uint64_t correlation,

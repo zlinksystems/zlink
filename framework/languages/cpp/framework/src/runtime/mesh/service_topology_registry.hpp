@@ -26,11 +26,29 @@
 #include <tuple>
 #include <unordered_map>
 #include <vector>
+#include <zlink/framework/contracts/locations/values.hpp>
 
 namespace zlink::framework::runtime::mesh
 {
 
-inline constexpr char legacy_protocol_capability[] = "framework-service-v12";
+std::string_view route_mesh_required_capability () noexcept;
+
+enum class service_stateful_kind_t
+{
+    actor = 2,
+    user_spot = 3,
+    instance_spot = 4
+};
+
+struct service_stateful_capability_t
+{
+    service_stateful_kind_t kind;
+    std::string type;
+    maintenance_policy_kind_t policy;
+
+    friend bool operator== (const service_stateful_capability_t &,
+                            const service_stateful_capability_t &) = default;
+};
 
 std::uint64_t sum_service_weights (std::span<const int> weights);
 
@@ -82,11 +100,10 @@ struct service_node_descriptor_t
     service_node_state_t state = service_node_state_t::preparing;
     std::string security_identity = transport::default_security_identity;
     std::int64_t application_version = 0;
-    // v13 is the current schema capability. Keep v12 advertised during the
-    // rolling cross-language migration: older Node peers still require it,
-    // while newer peers require v13. The vector remains byte-sorted on wire.
-    std::vector<std::string> protocol_capabilities{
-      legacy_protocol_capability, zlink::framework::runtime::protocol::required_capability};
+    std::vector<std::string> protocol_capabilities{std::string (route_mesh_required_capability ())};
+    std::vector<std::string> spot_types;
+    std::vector<service_stateful_capability_t> stateful_capabilities;
+    std::optional<std::string> maintenance_wave;
     service_object_role_t object_role = service_object_role_t::none;
     int placement_weight = 100;
     std::uint32_t active_capacity_limit = protocol::nodeActiveCapacityDefault;
