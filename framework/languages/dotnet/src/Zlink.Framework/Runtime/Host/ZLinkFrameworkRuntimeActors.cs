@@ -560,13 +560,17 @@ internal sealed partial class ZLinkFrameworkRuntime
                 cancellationToken
             )
             .ConfigureAwait(false);
+        var sessionRoute = ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(request);
         // A duplicate commit may arrive after the completed handoff has
         // released its durable relocation tree. Its recorded terminal is the
         // authoritative response; do not require the retired tree to remain
         // readable just to answer the same request again.
         if (
             await _actorHandoffAdmissions
-                .TryGetJoinOutcomeAsync(request, spotId)
+                .TryGetJoinOutcomeAsync(
+                    request, spotId,
+                    recorded => ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(recorded) == sessionRoute
+                )
                 .ConfigureAwait(false) is
             { } terminalReply
         )
@@ -593,8 +597,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
         var durable = ZLinkActorRelocationRoot.Load(request, durableEnvelope);
         if (
-            !ZLinkActorHandoffRequestIdentity.IsDirectTransfer(request)
-            && !ZLinkActorHandoffRequestIdentity.SessionRouteMatches(durable.Recovery.Request, request)
+            ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(durable.Recovery.Request)
+                != sessionRoute
         )
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.DataLost,
@@ -1289,6 +1293,23 @@ internal sealed partial class ZLinkFrameworkRuntime
             CompletionRequested: recovery.CompletionRequested
         );
 
+    internal static ValueTask<bool> TryBeginRouterActorHandoffCompletionAsync(
+        ZLinkActorHandoffAdmissions admissions,
+        ZLinkRemoteActorHandoffCompletionRequest request,
+        string spotId
+    )
+    {
+        var route = ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(request);
+        return admissions.TryBeginCompletionAsync(request, spotId, recorded =>
+        {
+            var expected = ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(recorded);
+            // An unbound router handoff has no Session fence to compare.
+            return (!expected.HasRouteCoordinates && string.IsNullOrEmpty(expected.BindingToken)
+                    && !route.HasRouteCoordinates && string.IsNullOrEmpty(route.BindingToken))
+                || expected == route;
+        });
+    }
+
     internal async ValueTask CompleteRoutedActorHandoffAsync(
         string spotId,
         ZLinkRemoteActorHandoffCompletionRequest request,
@@ -1305,8 +1326,9 @@ internal sealed partial class ZLinkFrameworkRuntime
             ?? throw new ZLinkConfigurationException(
                 "Actor relocation completion requires a Relocation Store."
             );
-        var ownsRecordedCompletion = await _actorHandoffAdmissions
-            .TryBeginCompletionAsync(request, spotId)
+        var ownsRecordedCompletion = await TryBeginRouterActorHandoffCompletionAsync(
+                _actorHandoffAdmissions, request, spotId
+            )
             .ConfigureAwait(false);
         // Completion state is process-local. A restarted target does not
         // reconstruct the Actor callback or replay frames from a durable
