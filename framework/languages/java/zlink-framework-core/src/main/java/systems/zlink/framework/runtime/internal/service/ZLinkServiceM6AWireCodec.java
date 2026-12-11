@@ -649,12 +649,12 @@ public final class ZLinkServiceM6AWireCodec {
         return new ZLinkFrameworkMultipartView(parts, owner);
     }
 
-    public ApplicationPayload decodeApplicationPayload(byte[] frame) {
+    public static ApplicationPayload decodeApplicationPayload(byte[] frame) {
         return decodeApplicationPayload(ByteBuffer.wrap(frame.clone()));
     }
 
     /** Borrows the frame; its owner must outlive payload decoding or encoding. */
-    public ApplicationPayload decodeApplicationPayload(ByteBuffer frame) {
+    public static ApplicationPayload decodeApplicationPayload(ByteBuffer frame) {
         ByteBuffer reader = Reader.view(frame);
         if (Reader.u8(reader, "version") != 1) {
             throw protocol("invalid application payload version");

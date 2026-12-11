@@ -1902,14 +1902,22 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                     source.requestUserSpotCreate(
                                                             target.rid(), intent, timeout))
                                     .exceptionallyCompose(
-                                            error ->
-                                                    locations
-                                                            .abort(reservation, () -> false)
-                                                            .thenCompose(
-                                                                    ignored ->
-                                                                            CompletableFuture
-                                                                                    .failedFuture(
-                                                                                            error)))
+                                            error -> {
+                                                if (unwrapCompletion(error)
+                                                                instanceof ZLinkFrameworkException
+                                                                        failure
+                                                        && failure.kind()
+                                                                == ZLinkFrameworkErrorKind.DATA_LOST) {
+                                                    return CompletableFuture.failedFuture(failure);
+                                                }
+                                                return locations
+                                                        .abort(reservation, () -> false)
+                                                        .thenCompose(
+                                                                ignored ->
+                                                                        CompletableFuture
+                                                                                .failedFuture(
+                                                                                        error));
+                                            })
                                     .thenApply(
                                             response -> {
                                                 ZLinkMessage reply =
