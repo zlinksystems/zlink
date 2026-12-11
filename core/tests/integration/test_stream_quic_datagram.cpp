@@ -12,10 +12,11 @@ const bytes_t body = {0xA1, 0xB2, 0xC3};
 const bytes_t first_wire = {1, channel, 0, 0, 0, 0, 0x12, 0x34, 0, 2,
                             0xA1, 0xB2, 0xC3};
 
-zlink_submit_result_t submit (const zlink_routing_id_t &rid_, const bytes_t &body_)
+zlink_submit_result_t submit (const zlink_routing_id_t &rid_, const bytes_t &body_,
+                              uint8_t channel_ = channel)
 {
     return zlink_stream_send_unreliable (
-      server, &rid_, channel, generation, header_size, body_.data (), body_.size ());
+      server, &rid_, channel_, generation, header_size, body_.data (), body_.size ());
 }
 
 void expect_wire (size_t index_, const bytes_t &expected_)
@@ -125,10 +126,31 @@ void test_datagram_peer_limit ()
     TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->SetParam (
       connection, QUIC_PARAM_CONN_TEST_TRANSPORT_PARAMETER, sizeof parameter, &parameter));
 
-    const auto rid = start ();
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT, submit (rid, bytes_t (55, 0xA5)));
+    const auto rid = start (0, 0, false);
+    TEST_ASSERT_EQUAL_MESSAGE (ZLINK_SUBMIT_OK, submit (rid, bytes_t (55, 0xA5)),
+                               "The peer advertisement must not reject submission");
+    // Use the next channel so the smaller submission cannot replace the first.
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, submit (rid, bytes_t (54, 0xB6), channel + 1));
+    bytes_t expected = {1, channel + 1, 0, 0, 0, 0, 0x12, 0x34, 0, 2};
+    expected.resize (64, 0xB6);
+    expect_wire (0, expected);
+}
+
+void test_datagram_initial_path_limit ()
+{
+    const auto rid = start (0, 0, false);
+    size_t max_body = 0;
+    size_t size = sizeof max_body;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_stream_option (
+      server, ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY, &max_body, &size));
+    TEST_ASSERT_EQUAL_UINT64 (890, max_body);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT,
+                           submit (rid, bytes_t (max_body + 1, 0xA5)));
     TEST_ASSERT_EQUAL_INT (EMSGSIZE, zlink_errno ());
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, submit (rid, bytes_t (54, 0xA5)));
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, submit (rid, bytes_t (max_body, 0xA5)));
+    bytes_t expected = {1, channel, 0, 0, 0, 0, 0x12, 0x34, 0, 2};
+    expected.resize (10 + max_body, 0xA5);
+    expect_wire (0, expected);
 }
 
 void test_datagram_rejects_send_after_close ()
@@ -159,6 +181,7 @@ int main ()
     RUN_TEST (test_datagram_receive_metadata);
     RUN_TEST (test_datagram_during_reliable_backpressure);
     RUN_TEST (test_datagram_peer_limit);
+    RUN_TEST (test_datagram_initial_path_limit);
     RUN_TEST (test_datagram_rejects_send_after_close);
     return UNITY_END ();
 }
