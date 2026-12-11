@@ -13,8 +13,8 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
-import java.util.function.Function;
 
 /** Owns the resources for independent Framework submissions and deferred work. */
 public final class ZLinkExecutionSubmission {
@@ -42,9 +42,7 @@ public final class ZLinkExecutionSubmission {
         scheduleAt(
                 deadline,
                 InstantSource.system(),
-                (delay, wake) ->
-                        scheduleAfter(
-                                wake, TimeUnit.NANOSECONDS.convert(delay), TimeUnit.NANOSECONDS),
+                ZLinkExecutionSubmission::scheduleDeadlineTurn,
                 work);
     }
 
@@ -66,25 +64,53 @@ public final class ZLinkExecutionSubmission {
                 });
     }
 
+    public static void scheduleAt(Instant deadline, CompletableFuture<?> owner, Runnable work) {
+        scheduleAt(
+                deadline,
+                InstantSource.system(),
+                ZLinkExecutionSubmission::scheduleDeadlineTurn,
+                owner,
+                work);
+    }
+
+    public static void scheduleAt(
+            Instant deadline,
+            InstantSource clock,
+            BiFunction<Duration, Runnable, ScheduledFuture<?>> scheduler,
+            CompletableFuture<?> owner,
+            Runnable work) {
+        scheduleAt(
+                deadline,
+                clock,
+                (remaining, wake) -> {
+                    if (!owner.isDone()) {
+                        var scheduled = scheduler.apply(remaining, wake);
+                        owner.whenComplete((value, failure) -> scheduled.cancel(false));
+                    }
+                },
+                work);
+    }
+
+    private static ScheduledFuture<?> scheduleDeadlineTurn(Duration delay, Runnable wake) {
+        return scheduleAfter(wake, TimeUnit.NANOSECONDS.convert(delay), TimeUnit.NANOSECONDS);
+    }
+
     public static Executor delayedExecutor(long delay, TimeUnit unit) {
         return work -> scheduleAfter(work, delay, unit);
     }
 
     public static <T> CompletableFuture<T> orTimeout(
             CompletableFuture<T> future, long delay, TimeUnit unit) {
-        return orTimeout(future, wake -> scheduleAfter(wake, delay, unit));
-    }
-
-    public static <T> CompletableFuture<T> orTimeout(
-            CompletableFuture<T> future, Function<Runnable, ScheduledFuture<?>> scheduler) {
         if (!future.isDone()) {
             var deadline =
-                    scheduler.apply(
+                    scheduleAfter(
                             () -> {
                                 if (!future.isDone()) {
                                     future.completeExceptionally(new TimeoutException());
                                 }
-                            });
+                            },
+                            delay,
+                            unit);
             future.whenComplete((value, failure) -> deadline.cancel(false));
         }
         return future;

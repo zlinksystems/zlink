@@ -5,11 +5,11 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 
+import java.time.Instant;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -65,14 +65,10 @@ public final class ZLinkObjectCreationDeadline {
                         completion.complete(value);
                     }
                 });
-        if (!completion.isDone()) {
-            var timeout =
-                    ZLinkExecutionSubmission.scheduleAfter(
-                            () -> completion.completeExceptionally(exceeded(null)),
-                            Math.max(0, deadlineUnixMs - System.currentTimeMillis()),
-                            TimeUnit.MILLISECONDS);
-            completion.whenComplete((result, failure) -> timeout.cancel(false));
-        }
+        ZLinkExecutionSubmission.scheduleAt(
+                Instant.ofEpochMilli(deadlineUnixMs),
+                completion,
+                () -> completion.completeExceptionally(exceeded(null)));
         return completion;
     }
 

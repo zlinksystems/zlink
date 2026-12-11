@@ -3078,7 +3078,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     static final class InstanceSpotReadDeadline {
         private final long deadlineMillis;
         private final Clock clock;
-        private final CompletableFuture<Void> timer;
+        private final CompletableFuture<ZLinkAuthorityReadResult> timer = new CompletableFuture<>();
         private final ZLinkStoreCancellation cancellation = this::isCancellationRequested;
 
         InstanceSpotReadDeadline(long deadlineMillis) {
@@ -3087,7 +3087,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     Clock.systemUTC(),
                     (delay, wake) ->
                             ZLinkExecutionSubmission.scheduleAfter(
-                                    wake, delay.toMillis(), TimeUnit.MILLISECONDS));
+                                    wake,
+                                    TimeUnit.NANOSECONDS.convert(delay),
+                                    TimeUnit.NANOSECONDS));
         }
 
         InstanceSpotReadDeadline(
@@ -3096,13 +3098,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 BiFunction<Duration, Runnable, ScheduledFuture<?>> scheduler) {
             this.deadlineMillis = deadlineMillis;
             this.clock = clock;
-            this.timer = new CompletableFuture<>();
-            ZLinkExecutionSubmission.orTimeout(
+            ZLinkExecutionSubmission.scheduleAt(
+                    Instant.ofEpochMilli(deadlineMillis),
+                    clock,
+                    scheduler,
                     timer,
-                    wake ->
-                            scheduler.apply(
-                                    Duration.ofMillis(Math.max(0, deadlineMillis - clock.millis())),
-                                    wake));
+                    () -> timer.completeExceptionally(ZLinkObjectCreationDeadline.exceeded(null)));
         }
 
         boolean isCancellationRequested() {
@@ -3114,17 +3115,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             var checkedRead =
                     read.thenApply(
                             result -> {
-                                if (isCancellationRequested()) throw new CancellationException();
+                                if (timer.isDone()) {
+                                    return timer.getNow(null);
+                                }
+                                if (clock.millis() >= deadlineMillis) {
+                                    throw ZLinkObjectCreationDeadline.exceeded(null);
+                                }
                                 return result;
                             });
-            CompletionStage<ZLinkAuthorityReadResult> expired =
-                    timer.handle(
-                            (ignored, failure) -> {
-                                throw new CompletionException(new CancellationException());
-                            });
-            var bounded =
-                    checkedRead.toCompletableFuture().applyToEither(expired, result -> result);
-            return ZLinkObjectCreationDeadline.classify(bounded, deadlineMillis, clock::millis);
+            var classifiedRead =
+                    ZLinkObjectCreationDeadline.classify(
+                            checkedRead, deadlineMillis, clock::millis);
+            return classifiedRead.toCompletableFuture().applyToEither(timer, result -> result);
         }
 
         void close() {
@@ -3909,27 +3911,24 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             java.util.function.BiFunction<
                             ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
                     restoreFirst) {
-        long remaining = deadlineUnixMs - instanceSpotActivationClock.millis();
-        if (remaining <= 0) {
+        if (instanceSpotActivationExpired(deadlineUnixMs)) {
             return CompletableFuture.failedFuture(instanceSpotActivationDeadlineFailure(null));
         }
         var activation =
                 activateInstanceSpotTargetCore(
                                 meshName, factory, route, backendSpot, deadlineUnixMs, restoreFirst)
                         .toCompletableFuture();
-        if (!activation.isDone()) {
-            // Keep activation continuations off the shared Spot timer thread.
-            var timeout =
-                    timerExecutor.schedule(
-                            () ->
-                                    infrastructureExecutor.execute(
-                                            () ->
-                                                    activation.completeExceptionally(
-                                                            new TimeoutException())),
-                            remaining,
-                            TimeUnit.MILLISECONDS);
-            activation.whenComplete((ignored, failure) -> timeout.cancel(false));
-        }
+        // Keep activation continuations off the shared Spot timer thread.
+        ZLinkExecutionSubmission.scheduleAt(
+                Instant.ofEpochMilli(deadlineUnixMs),
+                () -> Instant.ofEpochMilli(instanceSpotActivationClock.millis()),
+                (remaining, wake) ->
+                        timerExecutor.schedule(
+                                () -> infrastructureExecutor.execute(wake),
+                                remaining.toMillis(),
+                                TimeUnit.MILLISECONDS),
+                activation,
+                () -> activation.completeExceptionally(new TimeoutException()));
         return activation.exceptionallyCompose(
                 failure ->
                         CompletableFuture.failedFuture(
