@@ -19,7 +19,7 @@ jobs:
           ssl="$(brew --prefix openssl@3)"
           uname -m; sysctl -n machdep.cpu.brand_string hw.ncpu
           cmake -S core -B build -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED=ON -DBUILD_STATIC=OFF -DBUILD_TESTS=ON \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DBUILD_TESTS=ON \
             -DZLINK_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_MACOSX_RPATH=ON \
             -DOPENSSL_ROOT_DIR="$ssl"
           cmake --build build --target test_wake_invariants --parallel "$(sysctl -n hw.ncpu)"
