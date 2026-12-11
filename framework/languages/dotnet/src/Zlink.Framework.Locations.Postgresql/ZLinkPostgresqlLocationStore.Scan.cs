@@ -9,6 +9,9 @@ namespace Zlink.Framework.Locations.Postgresql;
 
 public sealed partial class ZLinkPostgresqlLocationStore
 {
+    private static readonly TimeSpan SnapshotLifetime = TimeSpan.FromMinutes(5);
+    private const int MaxOpenSnapshots = 4;
+
     private sealed class Snapshot(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -24,7 +27,9 @@ public sealed partial class ZLinkPostgresqlLocationStore
         internal readonly long Started = started;
         internal readonly SemaphoreSlim Gate = new(1, 1);
         internal readonly CancellationTokenSource Expiration = new();
-        internal int Closed;
+        internal bool Closed;
+
+        internal TimeSpan Remaining => SnapshotLifetime - Stopwatch.GetElapsedTime(Started);
     }
 
     private readonly Dictionary<string, Snapshot> snapshots = new();
@@ -74,19 +79,8 @@ public sealed partial class ZLinkPostgresqlLocationStore
             await scanGate.WaitAsync(token);
             try
             {
-                if (
-                    !snapshots.TryGetValue(id, out snapshot)
-                    || snapshot.Prefix != request.Prefix
-                    || Stopwatch.GetElapsedTime(snapshot.Started) >= TimeSpan.FromMinutes(5)
-                )
-                {
-                    if (snapshot is not null)
-                    {
-                        snapshots.Remove(id);
-                        await Close(snapshot);
-                    }
+                if (!snapshots.TryGetValue(id, out snapshot) || snapshot.Prefix != request.Prefix)
                     return new ZLinkStoreScanResult.Expired();
-                }
             }
             finally
             {
@@ -96,71 +90,19 @@ public sealed partial class ZLinkPostgresqlLocationStore
         else
         {
             id = Guid.NewGuid().ToString("N");
-            await scanGate.WaitAsync(token);
-            try
-            {
-                foreach (
-                    var stale in snapshots
-                        .Where(pair =>
-                            Stopwatch.GetElapsedTime(pair.Value.Started) >= TimeSpan.FromMinutes(5)
-                        )
-                        .ToArray()
-                )
-                {
-                    snapshots.Remove(stale.Key);
-                    await Close(stale.Value);
-                }
-                if (snapshots.Count >= 4)
-                    throw Failure();
-                var connection = await store.Source.OpenConnectionAsync(token);
-                try
-                {
-                    await CheckPrimary(connection, token);
-                    var transaction = await connection.BeginTransactionAsync(
-                        IsolationLevel.RepeatableRead,
-                        token
-                    );
-                    await using (
-                        var readOnly = store.Command(
-                            connection,
-                            transaction,
-                            "SET TRANSACTION READ ONLY"
-                        )
-                    )
-                        await readOnly.ExecuteNonQueryAsync(token);
-                    var now = await store.Now(connection, transaction, token);
-                    snapshot = new(connection, transaction, request.Prefix, now, started);
-                    snapshots.Add(id, snapshot);
-                    _ = Expire(id, snapshot);
-                }
-                catch
-                {
-                    await connection.DisposeAsync();
-                    throw;
-                }
-            }
-            finally
-            {
-                scanGate.Release();
-            }
+            snapshot = await OpenSnapshot(id, request.Prefix, started, token);
         }
-        await snapshot!.Gate.WaitAsync(token);
+
+        await snapshot.Gate.WaitAsync(token);
         try
         {
-            await scanGate.WaitAsync(token);
-            bool current;
-            try
-            {
-                current =
-                    snapshots.TryGetValue(id, out var registered)
-                    && ReferenceEquals(registered, snapshot);
-            }
-            finally
-            {
-                scanGate.Release();
-            }
-            if (!current || Stopwatch.GetElapsedTime(snapshot.Started) >= TimeSpan.FromMinutes(5))
+            if (snapshot.Closed)
                 return new ZLinkStoreScanResult.Expired();
+            if (snapshot.Remaining <= TimeSpan.Zero)
+            {
+                await Close(id, snapshot);
+                return new ZLinkStoreScanResult.Expired();
+            }
             var prefix = Key(request.Prefix, 1024, empty: true);
             var selected = new List<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>>();
             var size = 0;
@@ -234,23 +176,16 @@ public sealed partial class ZLinkPostgresqlLocationStore
                 if (more || rows < request.Limit + 1)
                     break;
             }
-            if (Stopwatch.GetElapsedTime(snapshot.Started) >= TimeSpan.FromMinutes(5))
+            if (snapshot.Remaining <= TimeSpan.Zero)
+            {
+                await Close(id, snapshot);
                 return new ZLinkStoreScanResult.Expired();
+            }
             var next = more
                 ? new ZLinkStoreScanCursor(id + ":" + Convert.ToBase64String(position))
                 : (ZLinkStoreScanCursor?)null;
             if (!more)
-            {
-                await scanGate.WaitAsync(token);
-                try
-                {
-                    snapshots.Remove(id);
-                }
-                finally
-                {
-                    scanGate.Release();
-                }
-            }
+                await Close(id, snapshot);
             return new ZLinkStoreScanResult.Page(new(selected, next, Time(snapshot.Now)));
         }
         catch (Exception e)
@@ -264,99 +199,148 @@ public sealed partial class ZLinkPostgresqlLocationStore
                 )
             )
         {
-            await scanGate.WaitAsync(CancellationToken.None);
-            try
-            {
-                snapshots.Remove(id);
-            }
-            finally
-            {
-                scanGate.Release();
-            }
+            await Close(id, snapshot);
             return new ZLinkStoreScanResult.Expired();
         }
         catch (Exception e) when (e is PostgresException or DecoderFallbackException)
         {
-            await scanGate.WaitAsync(CancellationToken.None);
-            try
-            {
-                snapshots.Remove(id);
-            }
-            finally
-            {
-                scanGate.Release();
-            }
+            await Close(id, snapshot);
             throw Failure();
         }
         finally
         {
             snapshot.Gate.Release();
-            await scanGate.WaitAsync(CancellationToken.None);
-            bool removed;
+        }
+    }
+
+    private async Task<Snapshot> OpenSnapshot(
+        string id,
+        string prefix,
+        long started,
+        CancellationToken token
+    )
+    {
+        while (true)
+        {
+            KeyValuePair<string, Snapshot> stale;
+            await scanGate.WaitAsync(token);
             try
             {
-                removed = !snapshots.ContainsKey(id);
+                stale = snapshots.FirstOrDefault(pair => pair.Value.Remaining <= TimeSpan.Zero);
+                if (stale.Value is null)
+                {
+                    if (snapshots.Count >= MaxOpenSnapshots)
+                        throw Failure();
+
+                    var connection = await store.Source.OpenConnectionAsync(token);
+                    try
+                    {
+                        await CheckPrimary(connection, token);
+                        var transaction = await connection.BeginTransactionAsync(
+                            IsolationLevel.RepeatableRead,
+                            token
+                        );
+                        await using (
+                            var readOnly = store.Command(
+                                connection,
+                                transaction,
+                                "SET TRANSACTION READ ONLY"
+                            )
+                        )
+                            await readOnly.ExecuteNonQueryAsync(token);
+                        var now = await store.Now(connection, transaction, token);
+                        var snapshot = new Snapshot(connection, transaction, prefix, now, started);
+                        snapshots.Add(id, snapshot);
+                        _ = Expire(id, snapshot);
+                        return snapshot;
+                    }
+                    catch
+                    {
+                        await connection.DisposeAsync();
+                        throw;
+                    }
+                }
             }
             finally
             {
                 scanGate.Release();
             }
-            if (removed)
-                await Close(snapshot);
+            await CloseWithGate(stale.Key, stale.Value, token);
         }
     }
 
     private async Task Expire(string id, Snapshot snapshot)
     {
+        var token = snapshot.Expiration.Token;
         try
         {
-            var remaining = TimeSpan.FromMinutes(5) - Stopwatch.GetElapsedTime(snapshot.Started);
+            var remaining = snapshot.Remaining;
             if (remaining > TimeSpan.Zero)
-                await Task.Delay(remaining, snapshot.Expiration.Token);
-            await scanGate.WaitAsync(snapshot.Expiration.Token);
-            try
-            {
-                snapshots.Remove(id);
-            }
-            finally
-            {
-                scanGate.Release();
-            }
-            await snapshot.Gate.WaitAsync(snapshot.Expiration.Token);
-            try
-            {
-                await Close(snapshot);
-            }
-            finally
-            {
-                snapshot.Gate.Release();
-            }
+                await Task.Delay(remaining, token);
+            await CloseWithGate(id, snapshot, token);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    private static async Task Close(Snapshot snapshot)
+    private async Task CloseWithGate(string id, Snapshot snapshot, CancellationToken token)
     {
-        if (Interlocked.Exchange(ref snapshot.Closed, 1) != 0)
+        await snapshot.Gate.WaitAsync(token);
+        try
+        {
+            await Close(id, snapshot);
+        }
+        finally
+        {
+            snapshot.Gate.Release();
+        }
+    }
+
+    // The caller holds snapshot.Gate. Keep the slot registered until resources are released.
+    private async Task Close(string id, Snapshot snapshot)
+    {
+        if (snapshot.Closed)
             return;
+        snapshot.Closed = true;
         snapshot.Expiration.Cancel();
-        await snapshot.Transaction.DisposeAsync();
-        await snapshot.Connection.DisposeAsync();
-        snapshot.Expiration.Dispose();
+        try
+        {
+            await snapshot.Transaction.DisposeAsync();
+        }
+        finally
+        {
+            try
+            {
+                await snapshot.Connection.DisposeAsync();
+            }
+            finally
+            {
+                snapshot.Expiration.Dispose();
+                await scanGate.WaitAsync();
+                try
+                {
+                    snapshots.Remove(id);
+                }
+                finally
+                {
+                    scanGate.Release();
+                }
+            }
+        }
     }
 
     private async Task CloseSnapshots()
     {
+        KeyValuePair<string, Snapshot>[] opened;
         await scanGate.WaitAsync();
         try
         {
-            foreach (var snapshot in snapshots.Values)
-                await Close(snapshot);
-            snapshots.Clear();
+            opened = snapshots.ToArray();
         }
         finally
         {
             scanGate.Release();
         }
+        foreach (var snapshot in opened)
+            await CloseWithGate(snapshot.Key, snapshot.Value, CancellationToken.None);
     }
 }

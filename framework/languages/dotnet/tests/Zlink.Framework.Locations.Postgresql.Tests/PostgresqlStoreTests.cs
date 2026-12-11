@@ -119,6 +119,39 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
     }
 
     [Fact]
+    public async Task CursorWithDifferentPrefixDoesNotCloseSnapshot()
+    {
+        await using var store = new ZLinkPostgresqlLocationStore(Options());
+        const string prefix = "scan/";
+        var first = new ZLinkStoreKey(prefix + "a");
+        var second = new ZLinkStoreKey(prefix + "b");
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new(
+                    [],
+                    [
+                        new ZLinkStoreMutation.Put(first, "a"u8.ToArray(), null),
+                        new ZLinkStoreMutation.Put(second, "b"u8.ToArray(), null),
+                    ]
+                )
+            )
+        );
+        var page1 = Assert
+            .IsType<ZLinkStoreScanResult.Page>(await store.ScanAsync(new(prefix, null, 1)))
+            .Value;
+        Assert.NotNull(page1.NextCursor);
+        Assert.IsType<ZLinkStoreScanResult.Expired>(
+            await store.ScanAsync(new("wrong/", page1.NextCursor, 1))
+        );
+        var page2 = Assert
+            .IsType<ZLinkStoreScanResult.Page>(
+                await store.ScanAsync(new(prefix, page1.NextCursor, 1))
+            )
+            .Value;
+        Assert.Equal(second, Assert.Single(page2.Items).Key);
+    }
+
+    [Fact]
     public async Task SnapshotKeepsChangedDeletedAndExpiredItems()
     {
         await using var store = new ZLinkPostgresqlLocationStore(Options());
