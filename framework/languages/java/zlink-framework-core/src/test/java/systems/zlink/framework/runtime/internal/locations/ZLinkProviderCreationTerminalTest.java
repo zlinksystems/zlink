@@ -45,6 +45,9 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -105,7 +108,7 @@ final class ZLinkProviderCreationTerminalTest {
                     assertInstanceOf(
                             ZLinkAuthoritySnapshot.class,
                             await(replay.read(fixture.reservation.authorityKey(), () -> false)));
-            assertArrayEquals(new byte[] {9}, authority.payload());
+            assertArrayEquals(fixture.readyPayload(), authority.payload());
             assertEquals(ZLinkPlacementAllocationState.ACTIVE, authority.allocation().state());
             assertTrue(authority.pendingCreation().isEmpty());
             assertInstanceOf(
@@ -127,8 +130,7 @@ final class ZLinkProviderCreationTerminalTest {
         byte[] nodeTerminal =
                 java.util.HexFormat.of()
                         .parseHex(
-                                "01000000250000000000000000010200180f6163746f722d63616e6f6e6963616c"
-                                        + "000000000000000100");
+                                "08011a1512130a0f6163746f722d63616e6f6e6963616c1001");
         var key =
                 new ZLinkStoreKey(
                         "creation-terminal\0"
@@ -235,7 +237,7 @@ final class ZLinkProviderCreationTerminalTest {
 
         assertEquals(
                 ZLinkObjectCommitResult.STALE,
-                await(fixture.repository.commit(stale, new byte[] {9}, null, () -> false)));
+                await(fixture.repository.commit(stale, fixture.readyPayload(), null, () -> false)));
         assertTrue(fixture.provider.writes.isEmpty());
         var authority =
                 assertInstanceOf(
@@ -365,7 +367,7 @@ final class ZLinkProviderCreationTerminalTest {
                     ZLinkObjectCommitResult.COMMITTED,
                     await(
                             fixture.repository.commit(
-                                    fixture.reservation, new byte[] {9}, () -> false)));
+                                    fixture.reservation, fixture.readyPayload(), () -> false)));
         }
         assertEquals(2, fixture.provider.writes.size());
         assertInstanceOf(
@@ -496,7 +498,7 @@ final class ZLinkProviderCreationTerminalTest {
                 () ->
                         await(
                                 fixture.repository.commit(
-                                        fixture.reservation, new byte[] {9}, failed, () -> false)));
+                                        fixture.reservation, fixture.readyPayload(), failed, () -> false)));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> await(fixture.repository.reject(fixture.reservation, created, () -> false)));
@@ -519,7 +521,7 @@ final class ZLinkProviderCreationTerminalTest {
                 () ->
                         await(
                                 fixture.repository.commit(
-                                        anotherReservation, new byte[] {9}, created, () -> false)));
+                                        anotherReservation, fixture.readyPayload(), created, () -> false)));
         assertTrue(fixture.provider.writes.isEmpty());
     }
 
@@ -701,10 +703,29 @@ final class ZLinkProviderCreationTerminalTest {
                     new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                     descriptor.lifecycleGeneration(),
                     owner,
-                    new byte[] {1},
+                    payload(id, false),
                     objectKind == ZLinkPlacementObjectKind.ACTOR
                             ? ZLinkPlacementCapacityBundle.actor(1)
                             : ZLinkPlacementCapacityBundle.spot(objectKind, "actor", 1));
+        }
+
+        byte[] readyPayload() {
+            return payload(ZLinkAuthorityKeyCodec.decode(reservation.authorityKey()).id(), true);
+        }
+
+        private byte[] payload(String id, boolean ready) {
+            if (objectKind == ZLinkPlacementObjectKind.ACTOR) {
+                return new ZLinkActorAuthorityPayloadCodec().encode(
+                        ready ? ZLinkActorAuthorityPayloadCodec.State.READY
+                                : ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                        "actor", id, "entry", 1, 1, owner.ownerId(), owner.leaseGeneration(),
+                        descriptor.meshName(), descriptor.rid(), descriptor.lifecycleGeneration());
+            }
+            return new ZLinkServiceAuthorityPayloadCodec().encodeUser(
+                    ready ? ZLinkServiceAuthorityPayloadCodec.State.READY
+                            : ZLinkServiceAuthorityPayloadCodec.State.CREATING,
+                    "actor", id, owner.ownerId(), owner.leaseGeneration(), descriptor.meshName(),
+                    descriptor.rid(), descriptor.lifecycleGeneration());
         }
 
         ZLinkCreationOperationTerminal terminal(ZLinkCreationTerminalState state) {
@@ -722,7 +743,7 @@ final class ZLinkProviderCreationTerminalTest {
                 case CREATED ->
                         await(
                                 repository.commit(
-                                        reservation, new byte[] {9}, terminal, () -> false));
+                                        reservation, readyPayload(), terminal, () -> false));
                 case REJECTED -> await(repository.reject(reservation, terminal, () -> false));
                 case FAILED -> await(repository.abort(reservation, terminal, () -> false));
             };

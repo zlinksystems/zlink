@@ -8,6 +8,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 
@@ -136,9 +137,13 @@ final class ZLinkActorRouteCacheTriggerTest {
     }
 
     private static ZLinkAuthoritySnapshot row(String version, String node, long generation) {
+        RoutingId nodeRid = RoutingId.from(node);
+        byte[] payload = new ZLinkActorAuthorityPayloadCodec().encode(
+                ZLinkActorAuthorityPayloadCodec.State.READY, "player", "actor", "entry",
+                1, 1, "owner", 1, "mesh", nodeRid, 1);
         return new ZLinkAuthoritySnapshot(
                 version,
-                new byte[0],
+                payload,
                 7,
                 generation,
                 "owner",
@@ -147,7 +152,7 @@ final class ZLinkActorRouteCacheTriggerTest {
                         ZLinkPlacementAllocationState.ACTIVE,
                         ZLinkPlacementObjectKind.ACTOR,
                         "player",
-                        new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.from(node)),
+                        new ZLinkMeshNodeDescriptorKey("mesh", nodeRid),
                         1,
                         ZLinkPlacementCapacityBundle.actor(1)),
                 Instant.now());

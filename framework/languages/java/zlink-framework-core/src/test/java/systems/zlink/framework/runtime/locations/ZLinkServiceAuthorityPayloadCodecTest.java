@@ -23,6 +23,19 @@ final class ZLinkServiceAuthorityPayloadCodecTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
+    void spotAuthorityPreservesOpaqueNodeGenerations() {
+        var codec = new ZLinkServiceAuthorityPayloadCodec();
+        for (long generation : new long[] {Long.MIN_VALUE, -1L}) {
+            var user = codec.encodeUser(ZLinkServiceAuthorityPayloadCodec.State.READY,
+                    "room", "spot", "owner", 1, "mesh", RoutingId.from("node"), generation);
+            var instance = codec.encodeInstance(ZLinkServiceAuthorityPayloadCodec.State.READY,
+                    "room", "spot", "owner", 1, "mesh", RoutingId.from("node"), generation);
+            assertEquals(generation, codec.decode(user).orElseThrow().nodeGeneration());
+            assertEquals(generation, codec.decode(instance).orElseThrow().nodeGeneration());
+        }
+    }
+
+    @Test
     void durableAuthorityGoldenPreservesActivationRecoveryByteExactly() throws IOException {
         byte[] encoded = HexFormat.of().parseHex(goldenEncodedHex());
         var codec = new ZLinkServiceAuthorityPayloadCodec();

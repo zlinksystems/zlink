@@ -689,7 +689,11 @@ final class ZLinkAggregateRelocationAttemptTest {
                             new ZLinkMeshNodeDescriptorKey(source.meshName(), source.rid()),
                             source.lifecycleGeneration(),
                             owner,
-                            new byte[] {1},
+                            new ZLinkActorAuthorityPayloadCodec().encode(
+                                    ZLinkActorAuthorityPayloadCodec.State.CREATING, "room", id,
+                                    "attempt-a", read(PRIMARY).objectGeneration(), ZLinkSpotKind.USER.value(),
+                                    owner.ownerId(), owner.leaseGeneration(), source.meshName(),
+                                    source.rid(), source.lifecycleGeneration()),
                             ZLinkPlacementCapacityBundle.actor(1));
             byte[] payload =
                     new ZLinkActorAuthorityPayloadCodec()

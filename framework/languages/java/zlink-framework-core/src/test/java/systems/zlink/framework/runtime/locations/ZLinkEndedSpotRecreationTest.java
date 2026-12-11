@@ -626,7 +626,10 @@ final class ZLinkEndedSpotRecreationTest {
                                                                 fixture.newDescriptor.rid()),
                                                         1,
                                                         fixture.newOwner,
-                                                        new byte[] {1},
+                                                        spotPayload(ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                                                                "non-membership-creation", fixture.newOwner,
+                                                                fixture.newDescriptor,
+                                                                ZLinkServiceAuthorityPayloadCodec.State.CREATING),
                                                         ZLinkPlacementCapacityBundle.spot(
                                                                 ZLinkPlacementObjectKind
                                                                         .INSTANCE_SPOT,
@@ -640,7 +643,9 @@ final class ZLinkEndedSpotRecreationTest {
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 fixture.store
-                        .commit(reservation, new byte[] {2}, () -> false)
+                        .commit(reservation, spotPayload(ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                                "non-membership-creation", fixture.newOwner, fixture.newDescriptor,
+                                ZLinkServiceAuthorityPayloadCodec.State.READY), () -> false)
                         .toCompletableFuture()
                         .join());
     }
@@ -1317,7 +1322,7 @@ final class ZLinkEndedSpotRecreationTest {
                                                         "dead-member",
                                                         fixture.newDescriptor,
                                                         fixture.newOwner,
-                                                        new byte[] {1}),
+                                                        newActorPayload("dead-member", fixture.newDescriptor, fixture.newOwner)),
                                                 () -> false)
                                         .toCompletableFuture()
                                         .join())
@@ -1347,7 +1352,7 @@ final class ZLinkEndedSpotRecreationTest {
                                                                         "independent-member",
                                                                         fixture.newDescriptor,
                                                                         fixture.newOwner,
-                                                                        new byte[] {1}),
+                                                                        newActorPayload("independent-member", fixture.newDescriptor, fixture.newOwner)),
                                                                 () -> false)
                                                         .toCompletableFuture()
                                                         .join())
@@ -1720,9 +1725,7 @@ final class ZLinkEndedSpotRecreationTest {
                                                         id,
                                                         fixture.oldDescriptor,
                                                         fixture.oldOwner,
-                                                        activated
-                                                                ? new byte[] {1}
-                                                                : endedMemberPayload(
+                                                        endedMemberPayload(
                                                                         fixture,
                                                                         id,
                                                                         ZLinkActorAuthorityPayloadCodec
@@ -1781,7 +1784,8 @@ final class ZLinkEndedSpotRecreationTest {
                                                                 fixture.newDescriptor.rid()),
                                                         1,
                                                         fixture.newOwner,
-                                                        new byte[] {1},
+                                                        newActorPayload(id, fixture.newDescriptor,
+                                                                fixture.newOwner),
                                                         ZLinkPlacementCapacityBundle.actor(1)),
                                                 () -> false)
                                         .toCompletableFuture()
@@ -2219,32 +2223,31 @@ final class ZLinkEndedSpotRecreationTest {
                                         .toCompletableFuture()
                                         .join())
                         .reservation();
-        var codec = new ZLinkServiceAuthorityPayloadCodec();
-        byte[] payload =
-                kind == ZLinkPlacementObjectKind.USER_SPOT
-                        ? codec.encodeUser(
-                                state,
-                                "room",
-                                "ended-spot",
-                                oldOwner.ownerId(),
-                                oldOwner.leaseGeneration(),
-                                "mesh",
-                                oldDescriptor.rid(),
-                                1)
-                        : codec.encodeInstance(
-                                state,
-                                "room",
-                                "ended-spot",
-                                oldOwner.ownerId(),
-                                oldOwner.leaseGeneration(),
-                                "mesh",
-                                oldDescriptor.rid(),
-                                1);
+        byte[] payload = spotPayload(kind, "ended-spot", oldOwner, oldDescriptor, state);
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 store.commit(reservation, payload, () -> false).toCompletableFuture().join());
         return new Fixture(
                 store, kind, key, oldOwner, newOwner, oldDescriptor, newDescriptor, reservation);
+    }
+
+    private static byte[] spotPayload(
+            ZLinkPlacementObjectKind kind, String id, ZLinkLocationOwnerToken owner,
+            ZLinkMeshNodeDescriptor descriptor, ZLinkServiceAuthorityPayloadCodec.State state) {
+        var codec = new ZLinkServiceAuthorityPayloadCodec();
+        return kind == ZLinkPlacementObjectKind.USER_SPOT
+                ? codec.encodeUser(state, "room", id, owner.ownerId(), owner.leaseGeneration(),
+                        "mesh", descriptor.rid(), 1)
+                : codec.encodeInstance(state, "room", id, owner.ownerId(), owner.leaseGeneration(),
+                        "mesh", descriptor.rid(), 1);
+    }
+
+    private static byte[] newActorPayload(
+            String id, ZLinkMeshNodeDescriptor descriptor, ZLinkLocationOwnerToken owner) {
+        return new ZLinkActorAuthorityPayloadCodec().encode(
+                ZLinkActorAuthorityPayloadCodec.State.CREATING, "player", id, "entry", 1,
+                ZLinkSpotKind.ENTRY.value(), owner.ownerId(), owner.leaseGeneration(),
+                "mesh", descriptor.rid(), 1);
     }
 
     private static ZLinkObjectReservationRequest request(
@@ -2259,7 +2262,8 @@ final class ZLinkEndedSpotRecreationTest {
                 new ZLinkMeshNodeDescriptorKey("mesh", descriptor.rid()),
                 1,
                 owner,
-                new byte[] {1},
+                spotPayload(fixture.kind, ZLinkAuthorityKeyCodec.decode(fixture.key).id(),
+                        owner, descriptor, ZLinkServiceAuthorityPayloadCodec.State.CREATING),
                 ZLinkPlacementCapacityBundle.spot(fixture.kind, "room", 1));
     }
 
