@@ -944,6 +944,266 @@ class StatefulCapability final : public ::google::protobuf::Message
 extern const ::google::protobuf::internal::ClassDataFull StatefulCapability_class_data_;
 // -------------------------------------------------------------------
 
+class SpotRouteFence final : public ::google::protobuf::Message
+/* @@protoc_insertion_point(class_definition:zlink.experiment.service.v1.SpotRouteFence) */ {
+ public:
+  inline SpotRouteFence() : SpotRouteFence(nullptr) {}
+  ~SpotRouteFence() PROTOBUF_FINAL;
+
+#if defined(PROTOBUF_CUSTOM_VTABLE)
+  void operator delete(SpotRouteFence* PROTOBUF_NONNULL msg, ::std::destroying_delete_t) {
+    SharedDtor(*msg);
+    ::google::protobuf::internal::SizedDelete(msg, sizeof(SpotRouteFence));
+  }
+#endif
+
+  template <typename = void>
+  explicit PROTOBUF_CONSTEXPR SpotRouteFence(::google::protobuf::internal::ConstantInitialized);
+
+  inline SpotRouteFence(const SpotRouteFence& from) : SpotRouteFence(nullptr, from) {}
+  inline SpotRouteFence(SpotRouteFence&& from) noexcept
+      : SpotRouteFence(nullptr, ::std::move(from)) {}
+  inline SpotRouteFence& operator=(const SpotRouteFence& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline SpotRouteFence& operator=(SpotRouteFence&& from) noexcept {
+    if (this == &from) return *this;
+    if (::google::protobuf::internal::CanMoveWithInternalSwap(GetArena(), from.GetArena())) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  inline const ::google::protobuf::UnknownFieldSet& unknown_fields() const
+      ABSL_ATTRIBUTE_LIFETIME_BOUND {
+    return _internal_metadata_.unknown_fields<::google::protobuf::UnknownFieldSet>(::google::protobuf::UnknownFieldSet::default_instance);
+  }
+  inline ::google::protobuf::UnknownFieldSet* PROTOBUF_NONNULL mutable_unknown_fields()
+      ABSL_ATTRIBUTE_LIFETIME_BOUND {
+    return _internal_metadata_.mutable_unknown_fields<::google::protobuf::UnknownFieldSet>();
+  }
+
+  static const ::google::protobuf::Descriptor* PROTOBUF_NONNULL descriptor() {
+    return GetDescriptor();
+  }
+  static const ::google::protobuf::Descriptor* PROTOBUF_NONNULL GetDescriptor() {
+    return default_instance().GetMetadata().descriptor;
+  }
+  static const ::google::protobuf::Reflection* PROTOBUF_NONNULL GetReflection() {
+    return default_instance().GetMetadata().reflection;
+  }
+  static const SpotRouteFence& default_instance() {
+    return *reinterpret_cast<const SpotRouteFence*>(
+        &_SpotRouteFence_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages = 3;
+  friend void swap(SpotRouteFence& a, SpotRouteFence& b) { a.Swap(&b); }
+  inline void Swap(SpotRouteFence* PROTOBUF_NONNULL other) {
+    if (other == this) return;
+    if (::google::protobuf::internal::CanUseInternalSwap(GetArena(), other->GetArena())) {
+      InternalSwap(other);
+    } else {
+      ::google::protobuf::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(SpotRouteFence* PROTOBUF_NONNULL other) {
+    if (other == this) return;
+    ABSL_DCHECK(GetArena() == other->GetArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  SpotRouteFence* PROTOBUF_NONNULL New(::google::protobuf::Arena* PROTOBUF_NULLABLE arena = nullptr) const {
+    return ::google::protobuf::Message::DefaultConstruct<SpotRouteFence>(arena);
+  }
+  using ::google::protobuf::Message::CopyFrom;
+  void CopyFrom(const SpotRouteFence& from);
+  using ::google::protobuf::Message::MergeFrom;
+  void MergeFrom(const SpotRouteFence& from) { SpotRouteFence::MergeImpl(*this, from); }
+
+  private:
+  static void MergeImpl(::google::protobuf::MessageLite& to_msg,
+                        const ::google::protobuf::MessageLite& from_msg);
+
+  public:
+  bool IsInitialized() const {
+    return true;
+  }
+  ABSL_ATTRIBUTE_REINITIALIZES void Clear() PROTOBUF_FINAL;
+  #if defined(PROTOBUF_CUSTOM_VTABLE)
+  private:
+  static ::size_t ByteSizeLong(const ::google::protobuf::MessageLite& msg);
+  static ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
+      const ::google::protobuf::MessageLite& msg, ::uint8_t* PROTOBUF_NONNULL target,
+      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream);
+
+  public:
+  ::size_t ByteSizeLong() const { return ByteSizeLong(*this); }
+  ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
+      ::uint8_t* PROTOBUF_NONNULL target,
+      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream) const {
+    return _InternalSerialize(*this, target, stream);
+  }
+  #else   // PROTOBUF_CUSTOM_VTABLE
+  ::size_t ByteSizeLong() const final;
+  ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
+      ::uint8_t* PROTOBUF_NONNULL target,
+      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream) const final;
+  #endif  // PROTOBUF_CUSTOM_VTABLE
+  int GetCachedSize() const { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+  static void SharedDtor(MessageLite& self);
+  void InternalSwap(SpotRouteFence* PROTOBUF_NONNULL other);
+ private:
+  template <typename T>
+  friend ::absl::string_view(::google::protobuf::internal::GetAnyMessageName)();
+  static ::absl::string_view FullMessageName() { return "zlink.experiment.service.v1.SpotRouteFence"; }
+
+  explicit SpotRouteFence(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+  SpotRouteFence(::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const SpotRouteFence& from);
+  SpotRouteFence(
+      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, SpotRouteFence&& from) noexcept
+      : SpotRouteFence(arena) {
+    *this = ::std::move(from);
+  }
+  const ::google::protobuf::internal::ClassData* PROTOBUF_NONNULL GetClassData() const PROTOBUF_FINAL;
+  static void* PROTOBUF_NONNULL PlacementNew_(
+      const void* PROTOBUF_NONNULL, void* PROTOBUF_NONNULL mem,
+      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+  static constexpr auto InternalNewImpl_();
+
+ public:
+  static constexpr auto InternalGenerateClassData_();
+
+  ::google::protobuf::Metadata GetMetadata() const;
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+  enum : int {
+    kTargetNodeRidFieldNumber = 2,
+    kSpotIdFieldNumber = 6,
+    kTargetNodeGenerationFieldNumber = 3,
+    kExpectedAuthorityOwnerGenerationFieldNumber = 4,
+    kExpectedOwnerLeaseGenerationFieldNumber = 5,
+    kSpotObjectGenerationFieldNumber = 7,
+  };
+  // bytes target_node_rid = 2;
+  void clear_target_node_rid() ;
+  const ::std::string& target_node_rid() const;
+  template <typename Arg_ = const ::std::string&, typename... Args_>
+  void set_target_node_rid(Arg_&& arg, Args_... args);
+  ::std::string* PROTOBUF_NONNULL mutable_target_node_rid();
+  [[nodiscard]] ::std::string* PROTOBUF_NULLABLE release_target_node_rid();
+  void set_allocated_target_node_rid(::std::string* PROTOBUF_NULLABLE value);
+
+  private:
+  const ::std::string& _internal_target_node_rid() const;
+  PROTOBUF_ALWAYS_INLINE void _internal_set_target_node_rid(const ::std::string& value);
+  ::std::string* PROTOBUF_NONNULL _internal_mutable_target_node_rid();
+
+  public:
+  // string spot_id = 6;
+  void clear_spot_id() ;
+  const ::std::string& spot_id() const;
+  template <typename Arg_ = const ::std::string&, typename... Args_>
+  void set_spot_id(Arg_&& arg, Args_... args);
+  ::std::string* PROTOBUF_NONNULL mutable_spot_id();
+  [[nodiscard]] ::std::string* PROTOBUF_NULLABLE release_spot_id();
+  void set_allocated_spot_id(::std::string* PROTOBUF_NULLABLE value);
+
+  private:
+  const ::std::string& _internal_spot_id() const;
+  PROTOBUF_ALWAYS_INLINE void _internal_set_spot_id(const ::std::string& value);
+  ::std::string* PROTOBUF_NONNULL _internal_mutable_spot_id();
+
+  public:
+  // fixed64 target_node_generation = 3;
+  void clear_target_node_generation() ;
+  ::uint64_t target_node_generation() const;
+  void set_target_node_generation(::uint64_t value);
+
+  private:
+  ::uint64_t _internal_target_node_generation() const;
+  void _internal_set_target_node_generation(::uint64_t value);
+
+  public:
+  // uint64 expected_authority_owner_generation = 4;
+  void clear_expected_authority_owner_generation() ;
+  ::uint64_t expected_authority_owner_generation() const;
+  void set_expected_authority_owner_generation(::uint64_t value);
+
+  private:
+  ::uint64_t _internal_expected_authority_owner_generation() const;
+  void _internal_set_expected_authority_owner_generation(::uint64_t value);
+
+  public:
+  // uint64 expected_owner_lease_generation = 5;
+  void clear_expected_owner_lease_generation() ;
+  ::uint64_t expected_owner_lease_generation() const;
+  void set_expected_owner_lease_generation(::uint64_t value);
+
+  private:
+  ::uint64_t _internal_expected_owner_lease_generation() const;
+  void _internal_set_expected_owner_lease_generation(::uint64_t value);
+
+  public:
+  // uint64 spot_object_generation = 7;
+  void clear_spot_object_generation() ;
+  ::uint64_t spot_object_generation() const;
+  void set_spot_object_generation(::uint64_t value);
+
+  private:
+  ::uint64_t _internal_spot_object_generation() const;
+  void _internal_set_spot_object_generation(::uint64_t value);
+
+  public:
+  // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.SpotRouteFence)
+ private:
+  class _Internal;
+  friend class ::google::protobuf::internal::TcParser;
+  static const ::google::protobuf::internal::TcParseTable<3, 6,
+                                   0, 58,
+                                   2>
+      _table_;
+
+  friend class ::google::protobuf::MessageLite;
+  friend class ::google::protobuf::Arena;
+  template <typename T>
+  friend class ::google::protobuf::Arena::InternalHelper;
+  using InternalArenaConstructable_ = void;
+  using DestructorSkippable_ = void;
+  struct Impl_ {
+    inline explicit constexpr Impl_(::google::protobuf::internal::ConstantInitialized) noexcept;
+    inline explicit Impl_(
+        ::google::protobuf::internal::InternalVisibility visibility,
+        ::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+    inline explicit Impl_(
+        ::google::protobuf::internal::InternalVisibility visibility,
+        ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const Impl_& from,
+        const SpotRouteFence& from_msg);
+    ::google::protobuf::internal::HasBits<1> _has_bits_;
+    ::google::protobuf::internal::CachedSize _cached_size_;
+    ::google::protobuf::internal::ArenaStringPtr target_node_rid_;
+    ::google::protobuf::internal::ArenaStringPtr spot_id_;
+    ::uint64_t target_node_generation_;
+    ::uint64_t expected_authority_owner_generation_;
+    ::uint64_t expected_owner_lease_generation_;
+    ::uint64_t spot_object_generation_;
+    PROTOBUF_TSAN_DECLARE_MEMBER
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_service_5fcommands_2eproto;
+};
+
+extern const ::google::protobuf::internal::ClassDataFull SpotRouteFence_class_data_;
+// -------------------------------------------------------------------
+
 class SpotRef final : public ::google::protobuf::Message
 /* @@protoc_insertion_point(class_definition:zlink.experiment.service.v1.SpotRef) */ {
  public:
@@ -2175,6 +2435,225 @@ class RelocationObjectIdentity_Case3 final : public ::google::protobuf::Message
 };
 
 extern const ::google::protobuf::internal::ClassDataFull RelocationObjectIdentity_Case3_class_data_;
+// -------------------------------------------------------------------
+
+class RelocationObjectIdentity_Case1 final : public ::google::protobuf::Message
+/* @@protoc_insertion_point(class_definition:zlink.experiment.service.v1.RelocationObjectIdentity.Case1) */ {
+ public:
+  inline RelocationObjectIdentity_Case1() : RelocationObjectIdentity_Case1(nullptr) {}
+  ~RelocationObjectIdentity_Case1() PROTOBUF_FINAL;
+
+#if defined(PROTOBUF_CUSTOM_VTABLE)
+  void operator delete(RelocationObjectIdentity_Case1* PROTOBUF_NONNULL msg, ::std::destroying_delete_t) {
+    SharedDtor(*msg);
+    ::google::protobuf::internal::SizedDelete(msg, sizeof(RelocationObjectIdentity_Case1));
+  }
+#endif
+
+  template <typename = void>
+  explicit PROTOBUF_CONSTEXPR RelocationObjectIdentity_Case1(::google::protobuf::internal::ConstantInitialized);
+
+  inline RelocationObjectIdentity_Case1(const RelocationObjectIdentity_Case1& from) : RelocationObjectIdentity_Case1(nullptr, from) {}
+  inline RelocationObjectIdentity_Case1(RelocationObjectIdentity_Case1&& from) noexcept
+      : RelocationObjectIdentity_Case1(nullptr, ::std::move(from)) {}
+  inline RelocationObjectIdentity_Case1& operator=(const RelocationObjectIdentity_Case1& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline RelocationObjectIdentity_Case1& operator=(RelocationObjectIdentity_Case1&& from) noexcept {
+    if (this == &from) return *this;
+    if (::google::protobuf::internal::CanMoveWithInternalSwap(GetArena(), from.GetArena())) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  inline const ::google::protobuf::UnknownFieldSet& unknown_fields() const
+      ABSL_ATTRIBUTE_LIFETIME_BOUND {
+    return _internal_metadata_.unknown_fields<::google::protobuf::UnknownFieldSet>(::google::protobuf::UnknownFieldSet::default_instance);
+  }
+  inline ::google::protobuf::UnknownFieldSet* PROTOBUF_NONNULL mutable_unknown_fields()
+      ABSL_ATTRIBUTE_LIFETIME_BOUND {
+    return _internal_metadata_.mutable_unknown_fields<::google::protobuf::UnknownFieldSet>();
+  }
+
+  static const ::google::protobuf::Descriptor* PROTOBUF_NONNULL descriptor() {
+    return GetDescriptor();
+  }
+  static const ::google::protobuf::Descriptor* PROTOBUF_NONNULL GetDescriptor() {
+    return default_instance().GetMetadata().descriptor;
+  }
+  static const ::google::protobuf::Reflection* PROTOBUF_NONNULL GetReflection() {
+    return default_instance().GetMetadata().reflection;
+  }
+  static const RelocationObjectIdentity_Case1& default_instance() {
+    return *reinterpret_cast<const RelocationObjectIdentity_Case1*>(
+        &_RelocationObjectIdentity_Case1_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages = 8;
+  friend void swap(RelocationObjectIdentity_Case1& a, RelocationObjectIdentity_Case1& b) { a.Swap(&b); }
+  inline void Swap(RelocationObjectIdentity_Case1* PROTOBUF_NONNULL other) {
+    if (other == this) return;
+    if (::google::protobuf::internal::CanUseInternalSwap(GetArena(), other->GetArena())) {
+      InternalSwap(other);
+    } else {
+      ::google::protobuf::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(RelocationObjectIdentity_Case1* PROTOBUF_NONNULL other) {
+    if (other == this) return;
+    ABSL_DCHECK(GetArena() == other->GetArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  RelocationObjectIdentity_Case1* PROTOBUF_NONNULL New(::google::protobuf::Arena* PROTOBUF_NULLABLE arena = nullptr) const {
+    return ::google::protobuf::Message::DefaultConstruct<RelocationObjectIdentity_Case1>(arena);
+  }
+  using ::google::protobuf::Message::CopyFrom;
+  void CopyFrom(const RelocationObjectIdentity_Case1& from);
+  using ::google::protobuf::Message::MergeFrom;
+  void MergeFrom(const RelocationObjectIdentity_Case1& from) { RelocationObjectIdentity_Case1::MergeImpl(*this, from); }
+
+  private:
+  static void MergeImpl(::google::protobuf::MessageLite& to_msg,
+                        const ::google::protobuf::MessageLite& from_msg);
+
+  public:
+  bool IsInitialized() const {
+    return true;
+  }
+  ABSL_ATTRIBUTE_REINITIALIZES void Clear() PROTOBUF_FINAL;
+  #if defined(PROTOBUF_CUSTOM_VTABLE)
+  private:
+  static ::size_t ByteSizeLong(const ::google::protobuf::MessageLite& msg);
+  static ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
+      const ::google::protobuf::MessageLite& msg, ::uint8_t* PROTOBUF_NONNULL target,
+      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream);
+
+  public:
+  ::size_t ByteSizeLong() const { return ByteSizeLong(*this); }
+  ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
+      ::uint8_t* PROTOBUF_NONNULL target,
+      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream) const {
+    return _InternalSerialize(*this, target, stream);
+  }
+  #else   // PROTOBUF_CUSTOM_VTABLE
+  ::size_t ByteSizeLong() const final;
+  ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
+      ::uint8_t* PROTOBUF_NONNULL target,
+      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream) const final;
+  #endif  // PROTOBUF_CUSTOM_VTABLE
+  int GetCachedSize() const { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+  static void SharedDtor(MessageLite& self);
+  void InternalSwap(RelocationObjectIdentity_Case1* PROTOBUF_NONNULL other);
+ private:
+  template <typename T>
+  friend ::absl::string_view(::google::protobuf::internal::GetAnyMessageName)();
+  static ::absl::string_view FullMessageName() { return "zlink.experiment.service.v1.RelocationObjectIdentity.Case1"; }
+
+  explicit RelocationObjectIdentity_Case1(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+  RelocationObjectIdentity_Case1(::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const RelocationObjectIdentity_Case1& from);
+  RelocationObjectIdentity_Case1(
+      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, RelocationObjectIdentity_Case1&& from) noexcept
+      : RelocationObjectIdentity_Case1(arena) {
+    *this = ::std::move(from);
+  }
+  const ::google::protobuf::internal::ClassData* PROTOBUF_NONNULL GetClassData() const PROTOBUF_FINAL;
+  static void* PROTOBUF_NONNULL PlacementNew_(
+      const void* PROTOBUF_NONNULL, void* PROTOBUF_NONNULL mem,
+      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+  static constexpr auto InternalNewImpl_();
+
+ public:
+  static constexpr auto InternalGenerateClassData_();
+
+  ::google::protobuf::Metadata GetMetadata() const;
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+  enum : int {
+    kActorIdFieldNumber = 3,
+    kExpectedAuthorityOwnerGenerationFieldNumber = 2,
+    kActorObjectGenerationFieldNumber = 4,
+  };
+  // string actor_id = 3;
+  void clear_actor_id() ;
+  const ::std::string& actor_id() const;
+  template <typename Arg_ = const ::std::string&, typename... Args_>
+  void set_actor_id(Arg_&& arg, Args_... args);
+  ::std::string* PROTOBUF_NONNULL mutable_actor_id();
+  [[nodiscard]] ::std::string* PROTOBUF_NULLABLE release_actor_id();
+  void set_allocated_actor_id(::std::string* PROTOBUF_NULLABLE value);
+
+  private:
+  const ::std::string& _internal_actor_id() const;
+  PROTOBUF_ALWAYS_INLINE void _internal_set_actor_id(const ::std::string& value);
+  ::std::string* PROTOBUF_NONNULL _internal_mutable_actor_id();
+
+  public:
+  // uint64 expected_authority_owner_generation = 2;
+  void clear_expected_authority_owner_generation() ;
+  ::uint64_t expected_authority_owner_generation() const;
+  void set_expected_authority_owner_generation(::uint64_t value);
+
+  private:
+  ::uint64_t _internal_expected_authority_owner_generation() const;
+  void _internal_set_expected_authority_owner_generation(::uint64_t value);
+
+  public:
+  // uint64 actor_object_generation = 4;
+  void clear_actor_object_generation() ;
+  ::uint64_t actor_object_generation() const;
+  void set_actor_object_generation(::uint64_t value);
+
+  private:
+  ::uint64_t _internal_actor_object_generation() const;
+  void _internal_set_actor_object_generation(::uint64_t value);
+
+  public:
+  // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.RelocationObjectIdentity.Case1)
+ private:
+  class _Internal;
+  friend class ::google::protobuf::internal::TcParser;
+  static const ::google::protobuf::internal::TcParseTable<2, 3,
+                                   0, 75,
+                                   2>
+      _table_;
+
+  friend class ::google::protobuf::MessageLite;
+  friend class ::google::protobuf::Arena;
+  template <typename T>
+  friend class ::google::protobuf::Arena::InternalHelper;
+  using InternalArenaConstructable_ = void;
+  using DestructorSkippable_ = void;
+  struct Impl_ {
+    inline explicit constexpr Impl_(::google::protobuf::internal::ConstantInitialized) noexcept;
+    inline explicit Impl_(
+        ::google::protobuf::internal::InternalVisibility visibility,
+        ::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+    inline explicit Impl_(
+        ::google::protobuf::internal::InternalVisibility visibility,
+        ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const Impl_& from,
+        const RelocationObjectIdentity_Case1& from_msg);
+    ::google::protobuf::internal::HasBits<1> _has_bits_;
+    ::google::protobuf::internal::CachedSize _cached_size_;
+    ::google::protobuf::internal::ArenaStringPtr actor_id_;
+    ::uint64_t expected_authority_owner_generation_;
+    ::uint64_t actor_object_generation_;
+    PROTOBUF_TSAN_DECLARE_MEMBER
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_service_5fcommands_2eproto;
+};
+
+extern const ::google::protobuf::internal::ClassDataFull RelocationObjectIdentity_Case1_class_data_;
 // -------------------------------------------------------------------
 
 class RelocationId final : public ::google::protobuf::Message
@@ -3990,6 +4469,266 @@ class ApplicationPayload final : public ::google::protobuf::Message
 extern const ::google::protobuf::internal::ClassDataFull ApplicationPayload_class_data_;
 // -------------------------------------------------------------------
 
+class ActorRouteFence final : public ::google::protobuf::Message
+/* @@protoc_insertion_point(class_definition:zlink.experiment.service.v1.ActorRouteFence) */ {
+ public:
+  inline ActorRouteFence() : ActorRouteFence(nullptr) {}
+  ~ActorRouteFence() PROTOBUF_FINAL;
+
+#if defined(PROTOBUF_CUSTOM_VTABLE)
+  void operator delete(ActorRouteFence* PROTOBUF_NONNULL msg, ::std::destroying_delete_t) {
+    SharedDtor(*msg);
+    ::google::protobuf::internal::SizedDelete(msg, sizeof(ActorRouteFence));
+  }
+#endif
+
+  template <typename = void>
+  explicit PROTOBUF_CONSTEXPR ActorRouteFence(::google::protobuf::internal::ConstantInitialized);
+
+  inline ActorRouteFence(const ActorRouteFence& from) : ActorRouteFence(nullptr, from) {}
+  inline ActorRouteFence(ActorRouteFence&& from) noexcept
+      : ActorRouteFence(nullptr, ::std::move(from)) {}
+  inline ActorRouteFence& operator=(const ActorRouteFence& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline ActorRouteFence& operator=(ActorRouteFence&& from) noexcept {
+    if (this == &from) return *this;
+    if (::google::protobuf::internal::CanMoveWithInternalSwap(GetArena(), from.GetArena())) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  inline const ::google::protobuf::UnknownFieldSet& unknown_fields() const
+      ABSL_ATTRIBUTE_LIFETIME_BOUND {
+    return _internal_metadata_.unknown_fields<::google::protobuf::UnknownFieldSet>(::google::protobuf::UnknownFieldSet::default_instance);
+  }
+  inline ::google::protobuf::UnknownFieldSet* PROTOBUF_NONNULL mutable_unknown_fields()
+      ABSL_ATTRIBUTE_LIFETIME_BOUND {
+    return _internal_metadata_.mutable_unknown_fields<::google::protobuf::UnknownFieldSet>();
+  }
+
+  static const ::google::protobuf::Descriptor* PROTOBUF_NONNULL descriptor() {
+    return GetDescriptor();
+  }
+  static const ::google::protobuf::Descriptor* PROTOBUF_NONNULL GetDescriptor() {
+    return default_instance().GetMetadata().descriptor;
+  }
+  static const ::google::protobuf::Reflection* PROTOBUF_NONNULL GetReflection() {
+    return default_instance().GetMetadata().reflection;
+  }
+  static const ActorRouteFence& default_instance() {
+    return *reinterpret_cast<const ActorRouteFence*>(
+        &_ActorRouteFence_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages = 2;
+  friend void swap(ActorRouteFence& a, ActorRouteFence& b) { a.Swap(&b); }
+  inline void Swap(ActorRouteFence* PROTOBUF_NONNULL other) {
+    if (other == this) return;
+    if (::google::protobuf::internal::CanUseInternalSwap(GetArena(), other->GetArena())) {
+      InternalSwap(other);
+    } else {
+      ::google::protobuf::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(ActorRouteFence* PROTOBUF_NONNULL other) {
+    if (other == this) return;
+    ABSL_DCHECK(GetArena() == other->GetArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  ActorRouteFence* PROTOBUF_NONNULL New(::google::protobuf::Arena* PROTOBUF_NULLABLE arena = nullptr) const {
+    return ::google::protobuf::Message::DefaultConstruct<ActorRouteFence>(arena);
+  }
+  using ::google::protobuf::Message::CopyFrom;
+  void CopyFrom(const ActorRouteFence& from);
+  using ::google::protobuf::Message::MergeFrom;
+  void MergeFrom(const ActorRouteFence& from) { ActorRouteFence::MergeImpl(*this, from); }
+
+  private:
+  static void MergeImpl(::google::protobuf::MessageLite& to_msg,
+                        const ::google::protobuf::MessageLite& from_msg);
+
+  public:
+  bool IsInitialized() const {
+    return true;
+  }
+  ABSL_ATTRIBUTE_REINITIALIZES void Clear() PROTOBUF_FINAL;
+  #if defined(PROTOBUF_CUSTOM_VTABLE)
+  private:
+  static ::size_t ByteSizeLong(const ::google::protobuf::MessageLite& msg);
+  static ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
+      const ::google::protobuf::MessageLite& msg, ::uint8_t* PROTOBUF_NONNULL target,
+      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream);
+
+  public:
+  ::size_t ByteSizeLong() const { return ByteSizeLong(*this); }
+  ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
+      ::uint8_t* PROTOBUF_NONNULL target,
+      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream) const {
+    return _InternalSerialize(*this, target, stream);
+  }
+  #else   // PROTOBUF_CUSTOM_VTABLE
+  ::size_t ByteSizeLong() const final;
+  ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
+      ::uint8_t* PROTOBUF_NONNULL target,
+      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream) const final;
+  #endif  // PROTOBUF_CUSTOM_VTABLE
+  int GetCachedSize() const { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+  static void SharedDtor(MessageLite& self);
+  void InternalSwap(ActorRouteFence* PROTOBUF_NONNULL other);
+ private:
+  template <typename T>
+  friend ::absl::string_view(::google::protobuf::internal::GetAnyMessageName)();
+  static ::absl::string_view FullMessageName() { return "zlink.experiment.service.v1.ActorRouteFence"; }
+
+  explicit ActorRouteFence(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+  ActorRouteFence(::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const ActorRouteFence& from);
+  ActorRouteFence(
+      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, ActorRouteFence&& from) noexcept
+      : ActorRouteFence(arena) {
+    *this = ::std::move(from);
+  }
+  const ::google::protobuf::internal::ClassData* PROTOBUF_NONNULL GetClassData() const PROTOBUF_FINAL;
+  static void* PROTOBUF_NONNULL PlacementNew_(
+      const void* PROTOBUF_NONNULL, void* PROTOBUF_NONNULL mem,
+      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+  static constexpr auto InternalNewImpl_();
+
+ public:
+  static constexpr auto InternalGenerateClassData_();
+
+  ::google::protobuf::Metadata GetMetadata() const;
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+  enum : int {
+    kTargetNodeRidFieldNumber = 2,
+    kActorIdFieldNumber = 6,
+    kTargetNodeGenerationFieldNumber = 3,
+    kExpectedAuthorityOwnerGenerationFieldNumber = 4,
+    kExpectedOwnerLeaseGenerationFieldNumber = 5,
+    kActorObjectGenerationFieldNumber = 7,
+  };
+  // bytes target_node_rid = 2;
+  void clear_target_node_rid() ;
+  const ::std::string& target_node_rid() const;
+  template <typename Arg_ = const ::std::string&, typename... Args_>
+  void set_target_node_rid(Arg_&& arg, Args_... args);
+  ::std::string* PROTOBUF_NONNULL mutable_target_node_rid();
+  [[nodiscard]] ::std::string* PROTOBUF_NULLABLE release_target_node_rid();
+  void set_allocated_target_node_rid(::std::string* PROTOBUF_NULLABLE value);
+
+  private:
+  const ::std::string& _internal_target_node_rid() const;
+  PROTOBUF_ALWAYS_INLINE void _internal_set_target_node_rid(const ::std::string& value);
+  ::std::string* PROTOBUF_NONNULL _internal_mutable_target_node_rid();
+
+  public:
+  // string actor_id = 6;
+  void clear_actor_id() ;
+  const ::std::string& actor_id() const;
+  template <typename Arg_ = const ::std::string&, typename... Args_>
+  void set_actor_id(Arg_&& arg, Args_... args);
+  ::std::string* PROTOBUF_NONNULL mutable_actor_id();
+  [[nodiscard]] ::std::string* PROTOBUF_NULLABLE release_actor_id();
+  void set_allocated_actor_id(::std::string* PROTOBUF_NULLABLE value);
+
+  private:
+  const ::std::string& _internal_actor_id() const;
+  PROTOBUF_ALWAYS_INLINE void _internal_set_actor_id(const ::std::string& value);
+  ::std::string* PROTOBUF_NONNULL _internal_mutable_actor_id();
+
+  public:
+  // fixed64 target_node_generation = 3;
+  void clear_target_node_generation() ;
+  ::uint64_t target_node_generation() const;
+  void set_target_node_generation(::uint64_t value);
+
+  private:
+  ::uint64_t _internal_target_node_generation() const;
+  void _internal_set_target_node_generation(::uint64_t value);
+
+  public:
+  // uint64 expected_authority_owner_generation = 4;
+  void clear_expected_authority_owner_generation() ;
+  ::uint64_t expected_authority_owner_generation() const;
+  void set_expected_authority_owner_generation(::uint64_t value);
+
+  private:
+  ::uint64_t _internal_expected_authority_owner_generation() const;
+  void _internal_set_expected_authority_owner_generation(::uint64_t value);
+
+  public:
+  // uint64 expected_owner_lease_generation = 5;
+  void clear_expected_owner_lease_generation() ;
+  ::uint64_t expected_owner_lease_generation() const;
+  void set_expected_owner_lease_generation(::uint64_t value);
+
+  private:
+  ::uint64_t _internal_expected_owner_lease_generation() const;
+  void _internal_set_expected_owner_lease_generation(::uint64_t value);
+
+  public:
+  // uint64 actor_object_generation = 7;
+  void clear_actor_object_generation() ;
+  ::uint64_t actor_object_generation() const;
+  void set_actor_object_generation(::uint64_t value);
+
+  private:
+  ::uint64_t _internal_actor_object_generation() const;
+  void _internal_set_actor_object_generation(::uint64_t value);
+
+  public:
+  // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.ActorRouteFence)
+ private:
+  class _Internal;
+  friend class ::google::protobuf::internal::TcParser;
+  static const ::google::protobuf::internal::TcParseTable<3, 6,
+                                   0, 60,
+                                   2>
+      _table_;
+
+  friend class ::google::protobuf::MessageLite;
+  friend class ::google::protobuf::Arena;
+  template <typename T>
+  friend class ::google::protobuf::Arena::InternalHelper;
+  using InternalArenaConstructable_ = void;
+  using DestructorSkippable_ = void;
+  struct Impl_ {
+    inline explicit constexpr Impl_(::google::protobuf::internal::ConstantInitialized) noexcept;
+    inline explicit Impl_(
+        ::google::protobuf::internal::InternalVisibility visibility,
+        ::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+    inline explicit Impl_(
+        ::google::protobuf::internal::InternalVisibility visibility,
+        ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const Impl_& from,
+        const ActorRouteFence& from_msg);
+    ::google::protobuf::internal::HasBits<1> _has_bits_;
+    ::google::protobuf::internal::CachedSize _cached_size_;
+    ::google::protobuf::internal::ArenaStringPtr target_node_rid_;
+    ::google::protobuf::internal::ArenaStringPtr actor_id_;
+    ::uint64_t target_node_generation_;
+    ::uint64_t expected_authority_owner_generation_;
+    ::uint64_t expected_owner_lease_generation_;
+    ::uint64_t actor_object_generation_;
+    PROTOBUF_TSAN_DECLARE_MEMBER
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_service_5fcommands_2eproto;
+};
+
+extern const ::google::protobuf::internal::ClassDataFull ActorRouteFence_class_data_;
+// -------------------------------------------------------------------
+
 class ActorRef final : public ::google::protobuf::Message
 /* @@protoc_insertion_point(class_definition:zlink.experiment.service.v1.ActorRef) */ {
  public:
@@ -4394,254 +5133,6 @@ class StatefulCapabilityList final : public ::google::protobuf::Message
 extern const ::google::protobuf::internal::ClassDataFull StatefulCapabilityList_class_data_;
 // -------------------------------------------------------------------
 
-class SpotRouteFence final : public ::google::protobuf::Message
-/* @@protoc_insertion_point(class_definition:zlink.experiment.service.v1.SpotRouteFence) */ {
- public:
-  inline SpotRouteFence() : SpotRouteFence(nullptr) {}
-  ~SpotRouteFence() PROTOBUF_FINAL;
-
-#if defined(PROTOBUF_CUSTOM_VTABLE)
-  void operator delete(SpotRouteFence* PROTOBUF_NONNULL msg, ::std::destroying_delete_t) {
-    SharedDtor(*msg);
-    ::google::protobuf::internal::SizedDelete(msg, sizeof(SpotRouteFence));
-  }
-#endif
-
-  template <typename = void>
-  explicit PROTOBUF_CONSTEXPR SpotRouteFence(::google::protobuf::internal::ConstantInitialized);
-
-  inline SpotRouteFence(const SpotRouteFence& from) : SpotRouteFence(nullptr, from) {}
-  inline SpotRouteFence(SpotRouteFence&& from) noexcept
-      : SpotRouteFence(nullptr, ::std::move(from)) {}
-  inline SpotRouteFence& operator=(const SpotRouteFence& from) {
-    CopyFrom(from);
-    return *this;
-  }
-  inline SpotRouteFence& operator=(SpotRouteFence&& from) noexcept {
-    if (this == &from) return *this;
-    if (::google::protobuf::internal::CanMoveWithInternalSwap(GetArena(), from.GetArena())) {
-      InternalSwap(&from);
-    } else {
-      CopyFrom(from);
-    }
-    return *this;
-  }
-
-  inline const ::google::protobuf::UnknownFieldSet& unknown_fields() const
-      ABSL_ATTRIBUTE_LIFETIME_BOUND {
-    return _internal_metadata_.unknown_fields<::google::protobuf::UnknownFieldSet>(::google::protobuf::UnknownFieldSet::default_instance);
-  }
-  inline ::google::protobuf::UnknownFieldSet* PROTOBUF_NONNULL mutable_unknown_fields()
-      ABSL_ATTRIBUTE_LIFETIME_BOUND {
-    return _internal_metadata_.mutable_unknown_fields<::google::protobuf::UnknownFieldSet>();
-  }
-
-  static const ::google::protobuf::Descriptor* PROTOBUF_NONNULL descriptor() {
-    return GetDescriptor();
-  }
-  static const ::google::protobuf::Descriptor* PROTOBUF_NONNULL GetDescriptor() {
-    return default_instance().GetMetadata().descriptor;
-  }
-  static const ::google::protobuf::Reflection* PROTOBUF_NONNULL GetReflection() {
-    return default_instance().GetMetadata().reflection;
-  }
-  static const SpotRouteFence& default_instance() {
-    return *reinterpret_cast<const SpotRouteFence*>(
-        &_SpotRouteFence_default_instance_);
-  }
-  static constexpr int kIndexInFileMessages = 3;
-  friend void swap(SpotRouteFence& a, SpotRouteFence& b) { a.Swap(&b); }
-  inline void Swap(SpotRouteFence* PROTOBUF_NONNULL other) {
-    if (other == this) return;
-    if (::google::protobuf::internal::CanUseInternalSwap(GetArena(), other->GetArena())) {
-      InternalSwap(other);
-    } else {
-      ::google::protobuf::internal::GenericSwap(this, other);
-    }
-  }
-  void UnsafeArenaSwap(SpotRouteFence* PROTOBUF_NONNULL other) {
-    if (other == this) return;
-    ABSL_DCHECK(GetArena() == other->GetArena());
-    InternalSwap(other);
-  }
-
-  // implements Message ----------------------------------------------
-
-  SpotRouteFence* PROTOBUF_NONNULL New(::google::protobuf::Arena* PROTOBUF_NULLABLE arena = nullptr) const {
-    return ::google::protobuf::Message::DefaultConstruct<SpotRouteFence>(arena);
-  }
-  using ::google::protobuf::Message::CopyFrom;
-  void CopyFrom(const SpotRouteFence& from);
-  using ::google::protobuf::Message::MergeFrom;
-  void MergeFrom(const SpotRouteFence& from) { SpotRouteFence::MergeImpl(*this, from); }
-
-  private:
-  static void MergeImpl(::google::protobuf::MessageLite& to_msg,
-                        const ::google::protobuf::MessageLite& from_msg);
-
-  public:
-  bool IsInitialized() const {
-    return true;
-  }
-  ABSL_ATTRIBUTE_REINITIALIZES void Clear() PROTOBUF_FINAL;
-  #if defined(PROTOBUF_CUSTOM_VTABLE)
-  private:
-  static ::size_t ByteSizeLong(const ::google::protobuf::MessageLite& msg);
-  static ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
-      const ::google::protobuf::MessageLite& msg, ::uint8_t* PROTOBUF_NONNULL target,
-      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream);
-
-  public:
-  ::size_t ByteSizeLong() const { return ByteSizeLong(*this); }
-  ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
-      ::uint8_t* PROTOBUF_NONNULL target,
-      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream) const {
-    return _InternalSerialize(*this, target, stream);
-  }
-  #else   // PROTOBUF_CUSTOM_VTABLE
-  ::size_t ByteSizeLong() const final;
-  ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
-      ::uint8_t* PROTOBUF_NONNULL target,
-      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream) const final;
-  #endif  // PROTOBUF_CUSTOM_VTABLE
-  int GetCachedSize() const { return _impl_._cached_size_.Get(); }
-
-  private:
-  void SharedCtor(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-  static void SharedDtor(MessageLite& self);
-  void InternalSwap(SpotRouteFence* PROTOBUF_NONNULL other);
- private:
-  template <typename T>
-  friend ::absl::string_view(::google::protobuf::internal::GetAnyMessageName)();
-  static ::absl::string_view FullMessageName() { return "zlink.experiment.service.v1.SpotRouteFence"; }
-
-  explicit SpotRouteFence(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-  SpotRouteFence(::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const SpotRouteFence& from);
-  SpotRouteFence(
-      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, SpotRouteFence&& from) noexcept
-      : SpotRouteFence(arena) {
-    *this = ::std::move(from);
-  }
-  const ::google::protobuf::internal::ClassData* PROTOBUF_NONNULL GetClassData() const PROTOBUF_FINAL;
-  static void* PROTOBUF_NONNULL PlacementNew_(
-      const void* PROTOBUF_NONNULL, void* PROTOBUF_NONNULL mem,
-      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-  static constexpr auto InternalNewImpl_();
-
- public:
-  static constexpr auto InternalGenerateClassData_();
-
-  ::google::protobuf::Metadata GetMetadata() const;
-  // nested types ----------------------------------------------------
-
-  // accessors -------------------------------------------------------
-  enum : int {
-    kTargetNodeRidFieldNumber = 2,
-    kSpotFieldNumber = 1,
-    kTargetNodeGenerationFieldNumber = 3,
-    kExpectedAuthorityOwnerGenerationFieldNumber = 4,
-    kExpectedOwnerLeaseGenerationFieldNumber = 5,
-  };
-  // bytes target_node_rid = 2;
-  void clear_target_node_rid() ;
-  const ::std::string& target_node_rid() const;
-  template <typename Arg_ = const ::std::string&, typename... Args_>
-  void set_target_node_rid(Arg_&& arg, Args_... args);
-  ::std::string* PROTOBUF_NONNULL mutable_target_node_rid();
-  [[nodiscard]] ::std::string* PROTOBUF_NULLABLE release_target_node_rid();
-  void set_allocated_target_node_rid(::std::string* PROTOBUF_NULLABLE value);
-
-  private:
-  const ::std::string& _internal_target_node_rid() const;
-  PROTOBUF_ALWAYS_INLINE void _internal_set_target_node_rid(const ::std::string& value);
-  ::std::string* PROTOBUF_NONNULL _internal_mutable_target_node_rid();
-
-  public:
-  // .zlink.experiment.service.v1.SpotRef spot = 1;
-  bool has_spot() const;
-  void clear_spot() ;
-  const ::zlink::experiment::service::v1::SpotRef& spot() const;
-  [[nodiscard]] ::zlink::experiment::service::v1::SpotRef* PROTOBUF_NULLABLE release_spot();
-  ::zlink::experiment::service::v1::SpotRef* PROTOBUF_NONNULL mutable_spot();
-  void set_allocated_spot(::zlink::experiment::service::v1::SpotRef* PROTOBUF_NULLABLE value);
-  void unsafe_arena_set_allocated_spot(::zlink::experiment::service::v1::SpotRef* PROTOBUF_NULLABLE value);
-  ::zlink::experiment::service::v1::SpotRef* PROTOBUF_NULLABLE unsafe_arena_release_spot();
-
-  private:
-  const ::zlink::experiment::service::v1::SpotRef& _internal_spot() const;
-  ::zlink::experiment::service::v1::SpotRef* PROTOBUF_NONNULL _internal_mutable_spot();
-
-  public:
-  // fixed64 target_node_generation = 3;
-  void clear_target_node_generation() ;
-  ::uint64_t target_node_generation() const;
-  void set_target_node_generation(::uint64_t value);
-
-  private:
-  ::uint64_t _internal_target_node_generation() const;
-  void _internal_set_target_node_generation(::uint64_t value);
-
-  public:
-  // uint64 expected_authority_owner_generation = 4;
-  void clear_expected_authority_owner_generation() ;
-  ::uint64_t expected_authority_owner_generation() const;
-  void set_expected_authority_owner_generation(::uint64_t value);
-
-  private:
-  ::uint64_t _internal_expected_authority_owner_generation() const;
-  void _internal_set_expected_authority_owner_generation(::uint64_t value);
-
-  public:
-  // uint64 expected_owner_lease_generation = 5;
-  void clear_expected_owner_lease_generation() ;
-  ::uint64_t expected_owner_lease_generation() const;
-  void set_expected_owner_lease_generation(::uint64_t value);
-
-  private:
-  ::uint64_t _internal_expected_owner_lease_generation() const;
-  void _internal_set_expected_owner_lease_generation(::uint64_t value);
-
-  public:
-  // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.SpotRouteFence)
- private:
-  class _Internal;
-  friend class ::google::protobuf::internal::TcParser;
-  static const ::google::protobuf::internal::TcParseTable<3, 5,
-                                   1, 0,
-                                   2>
-      _table_;
-
-  friend class ::google::protobuf::MessageLite;
-  friend class ::google::protobuf::Arena;
-  template <typename T>
-  friend class ::google::protobuf::Arena::InternalHelper;
-  using InternalArenaConstructable_ = void;
-  using DestructorSkippable_ = void;
-  struct Impl_ {
-    inline explicit constexpr Impl_(::google::protobuf::internal::ConstantInitialized) noexcept;
-    inline explicit Impl_(
-        ::google::protobuf::internal::InternalVisibility visibility,
-        ::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-    inline explicit Impl_(
-        ::google::protobuf::internal::InternalVisibility visibility,
-        ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const Impl_& from,
-        const SpotRouteFence& from_msg);
-    ::google::protobuf::internal::HasBits<1> _has_bits_;
-    ::google::protobuf::internal::CachedSize _cached_size_;
-    ::google::protobuf::internal::ArenaStringPtr target_node_rid_;
-    ::zlink::experiment::service::v1::SpotRef* PROTOBUF_NULLABLE spot_;
-    ::uint64_t target_node_generation_;
-    ::uint64_t expected_authority_owner_generation_;
-    ::uint64_t expected_owner_lease_generation_;
-    PROTOBUF_TSAN_DECLARE_MEMBER
-  };
-  union { Impl_ _impl_; };
-  friend struct ::TableStruct_service_5fcommands_2eproto;
-};
-
-extern const ::google::protobuf::internal::ClassDataFull SpotRouteFence_class_data_;
-// -------------------------------------------------------------------
-
 class RelocationObjectIdentity_Case2 final : public ::google::protobuf::Message
 /* @@protoc_insertion_point(class_definition:zlink.experiment.service.v1.RelocationObjectIdentity.Case2) */ {
  public:
@@ -4847,213 +5338,6 @@ class RelocationObjectIdentity_Case2 final : public ::google::protobuf::Message
 };
 
 extern const ::google::protobuf::internal::ClassDataFull RelocationObjectIdentity_Case2_class_data_;
-// -------------------------------------------------------------------
-
-class RelocationObjectIdentity_Case1 final : public ::google::protobuf::Message
-/* @@protoc_insertion_point(class_definition:zlink.experiment.service.v1.RelocationObjectIdentity.Case1) */ {
- public:
-  inline RelocationObjectIdentity_Case1() : RelocationObjectIdentity_Case1(nullptr) {}
-  ~RelocationObjectIdentity_Case1() PROTOBUF_FINAL;
-
-#if defined(PROTOBUF_CUSTOM_VTABLE)
-  void operator delete(RelocationObjectIdentity_Case1* PROTOBUF_NONNULL msg, ::std::destroying_delete_t) {
-    SharedDtor(*msg);
-    ::google::protobuf::internal::SizedDelete(msg, sizeof(RelocationObjectIdentity_Case1));
-  }
-#endif
-
-  template <typename = void>
-  explicit PROTOBUF_CONSTEXPR RelocationObjectIdentity_Case1(::google::protobuf::internal::ConstantInitialized);
-
-  inline RelocationObjectIdentity_Case1(const RelocationObjectIdentity_Case1& from) : RelocationObjectIdentity_Case1(nullptr, from) {}
-  inline RelocationObjectIdentity_Case1(RelocationObjectIdentity_Case1&& from) noexcept
-      : RelocationObjectIdentity_Case1(nullptr, ::std::move(from)) {}
-  inline RelocationObjectIdentity_Case1& operator=(const RelocationObjectIdentity_Case1& from) {
-    CopyFrom(from);
-    return *this;
-  }
-  inline RelocationObjectIdentity_Case1& operator=(RelocationObjectIdentity_Case1&& from) noexcept {
-    if (this == &from) return *this;
-    if (::google::protobuf::internal::CanMoveWithInternalSwap(GetArena(), from.GetArena())) {
-      InternalSwap(&from);
-    } else {
-      CopyFrom(from);
-    }
-    return *this;
-  }
-
-  inline const ::google::protobuf::UnknownFieldSet& unknown_fields() const
-      ABSL_ATTRIBUTE_LIFETIME_BOUND {
-    return _internal_metadata_.unknown_fields<::google::protobuf::UnknownFieldSet>(::google::protobuf::UnknownFieldSet::default_instance);
-  }
-  inline ::google::protobuf::UnknownFieldSet* PROTOBUF_NONNULL mutable_unknown_fields()
-      ABSL_ATTRIBUTE_LIFETIME_BOUND {
-    return _internal_metadata_.mutable_unknown_fields<::google::protobuf::UnknownFieldSet>();
-  }
-
-  static const ::google::protobuf::Descriptor* PROTOBUF_NONNULL descriptor() {
-    return GetDescriptor();
-  }
-  static const ::google::protobuf::Descriptor* PROTOBUF_NONNULL GetDescriptor() {
-    return default_instance().GetMetadata().descriptor;
-  }
-  static const ::google::protobuf::Reflection* PROTOBUF_NONNULL GetReflection() {
-    return default_instance().GetMetadata().reflection;
-  }
-  static const RelocationObjectIdentity_Case1& default_instance() {
-    return *reinterpret_cast<const RelocationObjectIdentity_Case1*>(
-        &_RelocationObjectIdentity_Case1_default_instance_);
-  }
-  static constexpr int kIndexInFileMessages = 8;
-  friend void swap(RelocationObjectIdentity_Case1& a, RelocationObjectIdentity_Case1& b) { a.Swap(&b); }
-  inline void Swap(RelocationObjectIdentity_Case1* PROTOBUF_NONNULL other) {
-    if (other == this) return;
-    if (::google::protobuf::internal::CanUseInternalSwap(GetArena(), other->GetArena())) {
-      InternalSwap(other);
-    } else {
-      ::google::protobuf::internal::GenericSwap(this, other);
-    }
-  }
-  void UnsafeArenaSwap(RelocationObjectIdentity_Case1* PROTOBUF_NONNULL other) {
-    if (other == this) return;
-    ABSL_DCHECK(GetArena() == other->GetArena());
-    InternalSwap(other);
-  }
-
-  // implements Message ----------------------------------------------
-
-  RelocationObjectIdentity_Case1* PROTOBUF_NONNULL New(::google::protobuf::Arena* PROTOBUF_NULLABLE arena = nullptr) const {
-    return ::google::protobuf::Message::DefaultConstruct<RelocationObjectIdentity_Case1>(arena);
-  }
-  using ::google::protobuf::Message::CopyFrom;
-  void CopyFrom(const RelocationObjectIdentity_Case1& from);
-  using ::google::protobuf::Message::MergeFrom;
-  void MergeFrom(const RelocationObjectIdentity_Case1& from) { RelocationObjectIdentity_Case1::MergeImpl(*this, from); }
-
-  private:
-  static void MergeImpl(::google::protobuf::MessageLite& to_msg,
-                        const ::google::protobuf::MessageLite& from_msg);
-
-  public:
-  bool IsInitialized() const {
-    return true;
-  }
-  ABSL_ATTRIBUTE_REINITIALIZES void Clear() PROTOBUF_FINAL;
-  #if defined(PROTOBUF_CUSTOM_VTABLE)
-  private:
-  static ::size_t ByteSizeLong(const ::google::protobuf::MessageLite& msg);
-  static ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
-      const ::google::protobuf::MessageLite& msg, ::uint8_t* PROTOBUF_NONNULL target,
-      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream);
-
-  public:
-  ::size_t ByteSizeLong() const { return ByteSizeLong(*this); }
-  ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
-      ::uint8_t* PROTOBUF_NONNULL target,
-      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream) const {
-    return _InternalSerialize(*this, target, stream);
-  }
-  #else   // PROTOBUF_CUSTOM_VTABLE
-  ::size_t ByteSizeLong() const final;
-  ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
-      ::uint8_t* PROTOBUF_NONNULL target,
-      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream) const final;
-  #endif  // PROTOBUF_CUSTOM_VTABLE
-  int GetCachedSize() const { return _impl_._cached_size_.Get(); }
-
-  private:
-  void SharedCtor(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-  static void SharedDtor(MessageLite& self);
-  void InternalSwap(RelocationObjectIdentity_Case1* PROTOBUF_NONNULL other);
- private:
-  template <typename T>
-  friend ::absl::string_view(::google::protobuf::internal::GetAnyMessageName)();
-  static ::absl::string_view FullMessageName() { return "zlink.experiment.service.v1.RelocationObjectIdentity.Case1"; }
-
-  explicit RelocationObjectIdentity_Case1(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-  RelocationObjectIdentity_Case1(::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const RelocationObjectIdentity_Case1& from);
-  RelocationObjectIdentity_Case1(
-      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, RelocationObjectIdentity_Case1&& from) noexcept
-      : RelocationObjectIdentity_Case1(arena) {
-    *this = ::std::move(from);
-  }
-  const ::google::protobuf::internal::ClassData* PROTOBUF_NONNULL GetClassData() const PROTOBUF_FINAL;
-  static void* PROTOBUF_NONNULL PlacementNew_(
-      const void* PROTOBUF_NONNULL, void* PROTOBUF_NONNULL mem,
-      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-  static constexpr auto InternalNewImpl_();
-
- public:
-  static constexpr auto InternalGenerateClassData_();
-
-  ::google::protobuf::Metadata GetMetadata() const;
-  // nested types ----------------------------------------------------
-
-  // accessors -------------------------------------------------------
-  enum : int {
-    kActorFieldNumber = 1,
-    kExpectedAuthorityOwnerGenerationFieldNumber = 2,
-  };
-  // .zlink.experiment.service.v1.ActorRef actor = 1;
-  bool has_actor() const;
-  void clear_actor() ;
-  const ::zlink::experiment::service::v1::ActorRef& actor() const;
-  [[nodiscard]] ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE release_actor();
-  ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NONNULL mutable_actor();
-  void set_allocated_actor(::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE value);
-  void unsafe_arena_set_allocated_actor(::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE value);
-  ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE unsafe_arena_release_actor();
-
-  private:
-  const ::zlink::experiment::service::v1::ActorRef& _internal_actor() const;
-  ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NONNULL _internal_mutable_actor();
-
-  public:
-  // uint64 expected_authority_owner_generation = 2;
-  void clear_expected_authority_owner_generation() ;
-  ::uint64_t expected_authority_owner_generation() const;
-  void set_expected_authority_owner_generation(::uint64_t value);
-
-  private:
-  ::uint64_t _internal_expected_authority_owner_generation() const;
-  void _internal_set_expected_authority_owner_generation(::uint64_t value);
-
-  public:
-  // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.RelocationObjectIdentity.Case1)
- private:
-  class _Internal;
-  friend class ::google::protobuf::internal::TcParser;
-  static const ::google::protobuf::internal::TcParseTable<1, 2,
-                                   1, 0,
-                                   2>
-      _table_;
-
-  friend class ::google::protobuf::MessageLite;
-  friend class ::google::protobuf::Arena;
-  template <typename T>
-  friend class ::google::protobuf::Arena::InternalHelper;
-  using InternalArenaConstructable_ = void;
-  using DestructorSkippable_ = void;
-  struct Impl_ {
-    inline explicit constexpr Impl_(::google::protobuf::internal::ConstantInitialized) noexcept;
-    inline explicit Impl_(
-        ::google::protobuf::internal::InternalVisibility visibility,
-        ::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-    inline explicit Impl_(
-        ::google::protobuf::internal::InternalVisibility visibility,
-        ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const Impl_& from,
-        const RelocationObjectIdentity_Case1& from_msg);
-    ::google::protobuf::internal::HasBits<1> _has_bits_;
-    ::google::protobuf::internal::CachedSize _cached_size_;
-    ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE actor_;
-    ::uint64_t expected_authority_owner_generation_;
-    PROTOBUF_TSAN_DECLARE_MEMBER
-  };
-  union { Impl_ _impl_; };
-  friend struct ::TableStruct_service_5fcommands_2eproto;
-};
-
-extern const ::google::protobuf::internal::ClassDataFull RelocationObjectIdentity_Case1_class_data_;
 // -------------------------------------------------------------------
 
 class ObjectIdentity final : public ::google::protobuf::Message
@@ -5549,30 +5833,30 @@ class ClientServerAdmission final : public ::google::protobuf::Message
 extern const ::google::protobuf::internal::ClassDataFull ClientServerAdmission_class_data_;
 // -------------------------------------------------------------------
 
-class ActorRouteFence final : public ::google::protobuf::Message
-/* @@protoc_insertion_point(class_definition:zlink.experiment.service.v1.ActorRouteFence) */ {
+class ActorJoin final : public ::google::protobuf::Message
+/* @@protoc_insertion_point(class_definition:zlink.experiment.service.v1.ActorJoin) */ {
  public:
-  inline ActorRouteFence() : ActorRouteFence(nullptr) {}
-  ~ActorRouteFence() PROTOBUF_FINAL;
+  inline ActorJoin() : ActorJoin(nullptr) {}
+  ~ActorJoin() PROTOBUF_FINAL;
 
 #if defined(PROTOBUF_CUSTOM_VTABLE)
-  void operator delete(ActorRouteFence* PROTOBUF_NONNULL msg, ::std::destroying_delete_t) {
+  void operator delete(ActorJoin* PROTOBUF_NONNULL msg, ::std::destroying_delete_t) {
     SharedDtor(*msg);
-    ::google::protobuf::internal::SizedDelete(msg, sizeof(ActorRouteFence));
+    ::google::protobuf::internal::SizedDelete(msg, sizeof(ActorJoin));
   }
 #endif
 
   template <typename = void>
-  explicit PROTOBUF_CONSTEXPR ActorRouteFence(::google::protobuf::internal::ConstantInitialized);
+  explicit PROTOBUF_CONSTEXPR ActorJoin(::google::protobuf::internal::ConstantInitialized);
 
-  inline ActorRouteFence(const ActorRouteFence& from) : ActorRouteFence(nullptr, from) {}
-  inline ActorRouteFence(ActorRouteFence&& from) noexcept
-      : ActorRouteFence(nullptr, ::std::move(from)) {}
-  inline ActorRouteFence& operator=(const ActorRouteFence& from) {
+  inline ActorJoin(const ActorJoin& from) : ActorJoin(nullptr, from) {}
+  inline ActorJoin(ActorJoin&& from) noexcept
+      : ActorJoin(nullptr, ::std::move(from)) {}
+  inline ActorJoin& operator=(const ActorJoin& from) {
     CopyFrom(from);
     return *this;
   }
-  inline ActorRouteFence& operator=(ActorRouteFence&& from) noexcept {
+  inline ActorJoin& operator=(ActorJoin&& from) noexcept {
     if (this == &from) return *this;
     if (::google::protobuf::internal::CanMoveWithInternalSwap(GetArena(), from.GetArena())) {
       InternalSwap(&from);
@@ -5600,13 +5884,13 @@ class ActorRouteFence final : public ::google::protobuf::Message
   static const ::google::protobuf::Reflection* PROTOBUF_NONNULL GetReflection() {
     return default_instance().GetMetadata().reflection;
   }
-  static const ActorRouteFence& default_instance() {
-    return *reinterpret_cast<const ActorRouteFence*>(
-        &_ActorRouteFence_default_instance_);
+  static const ActorJoin& default_instance() {
+    return *reinterpret_cast<const ActorJoin*>(
+        &_ActorJoin_default_instance_);
   }
-  static constexpr int kIndexInFileMessages = 2;
-  friend void swap(ActorRouteFence& a, ActorRouteFence& b) { a.Swap(&b); }
-  inline void Swap(ActorRouteFence* PROTOBUF_NONNULL other) {
+  static constexpr int kIndexInFileMessages = 4;
+  friend void swap(ActorJoin& a, ActorJoin& b) { a.Swap(&b); }
+  inline void Swap(ActorJoin* PROTOBUF_NONNULL other) {
     if (other == this) return;
     if (::google::protobuf::internal::CanUseInternalSwap(GetArena(), other->GetArena())) {
       InternalSwap(other);
@@ -5614,7 +5898,7 @@ class ActorRouteFence final : public ::google::protobuf::Message
       ::google::protobuf::internal::GenericSwap(this, other);
     }
   }
-  void UnsafeArenaSwap(ActorRouteFence* PROTOBUF_NONNULL other) {
+  void UnsafeArenaSwap(ActorJoin* PROTOBUF_NONNULL other) {
     if (other == this) return;
     ABSL_DCHECK(GetArena() == other->GetArena());
     InternalSwap(other);
@@ -5622,13 +5906,13 @@ class ActorRouteFence final : public ::google::protobuf::Message
 
   // implements Message ----------------------------------------------
 
-  ActorRouteFence* PROTOBUF_NONNULL New(::google::protobuf::Arena* PROTOBUF_NULLABLE arena = nullptr) const {
-    return ::google::protobuf::Message::DefaultConstruct<ActorRouteFence>(arena);
+  ActorJoin* PROTOBUF_NONNULL New(::google::protobuf::Arena* PROTOBUF_NULLABLE arena = nullptr) const {
+    return ::google::protobuf::Message::DefaultConstruct<ActorJoin>(arena);
   }
   using ::google::protobuf::Message::CopyFrom;
-  void CopyFrom(const ActorRouteFence& from);
+  void CopyFrom(const ActorJoin& from);
   using ::google::protobuf::Message::MergeFrom;
-  void MergeFrom(const ActorRouteFence& from) { ActorRouteFence::MergeImpl(*this, from); }
+  void MergeFrom(const ActorJoin& from) { ActorJoin::MergeImpl(*this, from); }
 
   private:
   static void MergeImpl(::google::protobuf::MessageLite& to_msg,
@@ -5664,17 +5948,17 @@ class ActorRouteFence final : public ::google::protobuf::Message
   private:
   void SharedCtor(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
   static void SharedDtor(MessageLite& self);
-  void InternalSwap(ActorRouteFence* PROTOBUF_NONNULL other);
+  void InternalSwap(ActorJoin* PROTOBUF_NONNULL other);
  private:
   template <typename T>
   friend ::absl::string_view(::google::protobuf::internal::GetAnyMessageName)();
-  static ::absl::string_view FullMessageName() { return "zlink.experiment.service.v1.ActorRouteFence"; }
+  static ::absl::string_view FullMessageName() { return "zlink.experiment.service.v1.ActorJoin"; }
 
-  explicit ActorRouteFence(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-  ActorRouteFence(::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const ActorRouteFence& from);
-  ActorRouteFence(
-      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, ActorRouteFence&& from) noexcept
-      : ActorRouteFence(arena) {
+  explicit ActorJoin(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
+  ActorJoin(::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const ActorJoin& from);
+  ActorJoin(
+      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, ActorJoin&& from) noexcept
+      : ActorJoin(arena) {
     *this = ::std::move(from);
   }
   const ::google::protobuf::internal::ClassData* PROTOBUF_NONNULL GetClassData() const PROTOBUF_FINAL;
@@ -5691,78 +5975,68 @@ class ActorRouteFence final : public ::google::protobuf::Message
 
   // accessors -------------------------------------------------------
   enum : int {
-    kTargetNodeRidFieldNumber = 2,
-    kActorFieldNumber = 1,
-    kTargetNodeGenerationFieldNumber = 3,
-    kExpectedAuthorityOwnerGenerationFieldNumber = 4,
-    kExpectedOwnerLeaseGenerationFieldNumber = 5,
+    kActorFieldNumber = 2,
+    kTargetSpotFieldNumber = 4,
+    kCorrelationFieldNumber = 1,
+    kEntryFieldNumber = 3,
   };
-  // bytes target_node_rid = 2;
-  void clear_target_node_rid() ;
-  const ::std::string& target_node_rid() const;
-  template <typename Arg_ = const ::std::string&, typename... Args_>
-  void set_target_node_rid(Arg_&& arg, Args_... args);
-  ::std::string* PROTOBUF_NONNULL mutable_target_node_rid();
-  [[nodiscard]] ::std::string* PROTOBUF_NULLABLE release_target_node_rid();
-  void set_allocated_target_node_rid(::std::string* PROTOBUF_NULLABLE value);
-
-  private:
-  const ::std::string& _internal_target_node_rid() const;
-  PROTOBUF_ALWAYS_INLINE void _internal_set_target_node_rid(const ::std::string& value);
-  ::std::string* PROTOBUF_NONNULL _internal_mutable_target_node_rid();
-
-  public:
-  // .zlink.experiment.service.v1.ActorRef actor = 1;
+  // .zlink.experiment.service.v1.ActorRouteFence actor = 2;
   bool has_actor() const;
   void clear_actor() ;
-  const ::zlink::experiment::service::v1::ActorRef& actor() const;
-  [[nodiscard]] ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE release_actor();
-  ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NONNULL mutable_actor();
-  void set_allocated_actor(::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE value);
-  void unsafe_arena_set_allocated_actor(::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE value);
-  ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE unsafe_arena_release_actor();
+  const ::zlink::experiment::service::v1::ActorRouteFence& actor() const;
+  [[nodiscard]] ::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NULLABLE release_actor();
+  ::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NONNULL mutable_actor();
+  void set_allocated_actor(::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NULLABLE value);
+  void unsafe_arena_set_allocated_actor(::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NULLABLE value);
+  ::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NULLABLE unsafe_arena_release_actor();
 
   private:
-  const ::zlink::experiment::service::v1::ActorRef& _internal_actor() const;
-  ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NONNULL _internal_mutable_actor();
+  const ::zlink::experiment::service::v1::ActorRouteFence& _internal_actor() const;
+  ::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NONNULL _internal_mutable_actor();
 
   public:
-  // fixed64 target_node_generation = 3;
-  void clear_target_node_generation() ;
-  ::uint64_t target_node_generation() const;
-  void set_target_node_generation(::uint64_t value);
+  // .zlink.experiment.service.v1.SpotRouteFence target_spot = 4;
+  bool has_target_spot() const;
+  void clear_target_spot() ;
+  const ::zlink::experiment::service::v1::SpotRouteFence& target_spot() const;
+  [[nodiscard]] ::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NULLABLE release_target_spot();
+  ::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NONNULL mutable_target_spot();
+  void set_allocated_target_spot(::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NULLABLE value);
+  void unsafe_arena_set_allocated_target_spot(::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NULLABLE value);
+  ::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NULLABLE unsafe_arena_release_target_spot();
 
   private:
-  ::uint64_t _internal_target_node_generation() const;
-  void _internal_set_target_node_generation(::uint64_t value);
+  const ::zlink::experiment::service::v1::SpotRouteFence& _internal_target_spot() const;
+  ::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NONNULL _internal_mutable_target_spot();
 
   public:
-  // uint64 expected_authority_owner_generation = 4;
-  void clear_expected_authority_owner_generation() ;
-  ::uint64_t expected_authority_owner_generation() const;
-  void set_expected_authority_owner_generation(::uint64_t value);
+  // uint64 correlation = 1;
+  void clear_correlation() ;
+  ::uint64_t correlation() const;
+  void set_correlation(::uint64_t value);
 
   private:
-  ::uint64_t _internal_expected_authority_owner_generation() const;
-  void _internal_set_expected_authority_owner_generation(::uint64_t value);
+  ::uint64_t _internal_correlation() const;
+  void _internal_set_correlation(::uint64_t value);
 
   public:
-  // uint64 expected_owner_lease_generation = 5;
-  void clear_expected_owner_lease_generation() ;
-  ::uint64_t expected_owner_lease_generation() const;
-  void set_expected_owner_lease_generation(::uint64_t value);
+  // optional bool entry = 3;
+  bool has_entry() const;
+  void clear_entry() ;
+  bool entry() const;
+  void set_entry(bool value);
 
   private:
-  ::uint64_t _internal_expected_owner_lease_generation() const;
-  void _internal_set_expected_owner_lease_generation(::uint64_t value);
+  bool _internal_entry() const;
+  void _internal_set_entry(bool value);
 
   public:
-  // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.ActorRouteFence)
+  // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.ActorJoin)
  private:
   class _Internal;
   friend class ::google::protobuf::internal::TcParser;
-  static const ::google::protobuf::internal::TcParseTable<3, 5,
-                                   1, 0,
+  static const ::google::protobuf::internal::TcParseTable<2, 4,
+                                   2, 0,
                                    2>
       _table_;
 
@@ -5780,21 +6054,20 @@ class ActorRouteFence final : public ::google::protobuf::Message
     inline explicit Impl_(
         ::google::protobuf::internal::InternalVisibility visibility,
         ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const Impl_& from,
-        const ActorRouteFence& from_msg);
+        const ActorJoin& from_msg);
     ::google::protobuf::internal::HasBits<1> _has_bits_;
     ::google::protobuf::internal::CachedSize _cached_size_;
-    ::google::protobuf::internal::ArenaStringPtr target_node_rid_;
-    ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE actor_;
-    ::uint64_t target_node_generation_;
-    ::uint64_t expected_authority_owner_generation_;
-    ::uint64_t expected_owner_lease_generation_;
+    ::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NULLABLE actor_;
+    ::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NULLABLE target_spot_;
+    ::uint64_t correlation_;
+    bool entry_;
     PROTOBUF_TSAN_DECLARE_MEMBER
   };
   union { Impl_ _impl_; };
   friend struct ::TableStruct_service_5fcommands_2eproto;
 };
 
-extern const ::google::protobuf::internal::ClassDataFull ActorRouteFence_class_data_;
+extern const ::google::protobuf::internal::ClassDataFull ActorJoin_class_data_;
 // -------------------------------------------------------------------
 
 class RelocationObjectIdentity final : public ::google::protobuf::Message
@@ -6406,243 +6679,6 @@ class DescriptorExtension final : public ::google::protobuf::Message
 };
 
 extern const ::google::protobuf::internal::ClassDataFull DescriptorExtension_class_data_;
-// -------------------------------------------------------------------
-
-class ActorJoin final : public ::google::protobuf::Message
-/* @@protoc_insertion_point(class_definition:zlink.experiment.service.v1.ActorJoin) */ {
- public:
-  inline ActorJoin() : ActorJoin(nullptr) {}
-  ~ActorJoin() PROTOBUF_FINAL;
-
-#if defined(PROTOBUF_CUSTOM_VTABLE)
-  void operator delete(ActorJoin* PROTOBUF_NONNULL msg, ::std::destroying_delete_t) {
-    SharedDtor(*msg);
-    ::google::protobuf::internal::SizedDelete(msg, sizeof(ActorJoin));
-  }
-#endif
-
-  template <typename = void>
-  explicit PROTOBUF_CONSTEXPR ActorJoin(::google::protobuf::internal::ConstantInitialized);
-
-  inline ActorJoin(const ActorJoin& from) : ActorJoin(nullptr, from) {}
-  inline ActorJoin(ActorJoin&& from) noexcept
-      : ActorJoin(nullptr, ::std::move(from)) {}
-  inline ActorJoin& operator=(const ActorJoin& from) {
-    CopyFrom(from);
-    return *this;
-  }
-  inline ActorJoin& operator=(ActorJoin&& from) noexcept {
-    if (this == &from) return *this;
-    if (::google::protobuf::internal::CanMoveWithInternalSwap(GetArena(), from.GetArena())) {
-      InternalSwap(&from);
-    } else {
-      CopyFrom(from);
-    }
-    return *this;
-  }
-
-  inline const ::google::protobuf::UnknownFieldSet& unknown_fields() const
-      ABSL_ATTRIBUTE_LIFETIME_BOUND {
-    return _internal_metadata_.unknown_fields<::google::protobuf::UnknownFieldSet>(::google::protobuf::UnknownFieldSet::default_instance);
-  }
-  inline ::google::protobuf::UnknownFieldSet* PROTOBUF_NONNULL mutable_unknown_fields()
-      ABSL_ATTRIBUTE_LIFETIME_BOUND {
-    return _internal_metadata_.mutable_unknown_fields<::google::protobuf::UnknownFieldSet>();
-  }
-
-  static const ::google::protobuf::Descriptor* PROTOBUF_NONNULL descriptor() {
-    return GetDescriptor();
-  }
-  static const ::google::protobuf::Descriptor* PROTOBUF_NONNULL GetDescriptor() {
-    return default_instance().GetMetadata().descriptor;
-  }
-  static const ::google::protobuf::Reflection* PROTOBUF_NONNULL GetReflection() {
-    return default_instance().GetMetadata().reflection;
-  }
-  static const ActorJoin& default_instance() {
-    return *reinterpret_cast<const ActorJoin*>(
-        &_ActorJoin_default_instance_);
-  }
-  static constexpr int kIndexInFileMessages = 4;
-  friend void swap(ActorJoin& a, ActorJoin& b) { a.Swap(&b); }
-  inline void Swap(ActorJoin* PROTOBUF_NONNULL other) {
-    if (other == this) return;
-    if (::google::protobuf::internal::CanUseInternalSwap(GetArena(), other->GetArena())) {
-      InternalSwap(other);
-    } else {
-      ::google::protobuf::internal::GenericSwap(this, other);
-    }
-  }
-  void UnsafeArenaSwap(ActorJoin* PROTOBUF_NONNULL other) {
-    if (other == this) return;
-    ABSL_DCHECK(GetArena() == other->GetArena());
-    InternalSwap(other);
-  }
-
-  // implements Message ----------------------------------------------
-
-  ActorJoin* PROTOBUF_NONNULL New(::google::protobuf::Arena* PROTOBUF_NULLABLE arena = nullptr) const {
-    return ::google::protobuf::Message::DefaultConstruct<ActorJoin>(arena);
-  }
-  using ::google::protobuf::Message::CopyFrom;
-  void CopyFrom(const ActorJoin& from);
-  using ::google::protobuf::Message::MergeFrom;
-  void MergeFrom(const ActorJoin& from) { ActorJoin::MergeImpl(*this, from); }
-
-  private:
-  static void MergeImpl(::google::protobuf::MessageLite& to_msg,
-                        const ::google::protobuf::MessageLite& from_msg);
-
-  public:
-  bool IsInitialized() const {
-    return true;
-  }
-  ABSL_ATTRIBUTE_REINITIALIZES void Clear() PROTOBUF_FINAL;
-  #if defined(PROTOBUF_CUSTOM_VTABLE)
-  private:
-  static ::size_t ByteSizeLong(const ::google::protobuf::MessageLite& msg);
-  static ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
-      const ::google::protobuf::MessageLite& msg, ::uint8_t* PROTOBUF_NONNULL target,
-      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream);
-
-  public:
-  ::size_t ByteSizeLong() const { return ByteSizeLong(*this); }
-  ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
-      ::uint8_t* PROTOBUF_NONNULL target,
-      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream) const {
-    return _InternalSerialize(*this, target, stream);
-  }
-  #else   // PROTOBUF_CUSTOM_VTABLE
-  ::size_t ByteSizeLong() const final;
-  ::uint8_t* PROTOBUF_NONNULL _InternalSerialize(
-      ::uint8_t* PROTOBUF_NONNULL target,
-      ::google::protobuf::io::EpsCopyOutputStream* PROTOBUF_NONNULL stream) const final;
-  #endif  // PROTOBUF_CUSTOM_VTABLE
-  int GetCachedSize() const { return _impl_._cached_size_.Get(); }
-
-  private:
-  void SharedCtor(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-  static void SharedDtor(MessageLite& self);
-  void InternalSwap(ActorJoin* PROTOBUF_NONNULL other);
- private:
-  template <typename T>
-  friend ::absl::string_view(::google::protobuf::internal::GetAnyMessageName)();
-  static ::absl::string_view FullMessageName() { return "zlink.experiment.service.v1.ActorJoin"; }
-
-  explicit ActorJoin(::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-  ActorJoin(::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const ActorJoin& from);
-  ActorJoin(
-      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, ActorJoin&& from) noexcept
-      : ActorJoin(arena) {
-    *this = ::std::move(from);
-  }
-  const ::google::protobuf::internal::ClassData* PROTOBUF_NONNULL GetClassData() const PROTOBUF_FINAL;
-  static void* PROTOBUF_NONNULL PlacementNew_(
-      const void* PROTOBUF_NONNULL, void* PROTOBUF_NONNULL mem,
-      ::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-  static constexpr auto InternalNewImpl_();
-
- public:
-  static constexpr auto InternalGenerateClassData_();
-
-  ::google::protobuf::Metadata GetMetadata() const;
-  // nested types ----------------------------------------------------
-
-  // accessors -------------------------------------------------------
-  enum : int {
-    kActorFieldNumber = 2,
-    kTargetSpotFieldNumber = 4,
-    kCorrelationFieldNumber = 1,
-    kEntryFieldNumber = 3,
-  };
-  // .zlink.experiment.service.v1.ActorRouteFence actor = 2;
-  bool has_actor() const;
-  void clear_actor() ;
-  const ::zlink::experiment::service::v1::ActorRouteFence& actor() const;
-  [[nodiscard]] ::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NULLABLE release_actor();
-  ::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NONNULL mutable_actor();
-  void set_allocated_actor(::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NULLABLE value);
-  void unsafe_arena_set_allocated_actor(::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NULLABLE value);
-  ::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NULLABLE unsafe_arena_release_actor();
-
-  private:
-  const ::zlink::experiment::service::v1::ActorRouteFence& _internal_actor() const;
-  ::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NONNULL _internal_mutable_actor();
-
-  public:
-  // .zlink.experiment.service.v1.SpotRouteFence target_spot = 4;
-  bool has_target_spot() const;
-  void clear_target_spot() ;
-  const ::zlink::experiment::service::v1::SpotRouteFence& target_spot() const;
-  [[nodiscard]] ::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NULLABLE release_target_spot();
-  ::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NONNULL mutable_target_spot();
-  void set_allocated_target_spot(::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NULLABLE value);
-  void unsafe_arena_set_allocated_target_spot(::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NULLABLE value);
-  ::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NULLABLE unsafe_arena_release_target_spot();
-
-  private:
-  const ::zlink::experiment::service::v1::SpotRouteFence& _internal_target_spot() const;
-  ::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NONNULL _internal_mutable_target_spot();
-
-  public:
-  // uint64 correlation = 1;
-  void clear_correlation() ;
-  ::uint64_t correlation() const;
-  void set_correlation(::uint64_t value);
-
-  private:
-  ::uint64_t _internal_correlation() const;
-  void _internal_set_correlation(::uint64_t value);
-
-  public:
-  // optional bool entry = 3;
-  bool has_entry() const;
-  void clear_entry() ;
-  bool entry() const;
-  void set_entry(bool value);
-
-  private:
-  bool _internal_entry() const;
-  void _internal_set_entry(bool value);
-
-  public:
-  // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.ActorJoin)
- private:
-  class _Internal;
-  friend class ::google::protobuf::internal::TcParser;
-  static const ::google::protobuf::internal::TcParseTable<2, 4,
-                                   2, 0,
-                                   2>
-      _table_;
-
-  friend class ::google::protobuf::MessageLite;
-  friend class ::google::protobuf::Arena;
-  template <typename T>
-  friend class ::google::protobuf::Arena::InternalHelper;
-  using InternalArenaConstructable_ = void;
-  using DestructorSkippable_ = void;
-  struct Impl_ {
-    inline explicit constexpr Impl_(::google::protobuf::internal::ConstantInitialized) noexcept;
-    inline explicit Impl_(
-        ::google::protobuf::internal::InternalVisibility visibility,
-        ::google::protobuf::Arena* PROTOBUF_NULLABLE arena);
-    inline explicit Impl_(
-        ::google::protobuf::internal::InternalVisibility visibility,
-        ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const Impl_& from,
-        const ActorJoin& from_msg);
-    ::google::protobuf::internal::HasBits<1> _has_bits_;
-    ::google::protobuf::internal::CachedSize _cached_size_;
-    ::zlink::experiment::service::v1::ActorRouteFence* PROTOBUF_NULLABLE actor_;
-    ::zlink::experiment::service::v1::SpotRouteFence* PROTOBUF_NULLABLE target_spot_;
-    ::uint64_t correlation_;
-    bool entry_;
-    PROTOBUF_TSAN_DECLARE_MEMBER
-  };
-  union { Impl_ _impl_; };
-  friend struct ::TableStruct_service_5fcommands_2eproto;
-};
-
-extern const ::google::protobuf::internal::ClassDataFull ActorJoin_class_data_;
 // -------------------------------------------------------------------
 
 class RouteMeshAdmission final : public ::google::protobuf::Message
@@ -7735,103 +7771,94 @@ inline void SpotRef::_internal_set_object_generation(::uint64_t value) {
 
 // ActorRouteFence
 
-// .zlink.experiment.service.v1.ActorRef actor = 1;
-inline bool ActorRouteFence::has_actor() const {
-  bool value = CheckHasBit(_impl_._has_bits_[0], 0x00000002U);
-  PROTOBUF_ASSUME(!value || _impl_.actor_ != nullptr);
-  return value;
-}
-inline void ActorRouteFence::clear_actor() {
+// string actor_id = 6;
+inline void ActorRouteFence::clear_actor_id() {
   ::google::protobuf::internal::TSanWrite(&_impl_);
-  if (_impl_.actor_ != nullptr) _impl_.actor_->Clear();
+  _impl_.actor_id_.ClearToEmpty();
   ClearHasBit(_impl_._has_bits_[0],
                   0x00000002U);
 }
-inline const ::zlink::experiment::service::v1::ActorRef& ActorRouteFence::_internal_actor() const {
+inline const ::std::string& ActorRouteFence::actor_id() const
+    ABSL_ATTRIBUTE_LIFETIME_BOUND {
+  // @@protoc_insertion_point(field_get:zlink.experiment.service.v1.ActorRouteFence.actor_id)
+  return _internal_actor_id();
+}
+template <typename Arg_, typename... Args_>
+PROTOBUF_ALWAYS_INLINE void ActorRouteFence::set_actor_id(Arg_&& arg, Args_... args) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  SetHasBit(_impl_._has_bits_[0], 0x00000002U);
+  _impl_.actor_id_.Set(static_cast<Arg_&&>(arg), args..., GetArena());
+  // @@protoc_insertion_point(field_set:zlink.experiment.service.v1.ActorRouteFence.actor_id)
+}
+inline ::std::string* PROTOBUF_NONNULL ActorRouteFence::mutable_actor_id()
+    ABSL_ATTRIBUTE_LIFETIME_BOUND {
+  SetHasBit(_impl_._has_bits_[0], 0x00000002U);
+  ::std::string* _s = _internal_mutable_actor_id();
+  // @@protoc_insertion_point(field_mutable:zlink.experiment.service.v1.ActorRouteFence.actor_id)
+  return _s;
+}
+inline const ::std::string& ActorRouteFence::_internal_actor_id() const {
   ::google::protobuf::internal::TSanRead(&_impl_);
-  const ::zlink::experiment::service::v1::ActorRef* p = _impl_.actor_;
-  return p != nullptr ? *p : reinterpret_cast<const ::zlink::experiment::service::v1::ActorRef&>(::zlink::experiment::service::v1::_ActorRef_default_instance_);
+  return _impl_.actor_id_.Get();
 }
-inline const ::zlink::experiment::service::v1::ActorRef& ActorRouteFence::actor() const ABSL_ATTRIBUTE_LIFETIME_BOUND {
-  // @@protoc_insertion_point(field_get:zlink.experiment.service.v1.ActorRouteFence.actor)
-  return _internal_actor();
-}
-inline void ActorRouteFence::unsafe_arena_set_allocated_actor(
-    ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE value) {
+inline void ActorRouteFence::_internal_set_actor_id(const ::std::string& value) {
   ::google::protobuf::internal::TSanWrite(&_impl_);
-  if (GetArena() == nullptr) {
-    delete reinterpret_cast<::google::protobuf::MessageLite*>(_impl_.actor_);
-  }
-  _impl_.actor_ = reinterpret_cast<::zlink::experiment::service::v1::ActorRef*>(value);
-  if (value != nullptr) {
-    SetHasBit(_impl_._has_bits_[0], 0x00000002U);
-  } else {
-    ClearHasBit(_impl_._has_bits_[0], 0x00000002U);
-  }
-  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:zlink.experiment.service.v1.ActorRouteFence.actor)
+  _impl_.actor_id_.Set(value, GetArena());
 }
-inline ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE ActorRouteFence::release_actor() {
+inline ::std::string* PROTOBUF_NONNULL ActorRouteFence::_internal_mutable_actor_id() {
   ::google::protobuf::internal::TSanWrite(&_impl_);
-
+  return _impl_.actor_id_.Mutable( GetArena());
+}
+inline ::std::string* PROTOBUF_NULLABLE ActorRouteFence::release_actor_id() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  // @@protoc_insertion_point(field_release:zlink.experiment.service.v1.ActorRouteFence.actor_id)
+  if (!CheckHasBit(_impl_._has_bits_[0], 0x00000002U)) {
+    return nullptr;
+  }
   ClearHasBit(_impl_._has_bits_[0], 0x00000002U);
-  ::zlink::experiment::service::v1::ActorRef* released = _impl_.actor_;
-  _impl_.actor_ = nullptr;
-  if (::google::protobuf::internal::DebugHardenForceCopyInRelease()) {
-    auto* old = reinterpret_cast<::google::protobuf::MessageLite*>(released);
-    released = ::google::protobuf::internal::DuplicateIfNonNull(released);
-    if (GetArena() == nullptr) {
-      delete old;
-    }
-  } else {
-    if (GetArena() != nullptr) {
-      released = ::google::protobuf::internal::DuplicateIfNonNull(released);
-    }
+  auto* released = _impl_.actor_id_.Release();
+  if (::google::protobuf::internal::DebugHardenForceCopyDefaultString()) {
+    _impl_.actor_id_.Set("", GetArena());
   }
   return released;
 }
-inline ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE ActorRouteFence::unsafe_arena_release_actor() {
+inline void ActorRouteFence::set_allocated_actor_id(::std::string* PROTOBUF_NULLABLE value) {
   ::google::protobuf::internal::TSanWrite(&_impl_);
-  // @@protoc_insertion_point(field_release:zlink.experiment.service.v1.ActorRouteFence.actor)
-
-  ClearHasBit(_impl_._has_bits_[0], 0x00000002U);
-  ::zlink::experiment::service::v1::ActorRef* temp = _impl_.actor_;
-  _impl_.actor_ = nullptr;
-  return temp;
-}
-inline ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NONNULL ActorRouteFence::_internal_mutable_actor() {
-  ::google::protobuf::internal::TSanWrite(&_impl_);
-  if (_impl_.actor_ == nullptr) {
-    auto* p = ::google::protobuf::Message::DefaultConstruct<::zlink::experiment::service::v1::ActorRef>(GetArena());
-    _impl_.actor_ = reinterpret_cast<::zlink::experiment::service::v1::ActorRef*>(p);
-  }
-  return _impl_.actor_;
-}
-inline ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NONNULL ActorRouteFence::mutable_actor()
-    ABSL_ATTRIBUTE_LIFETIME_BOUND {
-  SetHasBit(_impl_._has_bits_[0], 0x00000002U);
-  ::zlink::experiment::service::v1::ActorRef* _msg = _internal_mutable_actor();
-  // @@protoc_insertion_point(field_mutable:zlink.experiment.service.v1.ActorRouteFence.actor)
-  return _msg;
-}
-inline void ActorRouteFence::set_allocated_actor(::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE value) {
-  ::google::protobuf::Arena* message_arena = GetArena();
-  ::google::protobuf::internal::TSanWrite(&_impl_);
-  if (message_arena == nullptr) {
-    delete reinterpret_cast<::google::protobuf::MessageLite*>(_impl_.actor_);
-  }
-
   if (value != nullptr) {
-    ::google::protobuf::Arena* submessage_arena = value->GetArena();
-    if (message_arena != submessage_arena) {
-      value = ::google::protobuf::internal::GetOwnedMessage(message_arena, value, submessage_arena);
-    }
     SetHasBit(_impl_._has_bits_[0], 0x00000002U);
   } else {
     ClearHasBit(_impl_._has_bits_[0], 0x00000002U);
   }
+  _impl_.actor_id_.SetAllocated(value, GetArena());
+  if (::google::protobuf::internal::DebugHardenForceCopyDefaultString() && _impl_.actor_id_.IsDefault()) {
+    _impl_.actor_id_.Set("", GetArena());
+  }
+  // @@protoc_insertion_point(field_set_allocated:zlink.experiment.service.v1.ActorRouteFence.actor_id)
+}
 
-  _impl_.actor_ = reinterpret_cast<::zlink::experiment::service::v1::ActorRef*>(value);
-  // @@protoc_insertion_point(field_set_allocated:zlink.experiment.service.v1.ActorRouteFence.actor)
+// uint64 actor_object_generation = 7;
+inline void ActorRouteFence::clear_actor_object_generation() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.actor_object_generation_ = ::uint64_t{0u};
+  ClearHasBit(_impl_._has_bits_[0],
+                  0x00000020U);
+}
+inline ::uint64_t ActorRouteFence::actor_object_generation() const {
+  // @@protoc_insertion_point(field_get:zlink.experiment.service.v1.ActorRouteFence.actor_object_generation)
+  return _internal_actor_object_generation();
+}
+inline void ActorRouteFence::set_actor_object_generation(::uint64_t value) {
+  _internal_set_actor_object_generation(value);
+  SetHasBit(_impl_._has_bits_[0], 0x00000020U);
+  // @@protoc_insertion_point(field_set:zlink.experiment.service.v1.ActorRouteFence.actor_object_generation)
+}
+inline ::uint64_t ActorRouteFence::_internal_actor_object_generation() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.actor_object_generation_;
+}
+inline void ActorRouteFence::_internal_set_actor_object_generation(::uint64_t value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.actor_object_generation_ = value;
 }
 
 // bytes target_node_rid = 2;
@@ -7978,103 +8005,94 @@ inline void ActorRouteFence::_internal_set_expected_owner_lease_generation(::uin
 
 // SpotRouteFence
 
-// .zlink.experiment.service.v1.SpotRef spot = 1;
-inline bool SpotRouteFence::has_spot() const {
-  bool value = CheckHasBit(_impl_._has_bits_[0], 0x00000002U);
-  PROTOBUF_ASSUME(!value || _impl_.spot_ != nullptr);
-  return value;
-}
-inline void SpotRouteFence::clear_spot() {
+// string spot_id = 6;
+inline void SpotRouteFence::clear_spot_id() {
   ::google::protobuf::internal::TSanWrite(&_impl_);
-  if (_impl_.spot_ != nullptr) _impl_.spot_->Clear();
+  _impl_.spot_id_.ClearToEmpty();
   ClearHasBit(_impl_._has_bits_[0],
                   0x00000002U);
 }
-inline const ::zlink::experiment::service::v1::SpotRef& SpotRouteFence::_internal_spot() const {
+inline const ::std::string& SpotRouteFence::spot_id() const
+    ABSL_ATTRIBUTE_LIFETIME_BOUND {
+  // @@protoc_insertion_point(field_get:zlink.experiment.service.v1.SpotRouteFence.spot_id)
+  return _internal_spot_id();
+}
+template <typename Arg_, typename... Args_>
+PROTOBUF_ALWAYS_INLINE void SpotRouteFence::set_spot_id(Arg_&& arg, Args_... args) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  SetHasBit(_impl_._has_bits_[0], 0x00000002U);
+  _impl_.spot_id_.Set(static_cast<Arg_&&>(arg), args..., GetArena());
+  // @@protoc_insertion_point(field_set:zlink.experiment.service.v1.SpotRouteFence.spot_id)
+}
+inline ::std::string* PROTOBUF_NONNULL SpotRouteFence::mutable_spot_id()
+    ABSL_ATTRIBUTE_LIFETIME_BOUND {
+  SetHasBit(_impl_._has_bits_[0], 0x00000002U);
+  ::std::string* _s = _internal_mutable_spot_id();
+  // @@protoc_insertion_point(field_mutable:zlink.experiment.service.v1.SpotRouteFence.spot_id)
+  return _s;
+}
+inline const ::std::string& SpotRouteFence::_internal_spot_id() const {
   ::google::protobuf::internal::TSanRead(&_impl_);
-  const ::zlink::experiment::service::v1::SpotRef* p = _impl_.spot_;
-  return p != nullptr ? *p : reinterpret_cast<const ::zlink::experiment::service::v1::SpotRef&>(::zlink::experiment::service::v1::_SpotRef_default_instance_);
+  return _impl_.spot_id_.Get();
 }
-inline const ::zlink::experiment::service::v1::SpotRef& SpotRouteFence::spot() const ABSL_ATTRIBUTE_LIFETIME_BOUND {
-  // @@protoc_insertion_point(field_get:zlink.experiment.service.v1.SpotRouteFence.spot)
-  return _internal_spot();
-}
-inline void SpotRouteFence::unsafe_arena_set_allocated_spot(
-    ::zlink::experiment::service::v1::SpotRef* PROTOBUF_NULLABLE value) {
+inline void SpotRouteFence::_internal_set_spot_id(const ::std::string& value) {
   ::google::protobuf::internal::TSanWrite(&_impl_);
-  if (GetArena() == nullptr) {
-    delete reinterpret_cast<::google::protobuf::MessageLite*>(_impl_.spot_);
-  }
-  _impl_.spot_ = reinterpret_cast<::zlink::experiment::service::v1::SpotRef*>(value);
-  if (value != nullptr) {
-    SetHasBit(_impl_._has_bits_[0], 0x00000002U);
-  } else {
-    ClearHasBit(_impl_._has_bits_[0], 0x00000002U);
-  }
-  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:zlink.experiment.service.v1.SpotRouteFence.spot)
+  _impl_.spot_id_.Set(value, GetArena());
 }
-inline ::zlink::experiment::service::v1::SpotRef* PROTOBUF_NULLABLE SpotRouteFence::release_spot() {
+inline ::std::string* PROTOBUF_NONNULL SpotRouteFence::_internal_mutable_spot_id() {
   ::google::protobuf::internal::TSanWrite(&_impl_);
-
+  return _impl_.spot_id_.Mutable( GetArena());
+}
+inline ::std::string* PROTOBUF_NULLABLE SpotRouteFence::release_spot_id() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  // @@protoc_insertion_point(field_release:zlink.experiment.service.v1.SpotRouteFence.spot_id)
+  if (!CheckHasBit(_impl_._has_bits_[0], 0x00000002U)) {
+    return nullptr;
+  }
   ClearHasBit(_impl_._has_bits_[0], 0x00000002U);
-  ::zlink::experiment::service::v1::SpotRef* released = _impl_.spot_;
-  _impl_.spot_ = nullptr;
-  if (::google::protobuf::internal::DebugHardenForceCopyInRelease()) {
-    auto* old = reinterpret_cast<::google::protobuf::MessageLite*>(released);
-    released = ::google::protobuf::internal::DuplicateIfNonNull(released);
-    if (GetArena() == nullptr) {
-      delete old;
-    }
-  } else {
-    if (GetArena() != nullptr) {
-      released = ::google::protobuf::internal::DuplicateIfNonNull(released);
-    }
+  auto* released = _impl_.spot_id_.Release();
+  if (::google::protobuf::internal::DebugHardenForceCopyDefaultString()) {
+    _impl_.spot_id_.Set("", GetArena());
   }
   return released;
 }
-inline ::zlink::experiment::service::v1::SpotRef* PROTOBUF_NULLABLE SpotRouteFence::unsafe_arena_release_spot() {
+inline void SpotRouteFence::set_allocated_spot_id(::std::string* PROTOBUF_NULLABLE value) {
   ::google::protobuf::internal::TSanWrite(&_impl_);
-  // @@protoc_insertion_point(field_release:zlink.experiment.service.v1.SpotRouteFence.spot)
-
-  ClearHasBit(_impl_._has_bits_[0], 0x00000002U);
-  ::zlink::experiment::service::v1::SpotRef* temp = _impl_.spot_;
-  _impl_.spot_ = nullptr;
-  return temp;
-}
-inline ::zlink::experiment::service::v1::SpotRef* PROTOBUF_NONNULL SpotRouteFence::_internal_mutable_spot() {
-  ::google::protobuf::internal::TSanWrite(&_impl_);
-  if (_impl_.spot_ == nullptr) {
-    auto* p = ::google::protobuf::Message::DefaultConstruct<::zlink::experiment::service::v1::SpotRef>(GetArena());
-    _impl_.spot_ = reinterpret_cast<::zlink::experiment::service::v1::SpotRef*>(p);
-  }
-  return _impl_.spot_;
-}
-inline ::zlink::experiment::service::v1::SpotRef* PROTOBUF_NONNULL SpotRouteFence::mutable_spot()
-    ABSL_ATTRIBUTE_LIFETIME_BOUND {
-  SetHasBit(_impl_._has_bits_[0], 0x00000002U);
-  ::zlink::experiment::service::v1::SpotRef* _msg = _internal_mutable_spot();
-  // @@protoc_insertion_point(field_mutable:zlink.experiment.service.v1.SpotRouteFence.spot)
-  return _msg;
-}
-inline void SpotRouteFence::set_allocated_spot(::zlink::experiment::service::v1::SpotRef* PROTOBUF_NULLABLE value) {
-  ::google::protobuf::Arena* message_arena = GetArena();
-  ::google::protobuf::internal::TSanWrite(&_impl_);
-  if (message_arena == nullptr) {
-    delete reinterpret_cast<::google::protobuf::MessageLite*>(_impl_.spot_);
-  }
-
   if (value != nullptr) {
-    ::google::protobuf::Arena* submessage_arena = value->GetArena();
-    if (message_arena != submessage_arena) {
-      value = ::google::protobuf::internal::GetOwnedMessage(message_arena, value, submessage_arena);
-    }
     SetHasBit(_impl_._has_bits_[0], 0x00000002U);
   } else {
     ClearHasBit(_impl_._has_bits_[0], 0x00000002U);
   }
+  _impl_.spot_id_.SetAllocated(value, GetArena());
+  if (::google::protobuf::internal::DebugHardenForceCopyDefaultString() && _impl_.spot_id_.IsDefault()) {
+    _impl_.spot_id_.Set("", GetArena());
+  }
+  // @@protoc_insertion_point(field_set_allocated:zlink.experiment.service.v1.SpotRouteFence.spot_id)
+}
 
-  _impl_.spot_ = reinterpret_cast<::zlink::experiment::service::v1::SpotRef*>(value);
-  // @@protoc_insertion_point(field_set_allocated:zlink.experiment.service.v1.SpotRouteFence.spot)
+// uint64 spot_object_generation = 7;
+inline void SpotRouteFence::clear_spot_object_generation() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.spot_object_generation_ = ::uint64_t{0u};
+  ClearHasBit(_impl_._has_bits_[0],
+                  0x00000020U);
+}
+inline ::uint64_t SpotRouteFence::spot_object_generation() const {
+  // @@protoc_insertion_point(field_get:zlink.experiment.service.v1.SpotRouteFence.spot_object_generation)
+  return _internal_spot_object_generation();
+}
+inline void SpotRouteFence::set_spot_object_generation(::uint64_t value) {
+  _internal_set_spot_object_generation(value);
+  SetHasBit(_impl_._has_bits_[0], 0x00000020U);
+  // @@protoc_insertion_point(field_set:zlink.experiment.service.v1.SpotRouteFence.spot_object_generation)
+}
+inline ::uint64_t SpotRouteFence::_internal_spot_object_generation() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.spot_object_generation_;
+}
+inline void SpotRouteFence::_internal_set_spot_object_generation(::uint64_t value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.spot_object_generation_ = value;
 }
 
 // bytes target_node_rid = 2;
@@ -8972,103 +8990,94 @@ inline void RelocationTargetFence::_internal_set_target_owner_lease_generation(:
 
 // RelocationObjectIdentity_Case1
 
-// .zlink.experiment.service.v1.ActorRef actor = 1;
-inline bool RelocationObjectIdentity_Case1::has_actor() const {
-  bool value = CheckHasBit(_impl_._has_bits_[0], 0x00000001U);
-  PROTOBUF_ASSUME(!value || _impl_.actor_ != nullptr);
-  return value;
-}
-inline void RelocationObjectIdentity_Case1::clear_actor() {
+// string actor_id = 3;
+inline void RelocationObjectIdentity_Case1::clear_actor_id() {
   ::google::protobuf::internal::TSanWrite(&_impl_);
-  if (_impl_.actor_ != nullptr) _impl_.actor_->Clear();
+  _impl_.actor_id_.ClearToEmpty();
   ClearHasBit(_impl_._has_bits_[0],
                   0x00000001U);
 }
-inline const ::zlink::experiment::service::v1::ActorRef& RelocationObjectIdentity_Case1::_internal_actor() const {
+inline const ::std::string& RelocationObjectIdentity_Case1::actor_id() const
+    ABSL_ATTRIBUTE_LIFETIME_BOUND {
+  // @@protoc_insertion_point(field_get:zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor_id)
+  return _internal_actor_id();
+}
+template <typename Arg_, typename... Args_>
+PROTOBUF_ALWAYS_INLINE void RelocationObjectIdentity_Case1::set_actor_id(Arg_&& arg, Args_... args) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  SetHasBit(_impl_._has_bits_[0], 0x00000001U);
+  _impl_.actor_id_.Set(static_cast<Arg_&&>(arg), args..., GetArena());
+  // @@protoc_insertion_point(field_set:zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor_id)
+}
+inline ::std::string* PROTOBUF_NONNULL RelocationObjectIdentity_Case1::mutable_actor_id()
+    ABSL_ATTRIBUTE_LIFETIME_BOUND {
+  SetHasBit(_impl_._has_bits_[0], 0x00000001U);
+  ::std::string* _s = _internal_mutable_actor_id();
+  // @@protoc_insertion_point(field_mutable:zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor_id)
+  return _s;
+}
+inline const ::std::string& RelocationObjectIdentity_Case1::_internal_actor_id() const {
   ::google::protobuf::internal::TSanRead(&_impl_);
-  const ::zlink::experiment::service::v1::ActorRef* p = _impl_.actor_;
-  return p != nullptr ? *p : reinterpret_cast<const ::zlink::experiment::service::v1::ActorRef&>(::zlink::experiment::service::v1::_ActorRef_default_instance_);
+  return _impl_.actor_id_.Get();
 }
-inline const ::zlink::experiment::service::v1::ActorRef& RelocationObjectIdentity_Case1::actor() const ABSL_ATTRIBUTE_LIFETIME_BOUND {
-  // @@protoc_insertion_point(field_get:zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor)
-  return _internal_actor();
-}
-inline void RelocationObjectIdentity_Case1::unsafe_arena_set_allocated_actor(
-    ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE value) {
+inline void RelocationObjectIdentity_Case1::_internal_set_actor_id(const ::std::string& value) {
   ::google::protobuf::internal::TSanWrite(&_impl_);
-  if (GetArena() == nullptr) {
-    delete reinterpret_cast<::google::protobuf::MessageLite*>(_impl_.actor_);
-  }
-  _impl_.actor_ = reinterpret_cast<::zlink::experiment::service::v1::ActorRef*>(value);
-  if (value != nullptr) {
-    SetHasBit(_impl_._has_bits_[0], 0x00000001U);
-  } else {
-    ClearHasBit(_impl_._has_bits_[0], 0x00000001U);
-  }
-  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor)
+  _impl_.actor_id_.Set(value, GetArena());
 }
-inline ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE RelocationObjectIdentity_Case1::release_actor() {
+inline ::std::string* PROTOBUF_NONNULL RelocationObjectIdentity_Case1::_internal_mutable_actor_id() {
   ::google::protobuf::internal::TSanWrite(&_impl_);
-
+  return _impl_.actor_id_.Mutable( GetArena());
+}
+inline ::std::string* PROTOBUF_NULLABLE RelocationObjectIdentity_Case1::release_actor_id() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  // @@protoc_insertion_point(field_release:zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor_id)
+  if (!CheckHasBit(_impl_._has_bits_[0], 0x00000001U)) {
+    return nullptr;
+  }
   ClearHasBit(_impl_._has_bits_[0], 0x00000001U);
-  ::zlink::experiment::service::v1::ActorRef* released = _impl_.actor_;
-  _impl_.actor_ = nullptr;
-  if (::google::protobuf::internal::DebugHardenForceCopyInRelease()) {
-    auto* old = reinterpret_cast<::google::protobuf::MessageLite*>(released);
-    released = ::google::protobuf::internal::DuplicateIfNonNull(released);
-    if (GetArena() == nullptr) {
-      delete old;
-    }
-  } else {
-    if (GetArena() != nullptr) {
-      released = ::google::protobuf::internal::DuplicateIfNonNull(released);
-    }
+  auto* released = _impl_.actor_id_.Release();
+  if (::google::protobuf::internal::DebugHardenForceCopyDefaultString()) {
+    _impl_.actor_id_.Set("", GetArena());
   }
   return released;
 }
-inline ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE RelocationObjectIdentity_Case1::unsafe_arena_release_actor() {
+inline void RelocationObjectIdentity_Case1::set_allocated_actor_id(::std::string* PROTOBUF_NULLABLE value) {
   ::google::protobuf::internal::TSanWrite(&_impl_);
-  // @@protoc_insertion_point(field_release:zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor)
-
-  ClearHasBit(_impl_._has_bits_[0], 0x00000001U);
-  ::zlink::experiment::service::v1::ActorRef* temp = _impl_.actor_;
-  _impl_.actor_ = nullptr;
-  return temp;
-}
-inline ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NONNULL RelocationObjectIdentity_Case1::_internal_mutable_actor() {
-  ::google::protobuf::internal::TSanWrite(&_impl_);
-  if (_impl_.actor_ == nullptr) {
-    auto* p = ::google::protobuf::Message::DefaultConstruct<::zlink::experiment::service::v1::ActorRef>(GetArena());
-    _impl_.actor_ = reinterpret_cast<::zlink::experiment::service::v1::ActorRef*>(p);
-  }
-  return _impl_.actor_;
-}
-inline ::zlink::experiment::service::v1::ActorRef* PROTOBUF_NONNULL RelocationObjectIdentity_Case1::mutable_actor()
-    ABSL_ATTRIBUTE_LIFETIME_BOUND {
-  SetHasBit(_impl_._has_bits_[0], 0x00000001U);
-  ::zlink::experiment::service::v1::ActorRef* _msg = _internal_mutable_actor();
-  // @@protoc_insertion_point(field_mutable:zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor)
-  return _msg;
-}
-inline void RelocationObjectIdentity_Case1::set_allocated_actor(::zlink::experiment::service::v1::ActorRef* PROTOBUF_NULLABLE value) {
-  ::google::protobuf::Arena* message_arena = GetArena();
-  ::google::protobuf::internal::TSanWrite(&_impl_);
-  if (message_arena == nullptr) {
-    delete reinterpret_cast<::google::protobuf::MessageLite*>(_impl_.actor_);
-  }
-
   if (value != nullptr) {
-    ::google::protobuf::Arena* submessage_arena = value->GetArena();
-    if (message_arena != submessage_arena) {
-      value = ::google::protobuf::internal::GetOwnedMessage(message_arena, value, submessage_arena);
-    }
     SetHasBit(_impl_._has_bits_[0], 0x00000001U);
   } else {
     ClearHasBit(_impl_._has_bits_[0], 0x00000001U);
   }
+  _impl_.actor_id_.SetAllocated(value, GetArena());
+  if (::google::protobuf::internal::DebugHardenForceCopyDefaultString() && _impl_.actor_id_.IsDefault()) {
+    _impl_.actor_id_.Set("", GetArena());
+  }
+  // @@protoc_insertion_point(field_set_allocated:zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor_id)
+}
 
-  _impl_.actor_ = reinterpret_cast<::zlink::experiment::service::v1::ActorRef*>(value);
-  // @@protoc_insertion_point(field_set_allocated:zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor)
+// uint64 actor_object_generation = 4;
+inline void RelocationObjectIdentity_Case1::clear_actor_object_generation() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.actor_object_generation_ = ::uint64_t{0u};
+  ClearHasBit(_impl_._has_bits_[0],
+                  0x00000004U);
+}
+inline ::uint64_t RelocationObjectIdentity_Case1::actor_object_generation() const {
+  // @@protoc_insertion_point(field_get:zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor_object_generation)
+  return _internal_actor_object_generation();
+}
+inline void RelocationObjectIdentity_Case1::set_actor_object_generation(::uint64_t value) {
+  _internal_set_actor_object_generation(value);
+  SetHasBit(_impl_._has_bits_[0], 0x00000004U);
+  // @@protoc_insertion_point(field_set:zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor_object_generation)
+}
+inline ::uint64_t RelocationObjectIdentity_Case1::_internal_actor_object_generation() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.actor_object_generation_;
+}
+inline void RelocationObjectIdentity_Case1::_internal_set_actor_object_generation(::uint64_t value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.actor_object_generation_ = value;
 }
 
 // uint64 expected_authority_owner_generation = 2;

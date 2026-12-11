@@ -119,6 +119,40 @@ struct StatefulCapabilityDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
     PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 StatefulCapabilityDefaultTypeInternal _StatefulCapability_default_instance_;
 
+inline constexpr SpotRouteFence::Impl_::Impl_(
+    ::_pbi::ConstantInitialized) noexcept
+      : _cached_size_{0},
+        target_node_rid_(
+            &::google::protobuf::internal::fixed_address_empty_string,
+            ::_pbi::ConstantInitialized()),
+        spot_id_(
+            &::google::protobuf::internal::fixed_address_empty_string,
+            ::_pbi::ConstantInitialized()),
+        target_node_generation_{::uint64_t{0u}},
+        expected_authority_owner_generation_{::uint64_t{0u}},
+        expected_owner_lease_generation_{::uint64_t{0u}},
+        spot_object_generation_{::uint64_t{0u}} {}
+
+template <typename>
+PROTOBUF_CONSTEXPR SpotRouteFence::SpotRouteFence(::_pbi::ConstantInitialized)
+#if defined(PROTOBUF_CUSTOM_VTABLE)
+    : ::google::protobuf::Message(SpotRouteFence_class_data_.base()),
+#else   // PROTOBUF_CUSTOM_VTABLE
+    : ::google::protobuf::Message(),
+#endif  // PROTOBUF_CUSTOM_VTABLE
+      _impl_(::_pbi::ConstantInitialized()) {
+}
+struct SpotRouteFenceDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR SpotRouteFenceDefaultTypeInternal() : _instance(::_pbi::ConstantInitialized{}) {}
+  ~SpotRouteFenceDefaultTypeInternal() {}
+  union {
+    SpotRouteFence _instance;
+  };
+};
+
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
+    PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 SpotRouteFenceDefaultTypeInternal _SpotRouteFence_default_instance_;
+
 inline constexpr SpotRef::Impl_::Impl_(
     ::_pbi::ConstantInitialized) noexcept
       : _cached_size_{0},
@@ -284,6 +318,35 @@ struct RelocationObjectIdentity_Case3DefaultTypeInternal {
 
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
     PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 RelocationObjectIdentity_Case3DefaultTypeInternal _RelocationObjectIdentity_Case3_default_instance_;
+
+inline constexpr RelocationObjectIdentity_Case1::Impl_::Impl_(
+    ::_pbi::ConstantInitialized) noexcept
+      : _cached_size_{0},
+        actor_id_(
+            &::google::protobuf::internal::fixed_address_empty_string,
+            ::_pbi::ConstantInitialized()),
+        expected_authority_owner_generation_{::uint64_t{0u}},
+        actor_object_generation_{::uint64_t{0u}} {}
+
+template <typename>
+PROTOBUF_CONSTEXPR RelocationObjectIdentity_Case1::RelocationObjectIdentity_Case1(::_pbi::ConstantInitialized)
+#if defined(PROTOBUF_CUSTOM_VTABLE)
+    : ::google::protobuf::Message(RelocationObjectIdentity_Case1_class_data_.base()),
+#else   // PROTOBUF_CUSTOM_VTABLE
+    : ::google::protobuf::Message(),
+#endif  // PROTOBUF_CUSTOM_VTABLE
+      _impl_(::_pbi::ConstantInitialized()) {
+}
+struct RelocationObjectIdentity_Case1DefaultTypeInternal {
+  PROTOBUF_CONSTEXPR RelocationObjectIdentity_Case1DefaultTypeInternal() : _instance(::_pbi::ConstantInitialized{}) {}
+  ~RelocationObjectIdentity_Case1DefaultTypeInternal() {}
+  union {
+    RelocationObjectIdentity_Case1 _instance;
+  };
+};
+
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
+    PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 RelocationObjectIdentity_Case1DefaultTypeInternal _RelocationObjectIdentity_Case1_default_instance_;
 
 inline constexpr RelocationId::Impl_::Impl_(
     ::_pbi::ConstantInitialized) noexcept
@@ -533,6 +596,40 @@ struct ApplicationPayloadDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
     PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ApplicationPayloadDefaultTypeInternal _ApplicationPayload_default_instance_;
 
+inline constexpr ActorRouteFence::Impl_::Impl_(
+    ::_pbi::ConstantInitialized) noexcept
+      : _cached_size_{0},
+        target_node_rid_(
+            &::google::protobuf::internal::fixed_address_empty_string,
+            ::_pbi::ConstantInitialized()),
+        actor_id_(
+            &::google::protobuf::internal::fixed_address_empty_string,
+            ::_pbi::ConstantInitialized()),
+        target_node_generation_{::uint64_t{0u}},
+        expected_authority_owner_generation_{::uint64_t{0u}},
+        expected_owner_lease_generation_{::uint64_t{0u}},
+        actor_object_generation_{::uint64_t{0u}} {}
+
+template <typename>
+PROTOBUF_CONSTEXPR ActorRouteFence::ActorRouteFence(::_pbi::ConstantInitialized)
+#if defined(PROTOBUF_CUSTOM_VTABLE)
+    : ::google::protobuf::Message(ActorRouteFence_class_data_.base()),
+#else   // PROTOBUF_CUSTOM_VTABLE
+    : ::google::protobuf::Message(),
+#endif  // PROTOBUF_CUSTOM_VTABLE
+      _impl_(::_pbi::ConstantInitialized()) {
+}
+struct ActorRouteFenceDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR ActorRouteFenceDefaultTypeInternal() : _instance(::_pbi::ConstantInitialized{}) {}
+  ~ActorRouteFenceDefaultTypeInternal() {}
+  union {
+    ActorRouteFence _instance;
+  };
+};
+
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
+    PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ActorRouteFenceDefaultTypeInternal _ActorRouteFence_default_instance_;
+
 inline constexpr ActorRef::Impl_::Impl_(
     ::_pbi::ConstantInitialized) noexcept
       : _cached_size_{0},
@@ -586,37 +683,6 @@ struct StatefulCapabilityListDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
     PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 StatefulCapabilityListDefaultTypeInternal _StatefulCapabilityList_default_instance_;
 
-inline constexpr SpotRouteFence::Impl_::Impl_(
-    ::_pbi::ConstantInitialized) noexcept
-      : _cached_size_{0},
-        target_node_rid_(
-            &::google::protobuf::internal::fixed_address_empty_string,
-            ::_pbi::ConstantInitialized()),
-        spot_{nullptr},
-        target_node_generation_{::uint64_t{0u}},
-        expected_authority_owner_generation_{::uint64_t{0u}},
-        expected_owner_lease_generation_{::uint64_t{0u}} {}
-
-template <typename>
-PROTOBUF_CONSTEXPR SpotRouteFence::SpotRouteFence(::_pbi::ConstantInitialized)
-#if defined(PROTOBUF_CUSTOM_VTABLE)
-    : ::google::protobuf::Message(SpotRouteFence_class_data_.base()),
-#else   // PROTOBUF_CUSTOM_VTABLE
-    : ::google::protobuf::Message(),
-#endif  // PROTOBUF_CUSTOM_VTABLE
-      _impl_(::_pbi::ConstantInitialized()) {
-}
-struct SpotRouteFenceDefaultTypeInternal {
-  PROTOBUF_CONSTEXPR SpotRouteFenceDefaultTypeInternal() : _instance(::_pbi::ConstantInitialized{}) {}
-  ~SpotRouteFenceDefaultTypeInternal() {}
-  union {
-    SpotRouteFence _instance;
-  };
-};
-
-PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
-    PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 SpotRouteFenceDefaultTypeInternal _SpotRouteFence_default_instance_;
-
 inline constexpr RelocationObjectIdentity_Case2::Impl_::Impl_(
     ::_pbi::ConstantInitialized) noexcept
       : _cached_size_{0},
@@ -642,32 +708,6 @@ struct RelocationObjectIdentity_Case2DefaultTypeInternal {
 
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
     PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 RelocationObjectIdentity_Case2DefaultTypeInternal _RelocationObjectIdentity_Case2_default_instance_;
-
-inline constexpr RelocationObjectIdentity_Case1::Impl_::Impl_(
-    ::_pbi::ConstantInitialized) noexcept
-      : _cached_size_{0},
-        actor_{nullptr},
-        expected_authority_owner_generation_{::uint64_t{0u}} {}
-
-template <typename>
-PROTOBUF_CONSTEXPR RelocationObjectIdentity_Case1::RelocationObjectIdentity_Case1(::_pbi::ConstantInitialized)
-#if defined(PROTOBUF_CUSTOM_VTABLE)
-    : ::google::protobuf::Message(RelocationObjectIdentity_Case1_class_data_.base()),
-#else   // PROTOBUF_CUSTOM_VTABLE
-    : ::google::protobuf::Message(),
-#endif  // PROTOBUF_CUSTOM_VTABLE
-      _impl_(::_pbi::ConstantInitialized()) {
-}
-struct RelocationObjectIdentity_Case1DefaultTypeInternal {
-  PROTOBUF_CONSTEXPR RelocationObjectIdentity_Case1DefaultTypeInternal() : _instance(::_pbi::ConstantInitialized{}) {}
-  ~RelocationObjectIdentity_Case1DefaultTypeInternal() {}
-  union {
-    RelocationObjectIdentity_Case1 _instance;
-  };
-};
-
-PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
-    PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 RelocationObjectIdentity_Case1DefaultTypeInternal _RelocationObjectIdentity_Case1_default_instance_;
 
 inline constexpr ObjectIdentity::Impl_::Impl_(
     ::_pbi::ConstantInitialized) noexcept
@@ -721,36 +761,33 @@ struct ClientServerAdmissionDefaultTypeInternal {
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
     PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ClientServerAdmissionDefaultTypeInternal _ClientServerAdmission_default_instance_;
 
-inline constexpr ActorRouteFence::Impl_::Impl_(
+inline constexpr ActorJoin::Impl_::Impl_(
     ::_pbi::ConstantInitialized) noexcept
       : _cached_size_{0},
-        target_node_rid_(
-            &::google::protobuf::internal::fixed_address_empty_string,
-            ::_pbi::ConstantInitialized()),
         actor_{nullptr},
-        target_node_generation_{::uint64_t{0u}},
-        expected_authority_owner_generation_{::uint64_t{0u}},
-        expected_owner_lease_generation_{::uint64_t{0u}} {}
+        target_spot_{nullptr},
+        correlation_{::uint64_t{0u}},
+        entry_{false} {}
 
 template <typename>
-PROTOBUF_CONSTEXPR ActorRouteFence::ActorRouteFence(::_pbi::ConstantInitialized)
+PROTOBUF_CONSTEXPR ActorJoin::ActorJoin(::_pbi::ConstantInitialized)
 #if defined(PROTOBUF_CUSTOM_VTABLE)
-    : ::google::protobuf::Message(ActorRouteFence_class_data_.base()),
+    : ::google::protobuf::Message(ActorJoin_class_data_.base()),
 #else   // PROTOBUF_CUSTOM_VTABLE
     : ::google::protobuf::Message(),
 #endif  // PROTOBUF_CUSTOM_VTABLE
       _impl_(::_pbi::ConstantInitialized()) {
 }
-struct ActorRouteFenceDefaultTypeInternal {
-  PROTOBUF_CONSTEXPR ActorRouteFenceDefaultTypeInternal() : _instance(::_pbi::ConstantInitialized{}) {}
-  ~ActorRouteFenceDefaultTypeInternal() {}
+struct ActorJoinDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR ActorJoinDefaultTypeInternal() : _instance(::_pbi::ConstantInitialized{}) {}
+  ~ActorJoinDefaultTypeInternal() {}
   union {
-    ActorRouteFence _instance;
+    ActorJoin _instance;
   };
 };
 
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
-    PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ActorRouteFenceDefaultTypeInternal _ActorRouteFence_default_instance_;
+    PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ActorJoinDefaultTypeInternal _ActorJoin_default_instance_;
 
 inline constexpr RelocationObjectIdentity::Impl_::Impl_(
     ::_pbi::ConstantInitialized) noexcept
@@ -815,34 +852,6 @@ struct DescriptorExtensionDefaultTypeInternal {
 
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
     PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 DescriptorExtensionDefaultTypeInternal _DescriptorExtension_default_instance_;
-
-inline constexpr ActorJoin::Impl_::Impl_(
-    ::_pbi::ConstantInitialized) noexcept
-      : _cached_size_{0},
-        actor_{nullptr},
-        target_spot_{nullptr},
-        correlation_{::uint64_t{0u}},
-        entry_{false} {}
-
-template <typename>
-PROTOBUF_CONSTEXPR ActorJoin::ActorJoin(::_pbi::ConstantInitialized)
-#if defined(PROTOBUF_CUSTOM_VTABLE)
-    : ::google::protobuf::Message(ActorJoin_class_data_.base()),
-#else   // PROTOBUF_CUSTOM_VTABLE
-    : ::google::protobuf::Message(),
-#endif  // PROTOBUF_CUSTOM_VTABLE
-      _impl_(::_pbi::ConstantInitialized()) {
-}
-struct ActorJoinDefaultTypeInternal {
-  PROTOBUF_CONSTEXPR ActorJoinDefaultTypeInternal() : _instance(::_pbi::ConstantInitialized{}) {}
-  ~ActorJoinDefaultTypeInternal() {}
-  union {
-    ActorJoin _instance;
-  };
-};
-
-PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
-    PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ActorJoinDefaultTypeInternal _ActorJoin_default_instance_;
 
 inline constexpr RouteMeshAdmission::Impl_::Impl_(
     ::_pbi::ConstantInitialized) noexcept
@@ -972,26 +981,30 @@ const ::uint32_t
         1,
         0x081, // bitmap
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::ActorRouteFence, _impl_._has_bits_),
-        8, // hasbit index offset
-        PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::ActorRouteFence, _impl_.actor_),
+        9, // hasbit index offset
+        PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::ActorRouteFence, _impl_.actor_id_),
+        PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::ActorRouteFence, _impl_.actor_object_generation_),
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::ActorRouteFence, _impl_.target_node_rid_),
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::ActorRouteFence, _impl_.target_node_generation_),
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::ActorRouteFence, _impl_.expected_authority_owner_generation_),
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::ActorRouteFence, _impl_.expected_owner_lease_generation_),
         1,
+        5,
         0,
         2,
         3,
         4,
         0x081, // bitmap
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::SpotRouteFence, _impl_._has_bits_),
-        8, // hasbit index offset
-        PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::SpotRouteFence, _impl_.spot_),
+        9, // hasbit index offset
+        PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::SpotRouteFence, _impl_.spot_id_),
+        PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::SpotRouteFence, _impl_.spot_object_generation_),
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::SpotRouteFence, _impl_.target_node_rid_),
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::SpotRouteFence, _impl_.target_node_generation_),
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::SpotRouteFence, _impl_.expected_authority_owner_generation_),
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::SpotRouteFence, _impl_.expected_owner_lease_generation_),
         1,
+        5,
         0,
         2,
         3,
@@ -1040,10 +1053,12 @@ const ::uint32_t
         3,
         0x081, // bitmap
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::RelocationObjectIdentity_Case1, _impl_._has_bits_),
-        5, // hasbit index offset
-        PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::RelocationObjectIdentity_Case1, _impl_.actor_),
+        6, // hasbit index offset
+        PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::RelocationObjectIdentity_Case1, _impl_.actor_id_),
+        PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::RelocationObjectIdentity_Case1, _impl_.actor_object_generation_),
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::RelocationObjectIdentity_Case1, _impl_.expected_authority_owner_generation_),
         0,
+        2,
         1,
         0x081, // bitmap
         PROTOBUF_FIELD_OFFSET(::zlink::experiment::service::v1::RelocationObjectIdentity_Case2, _impl_._has_bits_),
@@ -1293,33 +1308,33 @@ static const ::_pbi::MigrationSchema
         {0, sizeof(::zlink::experiment::service::v1::ActorRef)},
         {7, sizeof(::zlink::experiment::service::v1::SpotRef)},
         {14, sizeof(::zlink::experiment::service::v1::ActorRouteFence)},
-        {27, sizeof(::zlink::experiment::service::v1::SpotRouteFence)},
-        {40, sizeof(::zlink::experiment::service::v1::ActorJoin)},
-        {51, sizeof(::zlink::experiment::service::v1::RelocationId)},
-        {58, sizeof(::zlink::experiment::service::v1::RelocationCoordinatorFence)},
-        {71, sizeof(::zlink::experiment::service::v1::RelocationTargetFence)},
-        {82, sizeof(::zlink::experiment::service::v1::RelocationObjectIdentity_Case1)},
-        {89, sizeof(::zlink::experiment::service::v1::RelocationObjectIdentity_Case2)},
-        {96, sizeof(::zlink::experiment::service::v1::RelocationObjectIdentity_Case3)},
-        {105, sizeof(::zlink::experiment::service::v1::RelocationObjectIdentity)},
-        {111, sizeof(::zlink::experiment::service::v1::RelocationPrepare)},
-        {140, sizeof(::zlink::experiment::service::v1::Hello)},
-        {145, sizeof(::zlink::experiment::service::v1::RouteMeshAdmission)},
-        {162, sizeof(::zlink::experiment::service::v1::ClientServerAdmission)},
-        {167, sizeof(::zlink::experiment::service::v1::ClientAdmission)},
-        {176, sizeof(::zlink::experiment::service::v1::ServerAdmission)},
-        {197, sizeof(::zlink::experiment::service::v1::ChannelEntry)},
-        {204, sizeof(::zlink::experiment::service::v1::TextList)},
-        {209, sizeof(::zlink::experiment::service::v1::StatefulCapabilityList)},
-        {214, sizeof(::zlink::experiment::service::v1::StatefulCapability)},
-        {231, sizeof(::zlink::experiment::service::v1::DescriptorExtension)},
-        {258, sizeof(::zlink::experiment::service::v1::RouteFence)},
-        {273, sizeof(::zlink::experiment::service::v1::ApplicationPayload)},
-        {282, sizeof(::zlink::experiment::service::v1::CoordinatorFence)},
-        {295, sizeof(::zlink::experiment::service::v1::TargetFence)},
-        {306, sizeof(::zlink::experiment::service::v1::OwnedObject)},
-        {315, sizeof(::zlink::experiment::service::v1::InstanceSpot)},
-        {324, sizeof(::zlink::experiment::service::v1::ObjectIdentity)},
+        {29, sizeof(::zlink::experiment::service::v1::SpotRouteFence)},
+        {44, sizeof(::zlink::experiment::service::v1::ActorJoin)},
+        {55, sizeof(::zlink::experiment::service::v1::RelocationId)},
+        {62, sizeof(::zlink::experiment::service::v1::RelocationCoordinatorFence)},
+        {75, sizeof(::zlink::experiment::service::v1::RelocationTargetFence)},
+        {86, sizeof(::zlink::experiment::service::v1::RelocationObjectIdentity_Case1)},
+        {95, sizeof(::zlink::experiment::service::v1::RelocationObjectIdentity_Case2)},
+        {102, sizeof(::zlink::experiment::service::v1::RelocationObjectIdentity_Case3)},
+        {111, sizeof(::zlink::experiment::service::v1::RelocationObjectIdentity)},
+        {117, sizeof(::zlink::experiment::service::v1::RelocationPrepare)},
+        {146, sizeof(::zlink::experiment::service::v1::Hello)},
+        {151, sizeof(::zlink::experiment::service::v1::RouteMeshAdmission)},
+        {168, sizeof(::zlink::experiment::service::v1::ClientServerAdmission)},
+        {173, sizeof(::zlink::experiment::service::v1::ClientAdmission)},
+        {182, sizeof(::zlink::experiment::service::v1::ServerAdmission)},
+        {203, sizeof(::zlink::experiment::service::v1::ChannelEntry)},
+        {210, sizeof(::zlink::experiment::service::v1::TextList)},
+        {215, sizeof(::zlink::experiment::service::v1::StatefulCapabilityList)},
+        {220, sizeof(::zlink::experiment::service::v1::StatefulCapability)},
+        {237, sizeof(::zlink::experiment::service::v1::DescriptorExtension)},
+        {264, sizeof(::zlink::experiment::service::v1::RouteFence)},
+        {279, sizeof(::zlink::experiment::service::v1::ApplicationPayload)},
+        {288, sizeof(::zlink::experiment::service::v1::CoordinatorFence)},
+        {301, sizeof(::zlink::experiment::service::v1::TargetFence)},
+        {312, sizeof(::zlink::experiment::service::v1::OwnedObject)},
+        {321, sizeof(::zlink::experiment::service::v1::InstanceSpot)},
+        {330, sizeof(::zlink::experiment::service::v1::ObjectIdentity)},
 };
 static const ::_pb::Message* PROTOBUF_NONNULL const file_default_instances[] = {
     &::zlink::experiment::service::v1::_ActorRef_default_instance_._instance,
@@ -1359,145 +1374,145 @@ const char descriptor_table_protodef_service_5fcommands_2eproto[] ABSL_ATTRIBUTE
     "nt.service.v1\"7\n\010ActorRef\022\020\n\010actor_id\030\001 "
     "\001(\t\022\031\n\021object_generation\030\002 \001(\004\"5\n\007SpotRe"
     "f\022\017\n\007spot_id\030\001 \001(\t\022\031\n\021object_generation\030"
-    "\002 \001(\004\"\326\001\n\017ActorRouteFence\0224\n\005actor\030\001 \001(\013"
-    "2%.zlink.experiment.service.v1.ActorRef\022"
-    "\027\n\017target_node_rid\030\002 \001(\014\022\036\n\026target_node_"
-    "generation\030\003 \001(\006\022+\n#expected_authority_o"
-    "wner_generation\030\004 \001(\004\022\'\n\037expected_owner_"
-    "lease_generation\030\005 \001(\004\"\323\001\n\016SpotRouteFenc"
-    "e\0222\n\004spot\030\001 \001(\0132$.zlink.experiment.servi"
-    "ce.v1.SpotRef\022\027\n\017target_node_rid\030\002 \001(\014\022\036"
-    "\n\026target_node_generation\030\003 \001(\006\022+\n#expect"
-    "ed_authority_owner_generation\030\004 \001(\004\022\'\n\037e"
-    "xpected_owner_lease_generation\030\005 \001(\004\"\275\001\n"
-    "\tActorJoin\022\023\n\013correlation\030\001 \001(\004\022;\n\005actor"
-    "\030\002 \001(\0132,.zlink.experiment.service.v1.Act"
-    "orRouteFence\022\022\n\005entry\030\003 \001(\010H\000\210\001\001\022@\n\013targ"
-    "et_spot\030\004 \001(\0132+.zlink.experiment.service"
-    ".v1.SpotRouteFenceB\010\n\006_entry\"D\n\014Relocati"
-    "onId\022\021\n\004high\030\001 \001(\006H\000\210\001\001\022\020\n\003low\030\002 \001(\006H\001\210\001"
-    "\001B\007\n\005_highB\006\n\004_low\"\315\001\n\032RelocationCoordin"
-    "atorFence\022\034\n\024coordinator_owner_id\030\001 \001(\t\022"
-    "$\n\034coordinator_lease_generation\030\002 \001(\004\022\034\n"
-    "\024coordinator_node_rid\030\003 \001(\014\022#\n\033coordinat"
-    "or_node_generation\030\004 \001(\006\022(\n expected_aut"
-    "hority_store_version\030\005 \001(\t\"\220\001\n\025Relocatio"
-    "nTargetFence\022\027\n\017target_node_rid\030\001 \001(\014\022\036\n"
-    "\026target_node_generation\030\002 \001(\006\022\027\n\017target_"
-    "owner_id\030\003 \001(\t\022%\n\035target_owner_lease_gen"
-    "eration\030\004 \001(\004\"\272\004\n\030RelocationObjectIdenti"
-    "ty\022M\n\006case_1\030\001 \001(\0132;.zlink.experiment.se"
-    "rvice.v1.RelocationObjectIdentity.Case1H"
-    "\000\022M\n\006case_2\030\002 \001(\0132;.zlink.experiment.ser"
-    "vice.v1.RelocationObjectIdentity.Case2H\000"
-    "\022M\n\006case_3\030\003 \001(\0132;.zlink.experiment.serv"
-    "ice.v1.RelocationObjectIdentity.Case3H\000\032"
-    "j\n\005Case1\0224\n\005actor\030\001 \001(\0132%.zlink.experime"
-    "nt.service.v1.ActorRef\022+\n#expected_autho"
-    "rity_owner_generation\030\002 \001(\004\032h\n\005Case2\0222\n\004"
-    "spot\030\001 \001(\0132$.zlink.experiment.service.v1"
-    ".SpotRef\022+\n#expected_authority_owner_gen"
-    "eration\030\002 \001(\004\032J\n\005Case3\022\025\n\rinstance_type\030"
-    "\001 \001(\t\022\017\n\007spot_id\030\002 \001(\t\022\031\n\021object_generat"
-    "ion\030\003 \001(\004B\017\n\rselected_case\"\330\005\n\021Relocatio"
-    "nPrepare\022=\n\nrelocation\030\001 \001(\0132).zlink.exp"
-    "eriment.service.v1.RelocationId\022!\n\031targe"
-    "t_attempt_generation\030\002 \001(\004\022L\n\013coordinato"
-    "r\030\003 \001(\01327.zlink.experiment.service.v1.Re"
-    "locationCoordinatorFence\022B\n\006target\030\004 \001(\013"
-    "22.zlink.experiment.service.v1.Relocatio"
-    "nTargetFence\022C\n\016initiator_role\030\005 \001(\0162+.z"
-    "link.experiment.service.v1.RelocationRol"
-    "e\022E\n\006object\030\006 \001(\01325.zlink.experiment.ser"
-    "vice.v1.RelocationObjectIdentity\022\027\n\017sour"
-    "ce_node_rid\030\007 \001(\014\022\036\n\026source_node_generat"
-    "ion\030\010 \001(\006\022!\n\024payload_total_length\030\t \001(\004H"
-    "\000\210\001\001\022 \n\023payload_chunk_count\030\n \001(\rH\001\210\001\001\022$"
-    "\n\027payload_checksum_crc32c\030\013 \001(\007H\002\210\001\001\022 \n\023"
-    "application_version\030\014 \001(\022H\003\210\001\001\022\030\n\020deadli"
-    "ne_unix_ms\030\r \001(\004B\027\n\025_payload_total_lengt"
-    "hB\026\n\024_payload_chunk_countB\032\n\030_payload_ch"
-    "ecksum_crc32cB\026\n\024_application_version\"\250\001"
-    "\n\005Hello\022E\n\nroute_mesh\030\001 \001(\0132/.zlink.expe"
-    "riment.service.v1.RouteMeshAdmissionH\000\022K"
-    "\n\rclient_server\030\002 \001(\01322.zlink.experiment"
-    ".service.v1.ClientServerAdmissionH\000B\013\n\ta"
-    "dmission\"\234\002\n\022RouteMeshAdmission\022\021\n\tmesh_"
-    "name\030\001 \001(\t\022\031\n\021security_identity\030\002 \001(\t\022\034\n"
-    "\024lifecycle_generation\030\003 \001(\006\022\033\n\023descripto"
-    "r_revision\030\004 \001(\006\022\033\n\023advertised_endpoint\030"
-    "\005 \001(\t\022;\n\010channels\030\006 \003(\0132).zlink.experime"
-    "nt.service.v1.ChannelEntry\022C\n\textension\030"
-    "\007 \001(\01320.zlink.experiment.service.v1.Desc"
-    "riptorExtension\"\237\001\n\025ClientServerAdmissio"
-    "n\022>\n\006client\030\001 \001(\0132,.zlink.experiment.ser"
-    "vice.v1.ClientAdmissionH\000\022>\n\006server\030\002 \001("
-    "\0132,.zlink.experiment.service.v1.ServerAd"
-    "missionH\000B\006\n\004role\"r\n\017ClientAdmission\022\024\n\014"
-    "channel_name\030\001 \001(\t\022\031\n\021security_identity\030"
-    "\002 \001(\t\022.\n&normalized_effective_max_messag"
-    "e_bytes\030\003 \001(\r\"\205\002\n\017ServerAdmission\022\024\n\014cha"
-    "nnel_name\030\001 \001(\t\022\022\n\nserver_rid\030\002 \001(\014\022\034\n\024l"
-    "ifecycle_generation\030\003 \001(\006\022\033\n\023descriptor_"
-    "revision\030\004 \001(\006\022\016\n\006weight\030\005 \001(\r\022\025\n\rruntim"
-    "e_state\030\006 \001(\r\022\031\n\021security_identity\030\007 \001(\t"
-    "\022.\n&normalized_effective_max_message_byt"
-    "es\030\010 \001(\r\022\033\n\023advertised_endpoint\030\t \001(\t\"4\n"
-    "\014ChannelEntry\022\024\n\014channel_name\030\001 \001(\t\022\016\n\006w"
-    "eight\030\002 \001(\r\"\032\n\010TextList\022\016\n\006values\030\001 \003(\t\""
-    "Y\n\026StatefulCapabilityList\022\?\n\006values\030\001 \003("
-    "\0132/.zlink.experiment.service.v1.Stateful"
-    "Capability\"\302\001\n\022StatefulCapability\022\023\n\013obj"
-    "ect_kind\030\001 \001(\r\022\014\n\004type\030\002 \001(\t\022\031\n\021relocati"
-    "on_policy\030\003 \001(\r\022\035\n\025active_capacity_limit"
-    "\030\004 \001(\r\022\036\n\026pending_capacity_limit\030\005 \001(\r\022\034"
-    "\n\024has_snapshot_adapter\030\006 \001(\010\022\021\n\tavailabl"
-    "e\030\007 \001(\006\"\326\003\n\023DescriptorExtension\022\025\n\rrunti"
-    "me_state\030\001 \001(\r\022\033\n\023application_version\030\002 "
-    "\001(\004\0229\n\nspot_types\030\003 \001(\0132%.zlink.experime"
-    "nt.service.v1.TextList\022R\n\025stateful_capab"
-    "ilities\030\004 \001(\01323.zlink.experiment.service"
-    ".v1.StatefulCapabilityList\022\035\n\020maintenanc"
-    "e_wave\030\005 \001(\tH\000\210\001\001\022\035\n\025protocol_capabiliti"
-    "es\030\006 \003(\t\022\023\n\013object_role\030\007 \001(\r\022\030\n\020placeme"
-    "nt_weight\030\010 \001(\r\022\035\n\025active_capacity_limit"
-    "\030\t \001(\r\022\036\n\026pending_capacity_limit\030\n \001(\r\022\034"
-    "\n\024active_capacity_used\030\013 \001(\r\022\035\n\025pending_"
-    "capacity_used\030\014 \001(\rB\023\n\021_maintenance_wave"
-    "\"\273\001\n\nRouteFence\022\n\n\002id\030\001 \001(\t\022\022\n\ngeneratio"
-    "n\030\002 \001(\006\022\027\n\017target_node_rid\030\003 \001(\014\022\036\n\026targ"
-    "et_node_generation\030\004 \001(\006\022+\n#expected_aut"
-    "hority_owner_generation\030\005 \001(\006\022\'\n\037expecte"
-    "d_owner_lease_generation\030\006 \001(\006\"P\n\022Applic"
-    "ationPayload\022\023\n\013packet_name\030\001 \001(\t\022\024\n\014con"
-    "tent_type\030\002 \001(\t\022\017\n\007payload\030\003 \001(\014\"\211\001\n\020Coo"
-    "rdinatorFence\022\020\n\010owner_id\030\001 \001(\t\022\030\n\020lease"
-    "_generation\030\002 \001(\006\022\020\n\010node_rid\030\003 \001(\014\022\027\n\017n"
-    "ode_generation\030\004 \001(\006\022\036\n\026expected_store_v"
-    "ersion\030\005 \001(\t\"j\n\013TargetFence\022\020\n\010node_rid\030"
-    "\001 \001(\014\022\027\n\017node_generation\030\002 \001(\006\022\020\n\010owner_"
-    "id\030\003 \001(\t\022\036\n\026owner_lease_generation\030\004 \001(\006"
-    "\"a\n\013OwnedObject\022\n\n\002id\030\001 \001(\t\022\031\n\021object_ge"
-    "neration\030\002 \001(\006\022+\n#expected_authority_own"
-    "er_generation\030\003 \001(\006\"Q\n\014InstanceSpot\022\025\n\ri"
-    "nstance_type\030\001 \001(\t\022\017\n\007spot_id\030\002 \001(\t\022\031\n\021o"
-    "bject_generation\030\003 \001(\006\"\326\001\n\016ObjectIdentit"
-    "y\0229\n\005actor\030\001 \001(\0132(.zlink.experiment.serv"
-    "ice.v1.OwnedObjectH\000\022=\n\tuser_spot\030\002 \001(\0132"
-    "(.zlink.experiment.service.v1.OwnedObjec"
-    "tH\000\022B\n\rinstance_spot\030\003 \001(\0132).zlink.exper"
-    "iment.service.v1.InstanceSpotH\000B\006\n\004kind*"
-    "\212\001\n\016RelocationRole\022\037\n\033RELOCATION_ROLE_UN"
-    "SPECIFIED\020\000\022\032\n\026RELOCATION_ROLE_SOURCE\020\002\022"
-    "\032\n\026RELOCATION_ROLE_TARGET\020\003\022\037\n\033RELOCATIO"
-    "N_ROLE_COORDINATOR\020\004B#\252\002 Zlink.Experimen"
-    "ts.ServiceWire.V1b\006proto3"
+    "\002 \001(\004\"\323\001\n\017ActorRouteFence\022\020\n\010actor_id\030\006 "
+    "\001(\t\022\037\n\027actor_object_generation\030\007 \001(\004\022\027\n\017"
+    "target_node_rid\030\002 \001(\014\022\036\n\026target_node_gen"
+    "eration\030\003 \001(\006\022+\n#expected_authority_owne"
+    "r_generation\030\004 \001(\004\022\'\n\037expected_owner_lea"
+    "se_generation\030\005 \001(\004\"\320\001\n\016SpotRouteFence\022\017"
+    "\n\007spot_id\030\006 \001(\t\022\036\n\026spot_object_generatio"
+    "n\030\007 \001(\004\022\027\n\017target_node_rid\030\002 \001(\014\022\036\n\026targ"
+    "et_node_generation\030\003 \001(\006\022+\n#expected_aut"
+    "hority_owner_generation\030\004 \001(\004\022\'\n\037expecte"
+    "d_owner_lease_generation\030\005 \001(\004\"\275\001\n\tActor"
+    "Join\022\023\n\013correlation\030\001 \001(\004\022;\n\005actor\030\002 \001(\013"
+    "2,.zlink.experiment.service.v1.ActorRout"
+    "eFence\022\022\n\005entry\030\003 \001(\010H\000\210\001\001\022@\n\013target_spo"
+    "t\030\004 \001(\0132+.zlink.experiment.service.v1.Sp"
+    "otRouteFenceB\010\n\006_entry\"D\n\014RelocationId\022\021"
+    "\n\004high\030\001 \001(\006H\000\210\001\001\022\020\n\003low\030\002 \001(\006H\001\210\001\001B\007\n\005_"
+    "highB\006\n\004_low\"\315\001\n\032RelocationCoordinatorFe"
+    "nce\022\034\n\024coordinator_owner_id\030\001 \001(\t\022$\n\034coo"
+    "rdinator_lease_generation\030\002 \001(\004\022\034\n\024coord"
+    "inator_node_rid\030\003 \001(\014\022#\n\033coordinator_nod"
+    "e_generation\030\004 \001(\006\022(\n expected_authority"
+    "_store_version\030\005 \001(\t\"\220\001\n\025RelocationTarge"
+    "tFence\022\027\n\017target_node_rid\030\001 \001(\014\022\036\n\026targe"
+    "t_node_generation\030\002 \001(\006\022\027\n\017target_owner_"
+    "id\030\003 \001(\t\022%\n\035target_owner_lease_generatio"
+    "n\030\004 \001(\004\"\267\004\n\030RelocationObjectIdentity\022M\n\006"
+    "case_1\030\001 \001(\0132;.zlink.experiment.service."
+    "v1.RelocationObjectIdentity.Case1H\000\022M\n\006c"
+    "ase_2\030\002 \001(\0132;.zlink.experiment.service.v"
+    "1.RelocationObjectIdentity.Case2H\000\022M\n\006ca"
+    "se_3\030\003 \001(\0132;.zlink.experiment.service.v1"
+    ".RelocationObjectIdentity.Case3H\000\032g\n\005Cas"
+    "e1\022\020\n\010actor_id\030\003 \001(\t\022\037\n\027actor_object_gen"
+    "eration\030\004 \001(\004\022+\n#expected_authority_owne"
+    "r_generation\030\002 \001(\004\032h\n\005Case2\0222\n\004spot\030\001 \001("
+    "\0132$.zlink.experiment.service.v1.SpotRef\022"
+    "+\n#expected_authority_owner_generation\030\002"
+    " \001(\004\032J\n\005Case3\022\025\n\rinstance_type\030\001 \001(\t\022\017\n\007"
+    "spot_id\030\002 \001(\t\022\031\n\021object_generation\030\003 \001(\004"
+    "B\017\n\rselected_case\"\330\005\n\021RelocationPrepare\022"
+    "=\n\nrelocation\030\001 \001(\0132).zlink.experiment.s"
+    "ervice.v1.RelocationId\022!\n\031target_attempt"
+    "_generation\030\002 \001(\004\022L\n\013coordinator\030\003 \001(\01327"
+    ".zlink.experiment.service.v1.RelocationC"
+    "oordinatorFence\022B\n\006target\030\004 \001(\01322.zlink."
+    "experiment.service.v1.RelocationTargetFe"
+    "nce\022C\n\016initiator_role\030\005 \001(\0162+.zlink.expe"
+    "riment.service.v1.RelocationRole\022E\n\006obje"
+    "ct\030\006 \001(\01325.zlink.experiment.service.v1.R"
+    "elocationObjectIdentity\022\027\n\017source_node_r"
+    "id\030\007 \001(\014\022\036\n\026source_node_generation\030\010 \001(\006"
+    "\022!\n\024payload_total_length\030\t \001(\004H\000\210\001\001\022 \n\023p"
+    "ayload_chunk_count\030\n \001(\rH\001\210\001\001\022$\n\027payload"
+    "_checksum_crc32c\030\013 \001(\007H\002\210\001\001\022 \n\023applicati"
+    "on_version\030\014 \001(\022H\003\210\001\001\022\030\n\020deadline_unix_m"
+    "s\030\r \001(\004B\027\n\025_payload_total_lengthB\026\n\024_pay"
+    "load_chunk_countB\032\n\030_payload_checksum_cr"
+    "c32cB\026\n\024_application_version\"\250\001\n\005Hello\022E"
+    "\n\nroute_mesh\030\001 \001(\0132/.zlink.experiment.se"
+    "rvice.v1.RouteMeshAdmissionH\000\022K\n\rclient_"
+    "server\030\002 \001(\01322.zlink.experiment.service."
+    "v1.ClientServerAdmissionH\000B\013\n\tadmission\""
+    "\234\002\n\022RouteMeshAdmission\022\021\n\tmesh_name\030\001 \001("
+    "\t\022\031\n\021security_identity\030\002 \001(\t\022\034\n\024lifecycl"
+    "e_generation\030\003 \001(\006\022\033\n\023descriptor_revisio"
+    "n\030\004 \001(\006\022\033\n\023advertised_endpoint\030\005 \001(\t\022;\n\010"
+    "channels\030\006 \003(\0132).zlink.experiment.servic"
+    "e.v1.ChannelEntry\022C\n\textension\030\007 \001(\01320.z"
+    "link.experiment.service.v1.DescriptorExt"
+    "ension\"\237\001\n\025ClientServerAdmission\022>\n\006clie"
+    "nt\030\001 \001(\0132,.zlink.experiment.service.v1.C"
+    "lientAdmissionH\000\022>\n\006server\030\002 \001(\0132,.zlink"
+    ".experiment.service.v1.ServerAdmissionH\000"
+    "B\006\n\004role\"r\n\017ClientAdmission\022\024\n\014channel_n"
+    "ame\030\001 \001(\t\022\031\n\021security_identity\030\002 \001(\t\022.\n&"
+    "normalized_effective_max_message_bytes\030\003"
+    " \001(\r\"\205\002\n\017ServerAdmission\022\024\n\014channel_name"
+    "\030\001 \001(\t\022\022\n\nserver_rid\030\002 \001(\014\022\034\n\024lifecycle_"
+    "generation\030\003 \001(\006\022\033\n\023descriptor_revision\030"
+    "\004 \001(\006\022\016\n\006weight\030\005 \001(\r\022\025\n\rruntime_state\030\006"
+    " \001(\r\022\031\n\021security_identity\030\007 \001(\t\022.\n&norma"
+    "lized_effective_max_message_bytes\030\010 \001(\r\022"
+    "\033\n\023advertised_endpoint\030\t \001(\t\"4\n\014ChannelE"
+    "ntry\022\024\n\014channel_name\030\001 \001(\t\022\016\n\006weight\030\002 \001"
+    "(\r\"\032\n\010TextList\022\016\n\006values\030\001 \003(\t\"Y\n\026Statef"
+    "ulCapabilityList\022\?\n\006values\030\001 \003(\0132/.zlink"
+    ".experiment.service.v1.StatefulCapabilit"
+    "y\"\302\001\n\022StatefulCapability\022\023\n\013object_kind\030"
+    "\001 \001(\r\022\014\n\004type\030\002 \001(\t\022\031\n\021relocation_policy"
+    "\030\003 \001(\r\022\035\n\025active_capacity_limit\030\004 \001(\r\022\036\n"
+    "\026pending_capacity_limit\030\005 \001(\r\022\034\n\024has_sna"
+    "pshot_adapter\030\006 \001(\010\022\021\n\tavailable\030\007 \001(\006\"\326"
+    "\003\n\023DescriptorExtension\022\025\n\rruntime_state\030"
+    "\001 \001(\r\022\033\n\023application_version\030\002 \001(\004\0229\n\nsp"
+    "ot_types\030\003 \001(\0132%.zlink.experiment.servic"
+    "e.v1.TextList\022R\n\025stateful_capabilities\030\004"
+    " \001(\01323.zlink.experiment.service.v1.State"
+    "fulCapabilityList\022\035\n\020maintenance_wave\030\005 "
+    "\001(\tH\000\210\001\001\022\035\n\025protocol_capabilities\030\006 \003(\t\022"
+    "\023\n\013object_role\030\007 \001(\r\022\030\n\020placement_weight"
+    "\030\010 \001(\r\022\035\n\025active_capacity_limit\030\t \001(\r\022\036\n"
+    "\026pending_capacity_limit\030\n \001(\r\022\034\n\024active_"
+    "capacity_used\030\013 \001(\r\022\035\n\025pending_capacity_"
+    "used\030\014 \001(\rB\023\n\021_maintenance_wave\"\273\001\n\nRout"
+    "eFence\022\n\n\002id\030\001 \001(\t\022\022\n\ngeneration\030\002 \001(\006\022\027"
+    "\n\017target_node_rid\030\003 \001(\014\022\036\n\026target_node_g"
+    "eneration\030\004 \001(\006\022+\n#expected_authority_ow"
+    "ner_generation\030\005 \001(\006\022\'\n\037expected_owner_l"
+    "ease_generation\030\006 \001(\006\"P\n\022ApplicationPayl"
+    "oad\022\023\n\013packet_name\030\001 \001(\t\022\024\n\014content_type"
+    "\030\002 \001(\t\022\017\n\007payload\030\003 \001(\014\"\211\001\n\020CoordinatorF"
+    "ence\022\020\n\010owner_id\030\001 \001(\t\022\030\n\020lease_generati"
+    "on\030\002 \001(\006\022\020\n\010node_rid\030\003 \001(\014\022\027\n\017node_gener"
+    "ation\030\004 \001(\006\022\036\n\026expected_store_version\030\005 "
+    "\001(\t\"j\n\013TargetFence\022\020\n\010node_rid\030\001 \001(\014\022\027\n\017"
+    "node_generation\030\002 \001(\006\022\020\n\010owner_id\030\003 \001(\t\022"
+    "\036\n\026owner_lease_generation\030\004 \001(\006\"a\n\013Owned"
+    "Object\022\n\n\002id\030\001 \001(\t\022\031\n\021object_generation\030"
+    "\002 \001(\006\022+\n#expected_authority_owner_genera"
+    "tion\030\003 \001(\006\"Q\n\014InstanceSpot\022\025\n\rinstance_t"
+    "ype\030\001 \001(\t\022\017\n\007spot_id\030\002 \001(\t\022\031\n\021object_gen"
+    "eration\030\003 \001(\006\"\326\001\n\016ObjectIdentity\0229\n\005acto"
+    "r\030\001 \001(\0132(.zlink.experiment.service.v1.Ow"
+    "nedObjectH\000\022=\n\tuser_spot\030\002 \001(\0132(.zlink.e"
+    "xperiment.service.v1.OwnedObjectH\000\022B\n\rin"
+    "stance_spot\030\003 \001(\0132).zlink.experiment.ser"
+    "vice.v1.InstanceSpotH\000B\006\n\004kind*\212\001\n\016Reloc"
+    "ationRole\022\037\n\033RELOCATION_ROLE_UNSPECIFIED"
+    "\020\000\022\032\n\026RELOCATION_ROLE_SOURCE\020\002\022\032\n\026RELOCA"
+    "TION_ROLE_TARGET\020\003\022\037\n\033RELOCATION_ROLE_CO"
+    "ORDINATOR\020\004B#\252\002 Zlink.Experiments.Servic"
+    "eWire.V1b\006proto3"
 };
 static ::absl::once_flag descriptor_table_service_5fcommands_2eproto_once;
 PROTOBUF_CONSTINIT const ::_pbi::DescriptorTable descriptor_table_service_5fcommands_2eproto = {
     false,
     false,
-    5465,
+    5456,
     descriptor_table_protodef_service_5fcommands_2eproto,
     "service_commands.proto",
     &descriptor_table_service_5fcommands_2eproto_once,
@@ -2163,7 +2178,8 @@ PROTOBUF_NDEBUG_INLINE ActorRouteFence::Impl_::Impl_(
     [[maybe_unused]] const ::zlink::experiment::service::v1::ActorRouteFence& from_msg)
       : _has_bits_{from._has_bits_},
         _cached_size_{0},
-        target_node_rid_(arena, from.target_node_rid_) {}
+        target_node_rid_(arena, from.target_node_rid_),
+        actor_id_(arena, from.actor_id_) {}
 
 ActorRouteFence::ActorRouteFence(
     ::google::protobuf::Arena* PROTOBUF_NULLABLE arena,
@@ -2178,17 +2194,13 @@ ActorRouteFence::ActorRouteFence(
   _internal_metadata_.MergeFrom<::google::protobuf::UnknownFieldSet>(
       from._internal_metadata_);
   new (&_impl_) Impl_(internal_visibility(), arena, from._impl_, from);
-  ::uint32_t cached_has_bits = _impl_._has_bits_[0];
-  _impl_.actor_ = (CheckHasBit(cached_has_bits, 0x00000002U))
-                ? ::google::protobuf::Message::CopyConstruct(arena, *from._impl_.actor_)
-                : nullptr;
   ::memcpy(reinterpret_cast<char*>(&_impl_) +
                offsetof(Impl_, target_node_generation_),
            reinterpret_cast<const char*>(&from._impl_) +
                offsetof(Impl_, target_node_generation_),
-           offsetof(Impl_, expected_owner_lease_generation_) -
+           offsetof(Impl_, actor_object_generation_) -
                offsetof(Impl_, target_node_generation_) +
-               sizeof(Impl_::expected_owner_lease_generation_));
+               sizeof(Impl_::actor_object_generation_));
 
   // @@protoc_insertion_point(copy_constructor:zlink.experiment.service.v1.ActorRouteFence)
 }
@@ -2196,16 +2208,17 @@ PROTOBUF_NDEBUG_INLINE ActorRouteFence::Impl_::Impl_(
     [[maybe_unused]] ::google::protobuf::internal::InternalVisibility visibility,
     [[maybe_unused]] ::google::protobuf::Arena* PROTOBUF_NULLABLE arena)
       : _cached_size_{0},
-        target_node_rid_(arena) {}
+        target_node_rid_(arena),
+        actor_id_(arena) {}
 
 inline void ActorRouteFence::SharedCtor(::_pb::Arena* PROTOBUF_NULLABLE arena) {
   new (&_impl_) Impl_(internal_visibility(), arena);
   ::memset(reinterpret_cast<char*>(&_impl_) +
-               offsetof(Impl_, actor_),
+               offsetof(Impl_, target_node_generation_),
            0,
-           offsetof(Impl_, expected_owner_lease_generation_) -
-               offsetof(Impl_, actor_) +
-               sizeof(Impl_::expected_owner_lease_generation_));
+           offsetof(Impl_, actor_object_generation_) -
+               offsetof(Impl_, target_node_generation_) +
+               sizeof(Impl_::actor_object_generation_));
 }
 ActorRouteFence::~ActorRouteFence() {
   // @@protoc_insertion_point(destructor:zlink.experiment.service.v1.ActorRouteFence)
@@ -2219,7 +2232,7 @@ inline void ActorRouteFence::SharedDtor(MessageLite& self) {
   this_._internal_metadata_.Delete<::google::protobuf::UnknownFieldSet>();
   ABSL_DCHECK(this_.GetArena() == nullptr);
   this_._impl_.target_node_rid_.Destroy();
-  delete this_._impl_.actor_;
+  this_._impl_.actor_id_.Destroy();
   this_._impl_.~Impl_();
 }
 
@@ -2266,18 +2279,18 @@ ActorRouteFence::GetClassData() const {
   return ActorRouteFence_class_data_.base();
 }
 PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1
-const ::_pbi::TcParseTable<3, 5, 1, 0, 2>
+const ::_pbi::TcParseTable<3, 6, 0, 60, 2>
 ActorRouteFence::_table_ = {
   {
     PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_._has_bits_),
     0, // no _extensions_
-    5, 56,  // max_field_number, fast_idx_mask
+    7, 56,  // max_field_number, fast_idx_mask
     offsetof(decltype(_table_), field_lookup_table),
-    4294967264,  // skipmap
+    4294967169,  // skipmap
     offsetof(decltype(_table_), field_entries),
-    5,  // num_field_entries
-    1,  // num_aux_entries
-    offsetof(decltype(_table_), aux_entries),
+    6,  // num_field_entries
+    0,  // num_aux_entries
+    offsetof(decltype(_table_), field_names),  // no aux_entries
     ActorRouteFence_class_data_.base(),
     nullptr,  // post_loop_handler
     ::_pbi::TcParser::GenericFallback,  // fallback
@@ -2286,10 +2299,7 @@ ActorRouteFence::_table_ = {
     #endif  // PROTOBUF_PREFETCH_PARSE_TABLE
   }, {{
     {::_pbi::TcParser::MiniParse, {}},
-    // .zlink.experiment.service.v1.ActorRef actor = 1;
-    {::_pbi::TcParser::FastMtS1,
-     {10, 1, 0,
-      PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.actor_)}},
+    {::_pbi::TcParser::MiniParse, {}},
     // bytes target_node_rid = 2;
     {::_pbi::TcParser::FastBS1,
      {18, 0, 0,
@@ -2306,13 +2316,17 @@ ActorRouteFence::_table_ = {
     {::_pbi::TcParser::SingularVarintNoZag1<::uint64_t, offsetof(ActorRouteFence, _impl_.expected_owner_lease_generation_), 4>(),
      {40, 4, 0,
       PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.expected_owner_lease_generation_)}},
-    {::_pbi::TcParser::MiniParse, {}},
-    {::_pbi::TcParser::MiniParse, {}},
+    // string actor_id = 6;
+    {::_pbi::TcParser::FastUS1,
+     {50, 1, 0,
+      PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.actor_id_)}},
+    // uint64 actor_object_generation = 7;
+    {::_pbi::TcParser::SingularVarintNoZag1<::uint64_t, offsetof(ActorRouteFence, _impl_.actor_object_generation_), 5>(),
+     {56, 5, 0,
+      PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.actor_object_generation_)}},
   }}, {{
     65535, 65535
   }}, {{
-    // .zlink.experiment.service.v1.ActorRef actor = 1;
-    {PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.actor_), _Internal::kHasBitsOffset + 1, 0, (0 | ::_fl::kFcOptional | ::_fl::kMessage | ::_fl::kTvTable)},
     // bytes target_node_rid = 2;
     {PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.target_node_rid_), _Internal::kHasBitsOffset + 0, 0, (0 | ::_fl::kFcOptional | ::_fl::kBytes | ::_fl::kRepAString)},
     // fixed64 target_node_generation = 3;
@@ -2321,11 +2335,16 @@ ActorRouteFence::_table_ = {
     {PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.expected_authority_owner_generation_), _Internal::kHasBitsOffset + 3, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt64)},
     // uint64 expected_owner_lease_generation = 5;
     {PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.expected_owner_lease_generation_), _Internal::kHasBitsOffset + 4, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt64)},
+    // string actor_id = 6;
+    {PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.actor_id_), _Internal::kHasBitsOffset + 1, 0, (0 | ::_fl::kFcOptional | ::_fl::kUtf8String | ::_fl::kRepAString)},
+    // uint64 actor_object_generation = 7;
+    {PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.actor_object_generation_), _Internal::kHasBitsOffset + 5, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt64)},
   }},
+  // no aux_entries
   {{
-      {::_pbi::TcParser::GetTable<::zlink::experiment::service::v1::ActorRef>()},
-  }},
-  {{
+    "\53\0\0\0\0\10\0\0"
+    "zlink.experiment.service.v1.ActorRouteFence"
+    "actor_id"
   }},
 };
 PROTOBUF_NOINLINE void ActorRouteFence::Clear() {
@@ -2341,14 +2360,13 @@ PROTOBUF_NOINLINE void ActorRouteFence::Clear() {
       _impl_.target_node_rid_.ClearNonDefaultToEmpty();
     }
     if (CheckHasBit(cached_has_bits, 0x00000002U)) {
-      ABSL_DCHECK(_impl_.actor_ != nullptr);
-      _impl_.actor_->Clear();
+      _impl_.actor_id_.ClearNonDefaultToEmpty();
     }
   }
-  if (BatchCheckHasBit(cached_has_bits, 0x0000001cU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000003cU)) {
     ::memset(&_impl_.target_node_generation_, 0, static_cast<::size_t>(
-        reinterpret_cast<char*>(&_impl_.expected_owner_lease_generation_) -
-        reinterpret_cast<char*>(&_impl_.target_node_generation_)) + sizeof(_impl_.expected_owner_lease_generation_));
+        reinterpret_cast<char*>(&_impl_.actor_object_generation_) -
+        reinterpret_cast<char*>(&_impl_.target_node_generation_)) + sizeof(_impl_.actor_object_generation_));
   }
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::google::protobuf::UnknownFieldSet>();
@@ -2373,13 +2391,6 @@ PROTOBUF_NOINLINE void ActorRouteFence::Clear() {
   (void)cached_has_bits;
 
   cached_has_bits = this_._impl_._has_bits_[0];
-  // .zlink.experiment.service.v1.ActorRef actor = 1;
-  if (CheckHasBit(cached_has_bits, 0x00000002U)) {
-    target = ::google::protobuf::internal::WireFormatLite::InternalWriteMessage(
-        1, *this_._impl_.actor_, this_._impl_.actor_->GetCachedSize(), target,
-        stream);
-  }
-
   // bytes target_node_rid = 2;
   if (CheckHasBit(cached_has_bits, 0x00000001U)) {
     if (!this_._internal_target_node_rid().empty()) {
@@ -2415,6 +2426,25 @@ PROTOBUF_NOINLINE void ActorRouteFence::Clear() {
     }
   }
 
+  // string actor_id = 6;
+  if (CheckHasBit(cached_has_bits, 0x00000002U)) {
+    if (!this_._internal_actor_id().empty()) {
+      const ::std::string& _s = this_._internal_actor_id();
+      ::google::protobuf::internal::WireFormatLite::VerifyUtf8String(
+          _s.data(), static_cast<int>(_s.length()), ::google::protobuf::internal::WireFormatLite::SERIALIZE, "zlink.experiment.service.v1.ActorRouteFence.actor_id");
+      target = stream->WriteStringMaybeAliased(6, _s, target);
+    }
+  }
+
+  // uint64 actor_object_generation = 7;
+  if (CheckHasBit(cached_has_bits, 0x00000020U)) {
+    if (this_._internal_actor_object_generation() != 0) {
+      target = stream->EnsureSpace(target);
+      target = ::_pbi::WireFormatLite::WriteUInt64ToArray(
+          7, this_._internal_actor_object_generation(), target);
+    }
+  }
+
   if (ABSL_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
     target =
         ::_pbi::WireFormat::InternalSerializeUnknownFieldsToArray(
@@ -2440,7 +2470,7 @@ PROTOBUF_NOINLINE void ActorRouteFence::Clear() {
 
   ::_pbi::Prefetch5LinesFrom7Lines(&this_);
   cached_has_bits = this_._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000001fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000003fU)) {
     // bytes target_node_rid = 2;
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       if (!this_._internal_target_node_rid().empty()) {
@@ -2448,10 +2478,12 @@ PROTOBUF_NOINLINE void ActorRouteFence::Clear() {
                                         this_._internal_target_node_rid());
       }
     }
-    // .zlink.experiment.service.v1.ActorRef actor = 1;
+    // string actor_id = 6;
     if (CheckHasBit(cached_has_bits, 0x00000002U)) {
-      total_size += 1 +
-                    ::google::protobuf::internal::WireFormatLite::MessageSize(*this_._impl_.actor_);
+      if (!this_._internal_actor_id().empty()) {
+        total_size += 1 + ::google::protobuf::internal::WireFormatLite::StringSize(
+                                        this_._internal_actor_id());
+      }
     }
     // fixed64 target_node_generation = 3;
     if (CheckHasBit(cached_has_bits, 0x00000004U)) {
@@ -2473,6 +2505,13 @@ PROTOBUF_NOINLINE void ActorRouteFence::Clear() {
             this_._internal_expected_owner_lease_generation());
       }
     }
+    // uint64 actor_object_generation = 7;
+    if (CheckHasBit(cached_has_bits, 0x00000020U)) {
+      if (this_._internal_actor_object_generation() != 0) {
+        total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(
+            this_._internal_actor_object_generation());
+      }
+    }
   }
   return this_.MaybeComputeUnknownFieldsSize(total_size,
                                              &this_._impl_._cached_size_);
@@ -2486,14 +2525,13 @@ void ActorRouteFence::MergeImpl(::google::protobuf::MessageLite& to_msg,
   if constexpr (::_pbi::DebugHardenCheckHasBitConsistency()) {
     from.CheckHasBitConsistency();
   }
-  ::google::protobuf::Arena* arena = _this->GetArena();
   // @@protoc_insertion_point(class_specific_merge_from_start:zlink.experiment.service.v1.ActorRouteFence)
   ABSL_DCHECK_NE(&from, _this);
   ::uint32_t cached_has_bits = 0;
   (void)cached_has_bits;
 
   cached_has_bits = from._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000001fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000003fU)) {
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       if (!from._internal_target_node_rid().empty()) {
         _this->_internal_set_target_node_rid(from._internal_target_node_rid());
@@ -2504,11 +2542,12 @@ void ActorRouteFence::MergeImpl(::google::protobuf::MessageLite& to_msg,
       }
     }
     if (CheckHasBit(cached_has_bits, 0x00000002U)) {
-      ABSL_DCHECK(from._impl_.actor_ != nullptr);
-      if (_this->_impl_.actor_ == nullptr) {
-        _this->_impl_.actor_ = ::google::protobuf::Message::CopyConstruct(arena, *from._impl_.actor_);
+      if (!from._internal_actor_id().empty()) {
+        _this->_internal_set_actor_id(from._internal_actor_id());
       } else {
-        _this->_impl_.actor_->MergeFrom(*from._impl_.actor_);
+        if (_this->_impl_.actor_id_.IsDefault()) {
+          _this->_internal_set_actor_id("");
+        }
       }
     }
     if (CheckHasBit(cached_has_bits, 0x00000004U)) {
@@ -2524,6 +2563,11 @@ void ActorRouteFence::MergeImpl(::google::protobuf::MessageLite& to_msg,
     if (CheckHasBit(cached_has_bits, 0x00000010U)) {
       if (from._internal_expected_owner_lease_generation() != 0) {
         _this->_impl_.expected_owner_lease_generation_ = from._impl_.expected_owner_lease_generation_;
+      }
+    }
+    if (CheckHasBit(cached_has_bits, 0x00000020U)) {
+      if (from._internal_actor_object_generation() != 0) {
+        _this->_impl_.actor_object_generation_ = from._impl_.actor_object_generation_;
       }
     }
   }
@@ -2547,12 +2591,13 @@ void ActorRouteFence::InternalSwap(ActorRouteFence* PROTOBUF_RESTRICT PROTOBUF_N
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   swap(_impl_._has_bits_[0], other->_impl_._has_bits_[0]);
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.target_node_rid_, &other->_impl_.target_node_rid_, arena);
+  ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.actor_id_, &other->_impl_.actor_id_, arena);
   ::google::protobuf::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.expected_owner_lease_generation_)
-      + sizeof(ActorRouteFence::_impl_.expected_owner_lease_generation_)
-      - PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.actor_)>(
-          reinterpret_cast<char*>(&_impl_.actor_),
-          reinterpret_cast<char*>(&other->_impl_.actor_));
+      PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.actor_object_generation_)
+      + sizeof(ActorRouteFence::_impl_.actor_object_generation_)
+      - PROTOBUF_FIELD_OFFSET(ActorRouteFence, _impl_.target_node_generation_)>(
+          reinterpret_cast<char*>(&_impl_.target_node_generation_),
+          reinterpret_cast<char*>(&other->_impl_.target_node_generation_));
 }
 
 ::google::protobuf::Metadata ActorRouteFence::GetMetadata() const {
@@ -2583,7 +2628,8 @@ PROTOBUF_NDEBUG_INLINE SpotRouteFence::Impl_::Impl_(
     [[maybe_unused]] const ::zlink::experiment::service::v1::SpotRouteFence& from_msg)
       : _has_bits_{from._has_bits_},
         _cached_size_{0},
-        target_node_rid_(arena, from.target_node_rid_) {}
+        target_node_rid_(arena, from.target_node_rid_),
+        spot_id_(arena, from.spot_id_) {}
 
 SpotRouteFence::SpotRouteFence(
     ::google::protobuf::Arena* PROTOBUF_NULLABLE arena,
@@ -2598,17 +2644,13 @@ SpotRouteFence::SpotRouteFence(
   _internal_metadata_.MergeFrom<::google::protobuf::UnknownFieldSet>(
       from._internal_metadata_);
   new (&_impl_) Impl_(internal_visibility(), arena, from._impl_, from);
-  ::uint32_t cached_has_bits = _impl_._has_bits_[0];
-  _impl_.spot_ = (CheckHasBit(cached_has_bits, 0x00000002U))
-                ? ::google::protobuf::Message::CopyConstruct(arena, *from._impl_.spot_)
-                : nullptr;
   ::memcpy(reinterpret_cast<char*>(&_impl_) +
                offsetof(Impl_, target_node_generation_),
            reinterpret_cast<const char*>(&from._impl_) +
                offsetof(Impl_, target_node_generation_),
-           offsetof(Impl_, expected_owner_lease_generation_) -
+           offsetof(Impl_, spot_object_generation_) -
                offsetof(Impl_, target_node_generation_) +
-               sizeof(Impl_::expected_owner_lease_generation_));
+               sizeof(Impl_::spot_object_generation_));
 
   // @@protoc_insertion_point(copy_constructor:zlink.experiment.service.v1.SpotRouteFence)
 }
@@ -2616,16 +2658,17 @@ PROTOBUF_NDEBUG_INLINE SpotRouteFence::Impl_::Impl_(
     [[maybe_unused]] ::google::protobuf::internal::InternalVisibility visibility,
     [[maybe_unused]] ::google::protobuf::Arena* PROTOBUF_NULLABLE arena)
       : _cached_size_{0},
-        target_node_rid_(arena) {}
+        target_node_rid_(arena),
+        spot_id_(arena) {}
 
 inline void SpotRouteFence::SharedCtor(::_pb::Arena* PROTOBUF_NULLABLE arena) {
   new (&_impl_) Impl_(internal_visibility(), arena);
   ::memset(reinterpret_cast<char*>(&_impl_) +
-               offsetof(Impl_, spot_),
+               offsetof(Impl_, target_node_generation_),
            0,
-           offsetof(Impl_, expected_owner_lease_generation_) -
-               offsetof(Impl_, spot_) +
-               sizeof(Impl_::expected_owner_lease_generation_));
+           offsetof(Impl_, spot_object_generation_) -
+               offsetof(Impl_, target_node_generation_) +
+               sizeof(Impl_::spot_object_generation_));
 }
 SpotRouteFence::~SpotRouteFence() {
   // @@protoc_insertion_point(destructor:zlink.experiment.service.v1.SpotRouteFence)
@@ -2639,7 +2682,7 @@ inline void SpotRouteFence::SharedDtor(MessageLite& self) {
   this_._internal_metadata_.Delete<::google::protobuf::UnknownFieldSet>();
   ABSL_DCHECK(this_.GetArena() == nullptr);
   this_._impl_.target_node_rid_.Destroy();
-  delete this_._impl_.spot_;
+  this_._impl_.spot_id_.Destroy();
   this_._impl_.~Impl_();
 }
 
@@ -2686,18 +2729,18 @@ SpotRouteFence::GetClassData() const {
   return SpotRouteFence_class_data_.base();
 }
 PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1
-const ::_pbi::TcParseTable<3, 5, 1, 0, 2>
+const ::_pbi::TcParseTable<3, 6, 0, 58, 2>
 SpotRouteFence::_table_ = {
   {
     PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_._has_bits_),
     0, // no _extensions_
-    5, 56,  // max_field_number, fast_idx_mask
+    7, 56,  // max_field_number, fast_idx_mask
     offsetof(decltype(_table_), field_lookup_table),
-    4294967264,  // skipmap
+    4294967169,  // skipmap
     offsetof(decltype(_table_), field_entries),
-    5,  // num_field_entries
-    1,  // num_aux_entries
-    offsetof(decltype(_table_), aux_entries),
+    6,  // num_field_entries
+    0,  // num_aux_entries
+    offsetof(decltype(_table_), field_names),  // no aux_entries
     SpotRouteFence_class_data_.base(),
     nullptr,  // post_loop_handler
     ::_pbi::TcParser::GenericFallback,  // fallback
@@ -2706,10 +2749,7 @@ SpotRouteFence::_table_ = {
     #endif  // PROTOBUF_PREFETCH_PARSE_TABLE
   }, {{
     {::_pbi::TcParser::MiniParse, {}},
-    // .zlink.experiment.service.v1.SpotRef spot = 1;
-    {::_pbi::TcParser::FastMtS1,
-     {10, 1, 0,
-      PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.spot_)}},
+    {::_pbi::TcParser::MiniParse, {}},
     // bytes target_node_rid = 2;
     {::_pbi::TcParser::FastBS1,
      {18, 0, 0,
@@ -2726,13 +2766,17 @@ SpotRouteFence::_table_ = {
     {::_pbi::TcParser::SingularVarintNoZag1<::uint64_t, offsetof(SpotRouteFence, _impl_.expected_owner_lease_generation_), 4>(),
      {40, 4, 0,
       PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.expected_owner_lease_generation_)}},
-    {::_pbi::TcParser::MiniParse, {}},
-    {::_pbi::TcParser::MiniParse, {}},
+    // string spot_id = 6;
+    {::_pbi::TcParser::FastUS1,
+     {50, 1, 0,
+      PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.spot_id_)}},
+    // uint64 spot_object_generation = 7;
+    {::_pbi::TcParser::SingularVarintNoZag1<::uint64_t, offsetof(SpotRouteFence, _impl_.spot_object_generation_), 5>(),
+     {56, 5, 0,
+      PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.spot_object_generation_)}},
   }}, {{
     65535, 65535
   }}, {{
-    // .zlink.experiment.service.v1.SpotRef spot = 1;
-    {PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.spot_), _Internal::kHasBitsOffset + 1, 0, (0 | ::_fl::kFcOptional | ::_fl::kMessage | ::_fl::kTvTable)},
     // bytes target_node_rid = 2;
     {PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.target_node_rid_), _Internal::kHasBitsOffset + 0, 0, (0 | ::_fl::kFcOptional | ::_fl::kBytes | ::_fl::kRepAString)},
     // fixed64 target_node_generation = 3;
@@ -2741,11 +2785,16 @@ SpotRouteFence::_table_ = {
     {PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.expected_authority_owner_generation_), _Internal::kHasBitsOffset + 3, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt64)},
     // uint64 expected_owner_lease_generation = 5;
     {PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.expected_owner_lease_generation_), _Internal::kHasBitsOffset + 4, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt64)},
+    // string spot_id = 6;
+    {PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.spot_id_), _Internal::kHasBitsOffset + 1, 0, (0 | ::_fl::kFcOptional | ::_fl::kUtf8String | ::_fl::kRepAString)},
+    // uint64 spot_object_generation = 7;
+    {PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.spot_object_generation_), _Internal::kHasBitsOffset + 5, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt64)},
   }},
+  // no aux_entries
   {{
-      {::_pbi::TcParser::GetTable<::zlink::experiment::service::v1::SpotRef>()},
-  }},
-  {{
+    "\52\0\0\0\0\7\0\0"
+    "zlink.experiment.service.v1.SpotRouteFence"
+    "spot_id"
   }},
 };
 PROTOBUF_NOINLINE void SpotRouteFence::Clear() {
@@ -2761,14 +2810,13 @@ PROTOBUF_NOINLINE void SpotRouteFence::Clear() {
       _impl_.target_node_rid_.ClearNonDefaultToEmpty();
     }
     if (CheckHasBit(cached_has_bits, 0x00000002U)) {
-      ABSL_DCHECK(_impl_.spot_ != nullptr);
-      _impl_.spot_->Clear();
+      _impl_.spot_id_.ClearNonDefaultToEmpty();
     }
   }
-  if (BatchCheckHasBit(cached_has_bits, 0x0000001cU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000003cU)) {
     ::memset(&_impl_.target_node_generation_, 0, static_cast<::size_t>(
-        reinterpret_cast<char*>(&_impl_.expected_owner_lease_generation_) -
-        reinterpret_cast<char*>(&_impl_.target_node_generation_)) + sizeof(_impl_.expected_owner_lease_generation_));
+        reinterpret_cast<char*>(&_impl_.spot_object_generation_) -
+        reinterpret_cast<char*>(&_impl_.target_node_generation_)) + sizeof(_impl_.spot_object_generation_));
   }
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::google::protobuf::UnknownFieldSet>();
@@ -2793,13 +2841,6 @@ PROTOBUF_NOINLINE void SpotRouteFence::Clear() {
   (void)cached_has_bits;
 
   cached_has_bits = this_._impl_._has_bits_[0];
-  // .zlink.experiment.service.v1.SpotRef spot = 1;
-  if (CheckHasBit(cached_has_bits, 0x00000002U)) {
-    target = ::google::protobuf::internal::WireFormatLite::InternalWriteMessage(
-        1, *this_._impl_.spot_, this_._impl_.spot_->GetCachedSize(), target,
-        stream);
-  }
-
   // bytes target_node_rid = 2;
   if (CheckHasBit(cached_has_bits, 0x00000001U)) {
     if (!this_._internal_target_node_rid().empty()) {
@@ -2835,6 +2876,25 @@ PROTOBUF_NOINLINE void SpotRouteFence::Clear() {
     }
   }
 
+  // string spot_id = 6;
+  if (CheckHasBit(cached_has_bits, 0x00000002U)) {
+    if (!this_._internal_spot_id().empty()) {
+      const ::std::string& _s = this_._internal_spot_id();
+      ::google::protobuf::internal::WireFormatLite::VerifyUtf8String(
+          _s.data(), static_cast<int>(_s.length()), ::google::protobuf::internal::WireFormatLite::SERIALIZE, "zlink.experiment.service.v1.SpotRouteFence.spot_id");
+      target = stream->WriteStringMaybeAliased(6, _s, target);
+    }
+  }
+
+  // uint64 spot_object_generation = 7;
+  if (CheckHasBit(cached_has_bits, 0x00000020U)) {
+    if (this_._internal_spot_object_generation() != 0) {
+      target = stream->EnsureSpace(target);
+      target = ::_pbi::WireFormatLite::WriteUInt64ToArray(
+          7, this_._internal_spot_object_generation(), target);
+    }
+  }
+
   if (ABSL_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
     target =
         ::_pbi::WireFormat::InternalSerializeUnknownFieldsToArray(
@@ -2860,7 +2920,7 @@ PROTOBUF_NOINLINE void SpotRouteFence::Clear() {
 
   ::_pbi::Prefetch5LinesFrom7Lines(&this_);
   cached_has_bits = this_._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000001fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000003fU)) {
     // bytes target_node_rid = 2;
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       if (!this_._internal_target_node_rid().empty()) {
@@ -2868,10 +2928,12 @@ PROTOBUF_NOINLINE void SpotRouteFence::Clear() {
                                         this_._internal_target_node_rid());
       }
     }
-    // .zlink.experiment.service.v1.SpotRef spot = 1;
+    // string spot_id = 6;
     if (CheckHasBit(cached_has_bits, 0x00000002U)) {
-      total_size += 1 +
-                    ::google::protobuf::internal::WireFormatLite::MessageSize(*this_._impl_.spot_);
+      if (!this_._internal_spot_id().empty()) {
+        total_size += 1 + ::google::protobuf::internal::WireFormatLite::StringSize(
+                                        this_._internal_spot_id());
+      }
     }
     // fixed64 target_node_generation = 3;
     if (CheckHasBit(cached_has_bits, 0x00000004U)) {
@@ -2893,6 +2955,13 @@ PROTOBUF_NOINLINE void SpotRouteFence::Clear() {
             this_._internal_expected_owner_lease_generation());
       }
     }
+    // uint64 spot_object_generation = 7;
+    if (CheckHasBit(cached_has_bits, 0x00000020U)) {
+      if (this_._internal_spot_object_generation() != 0) {
+        total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(
+            this_._internal_spot_object_generation());
+      }
+    }
   }
   return this_.MaybeComputeUnknownFieldsSize(total_size,
                                              &this_._impl_._cached_size_);
@@ -2906,14 +2975,13 @@ void SpotRouteFence::MergeImpl(::google::protobuf::MessageLite& to_msg,
   if constexpr (::_pbi::DebugHardenCheckHasBitConsistency()) {
     from.CheckHasBitConsistency();
   }
-  ::google::protobuf::Arena* arena = _this->GetArena();
   // @@protoc_insertion_point(class_specific_merge_from_start:zlink.experiment.service.v1.SpotRouteFence)
   ABSL_DCHECK_NE(&from, _this);
   ::uint32_t cached_has_bits = 0;
   (void)cached_has_bits;
 
   cached_has_bits = from._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x0000001fU)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x0000003fU)) {
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
       if (!from._internal_target_node_rid().empty()) {
         _this->_internal_set_target_node_rid(from._internal_target_node_rid());
@@ -2924,11 +2992,12 @@ void SpotRouteFence::MergeImpl(::google::protobuf::MessageLite& to_msg,
       }
     }
     if (CheckHasBit(cached_has_bits, 0x00000002U)) {
-      ABSL_DCHECK(from._impl_.spot_ != nullptr);
-      if (_this->_impl_.spot_ == nullptr) {
-        _this->_impl_.spot_ = ::google::protobuf::Message::CopyConstruct(arena, *from._impl_.spot_);
+      if (!from._internal_spot_id().empty()) {
+        _this->_internal_set_spot_id(from._internal_spot_id());
       } else {
-        _this->_impl_.spot_->MergeFrom(*from._impl_.spot_);
+        if (_this->_impl_.spot_id_.IsDefault()) {
+          _this->_internal_set_spot_id("");
+        }
       }
     }
     if (CheckHasBit(cached_has_bits, 0x00000004U)) {
@@ -2944,6 +3013,11 @@ void SpotRouteFence::MergeImpl(::google::protobuf::MessageLite& to_msg,
     if (CheckHasBit(cached_has_bits, 0x00000010U)) {
       if (from._internal_expected_owner_lease_generation() != 0) {
         _this->_impl_.expected_owner_lease_generation_ = from._impl_.expected_owner_lease_generation_;
+      }
+    }
+    if (CheckHasBit(cached_has_bits, 0x00000020U)) {
+      if (from._internal_spot_object_generation() != 0) {
+        _this->_impl_.spot_object_generation_ = from._impl_.spot_object_generation_;
       }
     }
   }
@@ -2967,12 +3041,13 @@ void SpotRouteFence::InternalSwap(SpotRouteFence* PROTOBUF_RESTRICT PROTOBUF_NON
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   swap(_impl_._has_bits_[0], other->_impl_._has_bits_[0]);
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.target_node_rid_, &other->_impl_.target_node_rid_, arena);
+  ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.spot_id_, &other->_impl_.spot_id_, arena);
   ::google::protobuf::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.expected_owner_lease_generation_)
-      + sizeof(SpotRouteFence::_impl_.expected_owner_lease_generation_)
-      - PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.spot_)>(
-          reinterpret_cast<char*>(&_impl_.spot_),
-          reinterpret_cast<char*>(&other->_impl_.spot_));
+      PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.spot_object_generation_)
+      + sizeof(SpotRouteFence::_impl_.spot_object_generation_)
+      - PROTOBUF_FIELD_OFFSET(SpotRouteFence, _impl_.target_node_generation_)>(
+          reinterpret_cast<char*>(&_impl_.target_node_generation_),
+          reinterpret_cast<char*>(&other->_impl_.target_node_generation_));
 }
 
 ::google::protobuf::Metadata SpotRouteFence::GetMetadata() const {
@@ -4480,7 +4555,8 @@ PROTOBUF_NDEBUG_INLINE RelocationObjectIdentity_Case1::Impl_::Impl_(
     [[maybe_unused]] ::google::protobuf::Arena* PROTOBUF_NULLABLE arena, const Impl_& from,
     [[maybe_unused]] const ::zlink::experiment::service::v1::RelocationObjectIdentity_Case1& from_msg)
       : _has_bits_{from._has_bits_},
-        _cached_size_{0} {}
+        _cached_size_{0},
+        actor_id_(arena, from.actor_id_) {}
 
 RelocationObjectIdentity_Case1::RelocationObjectIdentity_Case1(
     ::google::protobuf::Arena* PROTOBUF_NULLABLE arena,
@@ -4495,27 +4571,30 @@ RelocationObjectIdentity_Case1::RelocationObjectIdentity_Case1(
   _internal_metadata_.MergeFrom<::google::protobuf::UnknownFieldSet>(
       from._internal_metadata_);
   new (&_impl_) Impl_(internal_visibility(), arena, from._impl_, from);
-  ::uint32_t cached_has_bits = _impl_._has_bits_[0];
-  _impl_.actor_ = (CheckHasBit(cached_has_bits, 0x00000001U))
-                ? ::google::protobuf::Message::CopyConstruct(arena, *from._impl_.actor_)
-                : nullptr;
-  _impl_.expected_authority_owner_generation_ = from._impl_.expected_authority_owner_generation_;
+  ::memcpy(reinterpret_cast<char*>(&_impl_) +
+               offsetof(Impl_, expected_authority_owner_generation_),
+           reinterpret_cast<const char*>(&from._impl_) +
+               offsetof(Impl_, expected_authority_owner_generation_),
+           offsetof(Impl_, actor_object_generation_) -
+               offsetof(Impl_, expected_authority_owner_generation_) +
+               sizeof(Impl_::actor_object_generation_));
 
   // @@protoc_insertion_point(copy_constructor:zlink.experiment.service.v1.RelocationObjectIdentity.Case1)
 }
 PROTOBUF_NDEBUG_INLINE RelocationObjectIdentity_Case1::Impl_::Impl_(
     [[maybe_unused]] ::google::protobuf::internal::InternalVisibility visibility,
     [[maybe_unused]] ::google::protobuf::Arena* PROTOBUF_NULLABLE arena)
-      : _cached_size_{0} {}
+      : _cached_size_{0},
+        actor_id_(arena) {}
 
 inline void RelocationObjectIdentity_Case1::SharedCtor(::_pb::Arena* PROTOBUF_NULLABLE arena) {
   new (&_impl_) Impl_(internal_visibility(), arena);
   ::memset(reinterpret_cast<char*>(&_impl_) +
-               offsetof(Impl_, actor_),
+               offsetof(Impl_, expected_authority_owner_generation_),
            0,
-           offsetof(Impl_, expected_authority_owner_generation_) -
-               offsetof(Impl_, actor_) +
-               sizeof(Impl_::expected_authority_owner_generation_));
+           offsetof(Impl_, actor_object_generation_) -
+               offsetof(Impl_, expected_authority_owner_generation_) +
+               sizeof(Impl_::actor_object_generation_));
 }
 RelocationObjectIdentity_Case1::~RelocationObjectIdentity_Case1() {
   // @@protoc_insertion_point(destructor:zlink.experiment.service.v1.RelocationObjectIdentity.Case1)
@@ -4528,7 +4607,7 @@ inline void RelocationObjectIdentity_Case1::SharedDtor(MessageLite& self) {
   }
   this_._internal_metadata_.Delete<::google::protobuf::UnknownFieldSet>();
   ABSL_DCHECK(this_.GetArena() == nullptr);
-  delete this_._impl_.actor_;
+  this_._impl_.actor_id_.Destroy();
   this_._impl_.~Impl_();
 }
 
@@ -4538,7 +4617,7 @@ inline void* PROTOBUF_NONNULL RelocationObjectIdentity_Case1::PlacementNew_(
   return ::new (mem) RelocationObjectIdentity_Case1(arena);
 }
 constexpr auto RelocationObjectIdentity_Case1::InternalNewImpl_() {
-  return ::google::protobuf::internal::MessageCreator::ZeroInit(sizeof(RelocationObjectIdentity_Case1),
+  return ::google::protobuf::internal::MessageCreator::CopyInit(sizeof(RelocationObjectIdentity_Case1),
                                             alignof(RelocationObjectIdentity_Case1));
 }
 constexpr auto RelocationObjectIdentity_Case1::InternalGenerateClassData_() {
@@ -4575,18 +4654,18 @@ RelocationObjectIdentity_Case1::GetClassData() const {
   return RelocationObjectIdentity_Case1_class_data_.base();
 }
 PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1
-const ::_pbi::TcParseTable<1, 2, 1, 0, 2>
+const ::_pbi::TcParseTable<2, 3, 0, 75, 2>
 RelocationObjectIdentity_Case1::_table_ = {
   {
     PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_._has_bits_),
     0, // no _extensions_
-    2, 8,  // max_field_number, fast_idx_mask
+    4, 24,  // max_field_number, fast_idx_mask
     offsetof(decltype(_table_), field_lookup_table),
-    4294967292,  // skipmap
+    4294967281,  // skipmap
     offsetof(decltype(_table_), field_entries),
-    2,  // num_field_entries
-    1,  // num_aux_entries
-    offsetof(decltype(_table_), aux_entries),
+    3,  // num_field_entries
+    0,  // num_aux_entries
+    offsetof(decltype(_table_), field_names),  // no aux_entries
     RelocationObjectIdentity_Case1_class_data_.base(),
     nullptr,  // post_loop_handler
     ::_pbi::TcParser::GenericFallback,  // fallback
@@ -4594,26 +4673,34 @@ RelocationObjectIdentity_Case1::_table_ = {
     ::_pbi::TcParser::GetTable<::zlink::experiment::service::v1::RelocationObjectIdentity_Case1>(),  // to_prefetch
     #endif  // PROTOBUF_PREFETCH_PARSE_TABLE
   }, {{
+    // uint64 actor_object_generation = 4;
+    {::_pbi::TcParser::SingularVarintNoZag1<::uint64_t, offsetof(RelocationObjectIdentity_Case1, _impl_.actor_object_generation_), 2>(),
+     {32, 2, 0,
+      PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_.actor_object_generation_)}},
+    {::_pbi::TcParser::MiniParse, {}},
     // uint64 expected_authority_owner_generation = 2;
     {::_pbi::TcParser::SingularVarintNoZag1<::uint64_t, offsetof(RelocationObjectIdentity_Case1, _impl_.expected_authority_owner_generation_), 1>(),
      {16, 1, 0,
       PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_.expected_authority_owner_generation_)}},
-    // .zlink.experiment.service.v1.ActorRef actor = 1;
-    {::_pbi::TcParser::FastMtS1,
-     {10, 0, 0,
-      PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_.actor_)}},
+    // string actor_id = 3;
+    {::_pbi::TcParser::FastUS1,
+     {26, 0, 0,
+      PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_.actor_id_)}},
   }}, {{
     65535, 65535
   }}, {{
-    // .zlink.experiment.service.v1.ActorRef actor = 1;
-    {PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_.actor_), _Internal::kHasBitsOffset + 0, 0, (0 | ::_fl::kFcOptional | ::_fl::kMessage | ::_fl::kTvTable)},
     // uint64 expected_authority_owner_generation = 2;
     {PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_.expected_authority_owner_generation_), _Internal::kHasBitsOffset + 1, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt64)},
+    // string actor_id = 3;
+    {PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_.actor_id_), _Internal::kHasBitsOffset + 0, 0, (0 | ::_fl::kFcOptional | ::_fl::kUtf8String | ::_fl::kRepAString)},
+    // uint64 actor_object_generation = 4;
+    {PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_.actor_object_generation_), _Internal::kHasBitsOffset + 2, 0, (0 | ::_fl::kFcOptional | ::_fl::kUInt64)},
   }},
+  // no aux_entries
   {{
-      {::_pbi::TcParser::GetTable<::zlink::experiment::service::v1::ActorRef>()},
-  }},
-  {{
+    "\72\0\10\0\0\0\0\0"
+    "zlink.experiment.service.v1.RelocationObjectIdentity.Case1"
+    "actor_id"
   }},
 };
 PROTOBUF_NOINLINE void RelocationObjectIdentity_Case1::Clear() {
@@ -4625,10 +4712,13 @@ PROTOBUF_NOINLINE void RelocationObjectIdentity_Case1::Clear() {
 
   cached_has_bits = _impl_._has_bits_[0];
   if (CheckHasBit(cached_has_bits, 0x00000001U)) {
-    ABSL_DCHECK(_impl_.actor_ != nullptr);
-    _impl_.actor_->Clear();
+    _impl_.actor_id_.ClearNonDefaultToEmpty();
   }
-  _impl_.expected_authority_owner_generation_ = ::uint64_t{0u};
+  if (BatchCheckHasBit(cached_has_bits, 0x00000006U)) {
+    ::memset(&_impl_.expected_authority_owner_generation_, 0, static_cast<::size_t>(
+        reinterpret_cast<char*>(&_impl_.actor_object_generation_) -
+        reinterpret_cast<char*>(&_impl_.expected_authority_owner_generation_)) + sizeof(_impl_.actor_object_generation_));
+  }
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::google::protobuf::UnknownFieldSet>();
 }
@@ -4652,19 +4742,31 @@ PROTOBUF_NOINLINE void RelocationObjectIdentity_Case1::Clear() {
   (void)cached_has_bits;
 
   cached_has_bits = this_._impl_._has_bits_[0];
-  // .zlink.experiment.service.v1.ActorRef actor = 1;
-  if (CheckHasBit(cached_has_bits, 0x00000001U)) {
-    target = ::google::protobuf::internal::WireFormatLite::InternalWriteMessage(
-        1, *this_._impl_.actor_, this_._impl_.actor_->GetCachedSize(), target,
-        stream);
-  }
-
   // uint64 expected_authority_owner_generation = 2;
   if (CheckHasBit(cached_has_bits, 0x00000002U)) {
     if (this_._internal_expected_authority_owner_generation() != 0) {
       target = stream->EnsureSpace(target);
       target = ::_pbi::WireFormatLite::WriteUInt64ToArray(
           2, this_._internal_expected_authority_owner_generation(), target);
+    }
+  }
+
+  // string actor_id = 3;
+  if (CheckHasBit(cached_has_bits, 0x00000001U)) {
+    if (!this_._internal_actor_id().empty()) {
+      const ::std::string& _s = this_._internal_actor_id();
+      ::google::protobuf::internal::WireFormatLite::VerifyUtf8String(
+          _s.data(), static_cast<int>(_s.length()), ::google::protobuf::internal::WireFormatLite::SERIALIZE, "zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor_id");
+      target = stream->WriteStringMaybeAliased(3, _s, target);
+    }
+  }
+
+  // uint64 actor_object_generation = 4;
+  if (CheckHasBit(cached_has_bits, 0x00000004U)) {
+    if (this_._internal_actor_object_generation() != 0) {
+      target = stream->EnsureSpace(target);
+      target = ::_pbi::WireFormatLite::WriteUInt64ToArray(
+          4, this_._internal_actor_object_generation(), target);
     }
   }
 
@@ -4693,17 +4795,26 @@ PROTOBUF_NOINLINE void RelocationObjectIdentity_Case1::Clear() {
 
   ::_pbi::Prefetch5LinesFrom7Lines(&this_);
   cached_has_bits = this_._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x00000003U)) {
-    // .zlink.experiment.service.v1.ActorRef actor = 1;
+  if (BatchCheckHasBit(cached_has_bits, 0x00000007U)) {
+    // string actor_id = 3;
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
-      total_size += 1 +
-                    ::google::protobuf::internal::WireFormatLite::MessageSize(*this_._impl_.actor_);
+      if (!this_._internal_actor_id().empty()) {
+        total_size += 1 + ::google::protobuf::internal::WireFormatLite::StringSize(
+                                        this_._internal_actor_id());
+      }
     }
     // uint64 expected_authority_owner_generation = 2;
     if (CheckHasBit(cached_has_bits, 0x00000002U)) {
       if (this_._internal_expected_authority_owner_generation() != 0) {
         total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(
             this_._internal_expected_authority_owner_generation());
+      }
+    }
+    // uint64 actor_object_generation = 4;
+    if (CheckHasBit(cached_has_bits, 0x00000004U)) {
+      if (this_._internal_actor_object_generation() != 0) {
+        total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(
+            this_._internal_actor_object_generation());
       }
     }
   }
@@ -4719,25 +4830,30 @@ void RelocationObjectIdentity_Case1::MergeImpl(::google::protobuf::MessageLite& 
   if constexpr (::_pbi::DebugHardenCheckHasBitConsistency()) {
     from.CheckHasBitConsistency();
   }
-  ::google::protobuf::Arena* arena = _this->GetArena();
   // @@protoc_insertion_point(class_specific_merge_from_start:zlink.experiment.service.v1.RelocationObjectIdentity.Case1)
   ABSL_DCHECK_NE(&from, _this);
   ::uint32_t cached_has_bits = 0;
   (void)cached_has_bits;
 
   cached_has_bits = from._impl_._has_bits_[0];
-  if (BatchCheckHasBit(cached_has_bits, 0x00000003U)) {
+  if (BatchCheckHasBit(cached_has_bits, 0x00000007U)) {
     if (CheckHasBit(cached_has_bits, 0x00000001U)) {
-      ABSL_DCHECK(from._impl_.actor_ != nullptr);
-      if (_this->_impl_.actor_ == nullptr) {
-        _this->_impl_.actor_ = ::google::protobuf::Message::CopyConstruct(arena, *from._impl_.actor_);
+      if (!from._internal_actor_id().empty()) {
+        _this->_internal_set_actor_id(from._internal_actor_id());
       } else {
-        _this->_impl_.actor_->MergeFrom(*from._impl_.actor_);
+        if (_this->_impl_.actor_id_.IsDefault()) {
+          _this->_internal_set_actor_id("");
+        }
       }
     }
     if (CheckHasBit(cached_has_bits, 0x00000002U)) {
       if (from._internal_expected_authority_owner_generation() != 0) {
         _this->_impl_.expected_authority_owner_generation_ = from._impl_.expected_authority_owner_generation_;
+      }
+    }
+    if (CheckHasBit(cached_has_bits, 0x00000004U)) {
+      if (from._internal_actor_object_generation() != 0) {
+        _this->_impl_.actor_object_generation_ = from._impl_.actor_object_generation_;
       }
     }
   }
@@ -4756,14 +4872,17 @@ void RelocationObjectIdentity_Case1::CopyFrom(const RelocationObjectIdentity_Cas
 
 void RelocationObjectIdentity_Case1::InternalSwap(RelocationObjectIdentity_Case1* PROTOBUF_RESTRICT PROTOBUF_NONNULL other) {
   using ::std::swap;
+  auto* arena = GetArena();
+  ABSL_DCHECK_EQ(arena, other->GetArena());
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   swap(_impl_._has_bits_[0], other->_impl_._has_bits_[0]);
+  ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.actor_id_, &other->_impl_.actor_id_, arena);
   ::google::protobuf::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_.expected_authority_owner_generation_)
-      + sizeof(RelocationObjectIdentity_Case1::_impl_.expected_authority_owner_generation_)
-      - PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_.actor_)>(
-          reinterpret_cast<char*>(&_impl_.actor_),
-          reinterpret_cast<char*>(&other->_impl_.actor_));
+      PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_.actor_object_generation_)
+      + sizeof(RelocationObjectIdentity_Case1::_impl_.actor_object_generation_)
+      - PROTOBUF_FIELD_OFFSET(RelocationObjectIdentity_Case1, _impl_.expected_authority_owner_generation_)>(
+          reinterpret_cast<char*>(&_impl_.expected_authority_owner_generation_),
+          reinterpret_cast<char*>(&other->_impl_.expected_authority_owner_generation_));
 }
 
 ::google::protobuf::Metadata RelocationObjectIdentity_Case1::GetMetadata() const {
