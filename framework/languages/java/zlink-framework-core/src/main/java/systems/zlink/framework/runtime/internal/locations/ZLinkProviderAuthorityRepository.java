@@ -368,7 +368,7 @@ final class ZLinkProviderAuthorityRepository {
         ZLinkStoreKey rowKey = authorityKey(key);
         var opaqueCancellation = adapt(cancellation);
         return provider.read(rowKey, opaqueCancellation)
-                .thenCompose(result -> projectRead(result, opaqueCancellation));
+                .thenCompose(result -> projectRead(rowKey, result, opaqueCancellation));
     }
 
     CompletionStage<ZLinkAuthorityWriteResult> compareExchange(
@@ -385,10 +385,10 @@ final class ZLinkProviderAuthorityRepository {
                 .thenCompose(
                         read -> {
                             if (!(read instanceof ZLinkStoreReadFound found)) {
-                                return projectRead(read, opaqueCancellation)
+                                return projectRead(rowKey, read, opaqueCancellation)
                                         .thenApply(visible -> new ZLinkAuthorityConflict(visible));
                             }
-                            AuthorityRecord current = decode(found.value().bytes());
+                            AuthorityRecord current = decodeStored(rowKey, found.value().bytes());
                             if (current.aggregate() != null) {
                                 return updatePreparedSource(
                                         rowKey,
@@ -401,7 +401,7 @@ final class ZLinkProviderAuthorityRepository {
                             if (!(mutation instanceof ZLinkAuthorityRestore)
                                     && current.allocation().state()
                                             != ZLinkPlacementAllocationState.ACTIVE) {
-                                return projectRead(read, opaqueCancellation)
+                                return projectRead(rowKey, read, opaqueCancellation)
                                         .thenApply(
                                                 visible ->
                                                         new ZLinkAuthorityConflict(
@@ -414,7 +414,7 @@ final class ZLinkProviderAuthorityRepository {
                                             .version()
                                             .value()
                                             .equals(expected.storeVersion())) {
-                                return projectRead(read, opaqueCancellation)
+                                return projectRead(rowKey, read, opaqueCancellation)
                                         .thenApply(visible -> new ZLinkAuthorityConflict(visible));
                             }
                             List<ZLinkStoreCondition> conditions = new ArrayList<>();
@@ -503,8 +503,9 @@ final class ZLinkProviderAuthorityRepository {
                             }
                             if (mutation instanceof ZLinkAuthorityPut preserve
                                     && preserve.preserved() != null) {
-                                if (!preserve.matchesPreserved(snapshot(found.value()))
-                                        || !snapshot(found.value()).steadyReady()
+                                var currentSnapshot = snapshot(current, found.value().version().value(), found.value().storeNow());
+                                if (!preserve.matchesPreserved(currentSnapshot)
+                                        || !currentSnapshot.steadyReady()
                                         || !preserve.replacementOwner()
                                                 .ownerId()
                                                 .equals(current.ownerId())
@@ -654,7 +655,7 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkAuthorityNewOwner move,
             List<ZLinkStoreCondition> conditions,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-        var snapshot = snapshot(found.value());
+        var snapshot = snapshot(current, found.value().version().value(), found.value().storeNow());
         if (!move.matches(snapshot)) return completed(new ZLinkAuthorityConflict(snapshot));
         var target = move.targetDescriptor();
         var allocation = current.allocation();
@@ -780,7 +781,7 @@ final class ZLinkProviderAuthorityRepository {
                 || current.relocation() == null
                 || !current.relocation().relocationId().equals(participant.aggregateId())
                 || !Arrays.equals(current.payload(), put.payload())) {
-            return projectRead(found, cancellation)
+            return projectRead(rowKey, found, cancellation)
                     .thenApply(
                             visible ->
                                     new ZLinkAuthorityConflict(
@@ -898,7 +899,7 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkStoreKey rowKey,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         return provider.read(rowKey, cancellation)
-                .thenCompose(read -> projectRead(read, cancellation))
+                .thenCompose(read -> projectRead(rowKey, read, cancellation))
                 .thenApply(ZLinkAuthorityConflict::new);
     }
 
@@ -982,6 +983,7 @@ final class ZLinkProviderAuthorityRepository {
                                         visible.thenCompose(
                                                 ignored ->
                                                         projectRead(
+                                                                        item.key(),
                                                                         new ZLinkStoreReadFound(
                                                                                 item.value()),
                                                                         adapt(cancellation))
@@ -1030,8 +1032,8 @@ final class ZLinkProviderAuthorityRepository {
                 .thenCompose(
                         read -> {
                             if (read instanceof ZLinkStoreReadFound found) {
-                                AuthorityRecord record = decode(found.value().bytes());
-                                ZLinkAuthoritySnapshot current = snapshot(found.value());
+                                AuthorityRecord record = decodeStored(key, found.value().bytes());
+                                ZLinkAuthoritySnapshot current = snapshot(record, found.value().version().value(), found.value().storeNow());
                                 if (current.allocation().objectKind() != request.objectKind()
                                         || !current.allocation()
                                                 .stableType()
@@ -1070,6 +1072,7 @@ final class ZLinkProviderAuthorityRepository {
                                                             case OWNER_LIVE, NOT_RECLAIMABLE ->
                                                                     record.aggregate() != null
                                                                             ? projectRead(
+                                                                                            key,
                                                                                             read,
                                                                                             opaqueCancellation)
                                                                                     .thenApply(
@@ -1231,7 +1234,7 @@ final class ZLinkProviderAuthorityRepository {
                             // The competing claim may be gone by the time the caller sees it.
                             // Classify this conflict using the authority observed here.
                             if (current instanceof ZLinkStoreReadFound) {
-                                return projectRead(current, opaqueCancellation)
+                                return projectRead(key, current, opaqueCancellation)
                                         .thenApply(ZLinkObjectConflict::new);
                             }
                             return requireLiveOwner(
@@ -1326,9 +1329,9 @@ final class ZLinkProviderAuthorityRepository {
                                     && !discarded.sameIncarnation(snapshot(found.value())))
                                 return completed(true);
                             if ((discarded == null || expectedStoreVersion != null)
-                                    && !canRebuild(read, expectedStoreVersion, null))
+                                    && !canRebuild(rowKey, read, expectedStoreVersion, null))
                                 return completed(false);
-                            var current = decode(found.value().bytes());
+                            var current = decodeStored(rowKey, found.value().bytes());
                             if (request != null
                                     && (current.allocation().objectKind() != request.objectKind()
                                             || !current.allocation()
@@ -1395,8 +1398,8 @@ final class ZLinkProviderAuthorityRepository {
                                 current.payload(), current.allocation());
         CompletionStage<ZLinkAuthorityReadResult> evidence =
                 current.aggregate() == null
-                        ? completed(snapshot(authority.value()))
-                        : projectRead(authority, cancellation);
+                        ? completed(snapshot(current, authority.value().version().value(), authority.value().storeNow()))
+                        : projectRead(authorityKey, authority, cancellation);
         return evidence.thenCompose(
                 projected -> {
                     var ownerEvidence = (ZLinkAuthoritySnapshot) projected;
@@ -1624,13 +1627,14 @@ final class ZLinkProviderAuthorityRepository {
                             var page = ((ZLinkStoreScanPageResult) result).value();
                             CompletionStage<Void> pageRead = completed(null);
                             for (var item : page.items()) {
-                                var record = decode(item.value().bytes());
+                                var record = decodeStored(item.key(), item.value().bytes());
                                 if (record.allocation().objectKind()
                                         != ZLinkPlacementObjectKind.ACTOR) continue;
                                 pageRead =
                                         pageRead.thenCompose(
                                                 ignored ->
                                                         projectRead(
+                                                                        item.key(),
                                                                         new ZLinkStoreReadFound(
                                                                                 item.value()),
                                                                         cancellation)
@@ -1858,7 +1862,7 @@ final class ZLinkProviderAuthorityRepository {
                             if (!(read instanceof ZLinkStoreReadFound found)) {
                                 return completed(ZLinkObjectCommitResult.STALE);
                             }
-                            AuthorityRecord current = decode(found.value().bytes());
+                            AuthorityRecord current = decodeStored(key, found.value().bytes());
                             if (current.aggregate() != null) {
                                 return completed(ZLinkObjectCommitResult.STALE);
                             }
@@ -1909,7 +1913,7 @@ final class ZLinkProviderAuthorityRepository {
                             if (!(read instanceof ZLinkStoreReadFound found)) {
                                 return completed(ZLinkObjectAbortResult.STALE);
                             }
-                            AuthorityRecord current = decode(found.value().bytes());
+                            AuthorityRecord current = decodeStored(key, found.value().bytes());
                             if (current.aggregate() != null
                                     || current.relocation() != null
                                     || !matches(found.value(), current, reservation)) {
@@ -2626,7 +2630,7 @@ final class ZLinkProviderAuthorityRepository {
                                                 var participant = request.participants().get(index);
                                                 var representative = rows.get(index);
                                                 var authority =
-                                                        decode(representative.value().bytes());
+                                                        decodeStored(representative.key(), representative.value().bytes());
                                                 var attempt =
                                                         ZLinkAuthorityRelocation.matchCommitAttempt(
                                                                 authority.relocation(),
@@ -2717,7 +2721,7 @@ final class ZLinkProviderAuthorityRepository {
                                             acceptedReplies,
                                             conditions,
                                             index ->
-                                                    decode(rows.get(index).value().bytes())
+                                                    decodeStored(rows.get(index).key(), rows.get(index).value().bytes())
                                                             .allocation());
                             return write(batch, opaqueCancellation)
                                     .thenCompose(
@@ -3443,7 +3447,7 @@ final class ZLinkProviderAuthorityRepository {
                             ZLinkStoreScanPage page = ((ZLinkStoreScanPageResult) result).value();
                             CompletionStage<Long> cleanup = completed(removed);
                             for (ZLinkStoreScanItem item : page.items()) {
-                                AuthorityRecord record = decode(item.value().bytes());
+                                AuthorityRecord record = decodeStored(item.key(), item.value().bytes());
                                 if (record.aggregate() != null
                                         || !record.ownerId().equals(owner.ownerId())
                                         || record.ownerLeaseGeneration()
@@ -3616,7 +3620,7 @@ final class ZLinkProviderAuthorityRepository {
             List<LoadedParticipant> rows) {
         for (int index = 0; index < rows.size(); index++) {
             ZLinkAggregateParticipant participant = request.participants().get(index);
-            AuthorityRecord record = decode(rows.get(index).value().bytes());
+            AuthorityRecord record = decodeStored(rows.get(index).key(), rows.get(index).value().bytes());
             AggregateParticipantMarker marker = record.aggregate();
             if (marker == null
                     || !marker.aggregateId().equals(fence.aggregateId())
@@ -3707,7 +3711,7 @@ final class ZLinkProviderAuthorityRepository {
                                                 "aggregate participant authority is missing during"
                                                         + " normalization"));
                             }
-                            AuthorityRecord current = decode(found.value().bytes());
+                            AuthorityRecord current = decodeStored(rowKey, found.value().bytes());
                             AggregateParticipantMarker marker = current.aggregate();
                             if (marker == null
                                     || !marker.aggregateId().equals(fence.aggregateId())
@@ -3817,7 +3821,7 @@ final class ZLinkProviderAuthorityRepository {
                             if (!(read instanceof ZLinkStoreReadFound found)) {
                                 return completed(AggregateMarkerInstallation.conflictResult());
                             }
-                            var current = decode(found.value().bytes());
+                            var current = decodeStored(rowKey, found.value().bytes());
                             boolean newOwner =
                                     participant.ownerTransition()
                                             == ZLinkAuthorityGenerationTransition.NEW_OWNER;
@@ -3971,7 +3975,7 @@ final class ZLinkProviderAuthorityRepository {
                         raced -> {
                             if (!(raced instanceof ZLinkStoreReadFound found)
                                     || !sameAggregateMarker(
-                                            decode(found.value().bytes()).aggregate(),
+                                            decodeStored(rowKey, found.value().bytes()).aggregate(),
                                             fence,
                                             index,
                                             request.participants().get(index))) {
@@ -4029,7 +4033,7 @@ final class ZLinkProviderAuthorityRepository {
                                                             return completed(ok);
                                                         }
                                                         AuthorityRecord current =
-                                                                decode(found.value().bytes());
+                                                                decodeStored(rowKey, found.value().bytes());
                                                         AggregateParticipantMarker marker =
                                                                 current.aggregate();
                                                         if (marker == null
@@ -4085,7 +4089,7 @@ final class ZLinkProviderAuthorityRepository {
                             ZLinkStoreScanPage page = ((ZLinkStoreScanPageResult) result).value();
                             CompletionStage<Boolean> cleared = completed(true);
                             for (ZLinkStoreScanItem item : page.items()) {
-                                AuthorityRecord record = decode(item.value().bytes());
+                                AuthorityRecord record = decodeStored(item.key(), item.value().bytes());
                                 AggregateParticipantMarker marker = record.aggregate();
                                 if (marker == null
                                         || !marker.aggregateId().equals(fence.aggregateId())
@@ -4153,7 +4157,7 @@ final class ZLinkProviderAuthorityRepository {
             String authorityKey,
             ZLinkAuthorityMutation mutation) {
         return spotMembershipFailure(
-                        decode(found.value().bytes()).payload(),
+                        decodeStored(key, found.value().bytes()).payload(),
                         next.payload(),
                         conditions,
                         adapt(cancellation))
@@ -4200,7 +4204,7 @@ final class ZLinkProviderAuthorityRepository {
                         read -> {
                             if (!(read instanceof ZLinkStoreReadFound found))
                                 return completed(ZLinkFrameworkErrorKind.NOT_FOUND);
-                            return projectRead(found, cancellation)
+                            return projectRead(key, found, cancellation)
                                     .thenCompose(
                                             projected -> {
                                                 var record = (ZLinkAuthoritySnapshot) projected;
@@ -4354,7 +4358,7 @@ final class ZLinkProviderAuthorityRepository {
                     continue;
                 }
             }
-            byte[] previousPayload = decode(rows.get(index).value().bytes()).payload();
+            byte[] previousPayload = decodeStored(rows.get(index).key(), rows.get(index).value().bytes()).payload();
             valid =
                     valid.thenCompose(
                             previous ->
@@ -4384,7 +4388,7 @@ final class ZLinkProviderAuthorityRepository {
                 .thenCompose(
                         result -> {
                             if (!(result instanceof ZLinkStoreWriteApplied applied)) {
-                                AuthorityRecord initial = decode(found.value().bytes());
+                                AuthorityRecord initial = decodeStored(key, found.value().bytes());
                                 return canRebuild(
                                                 key,
                                                 found.value().version().value(),
@@ -4434,18 +4438,18 @@ final class ZLinkProviderAuthorityRepository {
         return provider.read(key, cancellation)
                 .thenCompose(
                         read ->
-                                canRebuild(read, initialVersion, reservationId)
+                                canRebuild(key, read, initialVersion, reservationId)
                                         ? requireLiveOwner(owner, new ArrayList<>(), cancellation)
                                         : completed(false));
     }
 
     private static boolean canRebuild(
-            ZLinkStoreReadResult read, String initialVersion, String reservationId) {
+            ZLinkStoreKey key, ZLinkStoreReadResult read, String initialVersion, String reservationId) {
         if (initialVersion == null) return read instanceof ZLinkStoreReadMissing;
         if (!(read instanceof ZLinkStoreReadFound found)
                 || !found.value().version().value().equals(initialVersion)) return false;
         return reservationId == null
-                || decode(found.value().bytes())
+                || decodeStored(key, found.value().bytes())
                         .pendingCreation()
                         .map(ZLinkPendingObjectCreation::reservationId)
                         .filter(reservationId::equals)
@@ -4619,15 +4623,15 @@ final class ZLinkProviderAuthorityRepository {
     }
 
     private CompletionStage<ZLinkAuthorityReadResult> projectRead(
-            ZLinkStoreReadResult result,
+            ZLinkStoreKey key, ZLinkStoreReadResult result,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         if (!(result instanceof ZLinkStoreReadFound found)) {
-            return completed(toRead(result));
+            return completed(new ZLinkAuthorityMissing(((ZLinkStoreReadMissing) result).storeNow()));
         }
-        AuthorityRecord record = decode(found.value().bytes());
+        AuthorityRecord record = decodeStored(key, found.value().bytes());
         AggregateParticipantMarker marker = record.aggregate();
         if (marker == null) {
-            return completed(snapshot(found.value()));
+            return completed(snapshot(record, found.value().version().value(), found.value().storeNow()));
         }
         ZLinkAggregateFence fence =
                 new ZLinkAggregateFence(marker.aggregateId(), marker.aggregateGeneration());
@@ -4890,6 +4894,22 @@ final class ZLinkProviderAuthorityRepository {
             case "instanceSpot" -> ZLinkPlacementObjectKind.INSTANCE_SPOT;
             default -> throw new IllegalStateException("Unrecognized objectKind: " + value);
         };
+    }
+
+    private static AuthorityRecord decodeStored(ZLinkStoreKey key, byte[] bytes) {
+        AuthorityRecord record;
+        try {
+            record = decode(bytes);
+        } catch (IllegalStateException invalid) {
+            throw ZLinkAuthoritySnapshot.unreadable(decodeAuthorityKey(key), invalid);
+        }
+        boolean readable = record.allocation().objectKind() == ZLinkPlacementObjectKind.ACTOR
+                ? new ZLinkActorAuthorityPayloadCodec().decode(record.payload()).isPresent()
+                : new ZLinkServiceAuthorityPayloadCodec().decode(record.payload()).isPresent();
+        if (!readable) {
+            throw ZLinkAuthoritySnapshot.unreadable(decodeAuthorityKey(key), null);
+        }
+        return record;
     }
 
     static AuthorityRecord decode(byte[] bytes) {

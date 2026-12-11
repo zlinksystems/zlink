@@ -177,11 +177,8 @@ public final class ZLinkActorCreationCoordinator
                                                         instanceof
                                                         ZLinkAuthoritySnapshot snapshot) {
                                                     var authority =
-                                                            authorities
-                                                                    .decode(snapshot.payload())
-                                                                    .orElse(null);
-                                                    if (authority != null
-                                                            && authority.actorId().equals(actorId)
+                                                            snapshot.requireActor(actorId);
+                                                    if (authority.actorId().equals(actorId)
                                                             && authority
                                                                     .stableType()
                                                                     .equals(actorType)
@@ -482,13 +479,7 @@ public final class ZLinkActorCreationCoordinator
                             ZLinkFrameworkErrorKind.ALREADY_EXISTS, "Actor already exists"));
         }
         var authority =
-                authorities
-                        .decode(snapshot.payload())
-                        .orElseThrow(
-                                () ->
-                                        frameworkFailure(
-                                                ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
-                                                "Actor authority payload is invalid"));
+                snapshot.requireActor(actorId);
         if (!authority.actorId().equals(actorId) || !authority.stableType().equals(actorType)) {
             return failed("Actor authority identity does not match");
         }
@@ -710,9 +701,7 @@ public final class ZLinkActorCreationCoordinator
                         envelope,
                         request.intent().deadlineUnixMs());
         var current =
-                authorities
-                        .decode(snapshot.payload())
-                        .orElseThrow(() -> stale("invalid Actor authority"));
+                snapshot.requireActor(request.intent().actorId());
         byte[] ready =
                 authorities.encode(
                         ZLinkActorAuthorityPayloadCodec.State.READY,
@@ -763,9 +752,7 @@ public final class ZLinkActorCreationCoordinator
                 snapshot.pendingCreation()
                         .orElseThrow(() -> unavailable("Actor creation projection is missing"));
         var authority =
-                authorities
-                        .decode(snapshot.payload())
-                        .orElseThrow(() -> stale("invalid Actor authority"));
+                snapshot.requireActor(request.intent().actorId());
         boolean current =
                 authority.state() == ZLinkActorAuthorityPayloadCodec.State.CREATING
                         && authority.actorId().equals(request.intent().actorId())

@@ -1,7 +1,11 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 
 import java.time.Instant;
@@ -129,6 +133,26 @@ public record ZLinkAuthoritySnapshot(
                                 spot.state() == ZLinkServiceAuthorityPayloadCodec.State.READY
                                         && spot.activationRecoveryState().isEmpty())
                 .isPresent();
+    }
+
+    public ZLinkActorAuthorityPayloadCodec.ActorAuthority requireActor(String actorId) {
+        return new ZLinkActorAuthorityPayloadCodec().decode(payload)
+                .orElseThrow(() -> unreadable(ZLinkAuthorityKeyCodec.actor(actorId), null));
+    }
+
+    public ZLinkServiceAuthorityPayloadCodec.SpotAuthority requireSpot(String spotId) {
+        return new ZLinkServiceAuthorityPayloadCodec().decode(payload)
+                .orElseThrow(() -> unreadable(ZLinkAuthorityKeyCodec.spot(spotId), null));
+    }
+
+    static ZLinkFrameworkException unreadable(String authorityKey, Throwable cause) {
+        var identity = ZLinkAuthorityKeyCodec.decode(authorityKey);
+        ZLinkStoreKey storeKey = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
+        String message = "Unreadable authority record kind=" + identity.kind()
+                + " id=" + identity.id() + " storeKey=" + storeKey.value().replace("\0", "\\0");
+        System.getLogger(ZLinkAuthoritySnapshot.class.getName())
+                .log(System.Logger.Level.ERROR, message, cause);
+        return new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DATA_LOST, message, cause);
     }
 
     @Override

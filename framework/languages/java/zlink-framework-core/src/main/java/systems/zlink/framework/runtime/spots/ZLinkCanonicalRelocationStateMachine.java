@@ -2782,9 +2782,8 @@ final class ZLinkCanonicalRelocationStateMachine
                 restorePrimary = hasState;
                 primarySnapshot = snapshot;
                 if (kind == ZLinkPlacementObjectKind.ACTOR.value()) {
-                    var actor = new ZLinkActorAuthorityPayloadCodec().decode(snapshot.payload());
-                    if (actor.isPresent() && actor.orElseThrow().currentSpotKind() == 2) {
-                        var membership = actor.orElseThrow();
+                    var membership = snapshot.requireActor(objectId);
+                    if (membership.currentSpotKind() == 2) {
                         targetSpotId = membership.currentSpotId();
                         actorSpotGeneration = membership.currentSpotGeneration();
                         actorSpotKind = membership.currentSpotKind();

@@ -67,8 +67,6 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
     //  not support the exact seal/high-water barrier.
     private final ZLinkSessionRelocationPeerClient sessionSealer;
     private final Duration sessionRelocationSealTimeout;
-    private final ZLinkActorAuthorityPayloadCodec authorities =
-            new ZLinkActorAuthorityPayloadCodec();
 
     ZLinkStandaloneActorRelocationSourceBuilder(
             String meshName,
@@ -705,14 +703,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                 "Actor authority is not Ready on the source: "
                                                         + key));
                             }
-                            var authority =
-                                    authorities
-                                            .decode(snapshot.payload())
-                                            .orElseThrow(
-                                                    () ->
-                                                            new IllegalStateException(
-                                                                    "Actor authority payload is"
-                                                                            + " invalid"));
+                            var authority = snapshot.requireActor(actorId);
                             String stableType = actors.actorType(actorId);
                             var factory = factories.get(stableType);
                             if (factory == null) {

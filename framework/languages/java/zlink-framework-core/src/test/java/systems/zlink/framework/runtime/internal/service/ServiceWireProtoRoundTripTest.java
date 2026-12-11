@@ -55,7 +55,7 @@ final class ServiceWireProtoRoundTripTest {
     @Test
     void operationIdRetainsBothUnsignedHalves() throws Exception {
         var record = ServiceWireV1.ServiceRecord.parseFrom(
-                golden("stateful-message-v2.json", "canonical", "actorSend"));
+                golden("stateful-message-v2.json", "canonical", "actorSend-plain"));
         var actor = record.getActorSend().toBuilder();
         actor.getOperationBuilder().setHigh(Long.MIN_VALUE).setLow(-1L);
         byte[] head = record.toBuilder().setActorSend(actor).build().toByteArray();
