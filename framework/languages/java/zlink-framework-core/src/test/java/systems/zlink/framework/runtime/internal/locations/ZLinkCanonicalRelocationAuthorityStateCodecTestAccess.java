@@ -1,11 +1,48 @@
 package systems.zlink.framework.runtime.internal.locations;
 
-import systems.zlink.contracts.core.RoutingId;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.CodedInputStream;
+import com.google.protobuf.CodedOutputStream;
 
+import systems.zlink.contracts.core.RoutingId;
+import zlink.framework.service.v1.ServiceWireV1;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.HexFormat;
 import java.util.UUID;
 
 public final class ZLinkCanonicalRelocationAuthorityStateCodecTestAccess {
     private ZLinkCanonicalRelocationAuthorityStateCodecTestAccess() {}
+
+    public static byte[] goldenRoot(UUID relocation) {
+        try {
+            var fixture = new ObjectMapper().readTree(
+                    Files.readString(ZLinkWireFiles.golden("relocation-envelope-v2.json")));
+            var stream = HexFormat.of().parseHex(
+                    fixture.path("canonical").get(0).path("streamHex").asText());
+            var input = CodedInputStream.newInstance(stream);
+            int length = input.readRawVarint32();
+            var header = ServiceWireV1.RelocationRecordHeader.parseFrom(input.readRawBytes(length));
+            var root = header.getRoot().toBuilder().setRelocation(
+                    ServiceWireV1.RelocationId.newBuilder()
+                            .setHigh(relocation.getMostSignificantBits())
+                            .setLow(relocation.getLeastSignificantBits()));
+            byte[] changed = header.toBuilder().setRoot(root).build().toByteArray();
+            var bytes = new ByteArrayOutputStream(stream.length);
+            var output = CodedOutputStream.newInstance(bytes);
+            output.writeUInt32NoTag(changed.length);
+            output.writeRawBytes(changed);
+            int consumed = input.getTotalBytesRead();
+            output.writeRawBytes(stream, consumed, stream.length - consumed);
+            output.flush();
+            return bytes.toByteArray();
+        } catch (IOException failure) {
+            throw new IllegalStateException("Failed to read the v2 relocation fixture", failure);
+        }
+    }
 
     public static byte[] publish(
             byte[] authorityPayload,
