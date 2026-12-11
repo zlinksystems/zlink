@@ -280,10 +280,10 @@ void verify_unadmitted_request_is_dropped_without_framework_queue ()
     source.set_routing_id (zlink::routing_id_t::from ("overflow-source"));
     source.connect (target.endpoint ());
 
-    const auto payload = protocol::encode_application_payload (
-      {"DeferredRequest", "application/json", bytes ("request")});
-    auto header = zlink::message_t::from (protocol::encode_node_request_header (1));
-    auto body = zlink::message_t::from (payload);
+    const protocol::application_payload_t payload{"DeferredRequest", "application/json",
+                                                   bytes ("request")};
+    auto body = protocol::encode_service_payload_frame (payload);
+    auto header = protocol::encode_route_mesh_send ({}, payload, body.size (), 1);
     auto request =
       std::move (source.request ().message (header).message (body)).timeout (5s).async ().reply;
 

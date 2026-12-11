@@ -344,7 +344,9 @@ void verify_relocation_assembly_rejects_mismatched_identity_chunk ()
       "coordinator", 7, bytes ("coordinator-node"), 9, "store-v1"};
     const protocol::relocation_object_t object{
       protocol::relocation_object_kind_t::actor, {}, "assembly-actor", 2, 4};
-    const std::vector<std::uint8_t> payload = bytes ("assembly-payload");
+    const protocol::relocation_envelope_t envelope{
+      relocation, object, 1, {{1, true, bytes ("assembly-payload")}}};
+    const auto payload = protocol::encode_relocation_envelope (envelope);
     const auto manifest = stateful::plan_relocation_payload (payload, payload.size ());
     assert (manifest.chunk_count == 1);
 
@@ -377,7 +379,7 @@ void verify_relocation_assembly_rejects_mismatched_identity_chunk ()
     assert (assembly.accept (matching) == stateful::relocation_assembly_result_t::completed);
     assert (assembly.complete ());
     assert (!assembly.failed ());
-    assert (assembly.take_payload () == payload);
+    assert (assembly.take_envelope () == envelope);
 }
 
 // Spec 28 §12: "On a checksum mismatch, the target doesn't proceed to CAS,
@@ -394,7 +396,9 @@ void verify_relocation_assembly_rejects_checksum_mismatch ()
       "coordinator", 7, bytes ("coordinator-node"), 9, "store-v1"};
     const protocol::relocation_object_t object{
       protocol::relocation_object_kind_t::actor, {}, "checksum-actor", 2, 4};
-    const std::vector<std::uint8_t> honest_payload = bytes ("honest-payload");
+    const protocol::relocation_envelope_t envelope{
+      relocation, object, 1, {{1, true, bytes ("honest-payload")}}};
+    const auto honest_payload = protocol::encode_relocation_envelope (envelope);
     // The manifest declares the checksum of the honest payload, exactly as
     // the source's plan_relocation_payload would when the sender computes
     // it from its own captured bytes.
@@ -408,7 +412,8 @@ void verify_relocation_assembly_rejects_checksum_mismatch ()
     // bytes that don't hash to the manifest's checksum -- the contracted
     // fault-injection point spec 28 §12 describes: the wire bytes a target
     // actually receives diverge from what its own manifest declares.
-    const std::vector<std::uint8_t> corrupted_payload = bytes ("dishonest-payloadX");
+    auto corrupted_payload = honest_payload;
+    corrupted_payload.back () ^= 1;
     auto corrupted_chunk = stateful::make_relocation_state_chunk (
       relocation, 41, coordinator, object, corrupted_payload, 0, honest_payload.size ());
     assert (corrupted_chunk.chunk_data != honest_payload);
@@ -423,7 +428,7 @@ void verify_relocation_assembly_rejects_checksum_mismatch ()
     // and holds nothing an accidental subsequent read could restore from.
     assert (assembly.failed ());
     assert (!assembly.complete ());
-    assert (assembly.take_payload ().empty ());
+    assert (!assembly.take_envelope ());
 }
 
 void verify_relocation_id_generation_retries_collisions ()

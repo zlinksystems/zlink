@@ -311,9 +311,9 @@ void verify_route_internal_packets_precede_application_dispatch ()
       runtime::mesh::service_mailbox_t::application_owner (host::owner_kind_t::node),
       runtime::mesh::service_mailbox_domain_t::application,
       {zlink::message_t::from (runtime::protocol::encode_node_send_header ()),
-       zlink::message_t::from (runtime::protocol::encode_application_payload (
+       runtime::protocol::encode_service_payload_frame (
          runtime::protocol::application_payload_t::from_parts (
-           std::move (node_send_parts).take_items ())))},
+           std::move (node_send_parts).take_items ()))},
       zlink::routing_id_t::from ("route-source").to_bytes (), std::nullopt, 0, {}, {}, [] {});
     assert (
       node->native_node ().transport ().mailbox ().try_enqueue (std::move (node_send_record)));

@@ -89,10 +89,11 @@ class EndedRouteClaim : public testing::Test
         header.message_name = "Order";
         auto parts = messaging::envelope_codec_t{}.encode_raw_body_parts (
           header, zlink::message_t::from ("1"));
+        auto application = wire::application_payload_t::from_parts (std::move (parts).take_items ());
+        auto payload = wire::encode_service_payload_frame (application);
         source.send ()
-          .message (wire::encode_channel_send_header_message ("orders"))
-          .message (wire::encode_application_payload_message (
-            wire::application_payload_t::from_parts (std::move (parts).take_items ())))
+          .message (wire::encode_route_mesh_send ("orders", application, payload.size ()))
+          .message (std::move (payload))
           .submit ();
     }
 
