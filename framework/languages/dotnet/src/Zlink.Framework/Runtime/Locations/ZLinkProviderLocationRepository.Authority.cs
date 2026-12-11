@@ -239,7 +239,6 @@ internal sealed partial class ZLinkProviderLocationRepository
             AuthorityMeta? meta = null;
             if (mutation is ZLinkAuthorityMutation.Restore restore)
             {
-                ValidateAuthorityPayload(restore.Payload);
                 if (
                     current.Snapshot.OwnerId != restore.ExpectedOwner.OwnerId
                     || current.Snapshot.OwnerLeaseGeneration
@@ -292,7 +291,6 @@ internal sealed partial class ZLinkProviderLocationRepository
             else
             {
                 var put = (ZLinkAuthorityMutation.Put)mutation;
-                ValidateAuthorityPayload(put.Payload);
                 if (
                     (
                         await AddMembershipCommitConditionsAsync(
@@ -1255,7 +1253,6 @@ internal sealed partial class ZLinkProviderLocationRepository
             AuthorityMeta? readyMeta = null;
             if (completion is ZLinkObjectCreationCompletion.Created created)
             {
-                ValidateAuthorityPayload(created.ReadyPayload);
                 if (
                     (
                         await AddMembershipCommitConditionsAsync(
@@ -3189,7 +3186,6 @@ internal sealed partial class ZLinkProviderLocationRepository
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(reservation);
-        ValidateAuthorityPayload(readyPayload);
         var counterRetry = 0;
         var retryDeadline = operationDeadline is null
             ? Stopwatch.GetElapsedTime(0) + WriteConflictRetryWindow
@@ -3718,12 +3714,6 @@ internal sealed partial class ZLinkProviderLocationRepository
     private static void ValidateAuthorityKey(ZLinkAuthorityKey key) =>
         ArgumentException.ThrowIfNullOrWhiteSpace(key.Value);
 
-    private static void ValidateAuthorityPayload(ReadOnlyMemory<byte> payload)
-    {
-        if (payload.Length > ZLinkLocationStoreLimits.MaximumValueBytes)
-            throw new ArgumentOutOfRangeException(nameof(payload));
-    }
-
     private static void ValidateReservation(ZLinkObjectReservationRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -3795,21 +3785,22 @@ internal sealed partial class ZLinkProviderLocationRepository
     private static byte[] Encode(AuthorityMeta meta)
     {
         var encoded = Encode<AuthorityMeta>(meta);
-        RequireAuthorityRecordWithinStoreLimit(encoded.Length);
-        return encoded;
-    }
-
-    private static void RequireAuthorityRecordWithinStoreLimit(int encodedBytes)
-    {
-        if (encodedBytes > ZLinkLocationStoreLimits.MaximumValueBytes)
+        if (encoded.Length > ZLinkLocationStoreLimits.MaximumValueBytes)
             throw new ArgumentException(
                 "The encoded authority record exceeds the Location Store value limit.",
                 "request"
             );
+        return encoded;
     }
 
-    // Lets the in-process store apply the same decision to the same encoded form.
-    internal static void RequireAuthorityRecordWithinStoreLimit(ZLinkAuthoritySnapshot snapshot) =>
+    internal static void RequireAuthorityRecordWithinStoreLimit(
+        ZLinkAuthoritySnapshot snapshot,
+        ParticipantMarker? participant = null
+    )
+    {
+        var aggregate = ZLinkAuthorityAggregateCodec.Replace(null, snapshot.Relocation);
+        if (participant is not null)
+            aggregate = ZLinkAuthorityAggregateCodec.WithParticipant(aggregate, participant);
         _ = Encode(
             new AuthorityMeta(
                 snapshot.Payload.ToArray(),
@@ -3820,7 +3811,12 @@ internal sealed partial class ZLinkProviderLocationRepository
                 snapshot.Allocation,
                 snapshot.ReservedCreation
             )
+            {
+                Aggregate = aggregate,
+                VisibleStoreVersion = participant is null ? null : snapshot.StoreVersion,
+            }
         );
+    }
 
     private static byte[] EncodeGenerationCounter(ulong value) =>
         Encoding.UTF8.GetBytes(value.ToString(CultureInfo.InvariantCulture));

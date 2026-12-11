@@ -147,6 +147,153 @@ public sealed class InMemoryLocationStoreTests
         Assert.Equal(2UL, next.Reservation.ObjectGeneration);
     }
 
+    [Theory]
+    [InlineData("commit")]
+    [InlineData("complete")]
+    [InlineData("put")]
+    [InlineData("restore")]
+    public async Task AuthorityWritesRejectOversizeEncodedRecords(string write)
+    {
+        var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA);
+        var key = AuthorityKey("oversize-write");
+        var reservation = Assert
+            .IsType<ZLinkObjectReserveResult.Reserved>(
+                await ReserveAuthorityAsync(store, OwnerA, "oversize-write")
+            )
+            .Reservation;
+        var payload = new byte[800_000];
+        var operation = new ZLinkCreationOperationId(RoutingId.From("node-1"), 1, 0, 1);
+        var terminal = new ZLinkCreationTerminalPublication(
+            operation,
+            new byte[] { 1 },
+            DateTimeOffset.UtcNow.AddMinutes(5)
+        );
+        var before = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
+            .Snapshot;
+        if (write is "put" or "restore")
+            before = Assert
+                .IsType<ZLinkObjectCommitResult.Committed>(
+                    await store.CommitAsync(reservation, new byte[] { 0x22 })
+                )
+                .Snapshot;
+
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+        {
+            switch (write)
+            {
+                case "commit":
+                    await store.CommitAsync(reservation, payload);
+                    break;
+                case "complete":
+                    await store.CompleteCreationAsync(
+                        reservation,
+                        new ZLinkObjectCreationCompletion.Created(payload, terminal)
+                    );
+                    break;
+                case "put":
+                    await store.CompareExchangeAuthorityAsync(
+                        key,
+                        before.StoreVersion,
+                        new ZLinkAuthorityMutation.Put(
+                            payload,
+                            ZLinkAuthorityGenerationTransition.Preserve,
+                            null,
+                            null
+                        )
+                    );
+                    break;
+                case "restore":
+                    await store.CompareExchangeAuthorityAsync(
+                        key,
+                        before.StoreVersion,
+                        new ZLinkAuthorityMutation.Restore(
+                            payload,
+                            new(before.OwnerId, before.OwnerLeaseGeneration)
+                        )
+                    );
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(write));
+            }
+        });
+
+        var after = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
+            .Snapshot;
+        Assert.Equal(before.StoreVersion, after.StoreVersion);
+        Assert.Equal(before.Payload.ToArray(), after.Payload.ToArray());
+        Assert.Equal(
+            before.ReservedCreation is not null,
+            (await store.ReadCreationRequestAsync(reservation.ReservationVersion)).HasValue
+        );
+        Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
+            await store.ReadCreationTerminalAsync(operation)
+        );
+    }
+
+    [Fact]
+    public async Task OversizeAggregatePrepareLeavesAllAuthorityRecordsUnchanged()
+    {
+        var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA);
+        var first = await CreateAuthorityAsync(store, OwnerA, "aggregate-first");
+        var reservation = Assert
+            .IsType<ZLinkObjectReserveResult.Reserved>(
+                await ReserveAuthorityAsync(store, OwnerA, "aggregate-second")
+            )
+            .Reservation;
+        // This record fits without a participant marker. Preparation adds one.
+        var second = Assert
+            .IsType<ZLinkObjectCommitResult.Committed>(
+                await store.CommitAsync(reservation, new byte[786_050])
+            )
+            .Snapshot;
+        var firstKey = AuthorityKey("aggregate-first");
+        var secondKey = AuthorityKey("aggregate-second");
+        var prepare = new ZLinkAggregatePrepareRequest(
+            Guid.NewGuid(),
+            1,
+            [
+                new(
+                    firstKey,
+                    first.StoreVersion,
+                    ZLinkAuthorityGenerationTransition.Preserve,
+                    new byte[] { 0x33 },
+                    ReadOnlyMemory<byte>.Empty
+                ),
+                new(
+                    secondKey,
+                    second.StoreVersion,
+                    ZLinkAuthorityGenerationTransition.Preserve,
+                    new byte[] { 0x33 },
+                    ReadOnlyMemory<byte>.Empty
+                ),
+            ],
+            new byte[32],
+            first.Allocation.Descriptor,
+            first.Allocation.DescriptorLifecycleGeneration,
+            new(0, 0, null),
+            new(first.OwnerId, first.OwnerLeaseGeneration)
+        );
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            store.PrepareAggregateAsync(prepare).AsTask()
+        );
+
+        foreach (var (key, before) in new[] { (firstKey, first), (secondKey, second) })
+        {
+            var after = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
+                .Snapshot;
+            Assert.Equal(before.StoreVersion, after.StoreVersion);
+            Assert.Equal(before.Payload.ToArray(), after.Payload.ToArray());
+        }
+        Assert.Equal(
+            ZLinkAggregateAbortResult.Stale,
+            await store.AbortAggregateAsync(new(prepare.AggregateId, prepare.AggregateGeneration))
+        );
+    }
+
     [Fact]
     public async Task Authority_Reserve_Issues_Monotonic_Generations_And_Rejects_Live_Key()
     {

@@ -337,7 +337,36 @@ internal sealed record ZLinkObjectReservation(
     ZLinkMeshNodeDescriptorKey TargetDescriptor,
     ulong TargetNodeLifecycleGeneration,
     ZLinkLocationOwnerToken TargetOwner
-);
+)
+{
+    internal async ValueTask<(
+        ZLinkCreationTerminalRecord? Terminal,
+        ZLinkAuthoritySnapshot? Snapshot
+    )> ReadCreationStateAsync(
+        IZLinkLocationRepository repository,
+        ZLinkCreationOperationId operation,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            var replay = await repository
+                .ReadCreationTerminalAsync(operation, cancellationToken)
+                .ConfigureAwait(false);
+            if (replay is ZLinkCreationTerminalReadResult.Found retained)
+                return (retained.Record, null);
+            var authority = await repository
+                .ReadAuthorityAsync(Key, cancellationToken)
+                .ConfigureAwait(false);
+            return (null, (authority as ZLinkAuthorityReadResult.Found)?.Snapshot);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await repository.AbortAsync(this, CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+}
 
 internal readonly record struct ZLinkCreationOperationId(
     RoutingId SourceNodeRid,

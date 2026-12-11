@@ -1,4 +1,7 @@
+using System.Security.Cryptography;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Actors;
@@ -12,7 +15,7 @@ public sealed partial class ActorManagerProductionTests
     private const string CreationRequestKeyPrefix = "creation-request\0";
 
     /// <summary>
-    /// Location runtime section 7: a missing, shorter or SHA-256-mismatching creation request
+    /// Location runtime section 7: a missing or invalid creation request
     /// record never reaches the factory; the Actor creation completes as one Failed terminal
     /// (ActorCreateFailed), the authority and the record are gone and capacity is returned.
     /// </summary>
@@ -20,6 +23,8 @@ public sealed partial class ActorManagerProductionTests
     [InlineData("missing")]
     [InlineData("size")]
     [InlineData("sha256")]
+    [InlineData("envelope")]
+    [InlineData("reference")]
     public async Task InvalidActorCreationRequestRecordRecordsFailed(string damage)
     {
         TestActorFactory.Reset();
@@ -53,7 +58,18 @@ public sealed partial class ActorManagerProductionTests
                     ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
                 )
             );
-            Assert.Single(await ScanItemsAsync(inner, "creation-terminal\0"));
+            var terminal = Assert.Single(await ScanItemsAsync(inner, "creation-terminal\0"));
+            Assert.True(
+                ZLinkActorCreationTerminalCodec.TryDecode(
+                    terminal.Value.Bytes,
+                    runtime.Registration.Codecs,
+                    out var decoded
+                )
+            );
+            Assert.Equal(
+                ServiceWireConstants.FrameworkErrorCode.ActorCreateFailed,
+                decoded.FailureCode
+            );
             Assert.Empty(await ScanItemsAsync(inner, CreationRequestKeyPrefix));
             Assert.Equal(
                 (0L, 0L),
@@ -111,7 +127,7 @@ public sealed partial class ActorManagerProductionTests
 
             Damaged = true;
             var changed = record.Bytes.ToArray();
-            if (damage == "sha256")
+            if (damage is "sha256" or "envelope")
                 changed[0] ^= 0xFF;
             else if (damage == "size")
                 changed = [.. changed, 0];
@@ -120,10 +136,33 @@ public sealed partial class ActorManagerProductionTests
                     ? request.Conditions.Where(condition => !TargetsRecord(condition, record.Key))
                     : request.Conditions;
             var mutations = request.Mutations.Select(mutation =>
-                mutation != record ? mutation
-                : damage == "missing" ? null
-                : new ZLinkStoreMutation.Put(record.Key, changed, record.Retention)
-            );
+            {
+                if (mutation == record)
+                    return damage == "missing"
+                        ? null
+                        : new ZLinkStoreMutation.Put(record.Key, changed, record.Retention);
+                if (
+                    damage is "reference" or "envelope"
+                    && mutation is ZLinkStoreMutation.Put authority
+                    && authority.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                )
+                {
+                    var json = JsonNode.Parse(authority.Bytes.Span)!;
+                    var pending = json["pendingCreation"]!;
+                    if (damage == "reference")
+                        pending["requestContentReference"] = "unknown";
+                    else
+                        pending["requestSha256"] = Convert
+                            .ToHexString(SHA256.HashData(changed))
+                            .ToLowerInvariant();
+                    return new ZLinkStoreMutation.Put(
+                        authority.Key,
+                        System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(json),
+                        authority.Retention
+                    );
+                }
+                return mutation;
+            });
             return inner.WriteAsync(
                 new ZLinkStoreWriteRequest(
                     conditions.ToArray(),

@@ -1041,7 +1041,14 @@ internal sealed class ZLinkSpotNodeCatalog(
             if (invokeCreate)
             {
                 var creation = await _activationFactory
-                    .CreateAsync(spotType, nativeSpot, requestedSpotId, request, cancellationToken)
+                    .CreateAsync(
+                        spotType,
+                        nativeSpot,
+                        requestedSpotId,
+                        request,
+                        cancellationToken,
+                        durableCreation: true
+                    )
                     .ConfigureAwait(false);
                 activation = creation.Activation;
                 response = creation.Response;

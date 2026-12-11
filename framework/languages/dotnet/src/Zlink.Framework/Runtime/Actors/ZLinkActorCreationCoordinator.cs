@@ -68,6 +68,7 @@ internal sealed class ZLinkActorCreationCoordinator(
         CancellationToken cancellationToken
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var factoryType = ResolveActorFactory(actorType);
         state.BeginReservedCreation();
         try
@@ -82,15 +83,16 @@ internal sealed class ZLinkActorCreationCoordinator(
                                 actorId,
                                 factoryType,
                                 createRequest,
-                                CancellationToken.None,
+                                cancellationToken,
                                 objectGeneration,
-                                authorityOwnerGeneration
+                                authorityOwnerGeneration,
+                                durableCreation: true
                             )
                             .AsTask(),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            var actor = await creation.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var actor = await creation.Task.ConfigureAwait(false);
             return new CreateActorResult(
                 actor,
                 creation.Created,
@@ -491,7 +493,8 @@ internal sealed class ZLinkActorCreationCoordinator(
         ZLinkMessage createRequest,
         CancellationToken cancellationToken,
         ulong? reservedGeneration = null,
-        ulong? reservedAuthorityOwnerGeneration = null
+        ulong? reservedAuthorityOwnerGeneration = null,
+        bool durableCreation = false
     )
     {
         await using var scope = services.CreateAsyncScope();
@@ -522,7 +525,11 @@ internal sealed class ZLinkActorCreationCoordinator(
         }
         catch (Exception activationFailure)
         {
+            if (durableCreation && !cancellationToken.IsCancellationRequested)
+                activationFailure = new ZLinkCreationApplicationException(activationFailure);
             await DestroyStagedNativeActorAsync(state, activationFailure).ConfigureAwait(false);
+            if (activationFailure is ZLinkCreationApplicationException)
+                throw activationFailure;
             throw;
         }
     }
