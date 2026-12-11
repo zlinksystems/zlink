@@ -193,6 +193,7 @@ direct, [ChannelName](02-glossary.ko.md#channelname), global
 | 수신 | handler context가 변경할 수 없는 [snapshot](02-glossary.ko.md#snapshot)을 제공한다 |
 | lifetime | [handler turn](02-glossary.ko.md#handler-turn)이 끝날 때까지 유효하며 보관하려면 application이 복사한다 |
 | malformed input | handler를 호출하지 않고 protocol 오류로 처리한다 |
+| 예약 key | `__zlink.`·`$zlink.`로 시작하는 key는 Framework만 쓴다. STREAM client가 보낸 metadata에 있으면 malformed input과 같이 protocol 오류로 처리하고 handler를 호출하지 않으며 다른 node로 전달하지 않는다. handler snapshot에는 예약 key가 보이지 않는다 |
 | reply | request metadata를 자동으로 복사하지 않으며 일반 reply에 metadata setter를 제공하지 않는다 |
 
 Metadata의 내부 frame 배치와 encoding은 공개 계약이 아니다. Framework는 payload와 metadata의

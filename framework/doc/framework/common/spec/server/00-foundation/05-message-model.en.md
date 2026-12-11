@@ -215,6 +215,7 @@ STREAM send/request all use the same contract.
 | Receiving | The handler context provides an unmodifiable [snapshot](02-glossary.en.md#snapshot) |
 | Lifetime | Valid until the [handler turn](02-glossary.en.md#handler-turn) ends; the application copies a value if it needs to keep it |
 | Malformed input | Treated as a protocol error, without calling the handler |
+| Reserved keys | Keys starting with `__zlink.` or `$zlink.` are written only by the Framework. When a STREAM client sends one in its metadata, it is treated like malformed input: a protocol error, the handler isn't called, and nothing is forwarded to another node. The handler snapshot never shows a reserved key |
 | Reply | Request metadata isn't auto-copied, and a regular reply provides no metadata setter |
 
 Metadata's internal frame layout and encoding aren't part of the public contract.
