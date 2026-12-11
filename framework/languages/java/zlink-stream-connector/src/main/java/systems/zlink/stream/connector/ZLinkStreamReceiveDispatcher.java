@@ -51,6 +51,9 @@ final class ZLinkStreamReceiveDispatcher {
         this.actors = actors;
     }
 
+    private final java.util.concurrent.atomic.AtomicLong unreliableDrops =
+            new java.util.concurrent.atomic.AtomicLong();
+
     void dispatch(ZLinkStreamTransportConnection owner, byte[] encodedHeader, byte[] payload) {
         ZLinkStreamWireProtocol.Header header = ZLinkStreamWireProtocol.decodeHeader(encodedHeader);
         if (header.kind() == ZLinkStreamWireProtocol.KIND_CONTROL) {
@@ -71,6 +74,9 @@ final class ZLinkStreamReceiveDispatcher {
                                         + header.correlationId());
             }
             dispatchControl(header, payload);
+            return;
+        }
+        if (header.unreliable() != null && !acceptUnreliable(header)) {
             return;
         }
         if (header.kind() == ZLinkStreamWireProtocol.KIND_SEND
@@ -141,6 +147,7 @@ final class ZLinkStreamReceiveDispatcher {
     enum Control {
         ACTOR_BOUND,
         ACTOR_UNBOUND,
+        ACTOR_GENERATION,
         SESSION_CLOSING,
         HEARTBEAT_PING,
         HEARTBEAT_PONG,
@@ -149,6 +156,7 @@ final class ZLinkStreamReceiveDispatcher {
         static Control decode(String name) {
             if (ZLinkStreamActorRegistry.BOUND.equals(name)) return ACTOR_BOUND;
             if (ZLinkStreamActorRegistry.UNBOUND.equals(name)) return ACTOR_UNBOUND;
+            if (ZLinkStreamActorRegistry.GENERATION.equals(name)) return ACTOR_GENERATION;
             if (ZLinkSessionClosingControl.NAME.equals(name)) return SESSION_CLOSING;
             if (HEARTBEAT_PING_NAME.equals(name)) return HEARTBEAT_PING;
             if (HEARTBEAT_PONG_NAME.equals(name)) return HEARTBEAT_PONG;
@@ -156,11 +164,44 @@ final class ZLinkStreamReceiveDispatcher {
         }
     }
 
+    /**
+     * Spec 5.6, same rule as UDP: an unreliable packet is accepted only when its binding generation
+     * equals the slot's current one (0 without a slot). Anything else is dropped and counted; the
+     * connection stays open.
+     */
+    private boolean acceptUnreliable(ZLinkStreamWireProtocol.Header header) {
+        if (ZLinkStreamAdmissionQueue.POSITION.equals(header.name())
+                || ZLinkStreamAdmissionQueue.TICKET.equals(header.name())) {
+            unreliableDrops.incrementAndGet();
+            return false;
+        }
+        int generation = 0;
+        if (header.actorSlot() != null) {
+            ZLinkStreamActorRegistry.DefaultActor actor = actors.actorOrNull(header.actorSlot());
+            if (actor == null || actor.bindingGeneration() == 0) {
+                unreliableDrops.incrementAndGet();
+                return false;
+            }
+            generation = actor.bindingGeneration();
+        }
+        if (header.unreliable().bindingGeneration() != generation) {
+            unreliableDrops.incrementAndGet();
+            return false;
+        }
+        return true;
+    }
+
+    /** Unreliable packets dropped by the generation rule (spec 5.6). */
+    long unreliableDrops() {
+        return unreliableDrops.get();
+    }
+
     private void dispatchControl(ZLinkStreamWireProtocol.Header header, byte[] payload) {
         Control control = Control.decode(header.name());
         switch (control) {
             case ACTOR_BOUND -> actors.bound(payload);
             case ACTOR_UNBOUND -> actors.unbound(payload);
+            case ACTOR_GENERATION -> actors.generation(payload);
             case SESSION_CLOSING -> {
                 // An invalid payload ends the receive path as a protocol violation (spec 32 §9).
                 ZLinkStreamCloseReason reason = ZLinkSessionClosingControl.decode(payload);

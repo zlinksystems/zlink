@@ -78,6 +78,48 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
     }
 
     @Test
+    void compressedUnreliableSendIsRejectedBeforeAnyRouteIsSubmitted() {
+        for (int channel : new int[] {0, 255}) {
+            AtomicInteger submits = new AtomicInteger();
+            var call =
+                    new ZLinkStreamSessionSendCall(
+                                    context(
+                                            stream(
+                                                    (method, arguments) -> {
+                                                        if (method.getName()
+                                                                .equals("sendUnreliableAsync")) {
+                                                            submits.incrementAndGet();
+                                                            return CompletableFuture
+                                                                    .completedFuture(null);
+                                                        }
+                                                        return defaultValue(method.getReturnType());
+                                                    })),
+                                    ZLinkFrameworkMultipartView.owned(Message.from("payload")),
+                                    "Packet",
+                                    Map.of(),
+                                    false,
+                                    ZLinkStreamCodec.JSON,
+                                    new ZLinkStreamCompressionCodec() {
+                                        @Override
+                                        public byte[] compress(byte[] payload) {
+                                            return payload;
+                                        }
+
+                                        @Override
+                                        public byte[] decompress(
+                                                byte[] payload, int maxDecompressedSize) {
+                                            return payload;
+                                        }
+                                    })
+                            .unreliable(channel)
+                            .compress();
+
+            assertThrows(IllegalArgumentException.class, call::submit);
+            assertEquals(0, submits.get());
+        }
+    }
+
+    @Test
     void callerCancellationKeepsSendPendingAndCleansUpOnPhysicalTerminal() {
         CompletableFuture<Void> physicalTerminal = new CompletableFuture<>();
         ZLinkBackendStreamSocket stream =

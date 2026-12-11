@@ -487,6 +487,117 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
+    private static byte[] unreliableFrame(
+            String packetName, int channel, int generation, Integer actorSlot) {
+        ZLinkStreamHeader send =
+                new ZLinkStreamHeader(
+                        ZLinkStreamMessageKind.SEND,
+                        ZLinkStreamCodec.JSON,
+                        EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                        Optional.empty(),
+                        packetName,
+                        Map.of());
+        if (actorSlot != null) {
+            send = send.withActorSlot(actorSlot);
+        }
+        return ZLinkStreamFrameCodec.encode(
+                ZLinkStreamHeaderCodec.encode(send.asUnreliable(channel, generation)),
+                "{}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void kindSixOnAByteStreamConnectionGoesToTheSendHandlerAndJudgesTheGeneration()
+            throws Exception {
+        var stream = new FakeStream();
+        try (var metrics =
+                systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe
+                        .install()) {
+            var runtime = start(stream, 0);
+            runtimes.add(runtime);
+            stream.routes.put(PEER_A, ZLinkStreamRoute.BYTE_STREAM);
+            stream.enqueue(PEER_A, frame("initial", "{}"));
+            var session = TestSession.connected.get(5, TimeUnit.SECONDS);
+            var completed = new AtomicInteger();
+            stream.enqueuePacket(PEER_A, unreliableFrame("fresh", 3, 0, null), completed, null);
+            // a slot whose generation never arrived: dropped and counted, connection kept
+            stream.enqueuePacket(PEER_A, unreliableFrame("unknown-slot", 3, 1, 1), completed, null);
+            awaitCondition(() -> completed.get() == 2, "kind 6 records were not released");
+            assertEquals(List.of("initial", "fresh"), session.packetNames);
+            assertFalse(session.transportClosed.isDone());
+            var drops =
+                    metrics.samples.stream()
+                            .filter(
+                                    sample ->
+                                            sample.name().equals("zlink.stream.unreliable.dropped"))
+                            .toList();
+            assertEquals(
+                    List.of("stale_binding"),
+                    drops.stream().map(sample -> sample.tags().get("reason")).toList());
+        }
+    }
+
+    @Test
+    void kindSixWithTheCorePrefixIsADecodeErrorThatClosesTheConnection() throws Exception {
+        var stream = new FakeStream();
+        var runtime = start(stream, 0);
+        runtimes.add(runtime);
+        stream.enqueue(PEER_A, frame("initial", "{}"));
+        var session = TestSession.connected.get(5, TimeUnit.SECONDS);
+        var completed = new AtomicInteger();
+        stream.enqueuePacket(
+                PEER_A,
+                unreliableFrame("bad", 3, 0, null),
+                completed,
+                new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(1, 0, 3, true));
+        awaitCondition(() -> session.transportClosed.isDone(), "kind 6 over UDP did not close");
+        assertEquals(List.of("initial"), session.packetNames);
+    }
+
+    @Test
+    void kindSixWithoutTheCorePrefixOnADatagramRouteIsADecodeError() throws Exception {
+        var stream = new FakeStream();
+        var runtime = start(stream, 0);
+        runtimes.add(runtime);
+        stream.routes.put(PEER_A, ZLinkStreamRoute.DATAGRAM);
+        stream.enqueue(PEER_A, frame("initial", "{}"));
+        var session = TestSession.connected.get(5, TimeUnit.SECONDS);
+        stream.enqueuePacket(PEER_A, unreliableFrame("bad", 3, 0, null), new AtomicInteger(), null);
+        awaitCondition(
+                () -> session.transportClosed.isDone(), "kind 6 on a UDP route did not close");
+        assertEquals(List.of("initial"), session.packetNames);
+    }
+
+    @Test
+    void aConnectionWhoseReadyIsLateDoesNotHoldBackOtherConnectionsAndKeepsItsOrder()
+            throws Exception {
+        var stream = new FakeStream();
+        stream.routes.put(PEER_A, ZLinkStreamRoute.BYTE_STREAM);
+        stream.routes.put(PEER_B, ZLinkStreamRoute.BYTE_STREAM);
+        // Injected delay: ConnectionReady of PEER_A is handled only when this future completes.
+        var readyA = new CompletableFuture<Void>();
+        stream.routeGates.put(PEER_A, readyA);
+        var runtime = start(stream, 0);
+        runtimes.add(runtime);
+        stream.enqueue(PEER_A, frame("a1", "{}"));
+        stream.enqueue(PEER_A, frame("a2", "{}"));
+        stream.enqueue(PEER_B, frame("b1", "{}"));
+        // PEER_B is dispatched at once although PEER_A has not been reported ready.
+        awaitCondition(
+                () -> TestSession.created.stream().anyMatch(s -> s.packetNames.contains("b1")),
+                "the other connection was held back by the late ConnectionReady");
+        assertTrue(
+                TestSession.created.stream()
+                        .noneMatch(
+                                s -> s.packetNames.contains("a1") || s.packetNames.contains("a2")),
+                "a Session ran before its ConnectionReady");
+        readyA.complete(null);
+        awaitCondition(
+                () ->
+                        TestSession.created.stream()
+                                .anyMatch(s -> s.packetNames.equals(List.of("a1", "a2"))),
+                "PEER_A packets were not dispatched in order after ConnectionReady");
+    }
+
     @Test
     void malformedRoutingIdPacketsReuseSessionAndPublicSessionId() throws Exception {
         var stream = new FakeStream();
@@ -4622,6 +4733,37 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     static class FakeStream implements ZLinkBackendStreamSocket {
+        final java.util.Map<RoutingId, ZLinkStreamRoute> routes =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        // Injected delay: a connection's route is known only once its gate completes.
+        final java.util.Map<RoutingId, CompletableFuture<Void>> routeGates =
+                new java.util.concurrent.ConcurrentHashMap<>();
+
+        @Override
+        public Optional<ZLinkStreamRoute> route(RoutingId rid) {
+            CompletableFuture<Void> gate = routeGates.get(rid);
+            if (gate != null && !gate.isDone()) {
+                return Optional.empty();
+            }
+            return Optional.ofNullable(routes.get(rid));
+        }
+
+        @Override
+        public java.util.concurrent.CompletionStage<Void> routeReady(
+                RoutingId rid, java.time.Duration timeout) {
+            CompletableFuture<Void> gate = routeGates.get(rid);
+            return gate == null ? CompletableFuture.completedFuture(null) : gate;
+        }
+
+        // The blocking wait of the first version of the fix; kept so the same test can show
+        // that it held the reader back. Not part of ZLinkBackendStreamSocket any more.
+        public void awaitRoute(RoutingId rid, java.time.Duration timeout) {
+            CompletableFuture<Void> gate = routeGates.get(rid);
+            if (gate != null) {
+                gate.orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).join();
+            }
+        }
+
         volatile Runnable readabilityObserver = () -> {};
         private final Queue<ZLinkBackendStreamReceived> received = new ConcurrentLinkedQueue<>();
         private final AtomicInteger successfulReceives = new AtomicInteger();
