@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "module": "commonjs", "moduleResolution": "node", "strict": true,
+    "skipLibCheck": true, "noCheck": true, "esModuleInterop": true, "declaration": false,
+    "rootDir": "../../../../framework/languages/node/packages",
+    "outDir": "../.build/node/runtime",
+    "baseUrl": ".",
+    "typeRoots": ["../../node/node_modules/@types"], "types": ["node"],
+    "paths": { "@zlink-systems/stream-wire": ["../../../../framework/languages/node/packages/stream-wire/src/index.ts"] }
+  },
+  "files": [
+    "../../../../framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-wire-codec.ts",
+    "../../../../framework/languages/node/packages/framework/src/runtime/foundation/service-wire-m6a-codec.ts",
+    "../../../../framework/languages/node/packages/framework/src/runtime/host/service-relocation-control.ts"
+  ]
+}

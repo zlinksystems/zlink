@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Wire = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec;
 
 static partial class FullPath
@@ -13,6 +14,7 @@ static partial class FullPath
     sealed record Peer(ByteString Rid, ulong Generation, int Serial);
     sealed record Fixture(string Label, byte[][] Today, byte[][] Pass, ByteString Rid, ulong Generation);
     static readonly Wire.DecodeContext Context = new(Wire.MeshOperationKind.ActorRequest, null, null, 65000, 65536);
+    const double WarmupSeconds = 1.0;
 
     static void check([DoesNotReturnIf(false)] bool ok, string rule)
     {
@@ -95,11 +97,16 @@ static partial class FullPath
                 check(frames.Length <= 2, "actorJoin");
                 var join = record.ActorJoin;
                 validateActorJoin(join);
+                // Same payload work as today (pilot DecodeActorJoin28 decodes the payload envelope at receive):
+                // generated application-payload-envelope decoder on frames[1], result discarded.
+                if (frames.Length == 2) RuntimePort.Sink ^= Wire.DecodeApplicationPayloadEnvelopeV1(frames[1], Context).Payload.Value.Length != 0;
                 return Join(peer, payload, join.Correlation, Copy(join.Actor), Copy(join.TargetSpot));
             case ServiceRecord.CommandOneofCase.Reply:
                 check(frames.Length <= 2, "reply");
                 var reply = record.Reply;
                 validateReply(reply);
+                // Same payload scan as today (CompleteOperation); terminal result is the wire value (enum minus 1).
+                RuntimePort.CompleteReplyPayload((int)reply.TerminalResult - 1, frames);
                 return ReplyProjection(peer, payload, reply.Correlation, (ulong)reply.TerminalResult - 1, (ulong)reply.FailureCode - 1);
             case ServiceRecord.CommandOneofCase.RelocationPrepare:
                 check(frames.Length == 1, "relocationPrepare");
@@ -130,57 +137,59 @@ static partial class FullPath
         }
     }
 
-    static byte[] ApplicationFrames(byte[][] frames, int flags)
-    {
-        var metadata = (flags & 1) != 0;
-        check(frames.Length == (metadata ? 3 : 2), "today application frames");
-        if (metadata) Wire.DecodeMetadataFrame(frames[1], Context);
-        return frames[^1];
-    }
-
+    // "today" = the work the .NET runtime does at receive (Service/ZLinkManagedMeshNode.cs ProcessReceived), see RuntimePort.cs.
     static Projection ReceiveToday(byte[][] frames, Peer peer)
     {
         var head = frames[0].AsSpan();
-        check(head.Length >= 5 && head[0] == 90 && head[1] == 77 && head[2] == 1, "header");
-        switch (head[3])
+        check(RuntimePort.TryDecodePrefix(head, out var command, out var flags), "header");
+        switch (command)
         {
-            case 24:
-                var send = Wire.DecodeActorSend24Header(head, Context);
-                return Actor(24, peer, ApplicationFrames(frames, send.Flags), 0, send.Operation.High.Value,
-                    send.Operation.Low.Value, Copy(send.TargetActor));
-            case 25:
-                var request = Wire.DecodeActorRequest25Header(head, Context);
-                return Actor(25, peer, ApplicationFrames(frames, request.Flags), request.Correlation.Value,
-                    request.Operation.High.Value, request.Operation.Low.Value, Copy(request.TargetActor));
-            case 28:
-                var join = Wire.DecodeActorJoin28(frames, Context);
-                return Join(peer, frames.Length == 2 ? frames[1] : null,
-                    join.Correlation.Value, Copy(join.Actor), Copy(join.TargetSpot));
-            case 20:
-                var reply = Wire.DecodeReply20(frames, Context);
+            case ServiceWireConstants.Command.ActorSend:
+            case ServiceWireConstants.Command.ActorRequest:
+                // ZLinkManagedMeshNode.cs:7598 TryDecodeStateful (head only), then ProcessStateful :9275-9280:
+                // frame count and metadata-frame validation, still before dispatch.
+                check(RuntimePort.TryDecodeStateful(head, command, flags, out var stateful), "header");
+                var payloadOffset = stateful.HasMetadata ? 2 : 1;
+                check(frames.Length == payloadOffset + 1, "today application frames");
+                check(!stateful.HasMetadata || RuntimePort.TryValidateMetadata(frames[1]), "today metadata");
+                var target = stateful.TargetActor;
+                return Actor((int)command, peer, frames[^1], stateful.Correlation, stateful.OperationHigh, stateful.OperationLow,
+                    new(target.ActorId, ByteString.CopyFrom(stateful.TargetNodeRid.ToBytes()), target.Generation,
+                        stateful.TargetNodeGeneration, stateful.AuthorityOwnerGeneration, stateful.OwnerLeaseGeneration));
+            case ServiceWireConstants.Command.ActorJoin:
+                // ZLinkManagedMeshNode.cs:7625 TryDecodeCanonicalActorJoin (copy + pilot DecodeActorJoin28 incl. payload envelope)
+                var canonical = RuntimePort.TryDecodeCanonicalActorJoin(frames);
+                check(canonical is not null, "actorJoin");
+                var join = canonical.Request;
+                return Join(peer, frames.Length == 2 ? frames[1] : null, join.Correlation,
+                    new(join.Actor.ActorId, ByteString.CopyFrom(join.Actor.NodeRid.ToBytes()), join.Actor.Generation,
+                        join.ActorNodeGeneration, join.ActorAuthority, join.ActorLease),
+                    new(join.TargetSpotId, ByteString.CopyFrom(join.TargetNodeRid.ToBytes()), join.TargetSpotGeneration,
+                        join.TargetNodeGeneration, join.TargetAuthority, join.TargetLease));
+            case ServiceWireConstants.Command.Reply:
+                // ZLinkManagedMeshNode.cs:7340 TryDecodeReply(head) then CompleteOperation :13172 (payload frame scan)
+                check(frames.Length <= 2, "reply");
+                check(RuntimePort.TryDecodeReply(head, out var reply), "reply");
+                RuntimePort.CompleteReplyPayload(reply.TerminalResult, frames);
                 return ReplyProjection(peer, frames.Length == 2 ? frames[1] : null,
-                    reply.Correlation.Value, (ulong)reply.TerminalResult, (ulong)reply.FailureCode);
-            case 40:
-                var v = Wire.DecodeRelocationPrepare40(frames, Context);
+                    reply.Correlation, (ulong)reply.TerminalResult, reply.FailureCode);
+            case ServiceWireConstants.Command.RelocationPrepare:
+                // ZLinkManagedMeshNode.cs:7385 TryDecodeRelocationPrepare(head); frame shape IsInfrastructureControlFrameShape (:7021)
+                check(frames.Length == 1, "relocationPrepare");
+                check(RuntimePort.TryDecodeRelocationPrepare(head, out var v), "relocationPrepare");
                 var t = v.Target;
                 var c = v.Coordinator;
-                var (id, generation, authority) = v.Object switch
+                var o = v.Object;
+                check(v.InitiatorRole switch
                 {
-                    Wire.RelocationObjectIdentityCase0 a => (a.Actor.ActorId.Value, a.Actor.ObjectGeneration.Value, a.ExpectedAuthorityOwnerGeneration.Value),
-                    Wire.RelocationObjectIdentityCase1 s => (s.Spot.SpotId.Value, s.Spot.ObjectGeneration.Value, s.ExpectedAuthorityOwnerGeneration.Value),
-                    Wire.RelocationObjectIdentityCase2 s => (s.SpotId.Value, s.ObjectGeneration.Value, 0UL),
-                    _ => throw new InvalidDataException("relocation-object-identity")
-                };
-                check((int)v.InitiatorRole switch
-                {
-                    2 => Matches(peer, t.TargetNodeRid.Value, t.TargetNodeGeneration.Value),
-                    3 => Matches(peer, c.CoordinatorNodeRid.Value, c.CoordinatorNodeGeneration.Value),
-                    _ => Matches(peer, v.SourceNodeRid.Value, v.SourceNodeGeneration.Value)
+                    2 => Matches(peer, t.NodeRid.ToBytes(), t.NodeGeneration),
+                    3 => Matches(peer, c.NodeRid.ToBytes(), c.NodeGeneration),
+                    _ => Matches(peer, v.SourceNodeRid.ToBytes(), v.SourceNodeGeneration)
                 }, "admitted-source-fence");
-                return new(40, peer.Serial, null, High: v.Relocation.High.Value, Low: v.Relocation.Low.Value,
-                    Attempt: v.TargetAttemptGeneration.Value,
-                    First: new(id, ByteString.CopyFrom(t.TargetNodeRid.Value), generation, t.TargetNodeGeneration.Value, authority, t.TargetOwnerLeaseGeneration.Value),
-                    Second: new(c.CoordinatorOwnerId.Value, ByteString.CopyFrom(c.CoordinatorNodeRid.Value), c.CoordinatorLeaseGeneration.Value, c.CoordinatorNodeGeneration.Value, 0, 0));
+                return new(40, peer.Serial, null, High: v.High, Low: v.Low, Attempt: v.TargetAttemptGeneration,
+                    First: new(o.ObjectId, ByteString.CopyFrom(t.NodeRid.ToBytes()), o.ObjectGeneration, t.NodeGeneration,
+                        o.ExpectedAuthorityOwnerGeneration, t.OwnerLeaseGeneration),
+                    Second: new(c.OwnerId, ByteString.CopyFrom(c.NodeRid.ToBytes()), c.LeaseGeneration, c.NodeGeneration, 0, 0));
             default:
                 throw new InvalidDataException("header");
         }
@@ -265,7 +274,10 @@ static partial class FullPath
             foreach (var row in fixtures)
                 foreach (bool today in new[] { todayFirst, !todayFirst })
                 {
-                    Mailbox(row, today, connections, Math.Min(10000, iterations), false);
+                    // Same warmup rule for both sides: repeat the same mailbox call until >= 1 s of wall time.
+                    var warm = Stopwatch.GetTimestamp();
+                    do Mailbox(row, today, connections, Math.Max(1, Math.Min(10000, iterations)), false);
+                    while (Stopwatch.GetElapsedTime(warm).TotalSeconds < WarmupSeconds);
                     Mailbox(row, today, connections, iterations, true);
                 }
             return 0;

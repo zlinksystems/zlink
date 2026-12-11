@@ -2,13 +2,21 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
-const { proto, legacy, context } = require('./wire.cjs');
+const { proto, legacy, runtime, pilot, context } = require('./wire.cjs');
 
 function check(ok, rule) { if (!ok) throw new Error(rule); }
 const text = (s, min, max) => Buffer.byteLength(s) >= min &&
   Buffer.byteLength(s) <= max && !s.includes('\0') && !s.includes('\ufffd');
 const rid = s => s.length > 0 && s.length <= 255;
-const number = value => BigInt(value.toString());
+// 64-bit values are bigint on both sides. The generated legacy codec and the runtime already produce bigint.
+// protobufjs 8.8.1 static code decodes 64-bit fields only as Long (no BigInt reader), so the pass-4 side converts a
+// Long once from its two 32-bit halves (no string round-trip), which is the cheapest protobufjs-supported route.
+const number = value => {
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'number') return BigInt(value);
+  const bits = (BigInt(value.high >>> 0) << 32n) | BigInt(value.low >>> 0);
+  return value.unsigned ? bits : BigInt.asIntN(64, bits);
+};
 const nz = v => number(v) > 0n && number(v) <= 9223372036854775807n;
 const small = (v, max) => v >= 0 && v <= max;
 const nonzeroPair = (a, b) => number(a) !== 0n || number(b) !== 0n;
@@ -46,28 +54,81 @@ const rows = fs.readFileSync(path.join(__dirname, '../fixtures.tsv'), 'utf8').tr
     payload, id: unhex(id), generation: BigInt(generation) };
 });
 
-const actorFence = (a, today) => ({
-  id: today ? a.actor.actorId : a.actorId,
-  generation: number(today ? a.actor.objectGeneration : a.actorObjectGeneration),
+// Pass 4 reads the protobuf message fields; today reads the records the runtime receive path produces
+// (decodeStatefulHeader, ActorJoin28 -> statefulActorJoinFromCanonical, decodeServiceRelocationControlRequest).
+// Today-side routing ids are ZLinkOpaqueRoutingId objects (toBytes) or, for actorJoin, utf8 strings that are lossy
+// for non-utf8 ids; for actorJoin the node bytes are taken from the canonical record kept in `raw`.
+const ridBytes = r => typeof r === 'string' ? Buffer.from(r) : Buffer.from(r.toBytes());
+const actorFence = (a, today) => today ? {
+  id: a.actor.actorId, generation: number(a.actor.generation),
+  node: ridBytes(a.actor.nodeRid), nodeGeneration: number(a.targetNodeGeneration),
+  authority: number(a.authorityOwnerGeneration), lease: number(a.ownerLeaseGeneration),
+} : {
+  id: a.actorId, generation: number(a.actorObjectGeneration),
   node: Buffer.from(a.targetNodeRid), nodeGeneration: number(a.targetNodeGeneration),
   authority: number(a.expectedAuthorityOwnerGeneration), lease: number(a.expectedOwnerLeaseGeneration),
-});
-const spotFence = (a, today) => ({
-  id: today ? a.spot.spotId : a.spotId,
-  generation: number(today ? a.spot.objectGeneration : a.spotObjectGeneration),
+};
+const spotFence = (a, today) => today ? {
+  id: a.spot.spotId, generation: number(a.spot.generation),
+  node: ridBytes(a.targetNodeRid), nodeGeneration: number(a.targetNodeGeneration),
+  authority: number(a.authorityOwnerGeneration), lease: number(a.ownerLeaseGeneration),
+} : {
+  id: a.spotId, generation: number(a.spotObjectGeneration),
   node: Buffer.from(a.targetNodeRid), nodeGeneration: number(a.targetNodeGeneration),
   authority: number(a.expectedAuthorityOwnerGeneration), lease: number(a.expectedOwnerLeaseGeneration),
+};
+
+// Port of statefulActorJoinFromCanonical (service-stateful-runtime.ts:7358-7383), the conversion the runtime applies
+// right after decodeActorJoin28 (service-stateful-runtime.ts:2591-2593).
+const routing = bytes => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
+const joinFromCanonical = value => ({
+  raw: value,
+  correlation: value.correlation,
+  actor: {
+    actor: { actorId: value.actor.id, generation: value.actor.generation, nodeRid: routing(value.actor.targetNodeRid) },
+    targetNodeGeneration: value.actor.targetNodeGeneration,
+    authorityOwnerGeneration: value.actor.expectedAuthorityOwnerGeneration,
+    ownerLeaseGeneration: value.actor.expectedOwnerLeaseGeneration,
+  },
+  entry: value.entry,
+  target: {
+    spot: { spotId: value.targetSpot.id, generation: value.targetSpot.generation },
+    targetNodeRid: routing(value.targetSpot.targetNodeRid),
+    targetNodeGeneration: value.targetSpot.targetNodeGeneration,
+    authorityOwnerGeneration: value.targetSpot.expectedAuthorityOwnerGeneration,
+    ownerLeaseGeneration: value.targetSpot.expectedOwnerLeaseGeneration,
+  },
 });
 
 function receive(row, peer, today, frames = today ? row.today : row.pass) {
   const head = frames[0];
-  let command, value, payload;
+  let command, value;
+  const payload = frames[1];
   if (today) {
+    // Runtime receive: raw-service-mesh-runtime.ts:1301-1321 decodeHeader, then processApplicationReceived ->
+    // service-stateful-runtime.ts:2591-2615 (actorJoin: decodeActorJoin28 over the parts; other stateful commands:
+    // decodeStatefulHeader(parts[0], payloadFrame) = generated decodeActorSend/RequestCommand incl. payload envelope).
     check(head.length >= 5 && head[0] === 90 && head[1] === 77 && head[2] === 1, 'header');
     command = commands[head[3]];
     check(command !== undefined, 'ServiceRecord');
-    value = legacy['decode' + cap(command) + 'Command'](frames, context);
-    payload = value.payload === undefined ? undefined : frames.at(-1);
+    switch (command) {
+      case 'actorSend':
+      case 'actorRequest':
+        value = runtime.stateful.decodeStatefulHeader(head, payload);
+        break;
+      case 'actorJoin':
+        value = joinFromCanonical(pilot.decodeActorJoin28(frames));
+        break;
+      case 'reply':
+        // Reply completion: service-stateful-runtime.ts:5837-5838 decodeStatefulReply + decodeApplicationPayload (copy).
+        value = runtime.stateful.decodeStatefulReply(head, 3n, 'actorRequest', frames.length >= 2);
+        if (payload !== undefined) runtime.m6a.decodeApplicationPayload(payload);
+        break;
+      case 'relocationPrepare':
+        // host/service-relocation-host-runtime.ts:1207 decodeServiceRelocationControlRequest(payload).
+        value = runtime.relocation.decodeServiceRelocationControlRequest(head);
+        break;
+    }
   } else {
     const record = proto.ServiceRecord.decode(head);
     command = record.command;
@@ -76,43 +137,62 @@ function receive(row, peer, today, frames = today ? row.today : row.pass) {
       && (!(command === 'actorSend' || command === 'actorRequest') || frames.length === 2), command);
     value = record[command];
     rules['validate' + cap(command)](value);
-    payload = frames[1];
+    // Same payload work as the runtime receive path (see the today branch above); results are discarded.
+    if (payload !== undefined) {
+      if (command === 'reply') runtime.m6a.decodeApplicationPayload(payload);
+      else legacy.decodeApplicationPayloadEnvelopeV1(payload, context);
+    }
   }
   let correlation = value.correlation === undefined ? 0n : number(value.correlation);
   let primary, secondary, high = 0n, low = 0n, attempt = 0n;
-  const matches = (id, generation) => Buffer.from(id).equals(peer.id) && number(generation) === peer.generation;
+  const matches = (id, generation) => (typeof id === 'object' && !Buffer.isBuffer(id) && id.toBytes ? Buffer.from(id.toBytes()) : Buffer.from(id)).equals(peer.id) && number(generation) === peer.generation;
   switch (command) {
     case 'actorSend':
     case 'actorRequest':
-      primary = actorFence(value.targetActor, today);
+      primary = actorFence(today ? value.target : value.targetActor, today);
       check(matches(primary.node, primary.nodeGeneration), 'target-node-fence');
       high = number(value.operation.high);
       low = number(value.operation.low);
       break;
     case 'actorJoin':
       primary = actorFence(value.actor, today);
-      secondary = spotFence(value.targetSpot, today);
+      secondary = spotFence(today ? value.target : value.targetSpot, today);
+      if (today) {
+        primary.node = Buffer.from(value.raw.actor.targetNodeRid);
+        secondary.node = Buffer.from(value.raw.targetSpot.targetNodeRid);
+      }
       check(matches(primary.node, primary.nodeGeneration), 'admitted-source-fence');
       break;
     case 'relocationPrepare': {
       const { sourceNodeRid, sourceNodeGeneration, coordinator, target, initiatorRole } = value;
+      const targetRid = today ? target.nodeRid : target.targetNodeRid;
+      const targetGeneration = today ? target.nodeGeneration : target.targetNodeGeneration;
+      const coordRid = today ? coordinator.nodeRid : coordinator.coordinatorNodeRid;
+      const coordGeneration = today ? coordinator.nodeGeneration : coordinator.coordinatorNodeGeneration;
       const source = initiatorRole === 3 || initiatorRole === 'target'
-        ? [target.targetNodeRid, target.targetNodeGeneration]
+        ? [targetRid, targetGeneration]
         : initiatorRole === 4 || initiatorRole === 'coordinator'
-          ? [coordinator.coordinatorNodeRid, coordinator.coordinatorNodeGeneration]
+          ? [coordRid, coordGeneration]
           : [sourceNodeRid, sourceNodeGeneration];
       check(matches(...source), 'admitted-source-fence');
       const object = value.object;
-      const identity = today ? object.actor ?? object.spot ?? object :
-        object.case_1 ?? object.case_2 ?? object.case_3;
-      primary = { id: identity.actorId ?? identity.spotId,
-        generation: number(identity.actorObjectGeneration ?? identity.spotObjectGeneration ?? identity.objectGeneration),
-        node: Buffer.from(target.targetNodeRid), nodeGeneration: number(target.targetNodeGeneration),
-        authority: number((today ? object : identity).expectedAuthorityOwnerGeneration ?? 0),
-        lease: number(target.targetOwnerLeaseGeneration) };
-      secondary = { id: coordinator.coordinatorOwnerId, generation: number(coordinator.coordinatorLeaseGeneration),
-        node: Buffer.from(coordinator.coordinatorNodeRid), nodeGeneration: number(coordinator.coordinatorNodeGeneration),
-        authority: 0n, lease: 0n };
+      if (today) {
+        primary = { id: object.actorId ?? object.spotId, generation: number(object.objectGeneration),
+          node: ridBytes(targetRid), nodeGeneration: number(targetGeneration),
+          authority: number(object.expectedAuthorityOwnerGeneration ?? 0),
+          lease: number(target.ownerLeaseGeneration) };
+        secondary = { id: coordinator.ownerId, generation: number(coordinator.leaseGeneration),
+          node: ridBytes(coordRid), nodeGeneration: number(coordGeneration), authority: 0n, lease: 0n };
+      } else {
+        const identity = object.case_1 ?? object.case_2 ?? object.case_3;
+        primary = { id: identity.actorId ?? identity.spotId,
+          generation: number(identity.actorObjectGeneration ?? identity.spotObjectGeneration ?? identity.objectGeneration),
+          node: Buffer.from(targetRid), nodeGeneration: number(targetGeneration),
+          authority: number(identity.expectedAuthorityOwnerGeneration ?? 0),
+          lease: number(target.targetOwnerLeaseGeneration) };
+        secondary = { id: coordinator.coordinatorOwnerId, generation: number(coordinator.coordinatorLeaseGeneration),
+          node: Buffer.from(coordRid), nodeGeneration: number(coordGeneration), authority: 0n, lease: 0n };
+      }
       high = number(value.relocation.high);
       low = number(value.relocation.low);
       attempt = number(value.targetAttemptGeneration);
@@ -120,10 +200,10 @@ function receive(row, peer, today, frames = today ? row.today : row.pass) {
     }
     case 'reply': {
       check(correlation === 3n, 'reply-correlation');
-      const success = today ? value.terminalResult === 'ok' : value.terminalResult === 1;
+      const success = today ? value.terminalResult === 0 : value.terminalResult === 1;
       check(success === (payload !== undefined), 'reply-payload');
-      high = BigInt(today ? legacy.enumWireRequestTerminalResult(value.terminalResult) : value.terminalResult - 1);
-      low = BigInt(today ? legacy.enumWireFrameworkErrorCode(value.failureCode) : value.failureCode - 1);
+      high = BigInt(today ? value.terminalResult : value.terminalResult - 1);
+      low = BigInt(today ? value.failureCode : value.failureCode - 1);
     }
   }
   return { command, correlation, primary, secondary, high, low, attempt, payload, connection: peer.serial };

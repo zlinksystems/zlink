@@ -22,8 +22,8 @@ case "$target" in
     python3 generate-rules.py java .build/java/Rules.java
     wire=../../../framework/runtime/wire/generated/jvm
     javac -cp "${PROTOBUF_JAVA_JAR:?set protobuf-java-4.30.2.jar path}" -d .build/java \
-      "$wire/ServiceWireCodec.java" "$wire/ServiceWireConstants.java" \
-      .build/java/zlink/framework/service/v1/ServiceWireV1.java .build/java/Rules.java java/FullPath.java
+      "$wire/ServiceWireCodec.java" "$wire/ServiceWireConstants.java" "$wire/ServiceWirePilotCodec.java" \
+      .build/java/zlink/framework/service/v1/ServiceWireV1.java .build/java/Rules.java java/RuntimePort.java java/FullPath.java
     ;;
   node) ./node/build.sh ;;
   *) echo "unknown harness: $target" >&2; exit 2 ;;

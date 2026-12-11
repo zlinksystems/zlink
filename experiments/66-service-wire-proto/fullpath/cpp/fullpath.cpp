@@ -1,5 +1,6 @@
 #include "service_wire_codec_application.hpp"
 #include "service_wire_codec_infrastructure.hpp"
+#include "service_wire_pilot_codec.hpp"
 #include "service-wire-v1.pb.h"
 
 #include <array>
@@ -80,6 +81,7 @@ struct Fixture {
     Frames today, pass;
     Bytes rid;
     uint64_t generation{};
+    bool reply{};  // reply callbacks never use the receive scratch (owner rule, reuse-design.md:13-14)
 };
 
 template<class Range>
@@ -112,6 +114,70 @@ Fence fence(const wire::spot_route_fence_t& f) {
             f.targetNodeGeneration.value, f.expectedAuthorityOwnerGeneration.value, f.expectedOwnerLeaseGeneration.value};
 }
 
+Fence fence(const zlink::framework::runtime::protocol::service_wire_pilot_fence& f) {
+    return {f.id, f.target_node_rid, f.generation, f.target_node_generation,
+            f.expected_authority_owner_generation, f.expected_owner_lease_generation};
+}
+
+constexpr wire::codec_context_t legacy_context{65000, 65536};
+void decoded(wire::error_code error) { check(error == wire::error_code::ok, "today decode"); }
+
+// Port of the runtime's header-level application payload scan, no copy
+// (service_wire_codec.cpp:3541-3597 application_payload_hwm_bytes; helpers :161-171 read_u32, :198-216 read_text8_view).
+// Used by BOTH sides for the reply payload frame, because the runtime reply completion runs it on the payload frame
+// whatever the head encoding is (raw_mesh_node_owner.cpp:901).
+uint32_t read_u32(std::span<const uint8_t> bytes, size_t& offset) {
+    check(bytes.size() - offset >= 4, "truncated u32 field");
+    uint32_t value = 0;
+    for (size_t i = 0; i < 4; ++i) value = (value << 8u) | bytes[offset++];
+    return value;
+}
+std::string_view read_text8_view(std::span<const uint8_t> bytes, size_t& offset) {
+    check(offset < bytes.size(), "truncated text8");
+    const auto length = bytes[offset++];
+    check(length != 0 && bytes.size() - offset >= length, "invalid text8");
+    const std::string_view value(reinterpret_cast<const char*>(bytes.data() + offset), length);
+    check(wire::validUtf8(value, true), "invalid UTF-8");
+    offset += length;
+    return value;
+}
+size_t application_payload_hwm_bytes(std::span<const uint8_t> bytes) {
+    check(bytes.size() >= 5 && (bytes[0] == 1 || bytes[0] == 2), "invalid application payload version");
+    const bool has_flow = bytes[0] == 2;
+    size_t offset = 1;
+    const auto body_length = read_u32(bytes, offset);
+    check(body_length == bytes.size() - offset, "application payload body length does not match frame");
+    const auto body = bytes.subspan(offset, body_length);
+    size_t body_offset = 0;
+    const auto packet_name = read_text8_view(body, body_offset);
+    const auto content_type = read_text8_view(body, body_offset);
+    const auto payload_length = read_u32(body, body_offset);
+    check(payload_length <= body.size() - body_offset, "application payload length does not match frame");
+    const auto application = body.subspan(body_offset, payload_length);
+    body_offset += payload_length;
+    if (has_flow) {
+        check(body_offset < body.size(), "truncated flow id");
+        const size_t flow_length = body[body_offset++];
+        check(flow_length != 0 && body.size() - body_offset >= flow_length + 1, "invalid flow id");
+        body_offset += flow_length + 1;
+    }
+    check(body_offset == body.size(), "application payload has trailing fields");
+    if (packet_name != "ZLinkFrameworkMultipart" || content_type != "application/x-zlink-multipart")
+        return payload_length;
+    size_t multipart_offset = 0;
+    const auto count = read_u32(application, multipart_offset);
+    check(count != 0 && count <= (application.size() - multipart_offset) / 4, "framework multipart part count is invalid");
+    size_t application_bytes = 0;
+    for (uint32_t index = 0; index != count; ++index) {
+        const auto part_bytes = read_u32(application, multipart_offset);
+        check(part_bytes <= application.size() - multipart_offset, "framework multipart part is truncated");
+        if (index + 1 == count) application_bytes = part_bytes;
+        multipart_offset += part_bytes;
+    }
+    check(multipart_offset == application.size(), "framework multipart payload has trailing bytes");
+    return application_bytes;
+}
+
 struct Scratch {
     std::weak_ptr<const Admission> owner;
     std::optional<pb::ServiceRecord> message;
@@ -127,6 +193,14 @@ const pb::ServiceRecord& parse(const Bytes& head, const Peer& admitted) {
     }
     check(scratch.message->ParseFromArray(head.data(), static_cast<int>(head.size())), "parse");
     return *scratch.message;
+}
+
+// Reply completion is not receive_next: only receive_next owns the thread-local scratch, reply callbacks stay fresh
+// (reuse-design.md:13-14). One message is constructed and parsed per reply record.
+pb::ServiceRecord parse_fresh(const Bytes& head) {
+    pb::ServiceRecord message;
+    check(message.ParseFromArray(head.data(), static_cast<int>(head.size())), "parse");
+    return message;
 }
 
 Projection project(const pb::ServiceRecord& record, const Frames& frames, const Peer& peer) {
@@ -160,6 +234,9 @@ Projection project(const pb::ServiceRecord& record, const Frames& frames, const 
             check(frames.size() <= 2, "actorJoin");
             const auto& v = record.actor_join();
             validateActorJoin(v);
+            // The runtime decodes the join payload envelope at receive (raw_mesh_node_receive.cpp:420 decode_actor_join_28,
+            // pilot codec); pass 4 does the same envelope decode so both sides do the same payload work.
+            if (frames.size() == 2) decoded(wire::decode_application_payload_envelope_v1(*frames[1], legacy_context).error);
             out.primary = fence(v.actor());
             out.secondary = fence(v.target_spot());
             out.correlation = v.correlation();
@@ -175,6 +252,7 @@ Projection project(const pb::ServiceRecord& record, const Frames& frames, const 
             out.low = v.failure_code() - 1;
             check(out.correlation == 3, "reply-correlation");
             check((out.high == 0) == bool(out.payload), "reply-payload");
+            if (out.payload) application_payload_hwm_bytes(*out.payload);  // same scan as the runtime reply completion
             break;
         }
         case pb::ServiceRecord::kRelocationPrepare: {
@@ -214,9 +292,6 @@ Projection project(const pb::ServiceRecord& record, const Frames& frames, const 
     return out;
 }
 
-constexpr wire::codec_context_t legacy_context{65000, 65536};
-constexpr auto reply_kind = wire::mesh_operation_kind_t::actorRequest;
-void decoded(wire::error_code error) { check(error == wire::error_code::ok, "today decode"); }
 Frame application_frames(const Frames& frames, unsigned flags) {
     const bool metadata = flags & 1;
     check(frames.size() == (metadata ? 3 : 2), "today application frames");
@@ -228,6 +303,17 @@ Frame application_frames(const Frames& frames, unsigned flags) {
     }
     return frames.back();
 }
+
+struct RtPrepare {  // port of protocol::relocation_prepare_t (service_wire_codec.hpp:414-430)
+    uint64_t relocation_high{}, relocation_low{}, attempt{};
+    struct { std::string owner_id; uint64_t lease{}; Bytes rid; uint64_t generation{}; std::string store_version; } coordinator;
+    struct { Bytes rid; uint64_t generation{}; std::string owner_id; uint64_t lease{}; } target;
+    int role{};
+    struct { int kind{}; std::string stable_type, id; uint64_t generation{}, authority{}; } object;
+    Bytes source_rid;
+    uint64_t source_generation{}, payload_total_length{}, application_version{}, deadline{};
+    uint32_t payload_chunk_count{}, payload_checksum{};
+};
 
 Projection receive_today(const Frames& frames, const Peer& peer) {
     const auto& head = *frames.front();
@@ -257,61 +343,94 @@ Projection receive_today(const Frames& frames, const Peer& peer) {
             break;
         }
         case 28: {
+            // Runtime: raw_mesh_node_receive.cpp:420-424 copies the received parts (copy_binding_parts) and calls the pilot
+            // codec protocol::decode_actor_join_28 (service_wire_pilot_codec.hpp, includes the payload envelope decode),
+            // then compares the actor fence with the admitted peer (:445-449).
             std::vector<Bytes> copied;
             for (const auto& frame : frames) copied.push_back(*frame);
-            const auto v = wire::decode_actorJoin_28_frames(copied, legacy_context);
-            decoded(v.error);
-            out.primary = fence(v.value.actor);
-            out.secondary = fence(v.value.targetSpot);
-            out.correlation = v.value.correlation.value;
+            const auto v = zlink::framework::runtime::protocol::decode_actor_join_28(copied);
+            out.primary = fence(v.actor);
+            out.secondary = fence(v.target_spot);
+            out.correlation = v.correlation;
             if (frames.size() == 2) out.payload = frames[1];
             check(matches(*peer, out.primary.node, out.primary.node_generation), "admitted-source-fence");
             break;
         }
         case 20: {
-            wire::reply_20_t v;
-            decoded(wire::decode_head_reply_20(reader, v, reply_kind));
-            check(frames.size() <= 2, "reply");
-            if (frames.size() == 2) {
+            // Runtime generic reply completion, raw_mesh_node_owner.cpp:877-913: frame count 1..2, decode_reply_header
+            // (service_wire_codec.cpp:4003-4023), exact 21-byte head (empty tail), correlation match, terminal/payload
+            // part-count rule, then the header-level payload size scan without copy (application_payload_hwm_bytes).
+            check(!frames.empty() && frames.size() <= 2, "reply");
+            check(head[4] == 0 && head[3] == 20 && head.size() >= 21, "invalid reply header");
+            size_t offset = 5;
+            uint64_t correlation = 0;
+            for (int i = 0; i < 8; ++i) correlation = (correlation << 8) | head[offset++];
+            const auto terminal = read_u32(head, offset);
+            const auto failure = read_u32(head, offset);
+            check(correlation != 0 && zlink::framework::runtime::protocol::valid_terminal_failure(
+                terminal, static_cast<zlink::framework::runtime::protocol::framework_error_code>(failure)), "invalid reply terminal fields");
+            check(head.size() == 21, "generic request reply carries an operation-specific tail");
+            check(correlation == 3, "reply-correlation");
+            if (terminal != 0) {
+                check(frames.size() == 1, "failed request reply cannot carry a payload");
+            } else {
+                check(frames.size() == 2, "successful request reply must carry a payload");
+                application_payload_hwm_bytes(*frames[1]);
                 out.payload = frames[1];
-                decoded(wire::decode_application_payload_envelope_v1(*out.payload, legacy_context).error);
             }
-            out.correlation = v.correlation.value;
-            out.high = static_cast<unsigned>(v.terminalResult);
-            out.low = static_cast<unsigned>(v.failureCode);
-            check(out.correlation == 3, "reply-correlation");
-            check((out.high == 0) == bool(out.payload), "reply-payload");
+            out.correlation = correlation;
+            out.high = terminal;
+            out.low = failure;
             break;
         }
         case 40: {
-            wire::relocationPrepare_40_t v;
-            decoded(wire::decode_head_relocationPrepare_40(reader, v));
             check(frames.size() == 1, "relocationPrepare");
-            const auto& t = v.target;
-            const auto& c = v.coordinator;
-            out.primary = {"", t.targetNodeRid.value, 0, t.targetNodeGeneration.value, 0, t.targetOwnerLeaseGeneration.value};
+            // Runtime: raw_mesh_node_receive.cpp:456-470 -> decode_relocation_control (service_wire_codec.cpp:1813-1842):
+            // flags == 0, copy the frame, decode_relocationPrepare_40_frames, convert to relocation_prepare_t (own strings
+            // and byte vectors), then the source-fence selection by initiator role (:473-486) and the admitted-peer compare.
+            check(head[4] == 0, "invalid relocation control flags");
+            const auto decoded_prepare = wire::decode_relocationPrepare_40_frames({head});
+            decoded(decoded_prepare.error);
+            const auto& g = decoded_prepare.value;
+            RtPrepare v;
+            v.relocation_high = g.relocation.high.value;
+            v.relocation_low = g.relocation.low.value;
+            v.attempt = g.targetAttemptGeneration.value;
+            v.coordinator = {g.coordinator.coordinatorOwnerId.value, g.coordinator.coordinatorLeaseGeneration.value,
+                g.coordinator.coordinatorNodeRid.value, g.coordinator.coordinatorNodeGeneration.value,
+                g.coordinator.expectedAuthorityStoreVersion.value};
+            v.target = {g.target.targetNodeRid.value, g.target.targetNodeGeneration.value, g.target.targetOwnerId.value,
+                g.target.targetOwnerLeaseGeneration.value};
+            v.role = static_cast<int>(g.initiatorRole);
             std::visit([&](const auto& object) {
                 if constexpr (requires { object.actor; }) {
-                    out.primary.id = object.actor.actorId.value;
-                    out.primary.generation = object.actor.objectGeneration.value;
-                    out.primary.authority = object.expectedAuthorityOwnerGeneration.value;
+                    v.object = {1, "", object.actor.actorId.value, object.actor.objectGeneration.value,
+                        object.expectedAuthorityOwnerGeneration.value};
                 } else if constexpr (requires { object.spot; }) {
-                    out.primary.id = object.spot.spotId.value;
-                    out.primary.generation = object.spot.objectGeneration.value;
-                    out.primary.authority = object.expectedAuthorityOwnerGeneration.value;
+                    v.object = {2, "", object.spot.spotId.value, object.spot.objectGeneration.value,
+                        object.expectedAuthorityOwnerGeneration.value};
                 } else {
-                    out.primary.id = object.spotId.value;
-                    out.primary.generation = object.objectGeneration.value;
+                    v.object = {3, object.instanceType.value, object.spotId.value, object.objectGeneration.value, 0};
                 }
-            }, v.object.value);
-            out.secondary = {c.coordinatorOwnerId.value, c.coordinatorNodeRid.value,
-                c.coordinatorLeaseGeneration.value, c.coordinatorNodeGeneration.value, 0, 0};
-            check(v.initiatorRole == wire::relocation_role_t::target ? matches(*peer, t.targetNodeRid.value, t.targetNodeGeneration.value)
-                : v.initiatorRole == wire::relocation_role_t::coordinator ? matches(*peer, c.coordinatorNodeRid.value, c.coordinatorNodeGeneration.value)
-                : matches(*peer, v.sourceNodeRid.value, v.sourceNodeGeneration.value), "admitted-source-fence");
-            out.high = v.relocation.high.value;
-            out.low = v.relocation.low.value;
-            out.attempt = v.targetAttemptGeneration.value;
+            }, g.object.value);
+            v.source_rid = g.sourceNodeRid.value;
+            v.source_generation = g.sourceNodeGeneration.value;
+            v.payload_total_length = g.payloadTotalLength.value;
+            v.payload_chunk_count = g.payloadChunkCount.value;
+            v.payload_checksum = g.payloadChecksumCrc32c.value;
+            v.application_version = static_cast<uint64_t>(g.applicationVersion.value);
+            v.deadline = g.deadlineUnixMs.value;
+            const bool source = v.role == static_cast<int>(wire::relocation_role_t::source);
+            const bool target = v.role == static_cast<int>(wire::relocation_role_t::target);
+            const std::pair<Bytes, uint64_t> source_fence = source ? std::pair{v.source_rid, v.source_generation}
+                : target ? std::pair{v.target.rid, v.target.generation}
+                : std::pair{v.coordinator.rid, v.coordinator.generation};
+            check(matches(*peer, source_fence.first, source_fence.second), "admitted-source-fence");
+            out.primary = {v.object.id, v.target.rid, v.object.generation, v.target.generation, v.object.authority, v.target.lease};
+            out.secondary = {v.coordinator.owner_id, v.coordinator.rid, v.coordinator.lease, v.coordinator.generation, 0, 0};
+            out.high = v.relocation_high;
+            out.low = v.relocation_low;
+            out.attempt = v.attempt;
             break;
         }
         default: check(false, "header");
@@ -321,7 +440,8 @@ Projection receive_today(const Frames& frames, const Peer& peer) {
     return out;
 }
 
-Projection receive_pass(const Frames& frames, const Peer& peer) {
+Projection receive_pass(const Frames& frames, const Peer& peer, bool reply_path = false) {
+    if (reply_path) return project(parse_fresh(*frames.front()), frames, peer);
     return project(parse(*frames.front(), peer), frames, peer);
 }
 
@@ -362,7 +482,7 @@ uint64_t mailbox(const Fixture& fixture, bool today, unsigned connections, size_
     try {
         for (size_t i = 0; i < iterations; ++i) {
             auto record = today ? receive_today(fixture.today, peers[i % connections])
-                                : receive_pass(fixture.pass, peers[i % connections]);
+                                : receive_pass(fixture.pass, peers[i % connections], fixture.reply);
             while (i - consumed.load(std::memory_order_acquire) >= capacity)
                 std::this_thread::yield();
             queue[i % capacity] = std::move(record);
@@ -450,7 +570,7 @@ int main(int argc, char** argv) {
         std::ifstream input("fixtures.tsv");
         for (std::string line; std::getline(input, line);) {
             const auto f = split(line, '\t');
-            Fixture row{f[0] + " " + f[1], {}, {}, unhex(f[4]), std::stoull(f[5])};
+            Fixture row{f[0] + " " + f[1], {}, {}, unhex(f[4]), std::stoull(f[5]), f[0] == "reply"};
             for (const auto& part : split(f[2], ',')) row.today.push_back(std::make_shared<const Bytes>(unhex(part)));
             row.pass.push_back(std::make_shared<const Bytes>(unhex(f[3])));
             if (row.today.size() > 1) row.pass.push_back(row.today.back());
@@ -472,9 +592,17 @@ int main(int argc, char** argv) {
         for (const auto& row : fixtures) {
             auto peer = std::make_shared<Admission>(Admission{row.rid, row.generation, 0});
             const auto today = receive_today(row.today, peer);
-            const auto pass = receive_pass(row.pass, peer);
+            const auto pass = receive_pass(row.pass, peer, row.reply);
             check(today == pass && (row.pass.size() == 1 || pass.payload == row.pass[1]), "projection");
-            check(bytes(scratch.message->SerializeAsString()) == *row.pass[0], "protobuf round-trip");
+            if (row.reply) {
+                const auto lifetime = scratch.lifetime;
+                const auto prior = scratch.message ? scratch.message->SerializeAsString() : std::string();
+                receive_pass(row.pass, peer, true);
+                check(scratch.lifetime == lifetime && (scratch.message ? scratch.message->SerializeAsString() : std::string()) == prior,
+                      "reply path must not touch the receive scratch");
+                std::cout << "reply path leaves the receive scratch untouched\n";
+            }
+            check(bytes(parse_fresh(*row.pass[0]).SerializeAsString()) == *row.pass[0], "protobuf round-trip");
             for (unsigned connections : {1, 4})
                 check(mailbox(row, true, connections, 513, false) ==
                       mailbox(row, false, connections, 513, false), "mailbox");
@@ -490,7 +618,7 @@ int main(int argc, char** argv) {
             Frames frames{std::make_shared<const Bytes>(unhex(f[1]))};
             if (f[3] == "1") frames.push_back(row.pass[1]);
             bool rejected = false;
-            try { receive_pass(frames, peer); }
+            try { receive_pass(frames, peer, row.reply); }
             catch (const std::runtime_error& error) { rejected = error.what() == f[2]; }
             check(rejected, f[2].c_str());
             std::cout << "reject " << f[2] << '\n';

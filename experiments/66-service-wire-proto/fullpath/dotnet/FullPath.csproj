@@ -12,6 +12,7 @@
     <Compile Include="../../../../framework/runtime/wire/generated/dotnet/ServiceWireCodec.g.cs" />
     <Compile Include="../../../../framework/runtime/wire/generated/dotnet/ServiceWireConstants.g.cs" />
     <Compile Include="../../../../bindings/dotnet/src/Zlink/Contracts/Core/RoutingId.cs" />
+    <Compile Include="../../../../framework/runtime/wire/generated/dotnet/ServiceWirePilotCodec.g.cs" />
     <Using Include="Systems.Zlink" />
   </ItemGroup>
 </Project>
