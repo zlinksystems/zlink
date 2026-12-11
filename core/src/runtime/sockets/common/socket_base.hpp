@@ -899,8 +899,9 @@ class socket_base_t : public own_t,
 
     //  The default implementation assumes that send is not supported.
     virtual bool xhas_out ();
-    // Exact readiness used only by the DONTWAIT SEND fallback. Unrouted
-    // sockets pass NULL; ROUTER and STREAM override this for one logical RID.
+    // Exact readiness of one logical target, used by the DONTWAIT SEND fallback
+    // and by backpressure recovery of a raw reply. Unrouted sockets pass NULL;
+    // ROUTER and STREAM override this for one logical RID.
     virtual bool xsend_writable_target_ready (
       const zlink_routing_id_t *target_rid_or_null_);
     // Whether the logical target can ever become writable. A ROUTER/STREAM
