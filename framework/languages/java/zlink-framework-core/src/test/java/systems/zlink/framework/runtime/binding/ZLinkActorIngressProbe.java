@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
@@ -92,7 +93,7 @@ public final class ZLinkActorIngressProbe {
                                                 public CompletionStage<byte[]> claimPrepare(
                                                         RoutingId source,
                                                         Long sequence,
-                                                        byte[] command,
+                                                        ServiceWireV1.RelocationPrepare command,
                                                         Instant arrivedAt) {
                                                     return handler.claimPrepare(
                                                             source, sequence, command, arrivedAt);

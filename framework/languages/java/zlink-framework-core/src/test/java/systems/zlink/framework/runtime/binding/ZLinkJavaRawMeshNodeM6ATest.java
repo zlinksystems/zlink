@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -313,36 +315,39 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 }
                 assertEquals(1, node.status().admittedPeerCount());
                 for (int command : new int[] {17, 19, 22, 25, 28}) {
-                    for (int flags : new int[] {0xff, 0}) {
-                        byte[] head = wire.encodeNodeRequestHeader(-1L, 0);
-                        head[3] = (byte) command;
-                        head[4] = (byte) flags;
-                        var response =
-                                peerPort.request(
-                                                peer,
-                                                localRid,
-                                                List.of(head),
-                                                Duration.ofSeconds(2),
-                                                null)
-                                        .toCompletableFuture();
-                        var incoming = receiveDecodeRecord(port, router);
-                        assertEquals(
-                                command, wire.decodeHeader(incoming.frames().getFirst()).command());
-                        assertNotNull(incoming.requestSequence());
-                        assertEquals(
-                                Long.parseUnsignedLong(
-                                        topology.peerFromOwner(peerRid)
-                                                .orElseThrow()
-                                                .connectionId(),
-                                        16),
-                                incoming.routeGeneration());
-                        node.dispatch(incoming);
-                        awaitDecodeCompletion(peerPort, peer, response);
-                        var reply = wire.decodeReplyHeader(response.get().getFirst());
-                        assertEquals(-1L, reply.correlation());
-                        assertEquals(104, reply.terminalResult());
-                        assertEquals(16, reply.failureCode());
-                        byte[] truncated = java.util.Arrays.copyOf(head, 12);
+                    for (boolean extraFrame : new boolean[] {false, true}) {
+                        for (long correlation : new long[] {-1L, Long.MAX_VALUE}) {
+                            byte[] malformed = malformedRequest(command, correlation);
+                            var frames = extraFrame
+                                    ? List.of(malformed, new byte[] {1}, new byte[] {2})
+                                    : List.of(malformed);
+                            var response = peerPort.request(
+                                            peer, localRid, frames, correlation < 0 ? Duration.ofMillis(20) : Duration.ofSeconds(2), null)
+                                    .toCompletableFuture();
+                            var incoming = receiveDecodeRecord(port, router);
+                            assertEquals(command, ZLinkJavaRawMeshNodeTesting.observedCommand(
+                                    incoming.frames().getFirst()));
+                            assertNotNull(incoming.requestSequence());
+                            assertEquals(Long.parseUnsignedLong(
+                                            topology.peerFromOwner(peerRid).orElseThrow().connectionId(), 16),
+                                    incoming.routeGeneration());
+                            ZLinkTelemetryTestFence.awaitIdle();
+                            int beforeMalformed = protocolErrors.get();
+                            node.dispatch(incoming);
+                            ZLinkTelemetryTestFence.awaitIdle();
+                            assertEquals(beforeMalformed + 1, protocolErrors.get());
+                            awaitDecodeCompletion(peerPort, peer, response);
+                            if (correlation < 0) {
+                                assertDecodeDeadline(response);
+                            } else {
+                                var reply = ServiceWireV1.ServiceRecord.parseFrom(response.get().getFirst()).getReply();
+                                assertEquals(correlation, reply.getCorrelation());
+                                assertEquals(104, reply.getTerminalResultValue() - 1);
+                                assertEquals(16, reply.getFailureCodeValue() - 1);
+                            }
+                        }
+                        byte[] head = malformedRequest(command, Long.MAX_VALUE);
+                        byte[] truncated = java.util.Arrays.copyOf(head, head.length - 1);
                         var dropped =
                                 peerPort.request(
                                                 peer,
@@ -359,26 +364,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         assertEquals(beforeTruncated + 1, protocolErrors.get());
                         assertEquals(dropsBeforeTruncated + 1, decodeDrops.get());
                         awaitDecodeCompletion(peerPort, peer, dropped);
-                        var failure =
-                                org.junit.jupiter.api.Assertions.assertThrows(
-                                        java.util.concurrent.ExecutionException.class,
-                                        () -> dropped.get(2, TimeUnit.SECONDS));
-                        var frameworkFailure =
-                                org.junit.jupiter.api.Assertions.assertInstanceOf(
-                                        systems.zlink.framework.errors.ZLinkFrameworkException
-                                                .class,
-                                        failure.getCause());
-                        assertEquals(
-                                systems.zlink.framework.errors.ZLinkFrameworkErrorKind
-                                        .DEADLINE_EXCEEDED,
-                                frameworkFailure.kind());
-                        var transportFailure =
-                                org.junit.jupiter.api.Assertions.assertInstanceOf(
-                                        systems.zlink.contracts.errors.ZlinkRequestException.class,
-                                        frameworkFailure.getCause());
-                        assertEquals(
-                                systems.zlink.contracts.sockets.RequestResult.TIMED_OUT,
-                                transportFailure.getResult());
+                        assertDecodeDeadline(dropped);
                         peerPort.send(peer, localRid, List.of(head))
                                 .toCompletableFuture()
                                 .get(2, TimeUnit.SECONDS);
@@ -399,6 +385,42 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         } finally {
             logger.removeHandler(diagnostics);
         }
+    }
+
+    private static byte[] malformedRequest(int command, long correlation) {
+        var record = ServiceWireV1.ServiceRecord.newBuilder();
+        switch (command) {
+            case 17 -> record.setNodeRequest(ServiceWireV1.NodeRequest.newBuilder().setCorrelation(correlation));
+            case 19 -> record.setChannelRequest(ServiceWireV1.ChannelRequest.newBuilder().setCorrelation(correlation));
+            case 22 -> record.setSpotRequest(ServiceWireV1.SpotRequest.newBuilder().setCorrelation(correlation));
+            case 25 -> record.setActorRequest(ServiceWireV1.ActorRequest.newBuilder().setCorrelation(correlation));
+            case 28 -> record.setActorJoin(ServiceWireV1.ActorJoin.newBuilder().setCorrelation(correlation));
+            default -> throw new AssertionError("unexpected request " + command);
+        }
+        return record.build().toByteArray();
+    }
+
+    private static void assertDecodeDeadline(CompletableFuture<?> response) {
+        var failure =
+                org.junit.jupiter.api.Assertions.assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> response.get(2, TimeUnit.SECONDS));
+        var frameworkFailure =
+                org.junit.jupiter.api.Assertions.assertInstanceOf(
+                        systems.zlink.framework.errors.ZLinkFrameworkException
+                                .class,
+                        failure.getCause());
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind
+                        .DEADLINE_EXCEEDED,
+                frameworkFailure.kind());
+        var transportFailure =
+                org.junit.jupiter.api.Assertions.assertInstanceOf(
+                        systems.zlink.contracts.errors.ZlinkRequestException.class,
+                        frameworkFailure.getCause());
+        assertEquals(
+                systems.zlink.contracts.sockets.RequestResult.TIMED_OUT,
+                transportFailure.getResult());
     }
 
     private static ZLinkJavaRawServicePort.Inbound receiveDecodeRecord(
@@ -426,9 +448,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         && !received.frames().isEmpty()
                         && received.frames().getFirst().length != 0) {
                     assertFalse(
-                            new ZLinkServiceM6AWireCodec()
-                                            .decodeHeader(received.frames().getFirst())
-                                            .command()
+                            ZLinkJavaRawMeshNodeTesting.observedCommand(received.frames().getFirst())
                                     == ServiceWireConstants.COMMAND_REPLY,
                             "one-way records must not produce ordinary replies");
                 }
@@ -485,7 +505,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                             continue;
                         }
                         assertEquals(
-                                command, wire.decodeHeader(inbound.frames().getFirst()).command());
+                                command, ZLinkJavaRawMeshNodeTesting.observedCommand(inbound.frames().getFirst()));
                         node.dispatch(inbound);
                         break;
                     }
@@ -722,7 +742,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             try (var admitted = receiveServiceControl(port, peer, descriptor(peerRid))) {
                 assertEquals(
                         ServiceWireConstants.COMMAND_ADMIT,
-                        codec.decodeHeader(admitted.frames().getFirst()).command());
+                        ZLinkJavaRawMeshNodeTesting.observedCommand(admitted.frames().getFirst()));
             }
             port.send(peer, targetRid, admit).toCompletableFuture().get(2, TimeUnit.SECONDS);
             var received = new CompletableFuture<ZLinkMeshDispatchRecord>();
@@ -756,7 +776,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                     .get(2, TimeUnit.SECONDS);
             while (true) {
                 try (var admitted = receiveServiceControl(port, peer, descriptor(peerRid))) {
-                    int command = codec.decodeHeader(admitted.frames().getFirst()).command();
+                    int command = ZLinkJavaRawMeshNodeTesting.observedCommand(admitted.frames().getFirst());
                     // The prior admission can already have queued descriptor or probe controls.
                     if (command == ServiceWireConstants.COMMAND_UPDATE
                             || command == ServiceWireConstants.COMMAND_LIVENESS_PROBE) continue;
@@ -831,7 +851,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             try (var response = receiveServiceControl(port, peer, peerDescriptor)) {
                 assertEquals(
                         ServiceWireConstants.COMMAND_ADMIT,
-                        codec.decodeHeader(response.frames().getFirst()).command());
+                        ZLinkJavaRawMeshNodeTesting.observedCommand(response.frames().getFirst()));
                 assertEquals(
                         ZLinkServiceNodeDescriptor.ObjectRole.CLIENT,
                         codec.decodeAdmission(
@@ -855,7 +875,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             assertNotNull(received);
             if (received.frames().size() != 1 || received.frames().getFirst().length != 0) {
                 var codec = new ZLinkServiceM6AWireCodec();
-                if (codec.decodeHeader(received.frames().getFirst()).command()
+                if (ZLinkJavaRawMeshNodeTesting.observedCommand(received.frames().getFirst())
                         == ServiceWireConstants.COMMAND_HELLO) {
                     port.send(
                             router,
@@ -1702,7 +1722,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             source.connectPeer(endpoint, targetRid);
             awaitAdmitted(source);
 
-            source.sendCanonicalRelocationControl(targetRid, command30)
+            source.sendCanonicalRelocationControl(targetRid, List.of(command30))
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
 
@@ -1799,7 +1819,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             }
             assertTrue(applicationEntered.await(2, TimeUnit.SECONDS));
 
-            source.sendCanonicalRelocationControl(targetRid, command30)
+            source.sendCanonicalRelocationControl(targetRid, List.of(command30))
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
             assertArrayEquals(command30, controlReceived.get(2, TimeUnit.SECONDS));
@@ -1923,7 +1943,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
     }
 
     @Test
-    void infrastructureControlRejectsApplicationAndUnboundedMultipart() {
+    void infrastructureControlRejectsApplicationAndUnboundedMultipart() throws Exception {
         var codec = new ZLinkServiceM6AWireCodec();
         try (Message liveness =
                         Message.from(
@@ -1943,7 +1963,8 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                         .getFirst());
                 Message application = Message.from(codec.encodeNodeSendHeader(0));
                 Message reply = Message.from(new byte[] {90, 77, 1, 20, 0});
-                Message relocationData = Message.from(new byte[] {90, 77, 1, 31, 0});
+                Message relocationData = Message.from(canonicalRelocationCommand(31));
+                Message relocationPayload = Message.from(HexFormat.of().parseHex("7b226964223a317d"));
                 Message replyRelay = Message.from(new byte[] {90, 77, 1, 33, 0});
                 Message relayPayload = Message.from(new byte[] {1})) {
             assertEquals(
@@ -1963,7 +1984,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                     systems.zlink.framework.runtime.protocol.ServiceWireConstants
                             .COMMAND_RELOCATION_DATA,
                     ZLinkJavaRawMeshNode.allowedInfrastructureControlCommand(
-                            List.of(relocationData.toByteArray())));
+                            List.of(relocationData.toByteArray(), relocationPayload.toByteArray())));
             assertEquals(
                     systems.zlink.framework.runtime.protocol.ServiceWireConstants
                             .COMMAND_REPLY_RELAY,
@@ -2360,11 +2381,12 @@ final class ZLinkJavaRawMeshNodeM6ATest {
     }
 
     private static byte[] canonicalRelocationCommand(int command) throws Exception {
-        Path fixture = ZLinkWireFiles.golden("relocation-control-v1.json");
+        Path fixture = ZLinkWireFiles.golden("relocation-control-v2.json");
         var canonical = new ObjectMapper().readTree(Files.readString(fixture)).path("canonical");
         for (var entry : canonical) {
-            if (entry.path("command").asInt() == command) {
-                return HexFormat.of().parseHex(entry.path("hex").asText());
+            byte[] head = HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
+            if (ServiceWireV1.ServiceRecord.parseFrom(head).getCommandCase().getNumber() == command) {
+                return head;
             }
         }
         throw new IllegalStateException("canonical relocation command is unavailable: " + command);

@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -812,13 +814,14 @@ final class ZLinkJavaRawServicePortContractTest {
     }
 
     private static byte[] canonicalCommand(int command) throws Exception {
-        var file = ZLinkWireFiles.golden("relocation-control-v1.json");
+        var file = ZLinkWireFiles.golden("relocation-control-v2.json");
         for (var entry :
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(java.nio.file.Files.readString(file))
                         .path("canonical")) {
-            if (entry.path("command").asInt() == command)
-                return java.util.HexFormat.of().parseHex(entry.path("hex").asText());
+            byte[] head = java.util.HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
+            if (ServiceWireV1.ServiceRecord.parseFrom(head).getCommandCase().getNumber() == command)
+                return head;
         }
         throw new IllegalStateException("canonical relocation command was not found: " + command);
     }

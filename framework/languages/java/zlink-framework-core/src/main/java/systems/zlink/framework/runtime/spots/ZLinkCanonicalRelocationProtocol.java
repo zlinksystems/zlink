@@ -1,15 +1,14 @@
 package systems.zlink.framework.runtime.spots;
 
+import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -26,277 +25,243 @@ final class ZLinkCanonicalRelocationProtocol {
     private ZLinkCanonicalRelocationProtocol() {}
 
     static byte[] encodePrepare(Prepare value) {
-        Objects.requireNonNull(value, "value");
-        Writer writer = body(ServiceWireConstants.COMMAND_RELOCATION_PREPARE);
-        relocation(writer, value.id(), value.targetAttemptGeneration());
-        coordinator(writer, value.coordinator());
-        target(writer, value.target());
-        writer.u8(value.initiatorRole());
-        object(writer, value.object());
-        writer.rid(value.sourceNodeRid());
-        writer.nonzero(value.sourceNodeGeneration());
-        manifest(writer, value.manifest());
-        writer.u64(value.applicationVersion());
-        writer.nonzero(value.deadlineUnixMs());
-        return writer.bytes();
+        var prepare = ServiceWireV1.RelocationPrepare.newBuilder()
+                .setRelocation(generatedId(value.id()))
+                .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                .setCoordinator(generatedCoordinator(value.coordinator()))
+                .setTarget(generatedTarget(value.target()))
+                .setInitiatorRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
+                .setObject(generatedObject(value.object()))
+                .setSourceNodeRid(ByteString.copyFrom(value.sourceNodeRid().toBytes()))
+                .setSourceNodeGeneration(value.sourceNodeGeneration())
+                .setPayloadTotalLength(value.manifest().totalLength())
+                .setPayloadChunkCount(value.manifest().chunkCount())
+                .setPayloadChecksumCrc32C((int) value.manifest().checksumCrc32c())
+                .setApplicationVersion(value.applicationVersion())
+                .setDeadlineUnixMs(value.deadlineUnixMs());
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder().setRelocationPrepare(prepare).build());
     }
 
     static Prepare decodePrepare(byte[] encoded) {
-        Reader reader = body(encoded, ServiceWireConstants.COMMAND_RELOCATION_PREPARE);
-        Prepare value =
-                new Prepare(
-                        reader.uuid(),
-                        reader.nonzero(),
-                        coordinator(reader),
-                        target(reader),
-                        reader.role(),
-                        object(reader),
-                        reader.rid(),
-                        reader.nonzero(),
-                        manifest(reader),
-                        reader.u64(),
-                        reader.nonzero());
-        reader.end();
-        return value;
+        return projectPrepare(read(encoded, ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_PREPARE)
+                .getRelocationPrepare());
+    }
+
+    static Prepare projectPrepare(ServiceWireV1.RelocationPrepare value) {
+        return new Prepare(
+                projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
+                projectCoordinator(value.getCoordinator()), projectTarget(value.getTarget()),
+                SOURCE, projectObject(value.getObject()), RoutingId.from(value.getSourceNodeRid().toByteArray()),
+                value.getSourceNodeGeneration(),
+                new Manifest(value.getPayloadTotalLength(), value.getPayloadChunkCount(),
+                        Integer.toUnsignedLong(value.getPayloadChecksumCrc32C())),
+                value.getApplicationVersion(), value.getDeadlineUnixMs());
+    }
+
+    static ServiceWireV1.ServiceRecord read(
+            byte[] bytes, ServiceWireV1.ServiceRecord.CommandCase expected) {
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(bytes));
+        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+        if (record.getCommandCase() != expected) {
+            throw invalid("command");
+        }
+        return record;
+    }
+
+    private static ServiceWireV1.RelocationId generatedId(UUID id) {
+        return ServiceWireV1.RelocationId.newBuilder()
+                .setHigh(id.getMostSignificantBits()).setLow(id.getLeastSignificantBits()).build();
+    }
+
+    private static UUID projectId(ServiceWireV1.RelocationId id) {
+        return new UUID(id.getHigh(), id.getLow());
+    }
+
+    private static ServiceWireV1.RelocationCoordinatorFence generatedCoordinator(Coordinator value) {
+        return ServiceWireV1.RelocationCoordinatorFence.newBuilder()
+                .setCoordinatorOwnerId(value.ownerId())
+                .setCoordinatorLeaseGeneration(value.ownerLeaseGeneration())
+                .setCoordinatorNodeRid(ByteString.copyFrom(value.nodeRid().toBytes()))
+                .setCoordinatorNodeGeneration(value.nodeGeneration())
+                .setExpectedAuthorityStoreVersion(value.expectedAuthorityStoreVersion()).build();
+    }
+
+    private static Coordinator projectCoordinator(ServiceWireV1.RelocationCoordinatorFence value) {
+        return new Coordinator(value.getCoordinatorOwnerId(), value.getCoordinatorLeaseGeneration(),
+                RoutingId.from(value.getCoordinatorNodeRid().toByteArray()),
+                value.getCoordinatorNodeGeneration(), value.getExpectedAuthorityStoreVersion());
+    }
+
+    private static ServiceWireV1.RelocationTargetFence generatedTarget(Target value) {
+        return ServiceWireV1.RelocationTargetFence.newBuilder()
+                .setTargetNodeRid(ByteString.copyFrom(value.nodeRid().toBytes()))
+                .setTargetNodeGeneration(value.nodeGeneration())
+                .setTargetOwnerId(value.ownerId())
+                .setTargetOwnerLeaseGeneration(value.ownerLeaseGeneration()).build();
+    }
+
+    private static Target projectTarget(ServiceWireV1.RelocationTargetFence value) {
+        return new Target(RoutingId.from(value.getTargetNodeRid().toByteArray()),
+                value.getTargetNodeGeneration(), value.getTargetOwnerId(), value.getTargetOwnerLeaseGeneration());
+    }
+
+    private static ServiceWireV1.RelocationObjectIdentity generatedObject(ObjectFence value) {
+        var object = ServiceWireV1.RelocationObjectIdentity.newBuilder();
+        switch (value.kind()) {
+            case 1 -> object.setCase1(ServiceWireV1.RelocationObjectIdentity.Case1.newBuilder()
+                    .setActorId(value.objectId()).setActorObjectGeneration(value.objectGeneration())
+                    .setExpectedAuthorityOwnerGeneration(value.expectedAuthorityOwnerGeneration()));
+            case 2 -> object.setCase2(ServiceWireV1.RelocationObjectIdentity.Case2.newBuilder()
+                    .setSpotId(value.objectId()).setSpotObjectGeneration(value.objectGeneration())
+                    .setExpectedAuthorityOwnerGeneration(value.expectedAuthorityOwnerGeneration()));
+            case 3 -> object.setCase3(ServiceWireV1.RelocationObjectIdentity.Case3.newBuilder()
+                    .setInstanceType(value.stableType()).setSpotId(value.objectId())
+                    .setObjectGeneration(value.objectGeneration()));
+            default -> throw invalid("object kind");
+        }
+        return object.build();
+    }
+
+    private static ObjectFence projectObject(ServiceWireV1.RelocationObjectIdentity value) {
+        return switch (value.getSelectedCaseCase()) {
+            case CASE_1 -> new ObjectFence(1, value.getCase1().getActorId(), "",
+                    value.getCase1().getActorObjectGeneration(),
+                    value.getCase1().getExpectedAuthorityOwnerGeneration());
+            case CASE_2 -> new ObjectFence(2, value.getCase2().getSpotId(), "",
+                    value.getCase2().getSpotObjectGeneration(),
+                    value.getCase2().getExpectedAuthorityOwnerGeneration());
+            case CASE_3 -> new ObjectFence(3, value.getCase3().getSpotId(),
+                    value.getCase3().getInstanceType(), value.getCase3().getObjectGeneration(), 0);
+            default -> throw invalid("object kind");
+        };
     }
 
     static byte[] encodeReady(Ready value) {
-        Objects.requireNonNull(value, "value");
-        Writer writer = body(ServiceWireConstants.COMMAND_RELOCATION_READY);
-        relocation(writer, value.id(), value.targetAttemptGeneration());
-        coordinator(writer, value.coordinator());
-        target(writer, value.target());
-        object(writer, value.object());
-        writer.u8(value.senderRole());
-        return writer.bytes();
+        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
+                .setRelocationReady(ServiceWireV1.RelocationReady.newBuilder()
+                        .setRelocation(generatedId(value.id()))
+                        .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                        .setCoordinator(generatedCoordinator(value.coordinator()))
+                        .setTarget(generatedTarget(value.target()))
+                        .setObject(generatedObject(value.object()))
+                        .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET))
+                .build());
     }
 
     static Ready decodeReady(byte[] encoded) {
-        Reader reader = body(encoded, ServiceWireConstants.COMMAND_RELOCATION_READY);
-        Ready value =
-                new Ready(
-                        reader.uuid(),
-                        reader.nonzero(),
-                        coordinator(reader),
-                        target(reader),
-                        object(reader),
-                        reader.role());
-        reader.end();
-        return value;
+        return projectReady(read(encoded, ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_READY)
+                .getRelocationReady());
+    }
+
+    static Ready projectReady(ServiceWireV1.RelocationReady value) {
+        return new Ready(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
+                projectCoordinator(value.getCoordinator()), projectTarget(value.getTarget()),
+                projectObject(value.getObject()), TARGET);
     }
 
     static byte[] encodeFailed(Failed value) {
-        Objects.requireNonNull(value, "value");
-        Writer writer = body(ServiceWireConstants.COMMAND_RELOCATION_FAILED);
-        relocation(writer, value.id(), value.targetAttemptGeneration());
-        coordinator(writer, value.coordinator());
-        target(writer, value.target());
-        object(writer, value.object());
-        writer.u8(value.senderRole());
-        writer.u32(value.failureCode());
-        return writer.bytes();
+        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
+                .setRelocationFailed(ServiceWireV1.RelocationFailed.newBuilder()
+                        .setRelocation(generatedId(value.id()))
+                        .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                        .setCoordinator(generatedCoordinator(value.coordinator()))
+                        .setTarget(generatedTarget(value.target()))
+                        .setObject(generatedObject(value.object()))
+                        .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET)
+                        .setFailureCodeValue(Math.toIntExact(value.failureCode()) + 1))
+                .build());
     }
 
     static Failed decodeFailed(byte[] encoded) {
-        Reader reader = body(encoded, ServiceWireConstants.COMMAND_RELOCATION_FAILED);
-        Failed value =
-                new Failed(
-                        reader.uuid(),
-                        reader.nonzero(),
-                        coordinator(reader),
-                        target(reader),
-                        object(reader),
-                        reader.role(),
-                        reader.u32Unsigned());
-        reader.end();
-        return value;
+        return projectFailed(read(encoded, ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_FAILED)
+                .getRelocationFailed());
     }
 
-    static byte[] encodeData(Data value) {
-        Objects.requireNonNull(value, "value");
-        Writer writer = body(ServiceWireConstants.COMMAND_RELOCATION_DATA);
-        relocation(writer, value.id(), value.targetAttemptGeneration());
-        coordinator(writer, value.coordinator());
-        writer.u8(value.senderRole());
-        object(writer, value.object());
-        writer.raw(value.frozenRecord());
-        return writer.bytes();
+    static Failed projectFailed(ServiceWireV1.RelocationFailed value) {
+        return new Failed(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
+                projectCoordinator(value.getCoordinator()), projectTarget(value.getTarget()),
+                projectObject(value.getObject()), TARGET, value.getFailureCodeValue() - 1);
     }
 
-    static Data decodeData(byte[] encoded) {
-        Reader reader = body(encoded, ServiceWireConstants.COMMAND_RELOCATION_DATA);
-        Data value =
-                new Data(
-                        reader.uuid(),
-                        reader.nonzero(),
-                        coordinator(reader),
-                        reader.role(),
-                        object(reader),
-                        reader.remainingBytes());
-        reader.end();
-        return value;
+    static List<byte[]> encodeData(Data value) {
+        var frozen = value.frozen();
+        var head = ServiceWireV1.ServiceRecord.newBuilder()
+                .setRelocationData(ServiceWireV1.RelocationData.newBuilder()
+                        .setRelocation(generatedId(value.id()))
+                        .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                        .setCoordinator(generatedCoordinator(value.coordinator()))
+                        .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
+                        .setObject(generatedObject(value.object()))
+                        .setRecord(frozen.header()))
+                .build();
+        return frozen.payload() == null
+                ? List.of(head.toByteArray())
+                : List.of(head.toByteArray(), frozen.payload());
+    }
+
+    static Data decodeData(List<byte[]> frames) {
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frames.getFirst()));
+        byte[] payload = frames.size() == 2 ? frames.get(1) : null;
+        ZLinkServiceM6AWireCodec.validateRecord(record, frames.size(), payload == null ? -1 : payload.length);
+        if (!record.hasRelocationData()) {
+            throw invalid("data command");
+        }
+        return projectData(record.getRelocationData(), payload);
+    }
+
+    static Data projectData(ServiceWireV1.RelocationData value, byte[] payload) {
+        return new Data(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
+                projectCoordinator(value.getCoordinator()), SOURCE, projectObject(value.getObject()),
+                new ZLinkServiceFrozenRecordCodec.WireRecord(value.getRecord(), payload));
     }
 
     static byte[] encodeCutover(Cutover value) {
-        Objects.requireNonNull(value, "value");
-        Writer writer = body(ServiceWireConstants.COMMAND_RELOCATION_CUTOVER);
-        relocation(writer, value.id(), value.targetAttemptGeneration());
-        coordinator(writer, value.coordinator());
-        writer.u8(value.senderRole());
-        object(writer, value.object());
-        writer.u64(value.boundaryRecordCount());
-        writer.u32(value.boundaryChecksumCrc32c());
-        return writer.bytes();
+        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
+                .setRelocationCutover(ServiceWireV1.RelocationCutover.newBuilder()
+                        .setRelocation(generatedId(value.id()))
+                        .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                        .setCoordinator(generatedCoordinator(value.coordinator()))
+                        .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
+                        .setObject(generatedObject(value.object()))
+                        .setBoundaryRecordCount(value.boundaryRecordCount())
+                        .setBoundaryChecksumCrc32C((int) value.boundaryChecksumCrc32c()))
+                .build());
     }
 
     static Cutover decodeCutover(byte[] encoded) {
-        Reader reader = body(encoded, ServiceWireConstants.COMMAND_RELOCATION_CUTOVER);
-        Cutover value =
-                new Cutover(
-                        reader.uuid(),
-                        reader.nonzero(),
-                        coordinator(reader),
-                        reader.role(),
-                        object(reader),
-                        reader.ordinal(),
-                        reader.u32Unsigned());
-        reader.end();
-        return value;
+        return projectCutover(read(encoded, ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_CUTOVER)
+                .getRelocationCutover());
+    }
+
+    static Cutover projectCutover(ServiceWireV1.RelocationCutover value) {
+        return new Cutover(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
+                projectCoordinator(value.getCoordinator()), SOURCE, projectObject(value.getObject()),
+                value.getBoundaryRecordCount(), Integer.toUnsignedLong(value.getBoundaryChecksumCrc32C()));
     }
 
     static byte[] encodeState(State value) {
-        Objects.requireNonNull(value, "value");
-        Writer writer = body(ServiceWireConstants.COMMAND_RELOCATION_STATE);
-        relocation(writer, value.id(), value.targetAttemptGeneration());
-        coordinator(writer, value.coordinator());
-        writer.u8(value.senderRole());
-        object(writer, value.object());
-        writer.u32(value.chunkOrdinal());
-        byte[] chunk = value.chunkData();
-        writer.u32(chunk.length);
-        writer.raw(chunk);
-        return writer.bytes();
+        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
+                .setRelocationState(ServiceWireV1.RelocationState.newBuilder()
+                        .setRelocation(generatedId(value.id()))
+                        .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                        .setCoordinator(generatedCoordinator(value.coordinator()))
+                        .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
+                        .setObject(generatedObject(value.object()))
+                        .setChunkOrdinal((int) value.chunkOrdinal())
+                        .setChunkData(ByteString.copyFrom(value.chunkData())))
+                .build());
     }
 
     static State decodeState(byte[] encoded) {
-        Reader reader = body(encoded, ServiceWireConstants.COMMAND_RELOCATION_STATE);
-        State value =
-                new State(
-                        reader.uuid(),
-                        reader.nonzero(),
-                        coordinator(reader),
-                        reader.role(),
-                        object(reader),
-                        reader.u32Unsigned(),
-                        reader.bytes(chunkLength(reader)));
-        reader.end();
-        return value;
+        return projectState(read(encoded, ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_STATE)
+                .getRelocationState());
     }
 
-    private static int chunkLength(Reader reader) {
-        long length = reader.u32Unsigned();
-        if (length > CHUNK_DATA_BYTES_BOUND) {
-            throw invalid("chunk data length");
-        }
-        return (int) length;
-    }
-
-    private static Writer body(int command) {
-        Writer writer = new Writer();
-        writer.u8(ServiceWireConstants.MAGIC_0);
-        writer.u8(ServiceWireConstants.MAGIC_1);
-        writer.u8(ServiceWireConstants.WIRE_MAJOR);
-        writer.u8(command);
-        writer.u8(0);
-        return writer;
-    }
-
-    private static Reader body(byte[] encoded, int command) {
-        Reader reader = new Reader(encoded);
-        if (reader.u8() != ServiceWireConstants.MAGIC_0
-                || reader.u8() != ServiceWireConstants.MAGIC_1
-                || reader.u8() != ServiceWireConstants.WIRE_MAJOR
-                || reader.u8() != command
-                || reader.u8() != 0) {
-            throw invalid("prefix");
-        }
-        return reader;
-    }
-
-    private static void relocation(Writer writer, UUID id, long targetAttemptGeneration) {
-        writer.uuid(id);
-        writer.nonzero(targetAttemptGeneration);
-    }
-
-    private static void coordinator(Writer writer, Coordinator value) {
-        writer.text8(value.ownerId());
-        writer.nonzero(value.ownerLeaseGeneration());
-        writer.rid(value.nodeRid());
-        writer.nonzero(value.nodeGeneration());
-        writer.text16(value.expectedAuthorityStoreVersion());
-    }
-
-    private static Coordinator coordinator(Reader reader) {
-        return new Coordinator(
-                reader.text8(), reader.nonzero(), reader.rid(), reader.nonzero(), reader.text16());
-    }
-
-    private static void target(Writer writer, Target value) {
-        writer.rid(value.nodeRid());
-        writer.nonzero(value.nodeGeneration());
-        writer.text8(value.ownerId());
-        writer.nonzero(value.ownerLeaseGeneration());
-    }
-
-    private static Target target(Reader reader) {
-        return new Target(reader.rid(), reader.nonzero(), reader.text8(), reader.nonzero());
-    }
-
-    private static void object(Writer writer, ObjectFence value) {
-        Writer selected = new Writer();
-        if (value.kind() == 1 || value.kind() == 2) {
-            selected.text8(value.objectId());
-            selected.nonzero(value.objectGeneration());
-            selected.nonzero(value.expectedAuthorityOwnerGeneration());
-        } else if (value.kind() == 3) {
-            selected.text8(value.stableType());
-            selected.text8(value.objectId());
-            selected.nonzero(value.objectGeneration());
-        } else {
-            throw invalid("object kind");
-        }
-        writer.u8(value.kind());
-        writer.u16(selected.size());
-        writer.raw(selected.bytes());
-    }
-
-    private static ObjectFence object(Reader reader) {
-        int kind = reader.u8();
-        Reader selected = reader.slice(reader.u16());
-        ObjectFence value;
-        if (kind == 1 || kind == 2) {
-            value =
-                    new ObjectFence(
-                            kind, selected.text8(), "", selected.nonzero(), selected.nonzero());
-        } else if (kind == 3) {
-            String stableType = selected.text8();
-            String objectId = selected.text8();
-            value = new ObjectFence(kind, objectId, stableType, selected.nonzero(), 0);
-        } else {
-            throw invalid("object kind");
-        }
-        selected.end();
-        return value;
-    }
-
-    private static void manifest(Writer writer, Manifest value) {
-        writer.u64(value.totalLength());
-        writer.u32(value.chunkCount());
-        writer.u32(value.checksumCrc32c());
-    }
-
-    private static Manifest manifest(Reader reader) {
-        return new Manifest(reader.u64(), (int) reader.u32Unsigned(), reader.u32Unsigned());
+    static State projectState(ServiceWireV1.RelocationState value) {
+        return new State(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
+                projectCoordinator(value.getCoordinator()), SOURCE, projectObject(value.getObject()),
+                Integer.toUnsignedLong(value.getChunkOrdinal()), value.getChunkData().toByteArray());
     }
 
     private static IllegalArgumentException invalid(String field) {
@@ -447,23 +412,15 @@ final class ZLinkCanonicalRelocationProtocol {
             Coordinator coordinator,
             int senderRole,
             ObjectFence object,
-            byte[] frozenRecord) {
-        Data {
-            requireIdentity(id, targetAttemptGeneration);
-            Objects.requireNonNull(coordinator, "coordinator");
-            if (senderRole != ROLE_SOURCE) {
-                throw invalid("data sender role");
-            }
-            Objects.requireNonNull(object, "object");
-            frozenRecord = Objects.requireNonNull(frozenRecord, "frozenRecord").clone();
-            if (frozenRecord.length == 0) {
-                throw invalid("frozen record");
-            }
+            ZLinkServiceFrozenRecordCodec.WireRecord frozen) {
+        Data(UUID id, long targetAttemptGeneration, Coordinator coordinator, int senderRole,
+                ObjectFence object, byte[] frozenRecord) {
+            this(id, targetAttemptGeneration, coordinator, senderRole, object,
+                    ZLinkServiceFrozenRecordCodec.toWire(frozenRecord));
         }
 
-        @Override
-        public byte[] frozenRecord() {
-            return frozenRecord.clone();
+        byte[] frozenRecord() {
+            return ZLinkServiceFrozenRecordCodec.fromWire(frozen.header(), frozen.payload());
         }
     }
 
@@ -553,210 +510,4 @@ final class ZLinkCanonicalRelocationProtocol {
         return value;
     }
 
-    private static final class Writer {
-        private final ByteArrayOutputStream output = new ByteArrayOutputStream();
-
-        int size() {
-            return output.size();
-        }
-
-        byte[] bytes() {
-            return output.toByteArray();
-        }
-
-        void raw(byte[] value) {
-            output.writeBytes(value);
-        }
-
-        void u8(long value) {
-            if (value < 0 || value > 0xff) {
-                throw invalid("u8");
-            }
-            output.write((int) value);
-        }
-
-        void u16(long value) {
-            if (value < 0 || value > 0xffff) {
-                throw invalid("u16");
-            }
-            raw(ByteBuffer.allocate(2).order(ByteOrder.BIG_ENDIAN).putShort((short) value).array());
-        }
-
-        void u32(long value) {
-            if (value < 0 || value > ServiceWireValidator.BOUNDS.uint32Max) {
-                throw invalid("u32");
-            }
-            raw(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt((int) value).array());
-        }
-
-        void u64(long value) {
-            raw(ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(value).array());
-        }
-
-        void nonzero(long value) {
-            requireNonZero(value, "nonzero u64");
-            u64(value);
-        }
-
-        void uuid(UUID value) {
-            Objects.requireNonNull(value, "uuid");
-            u64(value.getMostSignificantBits());
-            u64(value.getLeastSignificantBits());
-        }
-
-        void rid(RoutingId value) {
-            byte[] bytes = Objects.requireNonNull(value, "rid").toBytes();
-            u8(bytes.length);
-            raw(bytes);
-        }
-
-        void text8(String value) {
-            byte[] bytes = text(value, 0xff);
-            u8(bytes.length);
-            raw(bytes);
-        }
-
-        void text16(String value) {
-            byte[] bytes = text(value, 0xffff);
-            u16(bytes.length);
-            raw(bytes);
-        }
-
-        private static byte[] text(String value, int max) {
-            byte[] bytes = requireText(value, "text").getBytes(StandardCharsets.UTF_8);
-            if (bytes.length > max) {
-                throw invalid("text");
-            }
-            return bytes;
-        }
-    }
-
-    private static final class Reader {
-        private final ByteBuffer input;
-
-        Reader(byte[] value) {
-            this(
-                    ByteBuffer.wrap(Objects.requireNonNull(value, "value"))
-                            .order(ByteOrder.BIG_ENDIAN));
-        }
-
-        private Reader(ByteBuffer value) {
-            input = value.order(ByteOrder.BIG_ENDIAN);
-        }
-
-        int u8() {
-            require(1);
-            return Byte.toUnsignedInt(input.get());
-        }
-
-        int u16() {
-            require(2);
-            return Short.toUnsignedInt(input.getShort());
-        }
-
-        long u32Unsigned() {
-            require(4);
-            return Integer.toUnsignedLong(input.getInt());
-        }
-
-        long u64() {
-            require(8);
-            return input.getLong();
-        }
-
-        long nonzero() {
-            long value = u64();
-            if (value == 0) {
-                throw invalid("nonzero u64");
-            }
-            return value;
-        }
-
-        long ordinal() {
-            long value = u64();
-            if (value < 0) {
-                throw invalid("ordinal");
-            }
-            return value;
-        }
-
-        int role() {
-            int value = u8();
-            if (value < 1 || value > 3) {
-                throw invalid("role");
-            }
-            return value;
-        }
-
-        UUID uuid() {
-            UUID value = new UUID(u64(), u64());
-            if (value.getMostSignificantBits() == 0 && value.getLeastSignificantBits() == 0) {
-                throw invalid("relocation id");
-            }
-            return value;
-        }
-
-        RoutingId rid() {
-            int length = u8();
-            if (length == 0) {
-                throw invalid("rid");
-            }
-            return RoutingId.from(bytes(length));
-        }
-
-        String text8() {
-            return text(u8());
-        }
-
-        String text16() {
-            return text(u16());
-        }
-
-        Reader slice(int length) {
-            require(length);
-            ByteBuffer selected = input.slice();
-            selected.limit(length);
-            input.position(input.position() + length);
-            return new Reader(selected);
-        }
-
-        byte[] remainingBytes() {
-            return bytes(input.remaining());
-        }
-
-        byte[] bytes(int length) {
-            require(length);
-            byte[] value = new byte[length];
-            input.get(value);
-            return value;
-        }
-
-        void end() {
-            if (input.hasRemaining()) {
-                throw invalid("trailing bytes");
-            }
-        }
-
-        private String text(int length) {
-            if (length == 0) {
-                throw invalid("text");
-            }
-            try {
-                return StandardCharsets.UTF_8
-                        .newDecoder()
-                        .onMalformedInput(CodingErrorAction.REPORT)
-                        .onUnmappableCharacter(CodingErrorAction.REPORT)
-                        .decode(ByteBuffer.wrap(bytes(length)))
-                        .toString();
-            } catch (CharacterCodingException failure) {
-                throw invalid("utf8");
-            }
-        }
-
-        private void require(int length) {
-            if (length < 0 || input.remaining() < length) {
-                throw invalid("truncated");
-            }
-        }
-    }
 }

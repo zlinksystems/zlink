@@ -191,7 +191,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                         try (var response = peerPort.receive(peer)) {
                             assertNotNull(response);
                             var head = response.frames().getFirst();
-                            assertEquals(command, codec.decodeHeader(head).command());
+                            assertEquals(command, ZLinkJavaRawMeshNodeTesting.observedCommand(head));
                             assertEquals(
                                     command == ServiceWireConstants.COMMAND_ADMIT ? 1 : 2,
                                     codec.decodeAdmission(head, command, localRid)
@@ -1046,7 +1046,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                         byte[] head = inbound.frames().getFirst();
                         var stateful = new ZLinkServiceM6BWireCodec();
                         Long correlation =
-                                switch (codec.decodeHeader(head).command()) {
+                                switch (ZLinkJavaRawMeshNodeTesting.observedCommand(head)) {
                                     case ServiceWireConstants.COMMAND_NODE_REQUEST ->
                                             codec.decodeNodeRequestHeader(head);
                                     case ServiceWireConstants.COMMAND_CHANNEL_REQUEST ->
@@ -1406,9 +1406,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                             assertNotNull(probe);
                                             assertEquals(
                                                     ServiceWireConstants.COMMAND_LIVENESS_PROBE,
-                                                    new ZLinkServiceM6AWireCodec()
-                                                            .decodeHeader(probe.frames().getFirst())
-                                                            .command());
+                                                    ZLinkJavaRawMeshNodeTesting.observedCommand(probe.frames().getFirst()));
                                         }
                                         dispatches.incrementAndGet();
                                         throw endRotation;

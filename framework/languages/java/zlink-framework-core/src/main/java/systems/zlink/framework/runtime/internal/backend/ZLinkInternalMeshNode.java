@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.backend;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
@@ -554,7 +555,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
      * admitted peer.
      */
     default CompletionStage<Void> sendCanonicalRelocationControl(
-            RoutingId targetNodeRid, byte[] command) {
+            RoutingId targetNodeRid, List<byte[]> command) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Canonical relocation control is unavailable"));
     }
@@ -949,9 +950,16 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
             return null;
         }
 
+        default CompletionStage<byte[]> handleRecord(
+                RoutingId sourceNodeRid, ServiceWireV1.ServiceRecord record, byte[] payload) {
+            return handle(sourceNodeRid, null, record.toByteArray());
+        }
+
         default CompletionStage<byte[]> claimPrepare(
-                RoutingId sourceNodeRid, Long requestSequence, byte[] command, Instant arrivedAt) {
-            return handle(sourceNodeRid, requestSequence, command);
+                RoutingId sourceNodeRid, Long requestSequence,
+                ServiceWireV1.RelocationPrepare prepare, Instant arrivedAt) {
+            return handle(sourceNodeRid, requestSequence, ServiceWireV1.ServiceRecord.newBuilder()
+                    .setRelocationPrepare(prepare).build().toByteArray());
         }
     }
 

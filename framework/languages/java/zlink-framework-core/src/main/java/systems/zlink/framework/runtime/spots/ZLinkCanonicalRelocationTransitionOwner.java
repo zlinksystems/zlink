@@ -4,6 +4,8 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
 import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -41,8 +43,14 @@ final class ZLinkCanonicalRelocationTransitionOwner
 
     @Override
     public CompletionStage<byte[]> claimPrepare(
-            RoutingId source, Long requestSequence, byte[] encoded, Instant arrivedAt) {
-        return stateMachine.claimPrepare(source, requestSequence, encoded, arrivedAt);
+            RoutingId source, Long requestSequence, ServiceWireV1.RelocationPrepare prepare, Instant arrivedAt) {
+        return stateMachine.claimPrepare(source, requestSequence, prepare, arrivedAt);
+    }
+
+    @Override
+    public CompletionStage<byte[]> handleRecord(
+            RoutingId source, ServiceWireV1.ServiceRecord record, byte[] payload) {
+        return stateMachine.applyRecord(source, record, payload);
     }
 
     @Override
@@ -51,6 +59,14 @@ final class ZLinkCanonicalRelocationTransitionOwner
         Objects.requireNonNull(transportSource, "transportSource");
         byte[] record = Objects.requireNonNull(encoded, "encoded").clone();
         int command = command(record);
+        if (command != ServiceWireConstants.COMMAND_RELOCATION_PREPARE
+                && command != ServiceWireConstants.COMMAND_RELOCATION_READY
+                && command != ServiceWireConstants.COMMAND_RELOCATION_FAILED
+                && command != ServiceWireConstants.COMMAND_RELOCATION_DATA
+                && command != ServiceWireConstants.COMMAND_RELOCATION_CUTOVER
+                && command != ServiceWireConstants.COMMAND_RELOCATION_STATE) {
+            throw new IllegalArgumentException("canonical relocation command is invalid");
+        }
         try {
             return Objects.requireNonNull(
                     stateMachine.apply(transportSource, requestSequence, command, record),
@@ -76,25 +92,9 @@ final class ZLinkCanonicalRelocationTransitionOwner
                                         + " has no production state owner"));
     }
 
-    private static int command(byte[] record) {
-        if (record.length < 5
-                || Byte.toUnsignedInt(record[0]) != ServiceWireConstants.MAGIC_0
-                || Byte.toUnsignedInt(record[1]) != ServiceWireConstants.MAGIC_1
-                || Byte.toUnsignedInt(record[2]) != ServiceWireConstants.WIRE_MAJOR) {
-            throw new IllegalArgumentException("canonical relocation prefix is invalid");
-        }
-        int command = Byte.toUnsignedInt(record[3]);
-        boolean known =
-                command == ServiceWireConstants.COMMAND_RELOCATION_READY
-                        || command == ServiceWireConstants.COMMAND_RELOCATION_FAILED
-                        || command == ServiceWireConstants.COMMAND_RELOCATION_DATA
-                        || command == ServiceWireConstants.COMMAND_RELOCATION_PREPARE
-                        || command == ServiceWireConstants.COMMAND_RELOCATION_CUTOVER
-                        || command == ServiceWireConstants.COMMAND_RELOCATION_STATE;
-        if (!known) {
-            throw new IllegalArgumentException("canonical relocation command is invalid");
-        }
-        return command;
+    static int command(byte[] record) {
+        return systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
+                .parseRecord(java.nio.ByteBuffer.wrap(record)).getCommandCase().getNumber();
     }
 
     @FunctionalInterface
@@ -110,13 +110,18 @@ final class ZLinkCanonicalRelocationTransitionOwner
             return null;
         }
 
+        default CompletionStage<byte[]> applyRecord(
+                RoutingId source, ServiceWireV1.ServiceRecord record, byte[] payload) {
+            return apply(source, null, record.getCommandCase().getNumber(), record.toByteArray());
+        }
+
         default CompletionStage<byte[]> claimPrepare(
-                RoutingId source, Long requestSequence, byte[] encoded, Instant arrivedAt) {
+                RoutingId source, Long requestSequence, ServiceWireV1.RelocationPrepare prepare, Instant arrivedAt) {
             return apply(
                     source,
                     requestSequence,
                     ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
-                    encoded);
+                    ServiceWireV1.ServiceRecord.newBuilder().setRelocationPrepare(prepare).build().toByteArray());
         }
     }
 }
