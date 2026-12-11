@@ -27,25 +27,28 @@ using bytes_t = std::vector<uint8_t>;
 void test_quic_send_buffer_boundaries ()
 {
     const auto base = reinterpret_cast<uint8_t *> (static_cast<uintptr_t> (0x1000));
-    const size_t max = UINT32_MAX;
-    const size_t sizes[] = {0, 1, max, max + 1, 2 * max + 1};
+    const uint64_t max = UINT32_MAX;
+    const uint64_t sizes[] = {0, 1, max, max + 1, 2 * max + 1};
     const size_t counts[] = {1, 1, 1, 2, 3};
     for (size_t test = 0; test < sizeof sizes / sizeof sizes[0]; ++test) {
-        const auto buffers = zlink::quic::make_send_buffers (base, sizes[test]);
-        TEST_ASSERT_EQUAL_UINT (counts[test], buffers.size ());
+        if (sizes[test] > SIZE_MAX)
+            continue;
+        const auto size = static_cast<size_t> (sizes[test]);
+        const size_t count = zlink::quic::send_buffer_count (size);
+        TEST_ASSERT_EQUAL_UINT (counts[test], count);
+        QUIC_BUFFER buffers[3];
+        zlink::quic::make_send_buffers (base, size, buffers);
         size_t offset = 0;
-        for (size_t i = 0; i < buffers.size (); ++i) {
-            const size_t expected = sizes[test] == 0
-                                      ? 0
-                                      : std::min (sizes[test] - offset,
-                                                  static_cast<size_t> (UINT32_MAX));
+        for (size_t i = 0; i < count; ++i) {
+            const size_t expected =
+              std::min (size - offset, static_cast<size_t> (UINT32_MAX));
             TEST_ASSERT_EQUAL_UINT64 (expected, buffers[i].Length);
             TEST_ASSERT_EQUAL_UINT64 (
               reinterpret_cast<uintptr_t> (base) + offset,
               reinterpret_cast<uintptr_t> (buffers[i].Buffer));
             offset += expected;
         }
-        TEST_ASSERT_EQUAL_UINT64 (sizes[test], offset);
+        TEST_ASSERT_EQUAL_UINT64 (size, offset);
     }
 }
 

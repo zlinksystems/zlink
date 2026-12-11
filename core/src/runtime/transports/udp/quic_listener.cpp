@@ -144,7 +144,8 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
 
         msg_t message;
         pipe_t::transport_read_t credit;
-        std::vector<QUIC_BUFFER> buffers;
+        QUIC_BUFFER buffer;
+        std::unique_ptr<QUIC_BUFFER[]> extra_buffers;
         std::list<send_t>::iterator position;
     };
 
@@ -230,18 +231,25 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
             }
 
             pending->position = pending;
-            pending->buffers = quic::make_send_buffers (
-              static_cast<uint8_t *> (pending->message.data ()),
-              pending->message.size ());
-            if (pending->buffers.empty ()) {
-                fail_stream ();
-                sends.erase (pending);
-                return;
+            const size_t size = pending->message.size ();
+            const size_t count = quic::send_buffer_count (size);
+            // StreamSend takes a uint32_t count. A PACKET frame's u16 header
+            // and u32 body lengths require at most two descriptors.
+            zlink_assert (count <= UINT32_MAX);
+            QUIC_BUFFER *buffers = &pending->buffer;
+            if (count > 1) {
+                pending->extra_buffers.reset (new (std::nothrow) QUIC_BUFFER[count]);
+                buffers = pending->extra_buffers.get ();
             }
-            if (QUIC_FAILED (owner._api->StreamSend (
-                  stream, pending->buffers.data (),
-                  static_cast<uint32_t> (pending->buffers.size ()),
-                  QUIC_SEND_FLAG_NONE, &*pending))) {
+            QUIC_STATUS status = QUIC_STATUS_OUT_OF_MEMORY;
+            if (buffers) {
+                quic::make_send_buffers (
+                  static_cast<uint8_t *> (pending->message.data ()), size, buffers);
+                status = owner._api->StreamSend (
+                  stream, buffers, static_cast<uint32_t> (count),
+                  QUIC_SEND_FLAG_NONE, &*pending);
+            }
+            if (QUIC_FAILED (status)) {
                 fail_stream ();
                 sends.erase (pending);
                 return;
