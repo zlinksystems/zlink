@@ -727,182 +727,107 @@ internal static partial class ZLinkServiceWireCodec
         return EncodeReply(correlation, (int)terminalResult, (uint)failureCode, tail.ToArray());
     }
 
-    //  service-wire-v1.schema.json actor-join-reply-tail: reply(20) with
-    //  originalOperationKind actorJoin is a conditional-union keyed by a u32
-    //  `joinResult` discriminant (0 accepted / 1 rejected — matches
-    //  ActorJoinResult's wire values), body-length-prefixed with u16 and
-    //  covering only the selected case. Golden vectors:
-    //  framework/runtime/wire/golden/actor-join-reply-v1.json.
     internal static byte[] EncodeActorJoinReply(
         ulong correlation,
         RequestResult terminalResult,
         ServiceWireConstants.FrameworkErrorCode failureCode,
-        ActorJoinReplyCompletion? completion
+        ActorJoinReplyCompletion? completion,
+        long? payloadBytes = null
     )
     {
-        if (terminalResult != RequestResult.Ok)
+        var tail = new Pb.RequestSpecificTail { OtherwiseCase = new() };
+        if (completion is { } join)
         {
-            if (completion is not null)
-                throw new ArgumentException(
-                    "A failed reply cannot carry an Actor join tail.",
-                    nameof(completion)
-                );
-            return EncodeReply(correlation, (int)terminalResult, (uint)failureCode);
-        }
-        if (failureCode != ServiceWireConstants.FrameworkErrorCode.None || completion is null)
-            throw new ArgumentOutOfRangeException(nameof(completion));
+            if (terminalResult != RequestResult.Ok)
+                throw new ArgumentException("A failed reply cannot carry an Actor Join tail.", nameof(completion));
 
-        var selected = new WireWriter();
-        if (completion.JoinResult == ActorJoinResult.Accepted)
-        {
-            if (
-                completion.Spot is not { } spot
-                || string.IsNullOrEmpty(spot.SpotId)
-                || spot.SpotGeneration == 0
-                || completion.MembershipEpoch == 0
-                || completion.ReceiveChunkLimitBytes > RelocationChunkBytesBound
-            )
-                throw new ArgumentOutOfRangeException(nameof(completion));
-            selected.Text8(spot.SpotId);
-            selected.U64(spot.SpotGeneration);
-            selected.U64(completion.MembershipEpoch);
-            selected.U32(completion.ReceiveChunkLimitBytes);
-        }
-        else if (completion.JoinResult == ActorJoinResult.Rejected)
-        {
-            if (completion.MembershipEpoch != 0 || completion.ReceiveChunkLimitBytes != 0)
-                throw new ArgumentOutOfRangeException(nameof(completion));
-            var optional = new WireWriter();
-            if (completion.Spot is { } spot)
-            {
-                if (string.IsNullOrEmpty(spot.SpotId) || spot.SpotGeneration == 0)
-                    throw new ArgumentOutOfRangeException(nameof(completion));
-                optional.Text8(spot.SpotId);
-                optional.U64(spot.SpotGeneration);
-            }
-            selected.U8(completion.Spot is null ? (byte)0 : (byte)1);
-            selected.U16(checked((ushort)optional.Count));
-            selected.Bytes(optional.ToArray());
-        }
-        else
-        {
-            throw new ArgumentOutOfRangeException(nameof(completion));
+            var selected = new Pb.ActorJoinReplyTail();
+            if (join.JoinResult == ActorJoinResult.Accepted && join.Spot is { } joinedSpot)
+                selected.Case1 = new()
+                {
+                    SpotId = joinedSpot.SpotId,
+                    SpotObjectGeneration = joinedSpot.SpotGeneration,
+                    MembershipEpoch = join.MembershipEpoch,
+                    ReceiveChunkLimitBytes = join.ReceiveChunkLimitBytes,
+                };
+            else if (join.JoinResult == ActorJoinResult.Rejected
+                && join.MembershipEpoch == 0 && join.ReceiveChunkLimitBytes == 0)
+                selected.Case2 = new()
+                {
+                    Spot = join.Spot is { } rejectedSpot
+                        ? new() { SpotId = rejectedSpot.SpotId, SpotObjectGeneration = rejectedSpot.SpotGeneration }
+                        : null,
+                };
+            tail.Case2 = new() { Join = selected };
         }
 
-        var tail = new WireWriter();
-        tail.U32((uint)completion.JoinResult);
-        tail.U16(checked((ushort)selected.Count));
-        tail.Bytes(selected.ToArray());
-        return EncodeReply(correlation, (int)terminalResult, (uint)failureCode, tail.ToArray());
+        var body = new Pb.Reply
+        {
+            Correlation = correlation,
+            TerminalResult = (Pb.RequestTerminalResult)((int)terminalResult + 1),
+            Tail = tail,
+            PayloadDescriptor = payloadBytes.HasValue ? FrameworkMultipartDescriptor() : null,
+        };
+        if (failureCode != ServiceWireConstants.FrameworkErrorCode.None)
+            body.FailureCode = (Pb.FrameworkErrorCode)((uint)failureCode + 1);
+
+        var wire = new Pb.ServiceRecord { Reply = body };
+        var context = new ValidatorContext
+        {
+            FrameCount = payloadBytes.HasValue ? 2 : 1,
+            PayloadBytes = payloadBytes,
+            OriginalOperationKind = (int)Pb.MeshOperationKind.ActorJoin,
+        };
+        if (ServiceWireValidator.Validate(wire, context) is { } error)
+            throw new ArgumentOutOfRangeException(nameof(completion),
+                $"Invalid Actor Join reply at {error.Field} ({error.Rule}).");
+        return wire.ToByteArray();
     }
 
     internal static bool TryDecodeActorJoinReply(
-        ReplyRecord reply,
+        IReadOnlyList<Message> parts,
+        out ReplyRecord reply,
         out ActorJoinReplyCompletion? completion,
         out DecodeError error
     )
     {
+        reply = default;
         completion = null;
-        if (reply.TerminalResult != (int)RequestResult.Ok)
-        {
-            if (reply.Tail.Length != 0)
-            {
-                error = DecodeError.InvalidField;
-                return false;
-            }
-            error = DecodeError.None;
-            return true;
-        }
-        if (reply.FailureCode != 0)
+        error = DecodeError.TruncatedField;
+        if (parts.Count == 0 || !TryDecodeServiceRecord(
+            parts[0].AsReadOnlySpan(), parts.Count, out var wire, out error,
+            parts.Count == 2 ? parts[1].Size : null, Pb.MeshOperationKind.ActorJoin
+        ))
+            return false;
+        if (wire.Reply is not { } body
+            || (body.PayloadDescriptor is { } descriptor && !IsFrameworkMultipartDescriptor(descriptor)))
         {
             error = DecodeError.InvalidField;
             return false;
         }
 
-        var reader = new WireReader(reply.Tail);
-        if (!reader.TryU32(out var joinResultValue))
-            return DecodeFailure(ref reader, out error);
-        if (
-            joinResultValue != (uint)ActorJoinResult.Accepted
-            && joinResultValue != (uint)ActorJoinResult.Rejected
-        )
-        {
-            error = DecodeError.InvalidField;
-            return false;
-        }
-        if (!reader.TryU16(out var bodyLength))
-            return DecodeFailure(ref reader, out error);
-        var joinResult = (ActorJoinResult)joinResultValue;
-        var remainingBeforeBody = reader.Remaining;
-
-        if (joinResult == ActorJoinResult.Accepted)
-        {
-            if (
-                !reader.TryText8(out var spotId)
-                || string.IsNullOrEmpty(spotId)
-                || !reader.TryU64(out var spotGeneration)
-                || spotGeneration == 0
-                || !reader.TryU64(out var membershipEpoch)
-                || membershipEpoch == 0
-                || !reader.TryU32(out var receiveChunkLimitBytes)
-            )
-                return DecodeFailure(ref reader, out error);
-            if (receiveChunkLimitBytes > RelocationChunkBytesBound)
-            {
-                error = DecodeError.InvalidField;
-                return false;
-            }
-            if (remainingBeforeBody - reader.Remaining != bodyLength)
-            {
-                error = DecodeError.InvalidField;
-                return false;
-            }
-            if (!End(ref reader, out error))
-                return false;
-            completion = new ActorJoinReplyCompletion(
-                joinResult,
-                new ActorJoinReplySpot(spotId, spotGeneration),
-                membershipEpoch,
-                receiveChunkLimitBytes
+        var join = body.Tail.Case2?.Join;
+        if (join?.Case1 is { } accepted)
+            completion = new(
+                ActorJoinResult.Accepted,
+                new(accepted.SpotId, accepted.SpotObjectGeneration),
+                accepted.MembershipEpoch,
+                accepted.ReceiveChunkLimitBytes
             );
-            return true;
-        }
-        else
-        {
-            if (
-                !reader.TryU8(out var hasSpotByte)
-                || hasSpotByte > 1
-                || !reader.TryU16(out var optionalLength)
-            )
-                return DecodeFailure(ref reader, out error);
-            var remainingBeforeOptional = reader.Remaining;
-            ActorJoinReplySpot? spot = null;
-            if (hasSpotByte == 1)
-            {
-                if (
-                    !reader.TryText8(out var spotId)
-                    || string.IsNullOrEmpty(spotId)
-                    || !reader.TryU64(out var spotGeneration)
-                    || spotGeneration == 0
-                )
-                    return DecodeFailure(ref reader, out error);
-                spot = new ActorJoinReplySpot(spotId, spotGeneration);
-            }
-            if (remainingBeforeOptional - reader.Remaining != optionalLength)
-            {
-                error = DecodeError.InvalidField;
-                return false;
-            }
-            if (remainingBeforeBody - reader.Remaining != bodyLength)
-            {
-                error = DecodeError.InvalidField;
-                return false;
-            }
-            if (!End(ref reader, out error))
-                return false;
-            completion = new ActorJoinReplyCompletion(joinResult, spot, 0, 0);
-            return true;
-        }
+        else if (join?.Case2 is { } rejected)
+            completion = new(
+                ActorJoinResult.Rejected,
+                rejected.Spot is { } spot ? new(spot.SpotId, spot.SpotObjectGeneration) : null,
+                0,
+                0
+            );
+        reply = new(
+            body.Correlation,
+            (int)body.TerminalResult - 1,
+            body.HasFailureCode ? (uint)body.FailureCode - 1 : 0,
+            []
+        );
+        return true;
     }
 
     internal static bool TryDecodeActorCreateReply(
