@@ -95,7 +95,7 @@ public sealed class ActorRelocationProtocolTests
     }
 
     [Fact]
-    public void Legacy_participant_recovery_preserves_remote_join_payload()
+    public void Legacy_participant_recovery_rejects_embedded_remote_join_payload()
     {
         var recovery = CreateCanonicalParticipantRecovery(
             ZLinkObjectMaintenancePolicyKind.Recreate
@@ -127,12 +127,11 @@ public sealed class ActorRelocationProtocolTests
         Array.Resize(ref encoded, encoded.Length - sizeof(uint) - sizeof(byte));
 
         var restored = ZLinkCanonicalParticipantRecoveryCodec.Decode(encoded);
-        var restoredFence = ZLinkActorRelocationSourceFenceCodec.Decode(
-            restored.MembershipMutation.Span
-        );
-
         Assert.True(restored.OperationRecovery.IsEmpty);
-        Assert.Equal(remoteJoin, restoredFence.LegacyRemoteJoinRecovery.ToArray());
+        Assert.Equal(versionTwoFence, restored.MembershipMutation.ToArray());
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkActorRelocationSourceFenceCodec.Decode(restored.MembershipMutation.Span)
+        );
     }
 
     [Fact]

@@ -167,26 +167,14 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
     }
 
     [Fact]
-    public void Legacy_source_fence_v2_recovery_remains_readable()
+    public void Canonical_saved_work_preserves_recovery_and_rejects_legacy_json()
     {
         var expected = CreateRecovery([1, 2, 3], [4, 5, 6]);
         var legacyJson = JsonSerializer.SerializeToUtf8Bytes(expected);
-        var sourceFenceV1 = ZLinkActorRelocationSourceFenceCodec.Encode(
-            new ZLinkActorRelocationSourceFence("source-owner", 3, RoutingId.From("source-node"), 7)
-        );
-        var sourceFenceV2 = new byte[sourceFenceV1.Length + sizeof(uint) + legacyJson.Length];
-        sourceFenceV1.CopyTo(sourceFenceV2, 0);
-        sourceFenceV2[4] = 2;
-        BinaryPrimitives.WriteUInt32BigEndian(
-            sourceFenceV2.AsSpan(sourceFenceV1.Length, sizeof(uint)),
-            checked((uint)legacyJson.Length)
-        );
-        legacyJson.CopyTo(sourceFenceV2.AsSpan(sourceFenceV1.Length + sizeof(uint)));
-
-        var sourceFence = ZLinkActorRelocationSourceFenceCodec.Decode(sourceFenceV2);
-        var restored = ZLinkActorRemoteJoinRecoveryCodec.Decode(
-            ReadOnlySpan<byte>.Empty,
-            sourceFence.LegacyRemoteJoinRecovery.Span
+        var encoded = ZLinkActorRemoteJoinRecoveryCodec.Encode(expected);
+        var restored = ZLinkActorRemoteJoinRecoveryCodec.Decode(encoded);
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkActorRemoteJoinRecoveryCodec.Decode(legacyJson)
         );
 
         Assert.Equal(expected.Request.Request, restored.Request.Request);
@@ -204,7 +192,7 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
             """u8.ToArray();
 
         Assert.Throws<InvalidDataException>(() =>
-            ZLinkActorRemoteJoinRecoveryCodec.Decode(ReadOnlySpan<byte>.Empty, malformed)
+            ZLinkActorRemoteJoinRecoveryCodec.Decode(malformed)
         );
     }
 
@@ -216,7 +204,7 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
         var legacy = JsonSerializer.SerializeToUtf8Bytes(recovery);
 
         Assert.Throws<InvalidDataException>(() =>
-            ZLinkActorRemoteJoinRecoveryCodec.Decode(current, legacy)
+            ZLinkActorRemoteJoinRecoveryCodec.Decode([.. current, .. legacy])
         );
     }
 

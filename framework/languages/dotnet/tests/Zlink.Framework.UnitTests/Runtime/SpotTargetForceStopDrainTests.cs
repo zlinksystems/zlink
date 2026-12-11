@@ -6,6 +6,7 @@ using Xunit.Abstractions;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.UnitTests.Runtime
 {
@@ -92,7 +93,7 @@ namespace Zlink.Framework.UnitTests.Runtime
                 if (hold != SpotStopHold.Commit)
                 {
                     await probe.SendBoundaryRecordBeforeCutoverAsync(
-                        CreateAcceptedReplayRecord(stage, spotId)
+                        CreateAcceptedFrozenRecord(stage, spotId)
                     );
                     Assert.Equal(1, probe.DataSendCount);
                 }
@@ -217,7 +218,7 @@ namespace Zlink.Framework.UnitTests.Runtime
             }
         }
 
-        private static byte[] CreateAcceptedReplayRecord(TargetStage stage, string spotId)
+        private static ZLinkServiceWireCodec.FrozenRecord CreateAcceptedFrozenRecord(TargetStage stage, string spotId)
         {
             var header = ZLinkEnvelopeCodec.EncodeHeader(
                 new(
@@ -255,7 +256,7 @@ namespace Zlink.Framework.UnitTests.Runtime
                     new(1, ZLinkSpotAcceptedJournal.Encode(received)),
                 ])
             );
-            return ZLinkCanonicalSpotRelocationWriter.EncodeAcceptedJob(
+            return ZLinkCanonicalSpotRelocationWriter.CreateAcceptedRecord(
                 job,
                 spotId,
                 stage.SpotParticipant,

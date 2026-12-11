@@ -39,17 +39,12 @@ internal static class ZLinkCanonicalActorRelocationWriter
         var accepted = participant
             .AcceptedJobs.OrderBy(static job => job.AcceptedSequence)
             .ToList();
-        // Older in-process roots carried the routed-join recovery in ZLRP.
-        // The frozen kind-1 body cannot carry that private field, so project a
-        // valid record into saved-work before serialization. New producers
-        // already do this in CreateImmutableRoot and are left byte-for-byte
-        // unchanged.
         if (
             !participant.RecoveryPayload.IsEmpty
             && !accepted.Any(static job =>
                 ZLinkActorRemoteJoinRecoverySavedWork.TryDecode(job.Payload.Span, out _, out _)
             )
-            && TryReadLegacyRemoteJoinRecovery(
+            && TryReadParticipantJoinRecovery(
                 participant.RecoveryPayload.Span,
                 out var source,
                 out var remote
@@ -93,7 +88,7 @@ internal static class ZLinkCanonicalActorRelocationWriter
         };
     }
 
-    private static bool TryReadLegacyRemoteJoinRecovery(
+    private static bool TryReadParticipantJoinRecovery(
         ReadOnlySpan<byte> encoded,
         out ZLinkActorRelocationSourceFence source,
         out ReadOnlyMemory<byte> remote
@@ -105,15 +100,8 @@ internal static class ZLinkCanonicalActorRelocationWriter
         {
             var recovery = ZLinkCanonicalParticipantRecoveryCodec.Decode(encoded);
             source = ZLinkActorRelocationSourceFenceCodec.Decode(recovery.MembershipMutation.Span);
-            if (recovery.OperationRecovery.IsEmpty && source.LegacyRemoteJoinRecovery.IsEmpty)
-                return false;
-            remote = ZLinkActorRemoteJoinRecoveryCodec.Encode(
-                ZLinkActorRemoteJoinRecoveryCodec.Decode(
-                    recovery.OperationRecovery.Span,
-                    source.LegacyRemoteJoinRecovery.Span
-                )
-            );
-            return true;
+            remote = recovery.OperationRecovery;
+            return !remote.IsEmpty;
         }
         catch (Exception error)
             when (error

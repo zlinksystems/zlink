@@ -12,6 +12,30 @@ namespace Zlink.Framework.UnitTests;
 public sealed class ServiceWireRelocationCodecTests
 {
     [Fact]
+    public void RelocationDataBoundaryUsesTheReceivedFrozenRecordBytes()
+    {
+        var frames = ReadRelocationControlV2("canonical", "relocationDataPostCaptureIngress");
+        // Repeat the existing operation-kind scalar inside FrozenRecord. Protobuf
+        // reads the same value, but the wire body contributes two additional bytes.
+        byte[] repeatedScalar = [.. frames[0], 0x20, 0x04];
+        repeatedScalar[2] = 0xcd; // Delimited RelocationData size, previously 203.
+        repeatedScalar[88] = 120; // Delimited FrozenRecord size, previously 118.
+
+        Assert.True(ZLinkServiceWireCodec.TryDecodeRelocationData(
+            [frames[0], frames[1]], out var canonical, out _
+        ));
+        Assert.True(ZLinkServiceWireCodec.TryDecodeRelocationData(
+            [repeatedScalar, frames[1]], out var received, out _
+        ));
+        Assert.Equal(canonical.FrozenRecord.Head, received.FrozenRecord.Head);
+        Assert.Equal(repeatedScalar[89..], received.FrozenRecord.Encoded.ToArray());
+        // CRC-32C constants were calculated from the two wire bodies using
+        // the reflected Castagnoli polynomial and no Framework codec.
+        Assert.Equal(0x1b9eec58U, ZLinkRelocationBoundaryBatch.ComputeChecksum([canonical.FrozenRecord.Encoded]));
+        Assert.Equal(0xbac58ba6U, ZLinkRelocationBoundaryBatch.ComputeChecksum([received.FrozenRecord.Encoded]));
+    }
+
+    [Fact]
     public void Durable_chunk_accepts_exactly_64_mib_of_data()
     {
         const int maximumDataBytes = 64 * 1024 * 1024;

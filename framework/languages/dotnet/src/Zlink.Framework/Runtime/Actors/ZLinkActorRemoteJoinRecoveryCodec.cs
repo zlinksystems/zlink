@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Text.Json;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
@@ -225,99 +224,5 @@ internal static class ZLinkActorRemoteJoinRecoveryCodec
         BinaryPrimitives.WriteUInt64BigEndian(bytes, id.High);
         BinaryPrimitives.WriteUInt64BigEndian(bytes[8..], id.Low);
         return new Guid(bytes, bigEndian: true);
-    }
-
-    internal static ZLinkActorRelocationRecoveryRecord Decode(
-        ReadOnlySpan<byte> operationRecovery,
-        ReadOnlySpan<byte> legacyJsonRecovery
-    )
-    {
-        if (!operationRecovery.IsEmpty && !legacyJsonRecovery.IsEmpty)
-            throw new InvalidDataException(
-                "Actor Join recovery has conflicting durable representations."
-            );
-        if (!operationRecovery.IsEmpty)
-            return Decode(operationRecovery);
-        if (legacyJsonRecovery.IsEmpty)
-            throw new InvalidDataException(
-                "Canonical Actor Join recovery metadata is unavailable."
-            );
-        try
-        {
-            var value =
-                JsonSerializer.Deserialize<ZLinkActorRelocationRecoveryRecord>(legacyJsonRecovery)
-                ?? throw new InvalidDataException();
-            ValidateLegacy(value);
-            return value;
-        }
-        catch (Exception error)
-            when (error is JsonException or NotSupportedException or ArgumentException)
-        {
-            throw new InvalidDataException(
-                "Legacy Actor Join recovery payload is malformed.",
-                error
-            );
-        }
-    }
-
-    private static void ValidateLegacy(ZLinkActorRelocationRecoveryRecord value)
-    {
-        if (
-            value is null
-            || value.Request is null
-            || value.Request.Request is null
-            || value.Request.HandoffFrames is null
-            || value.Reply is null
-        )
-            throw new InvalidDataException("Canonical Actor Join recovery fields are missing.");
-        var request = value.Request;
-        if (
-            string.IsNullOrWhiteSpace(request.ActorId)
-            || string.IsNullOrWhiteSpace(request.ActorType)
-            || string.IsNullOrWhiteSpace(request.HandoffId)
-            || string.IsNullOrWhiteSpace(request.SourceSpotId)
-            || request.SourceNodeRid is not { Length: > 0 }
-            || request.ActorGeneration == 0
-            || request.ActorAuthorityOwnerGeneration == 0
-            || request.RelocationAggregateId == Guid.Empty
-            || request.RelocationAggregateGeneration == 0
-            || request.RelocationInventoryDigest is not { Length: 32 }
-            || string.IsNullOrWhiteSpace(request.RequestContentType)
-            || string.IsNullOrWhiteSpace(value.TargetSpotId)
-            || value.TargetNodeRid is not { Length: > 0 }
-            || value.TargetNodeGeneration == 0
-            || value.TargetSpotGeneration == 0
-            || value.TargetAuthorityOwnerGeneration == 0
-            || request.TargetNodeRid is not { Length: > 0 }
-            || !request.TargetNodeRid.AsSpan().SequenceEqual(value.TargetNodeRid)
-            || request.TargetNodeGeneration != value.TargetNodeGeneration
-            || request.TargetSpotGeneration != value.TargetSpotGeneration
-            || request.TargetAuthorityOwnerGeneration != value.TargetAuthorityOwnerGeneration
-            || request.ActorNodeGeneration == 0
-            || request.ExpectedOwnerLeaseGeneration == 0
-            || string.IsNullOrWhiteSpace(request.RelocationCoordinatorOwnerId)
-            || request.RelocationCoordinatorLeaseGeneration == 0
-            || request.RelocationCoordinatorNodeRid is not { Length: > 0 }
-            || request.RelocationCoordinatorNodeGeneration == 0
-            || string.IsNullOrWhiteSpace(request.RelocationCoordinatorExpectedAuthorityStoreVersion)
-            || (value.OperationIdHigh | value.OperationIdLow) == 0
-            || (!value.CompletionRequested && (value.ReplyContentType is not null || value.Reply.Length != 0))
-            || (value.ReplyContentType is not null && string.IsNullOrWhiteSpace(value.ReplyContentType))
-        )
-            throw new InvalidDataException("Canonical Actor Join recovery identity is invalid.");
-
-        try
-        {
-            _ = RoutingId.From(request.SourceNodeRid);
-            _ = RoutingId.From(value.TargetNodeRid);
-            _ = RoutingId.From(request.RelocationCoordinatorNodeRid);
-        }
-        catch (ArgumentException error)
-        {
-            throw new InvalidDataException(
-                "Canonical Actor Join recovery route is invalid.",
-                error
-            );
-        }
     }
 }

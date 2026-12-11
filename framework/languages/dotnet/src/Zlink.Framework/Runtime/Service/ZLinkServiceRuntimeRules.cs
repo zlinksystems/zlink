@@ -4,9 +4,7 @@ namespace Zlink.Framework.Runtime.Service;
 
 internal static class ZLinkServiceRuntimeRules
 {
-    internal static readonly uint MaximumCompleteMessageBytes = checked((uint)ReadNumber(
-        "complete-message-bound-integrity", 2
-    ));
+    internal const uint MaximumCompleteMessageBytes = ServiceWireValidator.BOUNDS.uint32Max;
 
     internal static readonly TimeSpan ActorBindingReplacementCloseDelay = TimeSpan.FromMilliseconds(
         ReadNumber("callback-terminal-then-fixed-100ms-delay-then-framework-close", 2)

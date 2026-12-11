@@ -69,14 +69,7 @@ internal static class ZLinkInstanceActivationRecoveryCodec
     {
         if (!ZLinkMeshMetadataCodec.TryDecode(metadata.GetValueOrDefault().Span, out var decoded))
             throw new InvalidDataException("Invalid Instance activation metadata.");
-        if (decoded.Values.Count == 0)
-            return null;
-        var frame = new Pb.MetadataFrame();
-        frame.Items.AddRange(
-            decoded.Values.OrderBy(static pair => pair.Key, ZLinkMeshMetadataCodec.Utf8ByteComparer)
-                .Select(static pair => new Pb.MetadataEntry { Key = pair.Key, Value = pair.Value })
-        );
-        return frame;
+        return ZLinkMeshMetadataCodec.CreateWireMetadata(decoded);
     }
 
     internal static ReadOnlyMemory<byte>? FromWireMetadata(Pb.MetadataFrame? metadata) =>

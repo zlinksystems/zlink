@@ -306,13 +306,11 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     prepare.Coordinator,
                     prepare.InitiatorRole,
                     prepare.Object,
-                    new(
-                        ZLinkCanonicalSpotRelocationWriter.EncodeAcceptedJob(
-                            job,
-                            reservation.Inventory.SpotId,
-                            spot,
-                            reservation.Inventory.SourceNodeRid
-                        )
+                    ZLinkCanonicalSpotRelocationWriter.CreateAcceptedRecord(
+                        job,
+                        reservation.Inventory.SpotId,
+                        spot,
+                        reservation.Inventory.SourceNodeRid
                     )
                 ))
                 .ToArray();

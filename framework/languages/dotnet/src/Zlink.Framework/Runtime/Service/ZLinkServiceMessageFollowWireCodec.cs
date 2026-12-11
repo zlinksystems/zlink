@@ -1,6 +1,6 @@
 using Google.Protobuf;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 
 namespace Zlink.Framework.Runtime.Service;
 
@@ -8,7 +8,7 @@ internal static partial class ZLinkServiceWireCodec
 {
     internal const byte MessageFollowActorKind = 1;
     internal const byte MessageFollowSpotKind = 2;
-    internal const byte MessageFollowMaximumHopCount = (byte)ServiceWireConstants.MessageFollowHopCount;
+    internal const byte MessageFollowMaximumHopCount = ServiceWireValidator.BOUNDS.messageFollowHopCount;
 
     /// <summary>
     /// A route fence carried by the infrastructure-only Message Follow record.
@@ -27,17 +27,6 @@ internal static partial class ZLinkServiceWireCodec
             ulong ownerLeaseGeneration
         )
         {
-            if (
-                objectKind is not (MessageFollowActorKind or MessageFollowSpotKind)
-                || string.IsNullOrWhiteSpace(objectId)
-                || objectId.Contains('\0')
-                || objectGeneration == 0
-                || targetNodeRid.IsEmpty
-                || targetNodeGeneration == 0
-                || authorityOwnerGeneration == 0
-                || ownerLeaseGeneration == 0
-            )
-                throw new ArgumentOutOfRangeException(nameof(objectId));
             ObjectKind = objectKind;
             ObjectId = objectId;
             ObjectGeneration = objectGeneration;
@@ -77,8 +66,6 @@ internal static partial class ZLinkServiceWireCodec
                 source.ObjectKind != target.ObjectKind
                 || !string.Equals(source.ObjectId, target.ObjectId, StringComparison.Ordinal)
                 || source.ObjectGeneration != target.ObjectGeneration
-                || hopCount is 0 or > MessageFollowMaximumHopCount
-                || originalOperation == default
             )
                 throw new ArgumentOutOfRangeException(nameof(source));
             Source = source;

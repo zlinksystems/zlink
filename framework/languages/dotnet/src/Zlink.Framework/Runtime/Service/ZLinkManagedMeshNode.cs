@@ -3785,6 +3785,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             .Values.Where(spot => spot.Matches(channelName, topic))
             .OrderBy(static spot => spot.RoutingId, ZLinkRoutingIdOrder.Instance)
             .ToArray();
+        var localMetadata = localTargets.Length == 0 || metadata.IsEmpty ? null : metadata.ToArray();
         foreach (var spot in localTargets)
         {
             var retained = CloneParts(parts);
@@ -3799,7 +3800,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 default,
                 channelName,
                 topic,
-                metadata.IsEmpty ? null : metadata.ToArray(),
+                localMetadata,
                 0,
                 retained.Count,
                 0,
@@ -3811,6 +3812,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
 
         var targets = RunState(() => _channelSelection.Candidates(channelName));
+        ReadOnlyMemory<byte>[]? wireParts = null;
         foreach (var target in targets)
         {
             if (target.RoutingId == _routingId)
@@ -3831,11 +3833,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 continue;
             }
 
-            var payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts);
-            var head = ZLinkServiceWireCodec.EncodeLogicalMulticastRecord(
-                channelName, topic, sourceSpotId, metadata, payload.Length
-            );
-            ReadOnlyMemory<byte>[] wireParts = [head, payload];
+            if (wireParts is null)
+            {
+                var payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts);
+                var head = ZLinkServiceWireCodec.EncodeLogicalMulticastRecord(
+                    channelName, topic, sourceSpotId, metadata, payload.Length
+                );
+                wireParts = [head, payload];
+            }
             var reporter = _logicalMulticastDispatchErrors;
             var scheduled =
                 reporter?.Enabled == true
@@ -7189,7 +7194,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 sourceGeneration,
                 ZLinkServiceWireCodec.ProjectRelocationData(
                     data,
-                    parts.Count == 2 ? (ReadOnlyMemory<byte>)parts[1].AsReadOnlySpan().ToArray() : null
+                    parts.Count == 2 ? parts[1].AsReadOnlyMemory() : null,
+                    parts[0].AsReadOnlyMemory()
                 )
             );
             return true;
