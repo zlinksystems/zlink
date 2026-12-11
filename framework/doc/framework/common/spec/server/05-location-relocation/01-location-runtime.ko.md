@@ -1188,6 +1188,11 @@ target의 host 실행 세대, ID, type, 처음 확보한 record와 `StoreVersion
 | Application 거절 | `Creating`을 삭제하고 공간을 반환하며 `Rejected`를 기록한다. |
 | Exception | `Creating`을 삭제하고 공간을 반환하며 typed `Failed`를 기록한다. |
 | Callback 전에 Framework 처리 실패 | 정확히 같은 생성 record를 취소하고 공간을 반환한다. 최종 application 결과는 만들지 않는다. |
+| Callback 실행 중 취소(operation deadline·종료) | 위 행과 같다. 취소는 생성 결과가 아니므로 `Failed`를 기록하지 않는다. |
+
+생성 요청이 가리키는 예약이 target의 authority record와 맞지 않으면(`pendingCreation`이 없거나 `reservationId`가 다르면)
+factory를 실행하지 않고 `Unavailable`로 끝낸다 — Actor는 `actorLocationStale`, User Spot은 `spotMoving` code다
+([Framework 오류 모델 §2](../00-foundation/07-framework-error-model.ko.md#2-공통-errorkind)). 예약이 이미 바뀐 일시 상태이기 때문이다.
 
 Actor 생성은 Entry Spot callback, User Spot 생성은 해당 User Spot callback이 결정한다.
 Application이 반환한 `Rejected`와 callback exception은 다른 결과다. Process가 중간에

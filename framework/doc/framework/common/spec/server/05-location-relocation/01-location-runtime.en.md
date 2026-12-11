@@ -1358,6 +1358,12 @@ record, and `StoreVersion` all match.
 | Application decline | Deletes `Creating`, returns the space, and records `Rejected`. |
 | Exception | Deletes `Creating`, returns the space, and records a typed `Failed`. |
 | Framework processing failure before the callback | Cancels the same creation record and returns the space. Doesn't create a final application result. |
+| Cancellation while the callback runs (operation deadline, shutdown) | Same as the row above. Cancellation is not a creation result, so `Failed` is not recorded. |
+
+If the reservation a creation request points to doesn't match the target's authority record (`pendingCreation` is absent or
+`reservationId` differs), the factory doesn't run and the request ends with `Unavailable` — code `actorLocationStale` for an Actor,
+`spotMoving` for a User Spot ([Framework error model §2](../00-foundation/07-framework-error-model.en.md#2-the-shared-errorkind)).
+The reservation has already changed, which is a transient state.
 
 Actor creation is decided by the Entry Spot callback; User Spot creation by that User
 Spot's callback. An application-returned `Rejected` and a callback exception are
