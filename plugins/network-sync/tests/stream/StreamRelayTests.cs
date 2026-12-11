@@ -11,7 +11,7 @@ using Xunit;
 using Xunit.Abstractions;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Codecs.MessagePack;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework.Codecs;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;

@@ -19,7 +19,6 @@
   <ItemGroup>
     <!-- Framework dependency follows the Framework VERSION file, not an inherited Version property. -->
     <PackageReference Include="Zlink.Framework" Version="$(ZLinkFrameworkVersion)" />
-    <PackageReference Include="Zlink.Framework.Codecs.Protobuf" Version="$(ZLinkFrameworkVersion)" />
     <PackageReference Include="Zlink.Framework.Codecs.MessagePack" Version="$(ZLinkFrameworkVersion)" />
     <None Include="../../../../framework/LICENSE" Pack="true" PackagePath="/" />
     <None Include="../README.md" Pack="true" PackagePath="/" />

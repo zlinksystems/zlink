@@ -1,7 +1,8 @@
+using Zlink.Framework.Codecs;
 using Systems.Zlink;
 using WithGrpcBench.Shared;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework;
 using Zlink.Framework.Contracts.Channels;
 using Zlink.Framework.Contracts.Dispatch;
 

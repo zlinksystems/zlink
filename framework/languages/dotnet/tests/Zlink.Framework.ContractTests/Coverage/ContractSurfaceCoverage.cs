@@ -7,7 +7,8 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Codecs.MessagePack;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework.Codecs;
+using ZlinkConnectorProtobufCodec = Zlink.Framework.Codecs.Protobuf.ZLinkProtobufCodec;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Workers;
 using Zlink.Framework.ContractTests.Support;
@@ -351,6 +352,22 @@ public sealed class ContractSurfaceCoverage
     }
 
     [Fact]
+    public void BuiltIn_Protobuf_Codec_Is_Internal_To_Framework_Without_Server_Extension_Registration()
+    {
+        var codec = typeof(ZLinkProtobufCodec);
+
+        Assert.Equal("Zlink.Framework", codec.Assembly.GetName().Name);
+        Assert.Equal("Zlink.Framework.Codecs", codec.Namespace);
+        Assert.False(codec.IsPublic);
+        Assert.DoesNotContain(codec, codec.Assembly.GetExportedTypes());
+        Assert.NotNull(codec.GetMethod(nameof(ZLinkProtobufCodec.Encode)));
+        Assert.NotNull(codec.GetMethod(nameof(ZLinkProtobufCodec.Decode)));
+        Assert.Contains(typeof(IZlinkStreamPayloadCodec), codec.GetInterfaces());
+        Assert.Contains(typeof(IZlinkStreamCodecRegistration), codec.GetInterfaces());
+        Assert.DoesNotContain(typeof(Zlink.Framework.Contracts.Codecs.IZLinkCodecExtension), codec.GetInterfaces());
+    }
+
+    [Fact]
     public void Fixed_spec_snapshot_matches_every_exported_contract_signature()
     {
         var repositoryRoot = FindRepositoryRoot();
@@ -369,6 +386,7 @@ public sealed class ContractSurfaceCoverage
             typeof(ServiceCollectionExtensions).Assembly,
             typeof(ZLinkMessagePackCodec).Assembly,
             typeof(ZLinkProtobufCodec).Assembly,
+            typeof(ZlinkConnectorProtobufCodec).Assembly,
             typeof(ZLinkRedisLocationStore).Assembly,
             typeof(ZLinkEtcdLocationStore).Assembly,
             typeof(Zlink.Framework.LocationProvider.IZLinkLocationStore).Assembly,
@@ -431,7 +449,10 @@ public sealed class ContractSurfaceCoverage
         );
         var sourceRoot = Path.Combine(repositoryRoot, "framework", "languages", "dotnet", "src");
         var sourceAssemblies = GetContractAssemblies();
-        var exactInterfaceAssemblies = GetServerContractAssemblies();
+        var exactInterfaceAssemblies = GetServerContractAssemblies()
+            .Append(typeof(ZlinkConnectorProtobufCodec).Assembly)
+            .Distinct()
+            .ToArray();
         var packageApiRoot = Path.Combine(
             repositoryRoot,
             "framework",
@@ -454,6 +475,7 @@ public sealed class ContractSurfaceCoverage
             .Where(declaration =>
                 declaration.AssemblyName is not null
                 && exactInterfaceAssemblyNames.Contains(declaration.AssemblyName)
+                && declaration.QualifiedOwner != BuiltInProtobufCodecIdentity
             )
             .ToArray();
         var sourceByKey = sourceDeclarations
@@ -812,6 +834,7 @@ public sealed class ContractSurfaceCoverage
             .ToHashSet(StringComparer.Ordinal);
         var missingOwners = packageTypes
             .Where(type => serverAssemblyNames.Contains(type.AssemblyName))
+            .Where(static type => type.Identity != BuiltInProtobufCodecIdentity)
             .Where(type => !documentedTypeOwners.Contains(type.Identity))
             .Select(static type => type.Identity)
             .Order(StringComparer.Ordinal)
@@ -836,6 +859,7 @@ public sealed class ContractSurfaceCoverage
             typeof(ServiceCollectionExtensions).Assembly,
             typeof(ZLinkMessagePackCodec).Assembly,
             typeof(ZLinkProtobufCodec).Assembly,
+            typeof(ZlinkConnectorProtobufCodec).Assembly,
             typeof(ZLinkRedisLocationStore).Assembly,
             typeof(ZLinkEtcdLocationStore).Assembly,
             typeof(Zlink.Framework.LocationProvider.IZLinkLocationStore).Assembly,
@@ -850,6 +874,7 @@ public sealed class ContractSurfaceCoverage
             .Where(static assembly =>
                 assembly != typeof(ZLinkHttpClient).Assembly
                 && assembly != typeof(IZlinkStreamConnector).Assembly
+                && assembly != typeof(ZlinkConnectorProtobufCodec).Assembly
             )
             .ToArray();
 
@@ -1128,6 +1153,7 @@ public sealed class ContractSurfaceCoverage
     private static readonly IReadOnlyDictionary<string, string> ExpectedNamespaceOverrides =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
+            ["11-serialization.ko.md|ZLinkProtobufCodec"] = "Zlink.Framework.Codecs.Protobuf",
             ["01-common-runtime.ko.md|ZLinkMessage"] = "Zlink.Framework.Contracts.Messaging",
             ["01-common-runtime.ko.md|ZLinkMessageMetadata"] = "Zlink.Framework.Contracts.Streams",
             ["01-common-runtime.ko.md|IZLinkWorkerCall`1"] = "Zlink.Framework.Contracts.Workers",
@@ -1202,8 +1228,8 @@ public sealed class ContractSurfaceCoverage
                 "Zlink.Framework.Contracts.Dispatch",
             ["02-configuration-host.ko.md|ServiceCollectionExtensions"] =
                 "Zlink.Framework.AspNetCore",
-            ["11-serialization.ko.md|ZLinkMessagePackCodec"] = "Zlink.Framework.Codecs.MessagePack",
             ["11-serialization.ko.md|ZLinkProtobufCodec"] = "Zlink.Framework.Codecs.Protobuf",
+            ["11-serialization.ko.md|ZLinkMessagePackCodec"] = "Zlink.Framework.Codecs.MessagePack",
         };
 
     private static readonly IReadOnlyDictionary<string, string> ExpectedAssemblyOverrides =
@@ -1211,9 +1237,13 @@ public sealed class ContractSurfaceCoverage
         {
             ["02-configuration-host.ko.md|ServiceCollectionExtensions"] =
                 "Zlink.Framework.AspNetCore",
+            ["11-serialization.ko.md|ZLinkProtobufCodec"] =
+                "Zlink.Framework.Codecs.Protobuf",
             ["11-serialization.ko.md|ZLinkMessagePackCodec"] = "Zlink.Framework.Codecs.MessagePack",
-            ["11-serialization.ko.md|ZLinkProtobufCodec"] = "Zlink.Framework.Codecs.Protobuf",
         };
+
+    private const string BuiltInProtobufCodecIdentity =
+        "Zlink.Framework::Zlink.Framework.Codecs.ZLinkProtobufCodec";
 
     private static bool ContainsDeclaration(
         IReadOnlyDictionary<string, ContractDeclaration[]> declarations,
@@ -1228,24 +1258,25 @@ public sealed class ContractSurfaceCoverage
         string interfaceRoot
     ) =>
         ExtractSyntaxDeclarations(
-            Directory
-                .EnumerateFiles(interfaceRoot, "*.ko.md", SearchOption.TopDirectoryOnly)
-                .Where(path =>
-                    !string.Equals(Path.GetFileName(path), "README.ko.md", StringComparison.Ordinal)
-                )
-                .SelectMany(path =>
-                    ExtractCSharpBlocks(path)
-                        .Select(body =>
-                            (
-                                Document: Path.GetFileName(path),
-                                Body: body,
-                                AssemblyName: (string?)null
+                Directory
+                    .EnumerateFiles(interfaceRoot, "*.ko.md", SearchOption.TopDirectoryOnly)
+                    .Where(path =>
+                        !string.Equals(Path.GetFileName(path), "README.ko.md", StringComparison.Ordinal)
+                    )
+                    .SelectMany(path =>
+                        ExtractCSharpBlocks(path)
+                            .Select(body =>
+                                (
+                                    Document: Path.GetFileName(path),
+                                    Body: body,
+                                    AssemblyName: (string?)null
+                                )
                             )
-                        )
-                ),
-            includeOnlyPublic: true,
-            exactInterfaceDocuments: true
-        );
+                    ),
+                includeOnlyPublic: true,
+                exactInterfaceDocuments: true
+            )
+            .ToArray();
 
     private static IReadOnlyList<ContractDeclaration> ExtractSourceDeclarations(
         string sourceRoot
@@ -2155,7 +2186,8 @@ using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Codecs.MessagePack;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework.Codecs;
+using ZlinkConnectorProtobufCodec = Zlink.Framework.Codecs.Protobuf.ZLinkProtobufCodec;
 using Zlink.Framework.Contracts;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Channels;

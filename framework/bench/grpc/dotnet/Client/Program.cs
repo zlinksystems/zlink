@@ -1,3 +1,4 @@
+using Zlink.Framework.Codecs;
 using System.Diagnostics;
 using System.Net;
 using System.Reflection;
@@ -14,7 +15,7 @@ using Systems.Zlink;
 using WithGrpcBench.Client;
 using WithGrpcBench.Shared;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework;
 using Zlink.Framework.Contracts.Channels;
 using Zlink.Framework.Contracts.Dispatch;
 
