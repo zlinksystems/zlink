@@ -55,7 +55,12 @@ public sealed class SessionBindingAdmissionAllocationTests
             () =>
                 Assert.Equal(
                     ZLinkSessionOutboundAdmissionKind.NoBinding,
-                    table.AdmitBoundSessionPushAsync(push, frame, null).AsTask().GetAwaiter().GetResult().Kind
+                    table
+                        .AdmitBoundSessionPushAsync(push, frame, null)
+                        .AsTask()
+                        .GetAwaiter()
+                        .GetResult()
+                        .Kind
                 ),
             calls,
             warmup: 64

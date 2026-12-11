@@ -54,7 +54,9 @@ public sealed partial class BoundSessionSendIngressTests
             Task<ZLinkApplicationJobQueueLease>? blocked = null;
             while (blocked is null)
             {
-                var attempt = queue.AcquireAsync(default, ZLinkApplicationJobOrigin.Remote).AsTask();
+                var attempt = queue
+                    .AcquireAsync(default, ZLinkApplicationJobOrigin.Remote)
+                    .AsTask();
                 if (await Task.WhenAny(attempt, Task.Delay(200, deadline.Token)) == attempt)
                 {
                     (await attempt).Dispose();
@@ -70,7 +72,10 @@ public sealed partial class BoundSessionSendIngressTests
             using var permit = await blocked.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(
                 permits + 1,
-                await RawIngressFixture.WaitStartedAsync(() => Volatile.Read(ref started), permits + 1)
+                await RawIngressFixture.WaitStartedAsync(
+                    () => Volatile.Read(ref started),
+                    permits + 1
+                )
             );
             await sending.WaitAsync(TimeSpan.FromSeconds(5));
         }

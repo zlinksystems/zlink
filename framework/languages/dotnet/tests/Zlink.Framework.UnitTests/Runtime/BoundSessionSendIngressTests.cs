@@ -18,7 +18,9 @@ public sealed partial class BoundSessionSendIngressTests
 
     [Theory]
     [MemberData(nameof(CanonicalNames))]
-    public async Task Golden_canonical_head_reaches_the_session_owner_handler_as_decoded(string name)
+    public async Task Golden_canonical_head_reaches_the_session_owner_handler_as_decoded(
+        string name
+    )
     {
         await using var fixture = await RawIngressFixture.StartAsync();
         var received = new TaskCompletionSource<(
@@ -41,12 +43,29 @@ public sealed partial class BoundSessionSendIngressTests
         Assert.Equal(fixture.RawRid, source);
         Assert.Equal(SampleStreamFrame, frame);
         var decoded = GoldenDecoded(name);
-        Assert.Equal(decoded.GetProperty("actor").GetProperty("actor").GetProperty("actorId").GetString(), record.Actor.Actor.ActorId.Value);
-        Assert.Equal(ulong.Parse(decoded.GetProperty("actor").GetProperty("actor").GetProperty("objectGeneration").GetString()!), record.Actor.Actor.ObjectGeneration.Value);
-        Assert.Equal(ulong.Parse(decoded.GetProperty("expectedBindingGeneration").GetString()!), record.ExpectedBindingGeneration.Value);
+        Assert.Equal(
+            decoded.GetProperty("actor").GetProperty("actor").GetProperty("actorId").GetString(),
+            record.Actor.Actor.ActorId.Value
+        );
+        Assert.Equal(
+            ulong.Parse(
+                decoded
+                    .GetProperty("actor")
+                    .GetProperty("actor")
+                    .GetProperty("objectGeneration")
+                    .GetString()!
+            ),
+            record.Actor.Actor.ObjectGeneration.Value
+        );
+        Assert.Equal(
+            ulong.Parse(decoded.GetProperty("expectedBindingGeneration").GetString()!),
+            record.ExpectedBindingGeneration.Value
+        );
         Assert.Equal(byte.Parse(decoded.GetProperty("flags").GetString()!), record.Flags);
         Assert.Equal(
-            decoded.TryGetProperty("channel", out var channel) ? byte.Parse(channel.GetString()!) : (byte?)null,
+            decoded.TryGetProperty("channel", out var channel)
+                ? byte.Parse(channel.GetString()!)
+                : (byte?)null,
             record.Channel?.Value
         );
         Assert.Equal(before, fixture.ProtocolErrors);

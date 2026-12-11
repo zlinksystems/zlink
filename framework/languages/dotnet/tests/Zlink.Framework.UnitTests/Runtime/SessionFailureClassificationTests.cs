@@ -17,13 +17,37 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class EntrySpotActorDispatchTests
 {
     [Theory]
-    [InlineData(ZlinkSubmitException.ErrorCode.NotConnected, "stale_target", ZLinkDiagnosticsLevel.Normal)]
-    [InlineData(ZlinkSubmitException.ErrorCode.Terminated, "shutdown", ZLinkDiagnosticsLevel.Normal)]
-    [InlineData(ZlinkSubmitException.ErrorCode.Backpressured, "backpressure", ZLinkDiagnosticsLevel.Normal)]
+    [InlineData(
+        ZlinkSubmitException.ErrorCode.NotConnected,
+        "stale_target",
+        ZLinkDiagnosticsLevel.Normal
+    )]
+    [InlineData(
+        ZlinkSubmitException.ErrorCode.Terminated,
+        "shutdown",
+        ZLinkDiagnosticsLevel.Normal
+    )]
+    [InlineData(
+        ZlinkSubmitException.ErrorCode.Backpressured,
+        "backpressure",
+        ZLinkDiagnosticsLevel.Normal
+    )]
     // Errors is the default level: message-flow tracing is off but drops are still recorded.
-    [InlineData(ZlinkSubmitException.ErrorCode.NotConnected, "stale_target", ZLinkDiagnosticsLevel.Errors)]
-    [InlineData(ZlinkSubmitException.ErrorCode.Terminated, "shutdown", ZLinkDiagnosticsLevel.Errors)]
-    [InlineData(ZlinkSubmitException.ErrorCode.Backpressured, "backpressure", ZLinkDiagnosticsLevel.Errors)]
+    [InlineData(
+        ZlinkSubmitException.ErrorCode.NotConnected,
+        "stale_target",
+        ZLinkDiagnosticsLevel.Errors
+    )]
+    [InlineData(
+        ZlinkSubmitException.ErrorCode.Terminated,
+        "shutdown",
+        ZLinkDiagnosticsLevel.Errors
+    )]
+    [InlineData(
+        ZlinkSubmitException.ErrorCode.Backpressured,
+        "backpressure",
+        ZLinkDiagnosticsLevel.Errors
+    )]
     public async Task Session_push_preserves_typed_transport_failure(
         ZlinkSubmitException.ErrorCode result,
         string reason,
@@ -83,9 +107,9 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             // The whole ingress path: a real mesh connection delivers the record to a
             // real node whose handler is the one the Spot node runtime registered.
-            var handler = Assert.IsType<Func<RoutingId, ServiceWireCodec.BoundSessionSend36, byte[], ValueTask>>(
-                node.BoundSessionSendHandler
-            );
+            var handler = Assert.IsType<
+                Func<RoutingId, ServiceWireCodec.BoundSessionSend36, byte[], ValueTask>
+            >(node.BoundSessionSendHandler);
             var pushFrame = ZLinkStreamFrameCodec.Encode(
                 ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("push-terminal")).Span,
                 [1]
@@ -102,7 +126,10 @@ public sealed partial class EntrySpotActorDispatchTests
             var reported = new List<Exception>();
             runtime.ErrorSink.UnhandledCallbackException += reported.Add;
             sessionOwner.SetLogicalMulticastDispatchErrors(
-                new ZLinkDispatchErrorReporter(runtime.Registration.DispatchOptions, runtime: runtime),
+                new ZLinkDispatchErrorReporter(
+                    runtime.Registration.DispatchOptions,
+                    runtime: runtime
+                ),
                 "entry"
             );
             sessionOwner.SetBoundSessionSendHandler(handler);

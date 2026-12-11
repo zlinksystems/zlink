@@ -50,10 +50,10 @@ public sealed partial class BoundSessionSendIngressTests
 
     private sealed partial class RawIngressFixture
     {
-        internal Task SendToRawAsync(
-            ServiceWireCodec.BoundSessionSend36 record,
-            byte[] frame
-        ) => _node.SendBoundSessionDirectAsync(_rawRid, record, frame, CancellationToken.None).AsTask();
+        internal Task SendToRawAsync(ServiceWireCodec.BoundSessionSend36 record, byte[] frame) =>
+            _node
+                .SendBoundSessionDirectAsync(_rawRid, record, frame, CancellationToken.None)
+                .AsTask();
 
         internal async Task<byte[][]> ReceiveFromNodeAsync()
         {
@@ -69,7 +69,17 @@ public sealed partial class BoundSessionSendIngressTests
                     for (var index = 0; index < received.Parts.Count; index++)
                     {
                         var frame = received.Parts[index].ToArray();
-                        if (head < 0 && frame is [0x5A, 0x4D, 0x01, (byte)ServiceWireConstants.Command.BoundSessionSend, ..])
+                        if (
+                            head < 0
+                            && frame
+                                is [
+                                    0x5A,
+                                    0x4D,
+                                    0x01,
+                                    (byte)ServiceWireConstants.Command.BoundSessionSend,
+                                    ..,
+                                ]
+                        )
                             head = frames.Count;
                         frames.Add(frame);
                     }
@@ -78,6 +88,5 @@ public sealed partial class BoundSessionSendIngressTests
             }
             return [frames[head], frames[head + 1]];
         }
-
     }
 }

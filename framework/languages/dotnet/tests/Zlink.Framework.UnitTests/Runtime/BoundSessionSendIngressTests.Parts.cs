@@ -94,7 +94,8 @@ public sealed partial class BoundSessionSendIngressTests
         Assert.Equal(new byte[] { 9 }, Assert.Single(arrived));
     }
 
-    public static TheoryData<string> UndecodableStreamFrames => new() { "not-a-frame", "bad-header" };
+    public static TheoryData<string> UndecodableStreamFrames =>
+        new() { "not-a-frame", "bad-header" };
 
     // 02-session-actor-binding.en.md:331-336: a part that is not a decodable STREAM frame is
     // not the one frame an unreliable push carries, so it is a protocol error, and a header
@@ -117,9 +118,10 @@ public sealed partial class BoundSessionSendIngressTests
             }
         );
         var before = fixture.ProtocolErrors;
-        byte[] part = shape == "not-a-frame"
-            ? [0xff, 0xff, 0xff, 0xff, 0x01]
-            : ZLinkStreamFrameCodec.Encode(new byte[] { 0x00, 0x00, 0x00, 0x00 }, [1]);
+        byte[] part =
+            shape == "not-a-frame"
+                ? [0xff, 0xff, 0xff, 0xff, 0x01]
+                : ZLinkStreamFrameCodec.Encode(new byte[] { 0x00, 0x00, 0x00, 0x00 }, [1]);
 
         await fixture.SendPartsAsync(GoldenHead("canonical", "unreliableChannel0"), part);
         await fixture.WaitProtocolErrorsAsync(before + 1);

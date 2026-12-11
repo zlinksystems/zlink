@@ -58,7 +58,13 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     /// session bound on another node as boundSessionSend(36) to its Session
     /// owner as (actorId, session, frame, unreliableChannel); a null channel is
     /// the reliable path (04-session/02-session-actor-binding §5).</summary>
-    public Func<string, ZLinkActorBoundSession, byte[], byte?, bool>? RemoteBoundSessionPush { get; set; }
+    public Func<
+        string,
+        ZLinkActorBoundSession,
+        byte[],
+        byte?,
+        bool
+    >? RemoteBoundSessionPush { get; set; }
 
     public Func<
         string,

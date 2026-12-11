@@ -39,12 +39,7 @@ public sealed partial class SessionActorCoordinatorTests
             static () => ValueTask.CompletedTask,
             static _ => ValueTask.CompletedTask
         );
-        var source = new ActorRef(
-            "actor-remote-push",
-            7,
-            "actors",
-            RoutingId.From("actor-node-a")
-        );
+        var source = new ActorRef("actor-remote-push", 7, "actors", RoutingId.From("actor-node-a"));
         _ = await BindWithDescriptorFixtureAsync(context, source, CancellationToken.None);
         Assert.True(runtime.TryGetSessionActorBinding(source.ActorId, context, out var identity));
 
@@ -116,7 +111,10 @@ public sealed partial class SessionActorCoordinatorTests
             Assert.Equal(expectedChannel, header.Channel);
             Assert.Equal(expectedChannel, submission.Channel);
             // docs#92: the wire binding generation is fixed (ZLinkSessionActorBindingTable.cs:297).
-            Assert.Equal(ZLinkSessionActorBindingTable.FixedWireBindingGeneration, submission.BindingGeneration);
+            Assert.Equal(
+                ZLinkSessionActorBindingTable.FixedWireBindingGeneration,
+                submission.BindingGeneration
+            );
             Assert.True(submission.Unreliable);
             Assert.Equal(new byte[] { 2 }, submission.Body);
         }

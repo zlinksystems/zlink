@@ -630,7 +630,8 @@ internal sealed class ZLinkSessionActorBindingTable
         ZLinkSessionOutboundTenure tenure,
         byte[] frame,
         byte? unreliableChannel = null
-    ) => AdmitAsync(tenure, byPhysicalSession: true, frame, unreliableChannel, failureAsData: false);
+    ) =>
+        AdmitAsync(tenure, byPhysicalSession: true, frame, unreliableChannel, failureAsData: false);
 
     // 04-session/02-session-actor-binding §5 and §8.1: a boundSessionSend(36) names the
     // binding only by ActorId, ObjectGeneration and expected binding generation; the
