@@ -11,6 +11,7 @@
 
 
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include <limits>
 #include <zlink/framework/contracts/dispatch/request_task.hpp>
 #include "runtime/diagnostics/dispatch_options_access.hpp"
@@ -380,9 +381,13 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     auto channel_claim = zlink::framework::test::claim_mailbox (
       second.mailbox (), mesh::service_mailbox_domain_t::application, 1, 1024);
     assert (channel_claim && channel_claim->owner == "channel:alpha");
-    assert (protocol::decode_channel_send_header (
-              protocol::message_bytes (channel_claim->records.front ()->parts ().front ()))
-            == "alpha");
+    const auto &channel_parts = channel_claim->records.front ()->parts ();
+    protocol::route_mesh_ingress_t channel_ingress;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (channel_parts.front ()),
+                                       channel_parts.size (), channel_parts.back ().size (), false,
+                                       channel_ingress);
+    assert (channel_ingress.record.has_channel_send ()
+            && channel_ingress.record.channel_send ().channel_name () == "alpha");
     assert (second.mailbox ().release (*channel_claim));
 
     using request_result_t = std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>;
@@ -412,9 +417,12 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     const auto &request_record = (*request_claim->records.front ());
     assert (request_record.reply_token ());
     assert (request_record.correlation);
-    assert (protocol::decode_node_request_header (
-              protocol::message_bytes (request_record.parts ().front ()))
-            == *request_record.correlation);
+    protocol::route_mesh_ingress_t request_ingress;
+    protocol::read_route_mesh_ingress (
+      protocol::message_bytes (request_record.parts ().front ()), request_record.parts ().size (),
+      request_record.parts ().back ().size (), true, request_ingress);
+    assert (request_ingress.reply && request_ingress.reply->first == protocol::command::nodeRequest
+            && request_ingress.reply->second == *request_record.correlation);
     assert (second.reply (request_record, {"RequestReply", "application/json", bytes ("reply")}));
     assert (second.mailbox ().release (*request_claim));
     const auto request_deadline = mesh::service_liveness_registry_t::clock_t::now () + 2s;

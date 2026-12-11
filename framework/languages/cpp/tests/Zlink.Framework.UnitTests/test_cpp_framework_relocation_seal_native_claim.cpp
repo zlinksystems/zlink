@@ -62,9 +62,9 @@ mesh::service_mailbox_record_t local_native_spot_record (host::public_host_runti
                                                          std::uint64_t operation)
 {
     auto original = native_spot_record (host, spot, operation, std::nullopt);
-    const auto bytes = protocol::message_bytes (original.parts ().front ());
-    const auto header =
-      protocol::decode_spot_message_header (bytes, protocol::decode_header (bytes).kind);
+    (void) original.service_header ();
+    const auto &header =
+      std::get<protocol::spot_message_header_t> (original.application_route->route);
     original.application.emplace ();
     original.application->owner.owner_kind = host::owner_kind_t::spot;
     original.application->owner.spot_id = spot.key;
@@ -74,7 +74,7 @@ mesh::service_mailbox_record_t local_native_spot_record (host::public_host_runti
       zlink::routing_id_t::from (original.source_routing_id);
     original.application->record.spot_route = header.target;
     original.application->parts =
-      protocol::decode_application_parts (std::move (original.body_parts ().back ()));
+      protocol::decode_service_multipart (std::move (original.body_parts ().back ()));
     original.replace_parts ({});
     return original;
 }
@@ -580,8 +580,10 @@ TEST (FrameworkRelocationSealContract,
     ASSERT_TRUE (claim);
     auto accepted = previous->transport ().mailbox ().take ({claim, 0});
     ASSERT_TRUE (accepted);
-    auto header = protocol::decode_spot_message_header (
-      protocol::message_bytes (accepted->parts ().front ()), protocol::command::spotRequest);
+    ASSERT_EQ (accepted->service_header ().kind, protocol::command::spotRequest);
+    ASSERT_TRUE (accepted->application_route);
+    const auto &header =
+      std::get<protocol::spot_message_header_t> (accepted->application_route->route);
     ASSERT_TRUE (header.correlation);
     EXPECT_EQ (header.operation.high, pending.id.high);
     EXPECT_EQ (header.operation.low, pending.id.low);

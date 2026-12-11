@@ -74,10 +74,9 @@ make_location_store_authority_resolver (zlink::framework::location_repository_t 
 using accepted_mailbox_reservation_t = mesh::service_mailbox_settlement_t;
 
 // Immutable values of a claimed original that survive the authority suspension.
-// Header and body frames are shared; the original stays in the canonical slot until take.
+// The route and body are shared; the original stays in the canonical slot until take.
 struct claimed_ingress_t
 {
-    std::optional<zlink::message_t> header;
     std::optional<protocol::service_wire_header_t> service_header;
     std::optional<zlink::message_t> body;
     std::shared_ptr<const mesh::service_application_route_t> application_route;

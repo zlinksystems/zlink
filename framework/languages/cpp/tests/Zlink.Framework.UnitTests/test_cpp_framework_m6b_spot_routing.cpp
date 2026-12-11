@@ -562,11 +562,10 @@ void verify_raw_spot_and_actor_routing ()
     const protocol::wire_operation_id_t relocated_one_way_operation{0x91, 0x92};
     assert (target.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
       "spot:spot-1", mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {protocol::encode_spot_message_header (protocol::command::spotSend, "source-spot",
-                                               spot_fence, relocated_one_way_operation),
-         protocol::encode_application_payload (
-           {"SpotPacket", "application/json", bytes ("relocated")})}),
+      zlink::framework::test::stateful_route_frames (
+        protocol::spot_message_header_t{relocated_one_way_operation, 0, std::nullopt, "source-spot",
+                                        spot_fence},
+        {"SpotPacket", "application/json", bytes ("relocated")}),
       source_descriptor.node_routing_id, std::nullopt, source_descriptor.lifecycle_generation,
       std::make_pair (relocated_one_way_operation.high, relocated_one_way_operation.low))));
     assert (zlink::framework::test::ingest_stateful_mailbox_record (objects, target, dispatch, spot)
@@ -747,11 +746,9 @@ void verify_raw_spot_and_actor_routing ()
     const protocol::wire_operation_id_t unfenced_operation{0xb1, 0xb2};
     assert (target.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
       "actor:actor-1", mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {protocol::encode_actor_message_header (protocol::command::actorRequest, std::nullopt,
-                                                actor_fence, unfenced_operation, 92, 0),
-         protocol::encode_application_payload (
-           {"ActorPacket", "application/json", bytes ("unfenced")})}),
+      zlink::framework::test::stateful_route_frames (
+        protocol::actor_message_header_t{unfenced_operation, 0, 92, {}, actor_fence},
+        {"ActorPacket", "application/json", bytes ("unfenced")}),
       source_descriptor.node_routing_id, 92, source_descriptor.lifecycle_generation,
       std::make_pair (unfenced_operation.high, unfenced_operation.low),
       mesh::service_bound_session_source_t{bound_session_tail.session_routing_id, 0, 0})));
@@ -771,11 +768,9 @@ void verify_raw_spot_and_actor_routing ()
     const protocol::wire_operation_id_t tailless_operation{0xb3, 0xb4};
     assert (target.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
       "actor:actor-1", mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {protocol::encode_actor_message_header (protocol::command::actorRequest, std::nullopt,
-                                                actor_fence, tailless_operation, 93, 0),
-         protocol::encode_application_payload (
-           {"ActorPacket", "application/json", bytes ("tailless")})}),
+      zlink::framework::test::stateful_route_frames (
+        protocol::actor_message_header_t{tailless_operation, 0, 93, {}, actor_fence},
+        {"ActorPacket", "application/json", bytes ("tailless")}),
       source_descriptor.node_routing_id, 93, source_descriptor.lifecycle_generation,
       std::make_pair (tailless_operation.high, tailless_operation.low),
       mesh::service_bound_session_source_t{bound_session_tail.session_routing_id,

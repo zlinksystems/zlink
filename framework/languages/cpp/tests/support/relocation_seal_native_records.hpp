@@ -6,6 +6,7 @@
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
+#include "stateful_ingress_fixture.hpp"
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -18,18 +19,18 @@ spot_send (zlink::framework::runtime::host::public_host_runtime_t &host,
            const zlink::framework::runtime::stateful::object_ref_t &spot,
            std::uint64_t operation,
            std::uint8_t source,
-           std::optional<std::uint64_t> correlation = std::nullopt)
+           std::optional<std::uint64_t> correlation = std::nullopt,
+           const zlink::framework::runtime::protocol::application_payload_t &payload = {
+             "Probe", "application/json", {'{', '}'}})
 {
-    auto parts = zlink::framework::detail::backend::materialize_binding_parts (
-      {zlink::framework::runtime::protocol::encode_spot_message_header (
-         correlation ? zlink::framework::runtime::protocol::command::spotRequest
-                     : zlink::framework::runtime::protocol::command::spotSend,
-         "source-spot",
-         zlink::framework::runtime::protocol::spot_route_fence_t{
-           spot.key, spot.object_generation, {1}, 1, 1, 3},
-         {1, operation}, correlation),
-       zlink::framework::runtime::protocol::encode_application_payload (
-         {"Probe", "application/json", {'{', '}'}})});
+    auto parts = zlink::framework::test::stateful_route_frames (
+      zlink::framework::runtime::protocol::spot_message_header_t{
+        {1, operation},
+        0,
+        correlation,
+        "source-spot",
+        {spot.key, spot.object_generation, {1}, 1, 1, 3}},
+      payload);
     auto source_routing_id = std::vector<std::uint8_t>{source};
     auto record = zlink::framework::runtime::mesh::service_mailbox_record_t::from_parts (
       zlink::framework::runtime::mesh::service_mailbox_t::application_owner (
@@ -48,7 +49,6 @@ native_spot_record (zlink::framework::runtime::host::public_host_runtime_t &host
                     std::uint64_t operation,
                     std::optional<std::uint64_t> correlation)
 {
-    auto wire = spot_send (host, spot, operation, 2, correlation);
     zlink::framework::runtime::messaging::envelope_header_t envelope;
     envelope.kind = correlation ? zlink::framework::runtime::messaging::message_kind_t::request
                                 : zlink::framework::runtime::messaging::message_kind_t::command;
@@ -58,10 +58,9 @@ native_spot_record (zlink::framework::runtime::host::public_host_runtime_t &host
     parts.push_back (
       zlink::framework::runtime::messaging::envelope_codec_t{}.encode_header (envelope));
     parts.push_back (zlink::message_t::from ("{}"));
-    wire.body_parts ().back () = zlink::framework::detail::backend::materialize_binding_part (
-      zlink::framework::runtime::protocol::encode_application_payload (
-        zlink::framework::runtime::protocol::application_payload_t::from_parts (parts)));
-    return wire;
+    return spot_send (
+      host, spot, operation, 2, correlation,
+      zlink::framework::runtime::protocol::application_payload_t::from_parts (std::move (parts)));
 }
 
 inline std::uint64_t operation_of (const zlink::framework::runtime::stateful::turn_record_t &turn)

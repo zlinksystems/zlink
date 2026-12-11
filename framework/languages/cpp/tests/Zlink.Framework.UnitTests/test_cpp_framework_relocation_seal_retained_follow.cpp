@@ -221,23 +221,28 @@ TEST (FrameworkRelocationSealContract, native_follow_increments_wire_hop_and_sto
         ASSERT_TRUE (claim);
         ASSERT_EQ (claim->records.size (), 1u);
         const auto &received = (*claim->records.front ());
-        const auto bytes = protocol::message_bytes (received.parts ().front ());
+        ASSERT_TRUE (received.application_route);
         if (actor) {
-            const auto header = protocol::decode_actor_message_header (
-              bytes, request ? protocol::command::actorRequest : protocol::command::actorSend);
+            ASSERT_EQ (received.service_header ().kind,
+                       request ? protocol::command::actorRequest : protocol::command::actorSend);
+            const auto &header =
+              std::get<protocol::actor_message_header_t> (received.application_route->route);
             EXPECT_EQ (header.message_follow_hop_count, 8);
             EXPECT_EQ (header.operation, record.operation);
             EXPECT_EQ (header.target.object_generation, 7u);
         } else {
-            const auto header = protocol::decode_spot_message_header (
-              bytes, request ? protocol::command::spotRequest : protocol::command::spotSend);
+            ASSERT_EQ (received.service_header ().kind,
+                       request ? protocol::command::spotRequest : protocol::command::spotSend);
+            const auto &header =
+              std::get<protocol::spot_message_header_t> (received.application_route->route);
             EXPECT_EQ (header.message_follow_hop_count, 8);
             EXPECT_EQ (header.operation, record.operation);
             EXPECT_EQ (header.target.object_generation, 7u);
         }
-        EXPECT_EQ (
-          protocol::decode_application_payload (protocol::message_bytes (received.parts ()[1])),
-          payload);
+        EXPECT_EQ (protocol::application_payload_t::from_service_frame (
+                     received.application_route->packet_name,
+                     received.application_route->content_type, received.parts ()[1].copy ()),
+                   payload);
         if (request)
             ASSERT_TRUE (target.reply (received, payload));
         target.mailbox ().release (*claim);
@@ -846,10 +851,11 @@ TEST (FrameworkRelocationSealContract, committed_payload_release_keeps_later_fol
     ASSERT_EQ (host->objects ().commit_create (created.attempt), stateful::stateful_error_t::none);
     const auto turn = [&] (std::uint64_t operation) {
         auto wire = native_spot_record (*host, spot, operation, operation + 70);
-        const auto header = protocol::decode_spot_message_header (
-          protocol::message_bytes (wire.parts ().front ()), protocol::command::spotRequest);
-        const auto application =
-          protocol::decode_application_payload (protocol::message_bytes (wire.parts ().back ()));
+        EXPECT_EQ (wire.service_header ().kind, protocol::command::spotRequest);
+        const auto &route = *wire.application_route;
+        const auto &header = std::get<protocol::spot_message_header_t> (route.route);
+        const auto application = protocol::application_payload_t::from_service_frame (
+          route.packet_name, route.content_type, std::move (wire.body_parts ().back ()));
         stateful::turn_record_t record;
         record.sequence = operation;
         record.payload = protocol::encode_frozen_application_record (

@@ -4,6 +4,7 @@
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/protocol/actor_join_recovery_record.hpp"
+#include "runtime/protocol/instance_spot_service_record.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -520,6 +521,100 @@ static void test_application_payload_wire_bytes ()
     }
 }
 
+template <typename Command, typename Route>
+static void set_route_fixture_fields (Command &command,
+                                      const Route &route,
+                                      const protocol::application_payload_t &payload)
+{
+    command.mutable_operation ()->set_high (route.operation.high);
+    command.mutable_operation ()->set_low (route.operation.low);
+    command.set_message_follow_hop_count (route.message_follow_hop_count);
+    command.mutable_payload_descriptor ()->set_packet_name (payload.packet_name ());
+    command.mutable_payload_descriptor ()->set_content_type (payload.content_type ());
+}
+
+static std::string actor_route_bytes (const protocol::actor_message_header_t &route,
+                                      const protocol::application_payload_t &payload)
+{
+    zlink::framework::service::v1::ServiceRecord record;
+    const auto fields = [&] (auto &command) {
+        set_route_fixture_fields (command, route, payload);
+        auto &actor = *command.mutable_target_actor ();
+        actor.set_actor_id (route.target.actor_id);
+        actor.set_actor_object_generation (route.target.object_generation);
+        actor.set_target_node_rid (route.target.target_node_routing_id.data (),
+                                   route.target.target_node_routing_id.size ());
+        actor.set_target_node_generation (route.target.target_node_generation);
+        actor.set_expected_authority_owner_generation (route.target.authority_owner_generation);
+        actor.set_expected_owner_lease_generation (route.target.owner_lease_generation);
+        if (route.source_actor) {
+            command.mutable_source_actor ()->set_actor_id (route.source_actor->first);
+            command.mutable_source_actor ()->set_generation (route.source_actor->second);
+        }
+        if (route.bound_session_source) {
+            auto &tail = *command.mutable_bound_session_tail ();
+            const auto &session = *route.bound_session_source;
+            tail.set_source_session_rid (session.session_routing_id.data (),
+                                         session.session_routing_id.size ());
+            tail.set_source_binding_generation (session.binding_generation);
+            tail.set_source_session_sequence (session.session_sequence);
+        }
+    };
+    if (route.correlation) {
+        auto &request = *record.mutable_actor_request ();
+        request.set_correlation (*route.correlation);
+        fields (request);
+    } else {
+        fields (*record.mutable_actor_send ());
+    }
+    return record.SerializeAsString ();
+}
+
+static std::string spot_route_bytes (const protocol::spot_message_header_t &route,
+                                     const protocol::application_payload_t &payload)
+{
+    zlink::framework::service::v1::ServiceRecord record;
+    const auto fields = [&] (auto &command) {
+        set_route_fixture_fields (command, route, payload);
+        command.set_source_spot_id (route.source_spot_id);
+        auto &spot = *command.mutable_target_spot ();
+        spot.set_spot_id (route.target.spot_id);
+        spot.set_spot_object_generation (route.target.object_generation);
+        spot.set_target_node_rid (route.target.target_node_routing_id.data (),
+                                  route.target.target_node_routing_id.size ());
+        spot.set_target_node_generation (route.target.target_node_generation);
+        spot.set_expected_authority_owner_generation (route.target.authority_owner_generation);
+        spot.set_expected_owner_lease_generation (route.target.owner_lease_generation);
+    };
+    if (route.correlation) {
+        auto &request = *record.mutable_spot_request ();
+        request.set_correlation (*route.correlation);
+        fields (request);
+    } else {
+        fields (*record.mutable_spot_send ());
+    }
+    return record.SerializeAsString ();
+}
+
+static std::string bound_session_send_bytes (const protocol::bound_session_send_t &send,
+                                             const protocol::application_payload_t &payload)
+{
+    zlink::framework::service::v1::ServiceRecord record;
+    auto &command = *record.mutable_bound_session_send ();
+    command.set_expected_binding_generation (send.expected_binding_generation);
+    auto &actor = *command.mutable_actor ();
+    actor.set_actor_id (send.actor.actor_id);
+    actor.set_actor_object_generation (send.actor.object_generation);
+    actor.set_target_node_rid (send.actor.target_node_routing_id.data (),
+                               send.actor.target_node_routing_id.size ());
+    actor.set_target_node_generation (send.actor.target_node_generation);
+    actor.set_expected_authority_owner_generation (send.actor.authority_owner_generation);
+    actor.set_expected_owner_lease_generation (send.actor.owner_lease_generation);
+    command.mutable_payload_descriptor ()->set_packet_name (payload.packet_name ());
+    command.mutable_payload_descriptor ()->set_content_type (payload.content_type ());
+    return record.SerializeAsString ();
+}
+
 static void test_native_service_headers ()
 {
     const protocol::application_payload_t inline_payload{"p", "c", {}};
@@ -537,16 +632,12 @@ static void test_native_service_headers ()
         const protocol::actor_route_fence_t actor{"actor", 3, {'n'}, 5, 7, 8};
         for (const bool request : {false, true}) {
             const std::optional<std::uint64_t> reply_route =
-              request ? std::make_optional (correlation) : std::nullopt;
-            const auto spot_kind =
-              request ? protocol::command::spotRequest : protocol::command::spotSend;
-            const auto actor_kind =
-              request ? protocol::command::actorRequest : protocol::command::actorSend;
-            assert (protocol::encode_spot_message_header_message (spot_kind, "source", spot,
-                                                                  {9, 10}, reply_route)
-                      .to_bytes ()
-                    == protocol::encode_spot_message_header (spot_kind, "source", spot, {9, 10},
-                                                             reply_route));
+              request ? std::make_optional (std::min (correlation, std::uint64_t{INT64_MAX}))
+                      : std::nullopt;
+            const protocol::spot_message_header_t spot_route{
+              {9, 10}, 0, reply_route, "source", spot};
+            assert (protocol::encode_route_mesh_spot (spot_route, inline_payload, 0).to_string ()
+                    == spot_route_bytes (spot_route, inline_payload));
             for (const bool has_source : {false, true}) {
                 const std::optional<std::pair<std::string, std::uint64_t>> source =
                   has_source
@@ -559,16 +650,17 @@ static void test_native_service_headers ()
                           ? std::make_optional (
                               protocol::actor_message_header_t::bound_session_source_t{{'s'}, 2, 3})
                           : std::nullopt;
-                    assert (protocol::encode_actor_message_header_message (
-                              actor_kind, source, actor, {9, 10}, reply_route, 0, session)
-                              .to_bytes ()
-                            == protocol::encode_actor_message_header (
-                              actor_kind, source, actor, {9, 10}, reply_route, 0, session));
+                    const protocol::actor_message_header_t actor_route{{9, 10}, 0,     reply_route,
+                                                                       source,  actor, session};
+                    assert (protocol::encode_route_mesh_actor (actor_route, inline_payload, 0)
+                              .to_string ()
+                            == actor_route_bytes (actor_route, inline_payload));
                 }
             }
         }
-        assert (protocol::encode_bound_session_send_message ({actor, 1}).to_bytes ()
-                == protocol::encode_bound_session_send ({actor, 1}));
+        assert (
+          protocol::encode_bound_session_service_send ({actor, 1}, inline_payload, 0).to_string ()
+          == bound_session_send_bytes ({actor, 1}, inline_payload));
     }
     bool rejected = false;
     try {
@@ -604,11 +696,6 @@ static void test_native_service_wire_length_boundaries_and_goldens ()
         out.insert (out.end (), {0x5a, 0x4d, 0x01, kind, flags});
     };
     const auto repeated = [] (std::size_t size, char value) { return std::string (size, value); };
-    const auto put_bytes8 = [] (std::vector<std::uint8_t> &out,
-                                const std::vector<std::uint8_t> &value) {
-        out.push_back (static_cast<std::uint8_t> (value.size ()));
-        out.insert (out.end (), value.begin (), value.end ());
-    };
 
     // Channel name, source/target SpotId and source/target Actor ID are text8.
     const auto name255 = repeated (255, 'c');
@@ -638,195 +725,75 @@ static void test_native_service_wire_length_boundaries_and_goldens ()
     const auto actor_target = [&] (std::string id, std::vector<std::uint8_t> target_rid) {
         return protocol::actor_route_fence_t{std::move (id), 3, std::move (target_rid), 4, 5, 6};
     };
-    for (const auto kind : {command::spotSend, command::spotRequest}) {
-        const auto correlation =
-          kind == command::spotRequest ? std::optional<std::uint64_t>{7} : std::nullopt;
-        const auto assert_spot = [&] (const std::string &source, const std::string &target) {
-            auto route = spot_target (target, rid);
-            std::vector<std::uint8_t> expected;
-            prefix (expected, static_cast<std::uint8_t> (kind));
-            if (correlation)
-                put_u64 (expected, *correlation);
-            put_u64 (expected, 1);
-            put_u64 (expected, 2);
-            expected.push_back (0);
-            put_text8 (expected, source);
-            put_text8 (expected, target);
-            put_u64 (expected, 3);
-            put_bytes8 (expected, rid);
-            put_u64 (expected, 4);
-            put_u64 (expected, 5);
-            put_u64 (expected, 6);
-            assert_native_and_vector (
-              protocol::encode_spot_message_header_message (kind, source, route, operation,
-                                                            correlation),
-              protocol::encode_spot_message_header (kind, source, route, operation, correlation),
-              expected);
-        };
-        assert_spot (name255, "target");
-        assert_spot ("source", name255);
-        const auto name256 = repeated (256, 's');
-        assert_rejected ([&] {
-            return protocol::encode_spot_message_header_message (
-              kind, name256, spot_target ("target", rid), operation, correlation);
-        });
-        assert_rejected ([&] {
-            return protocol::encode_spot_message_header_message (
-              kind, "source", spot_target (name256, rid), operation, correlation);
-        });
-    }
-    for (const auto kind : {command::actorSend, command::actorRequest}) {
-        const auto correlation =
-          kind == command::actorRequest ? std::optional<std::uint64_t>{7} : std::nullopt;
-        const auto assert_actor = [&] (const std::string &source, const std::string &target) {
-            auto route = actor_target (target, rid);
-            const std::optional<std::pair<std::string, std::uint64_t>> source_actor =
-              std::pair{source, std::uint64_t{8}};
-            std::vector<std::uint8_t> expected;
-            prefix (expected, static_cast<std::uint8_t> (kind));
-            if (correlation)
-                put_u64 (expected, *correlation);
-            put_u64 (expected, 1);
-            put_u64 (expected, 2);
-            expected.push_back (0);
-            put_text8 (expected, source);
-            put_u64 (expected, 8);
-            put_text8 (expected, target);
-            put_u64 (expected, 3);
-            put_bytes8 (expected, rid);
-            put_u64 (expected, 4);
-            put_u64 (expected, 5);
-            put_u64 (expected, 6);
-            assert_native_and_vector (protocol::encode_actor_message_header_message (
-                                        kind, source_actor, route, operation, correlation),
-                                      protocol::encode_actor_message_header (
-                                        kind, source_actor, route, operation, correlation),
-                                      expected);
-        };
-        assert_actor (name255, "target");
-        assert_actor ("source", name255);
-        const auto name256 = repeated (256, 'a');
-        assert_rejected ([&] {
-            return protocol::encode_actor_message_header_message (
-              kind, std::pair<std::string, std::uint64_t>{name256, 8}, actor_target ("target", rid),
-              operation, correlation);
-        });
-        assert_rejected ([&] {
-            return protocol::encode_actor_message_header_message (
-              kind, std::pair<std::string, std::uint64_t>{"source", 8}, actor_target (name256, rid),
-              operation, correlation);
-        });
-    }
-
-    // RID fields use bytes8; bound-session source RID has the stricter ridBytes cap.
+    const protocol::application_payload_t route_payload{"p", "c", {0x11, 0x22}};
     const std::vector<std::uint8_t> rid255 (255, 0x71);
-    for (const auto kind : {command::spotSend, command::spotRequest}) {
-        const auto correlation =
-          kind == command::spotRequest ? std::optional<std::uint64_t>{7} : std::nullopt;
-        auto route = spot_target ("target", rid255);
-        std::vector<std::uint8_t> expected;
-        prefix (expected, static_cast<std::uint8_t> (kind));
-        if (correlation)
-            put_u64 (expected, *correlation);
-        put_u64 (expected, 1);
-        put_u64 (expected, 2);
-        expected.push_back (0);
-        put_text8 (expected, "source");
-        put_text8 (expected, "target");
-        put_u64 (expected, 3);
-        put_bytes8 (expected, rid255);
-        put_u64 (expected, 4);
-        put_u64 (expected, 5);
-        put_u64 (expected, 6);
-        assert_native_and_vector (
-          protocol::encode_spot_message_header_message (kind, "source", route, operation,
-                                                        correlation),
-          protocol::encode_spot_message_header (kind, "source", route, operation, correlation),
-          expected);
-        route.target_node_routing_id.push_back (0x71);
-        assert_rejected ([&] {
-            return protocol::encode_spot_message_header_message (kind, "source", route, operation,
-                                                                 correlation);
-        });
-    }
-    for (const auto kind : {command::actorSend, command::actorRequest}) {
-        const auto correlation =
-          kind == command::actorRequest ? std::optional<std::uint64_t>{7} : std::nullopt;
-        auto route = actor_target ("target", rid255);
-        std::vector<std::uint8_t> expected;
-        prefix (expected, static_cast<std::uint8_t> (kind));
-        if (correlation)
-            put_u64 (expected, *correlation);
-        put_u64 (expected, 1);
-        put_u64 (expected, 2);
-        expected.push_back (0);
-        expected.push_back (0);
-        put_text8 (expected, "target");
-        put_u64 (expected, 3);
-        put_bytes8 (expected, rid255);
-        put_u64 (expected, 4);
-        put_u64 (expected, 5);
-        put_u64 (expected, 6);
-        assert_native_and_vector (
-          protocol::encode_actor_message_header_message (kind, std::nullopt, route, operation,
-                                                         correlation),
-          protocol::encode_actor_message_header (kind, std::nullopt, route, operation, correlation),
-          expected);
-        route.target_node_routing_id.push_back (0x71);
-        assert_rejected ([&] {
-            return protocol::encode_actor_message_header_message (kind, std::nullopt, route,
-                                                                  operation, correlation);
-        });
+    const auto check_spot = [&] (const protocol::spot_message_header_t &route) {
+        assert (protocol::encode_route_mesh_spot (route, route_payload, 2).to_string ()
+                == spot_route_bytes (route, route_payload));
+    };
+    const auto check_actor = [&] (const protocol::actor_message_header_t &route) {
+        assert (protocol::encode_route_mesh_actor (route, route_payload, 2).to_string ()
+                == actor_route_bytes (route, route_payload));
+    };
+    for (const auto correlation :
+         {std::optional<std::uint64_t>{}, std::optional<std::uint64_t>{7}}) {
+        auto spot = protocol::spot_message_header_t{operation, 0, correlation, name255,
+                                                    spot_target ("target", rid)};
+        check_spot (spot);
+        spot.source_spot_id.push_back ('s');
+        assert_rejected ([&] { return protocol::encode_route_mesh_spot (spot, route_payload, 2); });
+        spot.source_spot_id = "source";
+        spot.target.spot_id = name255;
+        check_spot (spot);
+        spot.target.spot_id.push_back ('s');
+        assert_rejected ([&] { return protocol::encode_route_mesh_spot (spot, route_payload, 2); });
+        spot.target = spot_target ("target", rid255);
+        check_spot (spot);
+        spot.target.target_node_routing_id.push_back (0x71);
+        assert_rejected ([&] { return protocol::encode_route_mesh_spot (spot, route_payload, 2); });
+
+        auto actor = protocol::actor_message_header_t{
+          operation, 0, correlation, std::pair{name255, 8ULL}, actor_target ("target", rid)};
+        check_actor (actor);
+        actor.source_actor->first.push_back ('a');
+        assert_rejected (
+          [&] { return protocol::encode_route_mesh_actor (actor, route_payload, 2); });
+        actor.source_actor = std::pair{std::string ("source"), 8ULL};
+        actor.target.actor_id = name255;
+        check_actor (actor);
+        actor.target.actor_id.push_back ('a');
+        assert_rejected (
+          [&] { return protocol::encode_route_mesh_actor (actor, route_payload, 2); });
+        actor.source_actor.reset ();
+        actor.target = actor_target ("target", rid255);
+        check_actor (actor);
+        actor.target.target_node_routing_id.push_back (0x71);
+        assert_rejected (
+          [&] { return protocol::encode_route_mesh_actor (actor, route_payload, 2); });
     }
     const auto session_rid_limit = std::min<std::size_t> (255, protocol::ridBytes);
-    const std::vector<std::uint8_t> session_rid (session_rid_limit, 0x72);
-    const auto bound_source =
-      protocol::actor_message_header_t::bound_session_source_t{session_rid, 9, 10};
-    const auto bound_route = actor_target ("target", rid);
-    std::vector<std::uint8_t> bound_expected;
-    prefix (bound_expected, static_cast<std::uint8_t> (command::actorSend), 0x06);
-    put_u64 (bound_expected, 1);
-    put_u64 (bound_expected, 2);
-    bound_expected.push_back (0);
-    bound_expected.push_back (0);
-    put_text8 (bound_expected, "target");
-    put_u64 (bound_expected, 3);
-    put_bytes8 (bound_expected, rid);
-    put_u64 (bound_expected, 4);
-    put_u64 (bound_expected, 5);
-    put_u64 (bound_expected, 6);
-    put_bytes8 (bound_expected, session_rid);
-    put_u64 (bound_expected, 9);
-    put_u64 (bound_expected, 10);
-    assert_native_and_vector (
-      protocol::encode_actor_message_header_message (command::actorSend, std::nullopt, bound_route,
-                                                     operation, {}, 0, bound_source),
-      protocol::encode_actor_message_header (command::actorSend, std::nullopt, bound_route,
-                                             operation, {}, 0, bound_source),
-      bound_expected);
-    auto over_session_rid = session_rid;
-    over_session_rid.push_back (0x72);
-    assert_rejected ([&] {
-        return protocol::encode_actor_message_header_message (
-          command::actorSend, std::nullopt, bound_route, operation, {}, 0,
-          protocol::actor_message_header_t::bound_session_source_t{over_session_rid, 9, 10});
-    });
-    auto owner_route = actor_target ("target", rid255);
-    std::vector<std::uint8_t> owner_expected;
-    prefix (owner_expected, static_cast<std::uint8_t> (command::boundSessionSend));
-    put_text8 (owner_expected, "target");
-    put_u64 (owner_expected, 3);
-    put_bytes8 (owner_expected, rid255);
-    put_u64 (owner_expected, 4);
-    put_u64 (owner_expected, 5);
-    put_u64 (owner_expected, 6);
-    put_u64 (owner_expected, 9);
-    assert_native_and_vector (protocol::encode_bound_session_send_message ({owner_route, 9}),
-                              protocol::encode_bound_session_send ({owner_route, 9}),
-                              owner_expected);
-    owner_route.target_node_routing_id.push_back (0x71);
+    auto bound_actor = protocol::actor_message_header_t{
+      operation,
+      0,
+      {},
+      {},
+      actor_target ("target", rid),
+      protocol::actor_message_header_t::bound_session_source_t{
+        std::vector<std::uint8_t> (session_rid_limit, 0x72), 9, 10}};
+    check_actor (bound_actor);
+    bound_actor.bound_session_source->session_routing_id.push_back (0x72);
     assert_rejected (
-      [&] { return protocol::encode_bound_session_send_message ({owner_route, 9}); });
+      [&] { return protocol::encode_route_mesh_actor (bound_actor, route_payload, 2); });
+
+    auto owner_route = actor_target ("target", rid255);
+    const protocol::application_payload_t bound_payload{"p", "c", {0x11, 0x22}};
+    assert (
+      protocol::encode_bound_session_service_send ({owner_route, 9}, bound_payload, 2).to_string ()
+      == bound_session_send_bytes ({owner_route, 9}, bound_payload));
+    owner_route.target_node_routing_id.push_back (0x71);
+    assert_rejected ([&] {
+        return protocol::encode_bound_session_service_send ({owner_route, 9}, bound_payload, 2);
+    });
 
     // The send helper has no unit-test seam. Mirror its header/[metadata]/application part
     // assembly using the native part constructors and assert the exact part order and bytes.
@@ -1215,8 +1182,15 @@ int main (int argc, char **argv)
       .owner_lease_generation = 4};
     const protocol::bound_session_send_t bound_send{.actor = bound_actor,
                                                     .expected_binding_generation = 7};
-    const auto encoded_bound_send = protocol::encode_bound_session_send (bound_send);
-    assert (protocol::decode_bound_session_send (encoded_bound_send) == bound_send);
+    const protocol::application_payload_t bound_application{"Probe", "application/json", {1}};
+    const auto encoded_bound_send =
+      protocol::encode_bound_session_service_send (bound_send, bound_application, 1);
+    protocol::route_mesh_ingress_t bound_ingress;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (encoded_bound_send), 2, 1, false,
+                                       bound_ingress);
+    assert (bound_ingress.record.has_bound_session_send ());
+    assert (protocol::read_bound_session_send (bound_ingress.record.bound_session_send ())
+            == bound_send);
 
     for (const auto state : {protocol::bound_session_binding_state_t::active,
                              protocol::bound_session_binding_state_t::tombstone}) {
@@ -1230,11 +1204,14 @@ int main (int argc, char **argv)
     }
 
     {
-        auto malformed = encoded_bound_send;
-        malformed.back () = 0;
+        auto malformed = bound_ingress.record;
+        malformed.mutable_bound_session_send ()->clear_expected_binding_generation ();
+        const auto bytes = zlink::message_t::from (malformed.SerializeAsString ());
         bool rejected = false;
         try {
-            static_cast<void> (protocol::decode_bound_session_send (malformed));
+            protocol::route_mesh_ingress_t decoded;
+            protocol::read_route_mesh_ingress (protocol::message_bytes (bytes), 2, 1, false,
+                                               decoded);
         }
         catch (const protocol::service_wire_error_t &) {
             rejected = true;
@@ -1263,13 +1240,19 @@ int main (int argc, char **argv)
         assert (rejected);
     }
 
-    const auto node_send = protocol::encode_node_send_header ();
-    const auto decoded_node_send = protocol::decode_header (node_send);
-    assert (decoded_node_send.kind == protocol::command::nodeSend);
-    assert (decoded_node_send.flags == 0);
-    const auto channel_send = protocol::encode_channel_send_header ("alpha");
-    assert (protocol::decode_channel_send_header (channel_send) == "alpha");
     const protocol::application_payload_t application{"Probe", "application/json", {1, 2, 3}};
+    const auto node_send =
+      protocol::encode_route_mesh_send (std::nullopt, application, 3).to_bytes ();
+    protocol::route_mesh_ingress_t decoded_node_send;
+    protocol::read_route_mesh_ingress (node_send, 2, 3, false, decoded_node_send);
+    assert (decoded_node_send.record.has_node_send ());
+    assert (!decoded_node_send.reply && !decoded_node_send.record.node_send ().has_metadata ());
+    auto channel_send = protocol::encode_route_mesh_send ("alpha", application, 3);
+    protocol::route_mesh_ingress_t decoded_channel_send;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (channel_send), 2, 3, false,
+                                       decoded_channel_send);
+    assert (decoded_channel_send.record.has_channel_send ());
+    assert (decoded_channel_send.record.channel_send ().channel_name () == "alpha");
     const auto application_wire = protocol::encode_application_payload (application);
     const std::vector<std::uint8_t> expected_application_wire{
       1,   0,   0,   0,   30,  5,   'P', 'r', 'o', 'b', 'e', 16, 'a', 'p', 'p', 'l', 'i', 'c',
@@ -1386,13 +1369,21 @@ int main (int argc, char **argv)
               protocol::command::admit)
             == server_admission);
     constexpr std::uint64_t correlation = 0x0102030405060708ULL;
-    assert (
-      protocol::decode_node_request_header (protocol::encode_node_request_header (correlation))
-      == correlation);
-    const auto channel_request = protocol::decode_channel_request_header (
-      protocol::encode_channel_request_header (correlation, "alpha"));
-    assert (channel_request.correlation == correlation);
-    assert (channel_request.channel_name == "alpha");
+    const auto node_request =
+      protocol::encode_route_mesh_send (std::nullopt, application, 3, correlation);
+    protocol::route_mesh_ingress_t decoded_node_request;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (node_request), 2, 3, true,
+                                       decoded_node_request);
+    assert (decoded_node_request.record.has_node_request ());
+    assert (decoded_node_request.record.node_request ().correlation () == correlation);
+    const auto channel_request =
+      protocol::encode_route_mesh_send ("alpha", application, 3, correlation);
+    protocol::route_mesh_ingress_t decoded_channel_request;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (channel_request), 2, 3, true,
+                                       decoded_channel_request);
+    assert (decoded_channel_request.record.has_channel_request ());
+    assert (decoded_channel_request.record.channel_request ().correlation () == correlation);
+    assert (decoded_channel_request.record.channel_request ().channel_name () == "alpha");
     const auto reply =
       protocol::decode_reply_header (protocol::encode_reply_header (correlation, 0, 0));
     assert (reply.correlation == correlation);
@@ -1502,11 +1493,13 @@ int main (int argc, char **argv)
     assert (unknown_error_code);
     const protocol::spot_route_fence_t spot_fence{
       {'s', 'p', 'o', 't'}, 3, {'n', 'o', 'd', 'e'}, 5, 7, 8};
-    const auto spot_request = protocol::decode_spot_message_header (
-      protocol::encode_spot_message_header (protocol::command::spotRequest,
-                                            {'s', 'o', 'u', 'r', 'c', 'e'}, spot_fence,
-                                            {9, correlation}, correlation),
-      protocol::command::spotRequest);
+    const auto spot_frame = protocol::encode_route_mesh_spot (
+      {{9, correlation}, 0, correlation, "source", spot_fence}, application, 3);
+    protocol::route_mesh_ingress_t spot_ingress;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (spot_frame), 2, 3, true,
+                                       spot_ingress);
+    assert (spot_ingress.record.has_spot_request ());
+    const auto spot_request = protocol::read_route_mesh_spot (spot_ingress.record);
     assert (spot_request.correlation == correlation);
     assert ((spot_request.operation == protocol::wire_operation_id_t{9, correlation}));
     assert (spot_request.message_follow_hop_count == 0);
@@ -1514,10 +1507,13 @@ int main (int argc, char **argv)
     const protocol::actor_route_fence_t actor_fence{"actor-1", 11, {'n', 'o', 'd', 'e'}, 5, 9, 10};
     const std::optional<std::pair<std::string, std::uint64_t>> source_actor{
       std::pair{"actor-0", 4}};
-    const auto actor_send = protocol::decode_actor_message_header (
-      protocol::encode_actor_message_header (protocol::command::actorSend, source_actor,
-                                             actor_fence, {9, correlation}),
-      protocol::command::actorSend);
+    const auto actor_frame = protocol::encode_route_mesh_actor (
+      {{9, correlation}, 0, std::nullopt, source_actor, actor_fence}, application, 3);
+    protocol::route_mesh_ingress_t actor_ingress;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (actor_frame), 2, 3, false,
+                                       actor_ingress);
+    assert (actor_ingress.record.has_actor_send ());
+    const auto actor_send = protocol::read_route_mesh_actor (actor_ingress.record);
     assert (!actor_send.correlation);
     assert ((actor_send.operation == protocol::wire_operation_id_t{9, correlation}));
     assert (actor_send.message_follow_hop_count == 0);
@@ -1525,33 +1521,43 @@ int main (int argc, char **argv)
     assert (actor_send.target == actor_fence);
     const protocol::actor_message_header_t::bound_session_source_t bound_session_source{
       {'s', 'e', 's', 's'}, 17, 23};
-    const auto bound_actor_send = protocol::decode_actor_message_header (
-      protocol::encode_actor_message_header (protocol::command::actorSend, source_actor,
-                                             actor_fence, {9, correlation}, std::nullopt, 0,
-                                             bound_session_source),
-      protocol::command::actorSend);
+    const auto bound_actor_frame = protocol::encode_route_mesh_actor (
+      {{9, correlation}, 0, std::nullopt, source_actor, actor_fence, bound_session_source},
+      application, 3);
+    protocol::route_mesh_ingress_t bound_actor_ingress;
+    protocol::read_route_mesh_ingress (protocol::message_bytes (bound_actor_frame), 2, 3, false,
+                                       bound_actor_ingress);
+    assert (bound_actor_ingress.record.has_actor_send ());
+    const auto bound_actor_send = protocol::read_route_mesh_actor (bound_actor_ingress.record);
     assert (bound_actor_send.bound_session_source == bound_session_source);
 
-    auto missing_source_spot_flag = protocol::encode_actor_message_header (
-      protocol::command::actorSend, source_actor, actor_fence, {9, correlation}, std::nullopt, 0,
-      bound_session_source);
-    missing_source_spot_flag[4] = static_cast<std::uint8_t> (protocol::flag::boundSession);
-    bool incomplete_bound_session_flags_rejected = false;
+    auto incomplete_bound_session = bound_actor_ingress.record;
+    incomplete_bound_session.mutable_actor_send ()
+      ->mutable_bound_session_tail ()
+      ->clear_source_session_rid ();
+    const auto incomplete_frame =
+      zlink::message_t::from (incomplete_bound_session.SerializeAsString ());
+    bool incomplete_bound_session_rejected = false;
     try {
-        static_cast<void> (protocol::decode_actor_message_header (missing_source_spot_flag,
-                                                                  protocol::command::actorSend));
+        protocol::route_mesh_ingress_t decoded;
+        protocol::read_route_mesh_ingress (protocol::message_bytes (incomplete_frame), 2, 3, false,
+                                           decoded);
     }
     catch (const protocol::service_wire_error_t &) {
-        incomplete_bound_session_flags_rejected = true;
+        incomplete_bound_session_rejected = true;
     }
-    assert (incomplete_bound_session_flags_rejected);
+    assert (incomplete_bound_session_rejected);
 
     bool zero_bound_session_sequence_rejected = false;
     try {
-        static_cast<void> (protocol::encode_actor_message_header (
-          protocol::command::actorSend, source_actor, actor_fence, {9, correlation}, std::nullopt,
-          0,
-          protocol::actor_message_header_t::bound_session_source_t{{'s', 'e', 's', 's'}, 17, 0}));
+        static_cast<void> (protocol::encode_route_mesh_actor (
+          {{9, correlation},
+           0,
+           std::nullopt,
+           source_actor,
+           actor_fence,
+           protocol::actor_message_header_t::bound_session_source_t{{'s', 'e', 's', 's'}, 17, 0}},
+          application, 3));
     }
     catch (const protocol::service_wire_error_t &) {
         zero_bound_session_sequence_rejected = true;
@@ -1595,17 +1601,23 @@ int main (int argc, char **argv)
       {0, 9},
       11,
       true};
-    const auto encoded_instance_activation =
-      protocol::encode_instance_spot_activation_header (instance_activation);
-    assert (encoded_instance_activation[3]
-            == static_cast<std::uint8_t> (protocol::command::instanceSpot));
-    assert (protocol::decode_instance_spot_activation_header (encoded_instance_activation)
+    const auto instance_metadata = from_hex ("01010574726163650003616263");
+    const auto encode_instance = [&] (const auto &record) {
+        return protocol::encode_instance_spot_service_record (
+          record, instance_metadata, application.packet_name (), application.content_type (), 3);
+    };
+    const auto encoded_instance_activation = encode_instance (instance_activation);
+    protocol::route_mesh_ingress_t instance_ingress;
+    protocol::read_route_mesh_ingress (encoded_instance_activation, 2, 3, true, instance_ingress);
+    assert (instance_ingress.record.has_instance_spot ());
+    assert (protocol::read_instance_spot_service_record (instance_ingress.record).activation
             == instance_activation);
     auto trailing_instance_activation = encoded_instance_activation;
     trailing_instance_activation.push_back (0);
     bool rejected_instance_activation = false;
     try {
-        (void) protocol::decode_instance_spot_activation_header (trailing_instance_activation);
+        protocol::route_mesh_ingress_t decoded;
+        protocol::read_route_mesh_ingress (trailing_instance_activation, 2, 3, true, decoded);
     }
     catch (const protocol::service_wire_error_t &) {
         rejected_instance_activation = true;
@@ -1623,16 +1635,20 @@ int main (int argc, char **argv)
     ready_instance.target.store_version = "store-23";
     for (const bool intent : {false, true}) {
         ready_instance.target.instance_intent = intent;
-        const auto encoded_ready =
-          protocol::encode_instance_spot_activation_header (ready_instance);
-        assert (encoded_ready[5] == 1);
-        assert (protocol::decode_instance_spot_activation_header (encoded_ready) == ready_instance);
-        auto invalid_intent = encoded_ready;
-        const auto route_length = (std::size_t (encoded_ready[6]) << 8) | encoded_ready[7];
-        invalid_intent[7 + route_length] = 2;
+        const auto encoded_ready = encode_instance (ready_instance);
+        protocol::route_mesh_ingress_t ready_ingress;
+        protocol::read_route_mesh_ingress (encoded_ready, 2, 3, true, ready_ingress);
+        assert (ready_ingress.record.instance_spot ().route ().has_case_1 ());
+        assert (protocol::read_instance_spot_service_record (ready_ingress.record).activation
+                == ready_instance);
+        ready_ingress.record.mutable_instance_spot ()->mutable_route ()->mutable_case_1 ()
+          ->clear_instance_intent ();
+        const auto invalid_intent = zlink::message_t::from (ready_ingress.record.SerializeAsString ());
         bool rejected_intent = false;
         try {
-            (void) protocol::decode_instance_spot_activation_header (invalid_intent);
+            protocol::route_mesh_ingress_t decoded;
+            protocol::read_route_mesh_ingress (protocol::message_bytes (invalid_intent), 2, 3,
+                                               true, decoded);
         }
         catch (const protocol::service_wire_error_t &) {
             rejected_intent = true;
@@ -2444,13 +2460,14 @@ int main (int argc, char **argv)
                return value;
            }(),
            [&] {
-               auto value = node_send;
-               value[2] = 2;
-               return value;
+               auto wrong_command =
+                 protocol::encode_route_mesh_send (std::nullopt, application, 3, correlation);
+               return wrong_command.to_bytes ();
            }()}) {
         bool rejected = false;
         try {
-            static_cast<void> (protocol::decode_header (malformed_header));
+            protocol::route_mesh_ingress_t decoded;
+            protocol::read_route_mesh_ingress (malformed_header, 2, 3, false, decoded);
         }
         catch (const protocol::service_wire_error_t &) {
             rejected = true;
@@ -2458,13 +2475,13 @@ int main (int argc, char **argv)
         assert (rejected);
     }
     {
-        // node_request_header has no schema tail: any trailing byte is
-        // protocol error.
-        auto trailing = protocol::encode_node_request_header (correlation);
+        // A zero tag cannot follow the protobuf command.
+        auto trailing = node_request.to_bytes ();
         trailing.push_back (0);
         bool rejected = false;
         try {
-            static_cast<void> (protocol::decode_node_request_header (trailing));
+            protocol::route_mesh_ingress_t decoded;
+            protocol::read_route_mesh_ingress (trailing, 2, 3, true, decoded);
         }
         catch (const protocol::service_wire_error_t &) {
             rejected = true;

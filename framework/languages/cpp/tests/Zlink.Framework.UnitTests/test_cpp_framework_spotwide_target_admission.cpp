@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/stateful_ingress_fixture.hpp"
 #include "../support/relocation_seal_host_access.hpp"
 #include "../support/relocation_seal_execution_fixture.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -111,10 +112,8 @@ TEST_P (SpotWideTargetAdmission, QueuesCommittedMemberRequestsBeforeDispatchOpen
                                               generation,
                                               static_cast<std::uint64_t> (lease->lease_generation)};
         if (!local) {
-            auto parts = fw::detail::backend::materialize_binding_parts (
-              {wire::encode_actor_message_header (wire::command::actorRequest, std::nullopt, route,
-                                                  {1, operation}, operation),
-               wire::encode_application_payload (body)});
+            auto parts = zlink::framework::test::stateful_route_frames (
+              wire::actor_message_header_t{{1, operation}, 0, operation, {}, route}, body);
             auto original = mesh::service_mailbox_record_t::from_parts (
               mesh::service_mailbox_t::application_owner (host::owner_kind_t::actor, staged.key),
               mesh::service_mailbox_domain_t::application, std::move (parts),

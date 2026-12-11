@@ -173,10 +173,9 @@ void verify_memory_accepted_record_authority ()
           object.key, 1, target.node_routing_id, target.lifecycle_generation, 1, 11};
         auto record = mesh::service_mailbox_record_t::from_parts (
           owner, mesh::service_mailbox_domain_t::application,
-          detail::backend::materialize_binding_parts (
-            {protocol::encode_spot_message_header (protocol::command::spotSend,
-                                                   "memory-source-spot", fence, {1, 900}),
-             protocol::encode_application_payload ({"Memory", "application/json", {'{', '}'}})}),
+          zlink::framework::test::stateful_route_frames (
+            protocol::spot_message_header_t{{1, 900}, 0, std::nullopt, "memory-source-spot", fence},
+            {"Memory", "application/json", {'{', '}'}}),
           source.node_routing_id, std::nullopt, source.lifecycle_generation);
         const auto slot =
           test::publish_stateful_claim (native->transport (), object, std::move (record));
@@ -229,19 +228,19 @@ void verify_memory_accepted_record_authority ()
                 const protocol::actor_route_fence_t actor_route{
                   object.key, 1, target.node_routing_id, target.lifecycle_generation, 1, 11};
                 const auto correlation = request ? std::make_optional (sequence) : std::nullopt;
-                const auto header =
-                  actor
-                    ? protocol::encode_actor_message_header (
-                        request ? protocol::command::actorRequest : protocol::command::actorSend,
-                        std::nullopt, actor_route, {1, sequence}, correlation)
-                    : protocol::encode_spot_message_header (
-                        request ? protocol::command::spotRequest : protocol::command::spotSend,
-                        "memory-source-spot", spot, {1, sequence}, correlation);
+                const protocol::application_payload_t application{
+                  "Memory", "application/json", {'{', '}'}};
+                auto frames = actor
+                                ? test::stateful_route_frames (
+                                    protocol::actor_message_header_t{
+                                      {1, sequence}, 0, correlation, {}, actor_route},
+                                    application)
+                                : test::stateful_route_frames (
+                                    protocol::spot_message_header_t{
+                                      {1, sequence}, 0, correlation, "memory-source-spot", spot},
+                                    application);
                 auto record = mesh::service_mailbox_record_t::from_parts (
-                  {}, mesh::service_mailbox_domain_t::application,
-                  detail::backend::materialize_binding_parts (
-                    {header, protocol::encode_application_payload (
-                               {"Memory", "application/json", {'{', '}'}})}),
+                  {}, mesh::service_mailbox_domain_t::application, std::move (frames),
                   remote ? source.node_routing_id : target.node_routing_id, std::nullopt,
                   remote ? source.lifecycle_generation : target.lifecycle_generation);
                 // Local publication reads this node's lease observation before acceptance.
@@ -571,11 +570,9 @@ void verify_atomic_raw_stateful_ingress_commit ()
         const protocol::wire_operation_id_t operation{41, operation_low};
         assert (target.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
           "actor:atomic-actor", mesh::service_mailbox_domain_t::application,
-          zlink::framework::detail::backend::materialize_binding_parts (
-            {protocol::encode_actor_message_header (protocol::command::actorSend, std::nullopt,
-                                                    fence, operation),
-             protocol::encode_application_payload (
-               {"ActorPacket", "application/json", bytes (std::move (payload))})}),
+          zlink::framework::test::stateful_route_frames (
+            protocol::actor_message_header_t{operation, 0, std::nullopt, {}, fence},
+            {"ActorPacket", "application/json", bytes (std::move (payload))}),
           source_routing_id, std::nullopt, source_generation,
           std::make_pair (operation.high, operation.low))));
     };

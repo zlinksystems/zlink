@@ -1758,7 +1758,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_compile_features(test_cpp_framework_m6a_runtime PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_m6a_runtime PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_dependencies(test_cpp_framework_m6a_runtime zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_m6a_runtime PRIVATE
     opentelemetry-cpp::metrics
     zlink_framework_m6a_runtime
@@ -4407,7 +4409,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       target_link_options(test_cpp_framework_receive_record PRIVATE "-Wl,--wrap=${_native_call}")
     endforeach()
     target_include_directories(test_cpp_framework_receive_record PRIVATE
+      ${CMAKE_CURRENT_BINARY_DIR}
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    target_link_libraries(test_cpp_framework_receive_record PRIVATE protobuf::libprotobuf)
+    add_dependencies(test_cpp_framework_receive_record zlink_framework_service_wire_proto)
     target_link_options(test_cpp_framework_receive_record PRIVATE
       "LINKER:--wrap=_ZNK5zlink9message_t8to_bytesEv"
       "LINKER:--wrap=_ZNK5zlink9message_t5cloneEv"

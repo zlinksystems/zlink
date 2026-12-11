@@ -2,6 +2,7 @@
 #include "mailbox_claim_fixture.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/mesh/receive_path_probe.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "../support/native_call_counter.hpp"
 #include "../support/allocation_counter.hpp"
 
@@ -344,8 +345,13 @@ TEST_F (ReceiveRecord, CallerWrapperDestructionKeepsQueuedNativeStorage)
         original_token = caller_wrapper.reply_token ();
         auto record = mesh::service_mailbox_record_t::from_received (
           "node", mesh::service_mailbox_domain_t::application, std::move (caller_wrapper));
-        record.correlation =
-          wire::decode_node_request_header (wire::message_bytes (record.parts ().front ()));
+        wire::route_mesh_ingress_t ingress;
+        wire::read_route_mesh_ingress (wire::message_bytes (record.parts ().front ()),
+                                       record.parts ().size (), record.parts ().back ().size (),
+                                       record.reply_token ().has_value (), ingress);
+        ASSERT_TRUE (ingress.reply);
+        ASSERT_EQ (ingress.reply->first, wire::command::nodeRequest);
+        record.correlation = ingress.reply->second;
         ASSERT_TRUE (target.mailbox ().try_enqueue (std::move (record)));
     }
     auto claim = take ();
@@ -579,9 +585,11 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
     const auto previous = std::exchange (mesh::receive_path_probe, &probe);
     const auto restore = [previous] (void *) { mesh::receive_path_probe = previous; };
     const std::unique_ptr<void, decltype (restore)> scope (&probe, restore);
+    const wire::application_payload_t descriptor{"Probe", "application/json", {}};
     auto record = mesh::service_mailbox_record_t::from_parts (
       "node", mesh::service_mailbox_domain_t::application,
-      {zlink::message_t::from (wire::encode_node_send_header ()), zlink::message_t::from ("body")});
+      {wire::encode_route_mesh_send (std::nullopt, descriptor, 4),
+       zlink::message_t::from ("body")});
     static_assert (std::is_const_v<std::remove_reference_t<decltype (record.parts ())>>);
     EXPECT_EQ (record.service_header ().kind, wire::command::nodeSend);
     EXPECT_EQ (record.application_kind (),
@@ -589,13 +597,16 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
     record.body_parts ()[0] = zlink::message_t::from ("replacement body");
     EXPECT_EQ (record.service_header ().kind, wire::command::nodeSend);
     EXPECT_EQ (probe.classifications, 1u);
-    record.replace_parts ({zlink::message_t::from (wire::encode_node_request_header (17)),
+    record.replace_parts ({wire::encode_route_mesh_send (std::nullopt, descriptor, 12, 17),
                            zlink::message_t::from ("request body")});
     EXPECT_EQ (record.service_header ().kind, wire::command::nodeRequest);
     EXPECT_EQ (record.application_kind (),
                zlink::framework::runtime::host::record_kind_t::node_request);
     EXPECT_EQ (probe.classifications, 2u);
-    record.replace_parts ({zlink::message_t::from (wire::encode_reply_header (17, 0, 0))});
+    record.replace_parts ({zlink::message_t::from (wire::encode_route_mesh_reply (
+      wire::command::nodeRequest,
+      {17, static_cast<std::uint32_t> (wire::request_terminal_result::protocolError),
+       static_cast<std::uint32_t> (wire::framework_error_code::requestProtocolError)}))});
     EXPECT_EQ (record.service_header ().kind, wire::command::reply);
     EXPECT_FALSE (record.application_kind ());
     EXPECT_EQ (probe.classifications, 3u);
@@ -606,12 +617,13 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
 
 TEST (ReceiveRecordClassification, BodyPartsWithoutPrefixAreEmpty)
 {
+    const wire::application_payload_t descriptor{"Probe", "application/json", {}};
     mesh::service_mailbox_record_t record;
     EXPECT_TRUE (record.body_parts ().empty ());
-    record.replace_parts ({zlink::message_t::from (wire::encode_node_send_header ())});
+    record.replace_parts ({wire::encode_route_mesh_send (std::nullopt, descriptor, 4)});
     EXPECT_TRUE (record.body_parts ().empty ());
-    record.replace_parts (
-      {zlink::message_t::from (wire::encode_node_send_header ()), zlink::message_t::from ("body")});
+    record.replace_parts ({wire::encode_route_mesh_send (std::nullopt, descriptor, 4),
+                           zlink::message_t::from ("body")});
     ASSERT_EQ (record.body_parts ().size (), 1u);
     auto moved = std::move (record);
     EXPECT_TRUE (record.body_parts ().empty ());
@@ -688,8 +700,9 @@ TEST_F (ReceiveRecord, InstanceSpotFollowRejectsInvalidHopsAndReservedCommands)
 
 TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
 {
-    const auto good_header = wire::encode_node_request_header (17);
-    const auto body = wire::encode_application_payload (payload ());
+    const auto body = wire::encode_service_payload_frame (payload ()).to_bytes ();
+    const auto good_header =
+      wire::encode_route_mesh_send (std::nullopt, payload (), body.size (), 17).to_bytes ();
     std::array<backend::raw_message_t, 5> bad{
       backend::raw_message_t{{0, 0, 1, static_cast<std::uint8_t> (wire::command::nodeRequest), 0},
                              body},
@@ -718,7 +731,9 @@ TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
     const auto &reply = request.result ().value ();
     ASSERT_EQ (reply.terminal, zlink::request_result_t::ok);
     ASSERT_EQ (reply.parts.size (), 1u);
-    const auto terminal = wire::decode_reply_header (wire::message_bytes (reply.parts.front ()));
+    const auto terminal = wire::decode_route_mesh_reply (wire::command::nodeRequest, 17,
+                                                         wire::message_bytes (reply.parts.front ()),
+                                                         reply.parts.size (), std::nullopt);
     EXPECT_EQ (terminal.correlation, 17u);
     EXPECT_EQ (terminal.terminal_result,
                static_cast<std::uint32_t> (wire::request_terminal_result::protocolError));

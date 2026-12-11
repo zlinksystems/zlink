@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/stateful_ingress_fixture.hpp"
 #include "allocation_counter.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/mesh/application_dispatch_terminal_owner.hpp"
@@ -1054,10 +1055,9 @@ void verify_suspended_actor (bool local)
     } else {
         protocol::application_payload_t::multipart_t parts;
         parts.push_back (zlink::message_t::from (std::string ("ok")));
-        first.replace_parts ({zlink::message_t::from (protocol::encode_actor_message_header (
-                                protocol::command::actorSend, std::nullopt, fence, {1, 1})),
-                              zlink::message_t::from (protocol::encode_application_payload (
-                                protocol::application_payload_t::from_parts (std::move (parts))))});
+        first.replace_parts (zlink::framework::test::stateful_route_frames (
+          protocol::actor_message_header_t{{1, 1}, 0, std::nullopt, {}, fence},
+          protocol::application_payload_t::from_parts (std::move (parts))));
     }
     require (mailbox.try_enqueue (std::move (first)), "suspended Actor enqueue failed");
     mesh::service_mailbox_record_t suffix;
