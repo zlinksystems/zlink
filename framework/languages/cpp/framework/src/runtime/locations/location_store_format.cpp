@@ -23,14 +23,49 @@
 
 namespace zlink::framework::runtime
 {
-void unreadable_actor_authority (std::string_view actor_id)
+namespace
 {
-    const auto key = actor_authority_key (actor_id);
-    const auto diagnostic = "Unreadable authority record kind=actor id="
-                            + nlohmann::json (actor_id).dump ()
+[[noreturn]] void unreadable_authority_payload (std::string_view kind, std::string_view id,
+                                                const authority_key_t &key)
+{
+    const auto diagnostic = "Unreadable authority record kind=" + std::string (kind)
+                            + " id=" + nlohmann::json (id).dump ()
                             + " store_key=" + key.value;
     std::osyncstream (std::clog) << diagnostic << '\n';
     throw framework_exception_t (framework_error_kind_t::data_lost, diagnostic);
+}
+
+user_spot_authority_state_t read_active_spot_state (const authority_snapshot_t &snapshot,
+                                                   std::string_view spot_id)
+{
+    switch (snapshot.allocation.object_kind) {
+        case placement_object_kind_t::user_spot:
+            if (const auto user = decode_direct_user_spot_authority_payload (snapshot.payload);
+                user && user->spot_id == spot_id && user->state != user_spot_authority_state_t::creating)
+                return user->state;
+            break;
+        case placement_object_kind_t::instance_spot:
+            if (const auto instance = decode_instance_spot_authority_payload (snapshot.payload);
+                instance && instance->spot_id == spot_id) {
+                if (instance->state == instance_spot_authority_state_t::ready)
+                    return user_spot_authority_state_t::ready;
+                if (instance->state == instance_spot_authority_state_t::closing)
+                    return user_spot_authority_state_t::closing;
+            }
+            if (const auto closing = decode_instance_closing_state (snapshot.payload);
+                closing && closing->spot_id == spot_id)
+                return user_spot_authority_state_t::closing;
+            break;
+        case placement_object_kind_t::actor:
+            break;
+    }
+    unreadable_authority_payload ("spot", spot_id, spot_authority_key (spot_id));
+}
+} // namespace
+
+void unreadable_actor_authority (std::string_view actor_id)
+{
+    unreadable_authority_payload ("actor", actor_id, actor_authority_key (actor_id));
 }
 
 class provider_location_repository_t::store_format_t
@@ -1822,30 +1857,19 @@ task_t<std::optional<spot_address_t>> store_location_resolvers_t::resolve_spot_a
         }
     }
     if (const auto authority =
-          co_await admit_ready_authority (std::move (snapshot_read), false, instance_intent)) {
+          co_await admit_ready_authority (std::move (snapshot_read), spot_id, instance_intent)) {
         const auto &snapshot = authority->snapshot;
-        const auto projected_id = decode_spot_id (snapshot.payload);
-        if (!projected_id || *projected_id != spot_id)
-            co_return std::optional<spot_address_t>{};
         auto address = spot_address_t{
           snapshot.allocation.target.mesh_name,
           zlink::routing_id_t::from (std::string (snapshot.allocation.target.node_rid.value ())),
-          *projected_id, snapshot.object_generation};
+          spot_id, snapshot.object_generation};
         address.node_generation = snapshot.allocation.target.node_lifecycle_generation;
         apply_authority (address, snapshot);
         if (snapshot.authority_owner_generation == 0) {
             address.stable_type = snapshot.allocation.stable_type;
             co_return std::optional<spot_address_t>{std::move (address)};
         }
-        // Closing retains its exact owner route, but is never a Ready cache entry.
-        const auto ready_user = decode_ready_user_spot_authority_payload (snapshot.payload);
-        const auto instance = ready_user
-                                ? std::optional<instance_spot_authority_payload_t>{}
-                                : decode_instance_spot_authority_payload (snapshot.payload);
-        address.authority_state =
-          ready_user || (instance && instance->state == instance_spot_authority_state_t::ready)
-            ? user_spot_authority_state_t::ready
-            : user_spot_authority_state_t::closing;
+        address.authority_state = *authority->spot_state;
         if (address.authority_state == user_spot_authority_state_t::ready)
             co_await cache_ready_route (_spot_routes, spot_id, address,
                                         authority->owner_admission_deadline, read);
@@ -1935,7 +1959,7 @@ task_t<std::optional<store_location_resolvers_t::resolved_actor_address_t>>
 store_location_resolvers_t::project_actor_address (std::string actor_id,
                                                    authority_read_result_t read)
 {
-    const auto authority = co_await admit_ready_authority (std::move (read), true);
+    const auto authority = co_await admit_ready_authority (std::move (read), std::nullopt);
     if (!authority) {
         co_return std::optional<resolved_actor_address_t>{};
     }
@@ -2041,20 +2065,20 @@ store_location_resolvers_t::creation_target_is_live (const object_creation_targe
 
 task_t<std::optional<store_location_resolvers_t::ready_authority_t>>
 store_location_resolvers_t::admit_ready_authority (authority_read_result_t read,
-                                                   bool actor,
+                                                   std::optional<std::string_view> spot_id,
                                                    bool instance_intent)
 {
     auto *snapshot = std::get_if<authority_snapshot_t> (&read);
     if (snapshot == nullptr)
         co_return std::nullopt;
     const auto expected_kind = snapshot->allocation.object_kind;
-    if (snapshot->allocation.state != placement_allocation_state_t::active
-        || (!actor && expected_kind != placement_object_kind_t::user_spot
-            && expected_kind != placement_object_kind_t::instance_spot)) {
+    if (snapshot->allocation.state != placement_allocation_state_t::active)
         co_return std::nullopt;
-    }
-    if (!actor)
+    std::optional<user_spot_authority_state_t> spot_state;
+    if (spot_id) {
         stateful::authority_relocation_payload_codec_t::project_application_payload (*snapshot);
+        spot_state = read_active_spot_state (*snapshot, *spot_id);
+    }
     const auto owner_admission_lifetime =
       co_await _store->owner_admission_lifetime (snapshot->owner);
     const auto owner_admission_deadline =
@@ -2063,21 +2087,18 @@ store_location_resolvers_t::admit_ready_authority (authority_read_result_t read,
                                                                + *owner_admission_lifetime}
         : std::nullopt;
     if (!owner_admission_lifetime) {
-        const auto instance =
-          instance_intent && !actor && expected_kind == placement_object_kind_t::instance_spot
-            ? decode_instance_spot_authority_payload (snapshot->payload)
-            : std::nullopt;
-        if (instance && instance->state == instance_spot_authority_state_t::ready) {
+        if (instance_intent && expected_kind == placement_object_kind_t::instance_spot
+            && spot_state == user_spot_authority_state_t::ready) {
             snapshot->store_version.clear ();
             snapshot->object_generation = 0;
             snapshot->authority_owner_generation = 0;
             snapshot->owner = {};
-            co_return ready_authority_t{std::move (*snapshot), std::nullopt};
+            co_return ready_authority_t{std::move (*snapshot), std::nullopt, spot_state};
         }
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Location authority owner lease is unavailable");
     }
-    co_return ready_authority_t{std::move (*snapshot), owner_admission_deadline};
+    co_return ready_authority_t{std::move (*snapshot), owner_admission_deadline, spot_state};
 }
 
 void store_location_resolvers_t::apply_authority (spot_address_t &address,
@@ -2087,22 +2108,6 @@ void store_location_resolvers_t::apply_authority (spot_address_t &address,
     address.object_generation = authority.object_generation;
     address.authority_owner_generation = authority.authority_owner_generation;
     address.owner = authority.owner;
-}
-
-std::optional<std::string>
-store_location_resolvers_t::decode_spot_id (const std::vector<std::byte> &payload)
-{
-    if (const auto user = decode_direct_user_spot_authority_payload (payload);
-        user
-        && (user->state == user_spot_authority_state_t::ready
-            || user->state == user_spot_authority_state_t::closing))
-        return user->spot_id;
-    if (const auto instance = decode_instance_spot_authority_payload (payload);
-        instance && instance->state == instance_spot_authority_state_t::ready)
-        return instance->spot_id;
-    if (const auto closing = decode_instance_closing_state (payload))
-        return closing->spot_id;
-    return std::nullopt;
 }
 
 std::string store_location_resolvers_t::router_channel_for (const location_options_t &options,
