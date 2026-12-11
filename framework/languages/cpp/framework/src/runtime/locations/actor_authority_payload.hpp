@@ -470,7 +470,7 @@ decode_canonical_authority_payload (std::span<const std::byte> encoded)
             return std::nullopt;
         return canonical_authority_payload_t{std::vector<std::byte> (body.begin (), body.end ())};
     }
-    catch (...) {
+    catch (const std::invalid_argument &) {
         return std::nullopt;
     }
 }
@@ -937,30 +937,59 @@ inline std::optional<actor_authority_payload_t> decode_direct_actor_authority_pa
                                          relocation_phase,
                                          std::move (relocation_expected_store_version)};
     }
-    catch (...) {
+    catch (const std::invalid_argument &) {
         return std::nullopt;
     }
 }
 
+[[noreturn]] void unreadable_actor_authority (std::string_view actor_id);
+
+inline actor_authority_payload_t
+read_actor_authority_payload (std::span<const std::byte> bytes, std::string_view actor_id)
+{
+    auto payload = decode_direct_actor_authority_payload (bytes);
+    if (!payload || payload->actor_id != actor_id)
+        unreadable_actor_authority (actor_id);
+    return std::move (*payload);
+}
+
 inline std::optional<actor_authority_projection_t>
-decode_actor_authority_payload (const std::vector<std::byte> &bytes,
-                                std::uint64_t object_generation)
+project_actor_authority_payload (const actor_authority_payload_t &payload,
+                                 std::uint64_t object_generation)
+{
+    if (payload.state == actor_authority_state_t::closing)
+        return std::nullopt;
+    return actor_authority_projection_t{::zlink::framework::detail::actor_ref_access_t::make (
+                                          payload.node_rid, payload.stable_type, payload.actor_id,
+                                          object_generation, payload.mesh_name),
+                                        spot_id_t{payload.current_spot_id},
+                                        payload.current_spot_generation,
+                                        payload.state,
+                                        payload.current_spot_kind,
+                                        payload.owner_id,
+                                        payload.owner_lease_generation,
+                                        payload.node_generation};
+}
+
+inline std::optional<actor_authority_projection_t>
+decode_actor_authority_payload (std::span<const std::byte> bytes, std::uint64_t object_generation)
 {
     if (object_generation == 0)
         return std::nullopt;
     const auto payload = decode_direct_actor_authority_payload (bytes);
-    if (!payload || payload->state == actor_authority_state_t::closing)
-        return std::nullopt;
-    return actor_authority_projection_t{::zlink::framework::detail::actor_ref_access_t::make (
-                                          payload->node_rid, payload->stable_type,
-                                          payload->actor_id, object_generation, payload->mesh_name),
-                                        spot_id_t{payload->current_spot_id},
-                                        payload->current_spot_generation,
-                                        payload->state,
-                                        payload->current_spot_kind,
-                                        payload->owner_id,
-                                        payload->owner_lease_generation,
-                                        payload->node_generation};
+    return payload ? project_actor_authority_payload (*payload, object_generation) : std::nullopt;
+}
+
+inline std::optional<actor_authority_projection_t>
+decode_actor_authority_payload (std::span<const std::byte> bytes,
+                                std::uint64_t object_generation,
+                                std::string_view expected_actor)
+{
+    if (object_generation == 0
+        || object_generation > std::uint64_t{std::numeric_limits<std::int64_t>::max ()})
+        unreadable_actor_authority (expected_actor);
+    return project_actor_authority_payload (read_actor_authority_payload (bytes, expected_actor),
+                                            object_generation);
 }
 
 // Payload of an Instance Spot authority whose Close committed Closing (§7 step 1).
