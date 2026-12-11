@@ -12,7 +12,9 @@ function(zlink_add_msquic)
   set(QUIC_USE_EXTERNAL_OPENSSL ON)
   add_subdirectory(third_party/msquic EXCLUDE_FROM_ALL)
 
+  # The Linux platform code uses GNU C extensions such as asm.
   set_target_properties(msquic_core msquic_platform PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS ON
     POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden
     INTERPROCEDURAL_OPTIMIZATION OFF)
 
