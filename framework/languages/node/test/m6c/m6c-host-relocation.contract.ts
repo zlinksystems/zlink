@@ -16,7 +16,7 @@ import {
   standaloneActorOwnerChange
 } from '../../packages/framework/src/runtime/locations/authority-relocation-record';
 import { decodeRoutingId } from '../../packages/framework/src/runtime/routing-id';
-import { LegacyRelocationAuthorityFixture } from './legacy-relocation-authority-fixture';
+import { CanonicalRelocationAuthorityFixture } from './canonical-relocation-authority-fixture';
 import { MessageChannel } from 'node:worker_threads';
 import path from 'node:path';
 import { ZLinkSpotActivation } from '../../packages/framework/src/runtime/spots/spot-activation-state';
@@ -1741,7 +1741,7 @@ test('target-ready application authority contains no relocation publication', ()
       actorSpotKind: ZLinkSpotKind.Entry
     }
   );
-  assert.equal(new LegacyRelocationAuthorityFixture().read(projected), undefined);
+  assert.equal(new CanonicalRelocationAuthorityFixture().read(projected), undefined);
   assert.equal(Buffer.from(projected).subarray(0, 4).toString(), 'ZLAU');
 });
 
@@ -1901,20 +1901,28 @@ test('ActorJoin without captured requests normalizes before completion and prese
 test('target admission opens after one publication-clear conflict and a later cleanup clears it', async () => {
   const events: string[] = [];
   const key = encodeAuthorityKey('actor', 'actor-clear-retry');
-  const codec = new LegacyRelocationAuthorityFixture();
+  const codec = new CanonicalRelocationAuthorityFixture();
   const publication = {
     reference: 'relocation-root',
     checksumCrc32c: 7,
     aggregateId: '00000000-0000-0000-0000-000000000022',
     aggregateGeneration: 1n,
-    inventoryDigest: '0'.repeat(64),
     targetOwnerId: target.ownerId,
     targetOwnerLeaseGeneration: target.ownerLeaseGeneration
   } as const;
   let current = {
     kind: 'snapshot',
     storeVersion: { value: 'target-v2' } as never,
-    payload: codec.publish(Buffer.from('actor-state'), publication),
+    payload: codec.publish(encodeActorAuthorityIdentity({
+      actorType: 'Player',
+      actor: { actorId: 'actor-clear-retry', meshName: 'mesh-a', nodeRid: target.nodeRid, objectGeneration: 5n },
+      meshName: 'mesh-a',
+      ownerNodeGeneration: target.nodeGeneration,
+      owner: { ownerId: target.ownerId, leaseGeneration: target.ownerLeaseGeneration },
+      spotId: 'target-entry',
+      spotGeneration: target.nodeGeneration,
+      spotKind: ZLinkSpotKind.Entry
+    }), publication),
     objectGeneration: 5n,
     authorityOwnerGeneration: 12n,
     ownerId: target.ownerId,
@@ -2845,7 +2853,7 @@ for (const observed of [
         window !== undefined && window.frameCount !== undefined && window.frameCount > 0,
         'the source retains the boundary batch while its read is blocked'
       );
-      const codec = new LegacyRelocationAuthorityFixture();
+      const codec = new CanonicalRelocationAuthorityFixture();
       assert.equal(codec.read(first.payload), undefined, 'B is normalized before the source read');
       // A restarted node keeps its OwnerId and takes a new OwnerLeaseGeneration;
       // only the (OwnerId, OwnerLeaseGeneration) pair names the same owner.
@@ -2860,7 +2868,6 @@ for (const observed of [
         checksumCrc32c: 0,
         aggregateId: '00000000-0000-0000-0000-000000000092',
         aggregateGeneration: 1n,
-        inventoryDigest: '0'.repeat(64),
         targetOwnerId: second.ownerId,
         targetOwnerLeaseGeneration: second.leaseGeneration
       });
@@ -2884,7 +2891,7 @@ for (const observed of [
       if (observed === 'steady') {
         const current = await harness.location.readAuthority();
         assert.equal(current.kind, 'snapshot');
-        const codec = new LegacyRelocationAuthorityFixture();
+        const codec = new CanonicalRelocationAuthorityFixture();
         const publication = codec.read(current.payload);
         await harness.location.compareExchangeAuthority(undefined, current.storeVersion, {
           kind: 'put',

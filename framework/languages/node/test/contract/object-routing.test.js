@@ -1,4 +1,4 @@
-const { LegacyRelocationAuthorityFixture } = require('./fixtures/legacy-relocation-authority');
+const { CanonicalRelocationAuthorityFixture } = require('./fixtures/canonical-relocation-authority');
 const {
   prepareZLinkRequestReply,
   identityRequestReply
@@ -19,13 +19,11 @@ const {
 } = require('../../packages/framework/dist/runtime/backend/runtime-message');
 
 function relocationAuthorityPayload(payload) {
-  return new LegacyRelocationAuthorityFixture().publish(payload, {
-    phase: 'sourceCleanupCompleted',
+  return new CanonicalRelocationAuthorityFixture().publish(payload, {
     reference: 'relocation-root',
     checksumCrc32c: 7,
     aggregateId: '11111111-1111-4111-8111-111111111111',
     aggregateGeneration: 2n,
-    inventoryDigest: 'a'.repeat(64),
     targetOwnerId: 'owner-a',
     targetOwnerLeaseGeneration: 13n
   });

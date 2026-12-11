@@ -1,4 +1,4 @@
-const { LegacyRelocationAuthorityFixture } = require('./fixtures/legacy-relocation-authority');
+const { CanonicalRelocationAuthorityFixture } = require('./fixtures/canonical-relocation-authority');
 const assert = require('node:assert/strict');
 const { getEventListeners } = require('node:events');
 const test = require('node:test');
@@ -247,33 +247,29 @@ test('canonical Actor authority unwraps once on route miss and creates no legacy
   assert.equal(exceptions, 0);
   assert.equal((await resolver.resolveDirectActorRoute('actor-a')).kind, 'ready');
   assert.equal(unwraps, 1);
-  const codec = new LegacyRelocationAuthorityFixture();
+  const codec = new CanonicalRelocationAuthorityFixture();
   assert.equal(codec.read(snapshot.payload), undefined);
   assert.equal(exceptions, 0);
   assert.equal(publication.decodeActorAuthorityIdentity(Buffer.from('invalid'), 17n), undefined);
 });
 
-test('relocation authority preserves canonical and legacy envelope acceptance and rejection', () => {
-  const codec = new LegacyRelocationAuthorityFixture();
+test('canonical relocation authority slot validates checksum and matching reference', () => {
+  const codec = new CanonicalRelocationAuthorityFixture();
   const value = {
     reference: 'relocation-root',
     checksumCrc32c: 7,
     aggregateId: '11111111-1111-4111-8111-111111111111',
     aggregateGeneration: 2n,
-    inventoryDigest: 'a'.repeat(64),
     targetOwnerId: 'owner-a',
     targetOwnerLeaseGeneration: 13n
   };
-  const canonical = authoritySnapshot().payload;
-  const legacyApplication = Buffer.from('legacy-application');
-  for (const application of [canonical, legacyApplication]) {
-    const wrapped = codec.publish(application, value);
-    assert.equal(codec.read(wrapped).reference, value.reference);
-    assert.deepEqual(relocation.serviceRelocationAuthorityApplicationPayload(wrapped), application);
-    assert.deepEqual(codec.clear(wrapped, value.reference), application);
-    assert.equal(codec.read(wrapped.subarray(0, wrapped.length - 1)), undefined);
-    assert.throws(() => codec.clear(wrapped, 'other-root'), /reference changed/);
-  }
+  const application = authoritySnapshot().payload;
+  const wrapped = codec.publish(application, value);
+  assert.equal(codec.read(wrapped).reference, value.reference);
+  assert.deepEqual(relocation.serviceRelocationAuthorityApplicationPayload(wrapped), application);
+  assert.deepEqual(codec.clear(wrapped, value.reference), application);
+  assert.equal(codec.read(wrapped.subarray(0, wrapped.length - 1)), undefined);
+  assert.throws(() => codec.clear(wrapped, 'other-root'), /reference changed/);
 });
 
 for (const exact of ['same', 'same-version', 'replaced', 'missing']) {

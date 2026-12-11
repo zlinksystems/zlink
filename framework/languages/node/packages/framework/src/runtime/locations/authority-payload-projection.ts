@@ -1,8 +1,7 @@
 import { ZLinkSpotKind, type RoutingId } from '../../contracts';
 import {
   decodeActorAuthorityPayload,
-  encodeActorAuthorityPayload,
-  relocatingActorAuthorityApplicationPayload
+  encodeActorAuthorityPayload
 } from '../actors/actor-authority-payload-codec';
 import { rewriteServiceAuthorityRoute } from '../foundation/service-authority-payload-codec';
 import { serviceRelocationAuthorityApplicationPayload } from '../foundation/service-relocation-runtime';
@@ -28,11 +27,10 @@ export function projectRelocationAuthorityPayload(
   }
 ): Uint8Array {
   const application = serviceRelocationAuthorityApplicationPayload(payload);
-  const actorPayload = relocatingActorAuthorityApplicationPayload(application);
   if (target.ownerTransition === 'preserve') {
     let authority;
     try {
-      authority = decodeAuthorityPayloadV1DurableFormat(actorPayload, {});
+      authority = decodeAuthorityPayloadV1DurableFormat(application, {});
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
       throw createInternalFrameworkException(
@@ -56,7 +54,7 @@ export function projectRelocationAuthorityPayload(
     }
     return application;
   }
-  const actor = decodeActorAuthorityPayload(actorPayload);
+  const actor = decodeActorAuthorityPayload(application);
   if (actor !== undefined) {
     if (target.objectGeneration <= 0n) {
       throw createInternalFrameworkException(

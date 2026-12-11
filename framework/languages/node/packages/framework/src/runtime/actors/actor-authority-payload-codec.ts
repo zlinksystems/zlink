@@ -15,13 +15,7 @@ import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 const AUTHORITY_MAGIC = Buffer.from([0x5a, 0x4c, 0x41, 0x55]);
 const AUTHORITY_VERSION = 1;
 const AUTHORITY_FLAGS = 0;
-const ACTOR_RELOCATION_MAGIC = Buffer.from([0x5a, 0x4c, 0x41, 0x50]);
 const AUTHORITY_MINIMUM_BYTES = 15;
-const ACTOR_RELOCATION_MINIMUM_BYTES = 32;
-const ACTOR_RELOCATION_VERSION_WITHOUT_SESSION_FENCE = 5;
-const ACTOR_RELOCATION_VERSION_WITH_SESSION_FENCE = 6;
-const ACTOR_RELOCATION_FIRST_PHASE = 1;
-const ACTOR_RELOCATION_STEADY_PHASE = 4;
 const ENTRY_SPOT_WIRE_KIND = zlinkSpotKindToWire(ZLinkSpotKind.Entry);
 const USER_SPOT_WIRE_KIND = zlinkSpotKindToWire(ZLinkSpotKind.User);
 const FATAL_UTF8 = new TextDecoder('utf-8', { fatal: true });
@@ -53,11 +47,6 @@ export interface ZLinkActorAuthorityPayload {
 
 export interface ZLinkCanonicalAuthorityPayload {
   readonly body: Buffer;
-}
-
-interface ActorRelocationEnvelope {
-  readonly phase: number;
-  readonly applicationPayload: Buffer;
 }
 
 /** Encodes the durable authority-payload-v1 envelope around one schema body. */
@@ -194,85 +183,6 @@ export function decodeActorAuthorityPayload(
   }
 }
 
-/** Returns the ZLAU payload only when a .NET-compatible ZLAP is Steady. */
-export function actorRelocationAuthorityApplicationPayload(
-  payload: Uint8Array
-): Buffer | undefined {
-  const current = decodeActorRelocationEnvelope(payload);
-  return current === undefined
-    ? Buffer.from(payload)
-    : current.phase === ACTOR_RELOCATION_STEADY_PHASE
-      ? Buffer.from(current.applicationPayload)
-      : undefined;
-}
-
-/** Returns the ZLAU payload from every valid .NET-compatible ZLAP phase. */
-export function relocatingActorAuthorityApplicationPayload(payload: Uint8Array): Buffer {
-  return Buffer.from(decodeActorRelocationEnvelope(payload)?.applicationPayload ?? payload);
-}
-
-function decodeActorRelocationEnvelope(payload: Uint8Array): ActorRelocationEnvelope | undefined {
-  try {
-    const bytes = Buffer.from(payload);
-    if (
-      bytes.byteLength < ACTOR_RELOCATION_MINIMUM_BYTES ||
-      bytes.byteLength > AUTHORITY_ENVELOPE_MAX_BYTES
-    )
-      return undefined;
-    const checksumOffset = bytes.byteLength - 4;
-    if (bytes.readUInt32LE(checksumOffset) !== crc32c(bytes.subarray(0, checksumOffset))) {
-      return undefined;
-    }
-    const reader = new LittleEndianReader(bytes.subarray(0, checksumOffset));
-    reader.expect(ACTOR_RELOCATION_MAGIC);
-    const version = reader.u16();
-    if (
-      version !== ACTOR_RELOCATION_VERSION_WITHOUT_SESSION_FENCE &&
-      version !== ACTOR_RELOCATION_VERSION_WITH_SESSION_FENCE
-    )
-      return undefined;
-    if (reader.take(16).every((byte) => byte === 0)) return undefined;
-    const phase = reader.u8();
-    if (phase < ACTOR_RELOCATION_FIRST_PHASE || phase > ACTOR_RELOCATION_STEADY_PHASE)
-      return undefined;
-    const isBound = reader.bool();
-    if (isBound) {
-      reader.bytes8();
-      reader.bytes8();
-      reader.text16();
-      const bindingGeneration = reader.u64();
-      const objectGeneration = reader.u64();
-      const authorityOwnerGeneration = reader.u64();
-      reader.text16();
-      const targetNodeGeneration = reader.u64();
-      const ownerLeaseGeneration = reader.u64();
-      const sessionOwnerNodeGeneration = reader.u64();
-      reader.u64();
-      if (version === ACTOR_RELOCATION_VERSION_WITH_SESSION_FENCE) {
-        reader.text16();
-        reader.u64();
-      }
-      if (
-        bindingGeneration === 0n ||
-        objectGeneration === 0n ||
-        authorityOwnerGeneration === 0n ||
-        targetNodeGeneration === 0n ||
-        ownerLeaseGeneration === 0n ||
-        sessionOwnerNodeGeneration === 0n
-      ) {
-        return undefined;
-      }
-    }
-    const applicationLength = reader.i32();
-    if (applicationLength < 1 || applicationLength > AUTHORITY_ENVELOPE_MAX_BYTES) return undefined;
-    const applicationPayload = Buffer.from(reader.take(applicationLength));
-    if (!reader.done) return undefined;
-    return { phase, applicationPayload };
-  } catch {
-    return undefined;
-  }
-}
-
 function text8(value: string, name: string): Buffer {
   const bytes = Buffer.from(value, 'utf8');
   if (
@@ -384,70 +294,6 @@ class BigEndianReader {
   take(length: number): Buffer {
     if (length < 0 || this.offset + length > this.bytes.byteLength) {
       throw new Error('Authority payload is truncated.');
-    }
-    const result = this.bytes.subarray(this.offset, this.offset + length);
-    this.offset += length;
-    return result;
-  }
-}
-
-class LittleEndianReader {
-  readonly bytes: Buffer;
-  offset = 0;
-
-  constructor(payload: Uint8Array) {
-    this.bytes = Buffer.from(payload);
-  }
-
-  get done(): boolean {
-    return this.offset === this.bytes.byteLength;
-  }
-
-  expect(expected: Uint8Array): void {
-    if (!this.take(expected.byteLength).equals(Buffer.from(expected))) {
-      throw new Error('Actor relocation payload magic mismatch.');
-    }
-  }
-
-  u8(): number {
-    return this.take(1)[0]!;
-  }
-
-  bool(): boolean {
-    const value = this.u8();
-    if (value !== 0 && value !== 1) throw new Error('Actor relocation bool is invalid.');
-    return value === 1;
-  }
-
-  u16(): number {
-    return this.take(2).readUInt16LE(0);
-  }
-
-  i32(): number {
-    return this.take(4).readInt32LE(0);
-  }
-
-  u64(): bigint {
-    return this.take(8).readBigUInt64LE(0);
-  }
-
-  bytes8(): Buffer {
-    const length = this.u8();
-    if (length === 0) throw new Error('Actor relocation byte field is empty.');
-    return this.take(length);
-  }
-
-  text16(): string {
-    const length = this.u16();
-    if (length === 0) throw new Error('Actor relocation text is empty.');
-    const value = this.take(length);
-    if (value.includes(0)) throw new Error('Actor relocation text contains NUL.');
-    return FATAL_UTF8.decode(value);
-  }
-
-  take(length: number): Buffer {
-    if (length < 0 || this.offset + length > this.bytes.byteLength) {
-      throw new Error('Actor relocation payload is truncated.');
     }
     const result = this.bytes.subarray(this.offset, this.offset + length);
     this.offset += length;

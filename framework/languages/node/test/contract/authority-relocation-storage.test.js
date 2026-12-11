@@ -171,22 +171,29 @@ test('legacy authority without aggregate remains readable without backfilling re
 
 const legacyAuthority = require('./fixtures/legacy-relocation-authority.json');
 
-test('fixed previous Node ZLAR and canonical ZLAU slot records are compatibility reader inputs', async () => {
+test('canonical ZLAU slot reads and clears the relocation publication', async () => {
   const codec = new ServiceRelocationAuthorityPayloadCodec();
-  for (const vector of legacyAuthority) {
-    const payload = Buffer.from(vector.payload, 'base64');
-    assert.equal(codec.read(payload).aggregateId, '11111111-1111-4111-8111-111111111111');
-    assert.equal(codec.read(payload).aggregateGeneration, 2n);
-    assert.deepEqual(
-      serviceRelocationAuthorityApplicationPayload(payload),
-      Buffer.from(vector.application, 'base64')
-    );
-  }
+  const [vector] = legacyAuthority;
+  const payload = Buffer.from(vector.payload, 'base64');
+  const application = Buffer.from(vector.application, 'base64');
+  assert.equal(codec.read(payload).aggregateId, '11111111-1111-4111-8111-111111111111');
+  assert.equal(codec.read(payload).aggregateGeneration, 2n);
+  assert.deepEqual(serviceRelocationAuthorityApplicationPayload(payload), application);
+  assert.deepEqual(codec.clear(payload, codec.read(payload).reference), application);
+
+  const { store, provider, key, authorityKey } = await fixture(undefined, payload);
+  const read = await store.readAuthority(authorityKey);
+  assert.deepEqual(Buffer.from(read.payload), payload);
+  assert.equal(read.relocation, undefined);
+  assert.equal(
+    JSON.parse(Buffer.from((await provider.read(key)).value.bytes)).aggregate,
+    undefined
+  );
 });
 
-test('authority reads preserve canonical slots and legacy wrappers with valid nested ZLAU', async () => {
+test('retired ZLAR authority wrapper rejects even a valid nested ZLAU', async () => {
+  const codec = new ServiceRelocationAuthorityPayloadCodec();
   const [canonicalSlot, previousWrapper] = legacyAuthority;
-  const canonicalPayload = Buffer.from(canonicalSlot.payload, 'base64');
   const previousBytes = Buffer.from(previousWrapper.payload, 'base64');
   const previousApplication = Buffer.from(previousWrapper.application, 'base64');
   const lengthOffset = previousBytes.length - previousApplication.length - 4;
@@ -195,18 +202,14 @@ test('authority reads preserve canonical slots and legacy wrappers with valid ne
   const authority = Buffer.from(canonicalSlot.application, 'base64');
   header.writeUInt32LE(authority.length, lengthOffset);
   const legacyPayload = Buffer.concat([header, authority]);
-  assert.deepEqual(serviceRelocationAuthorityApplicationPayload(legacyPayload), authority);
+  assert.equal(codec.read(legacyPayload), undefined);
+  assert.throws(() => codec.clear(legacyPayload, 'legacy-root'), /reference changed/);
 
-  for (const payload of [canonicalPayload, legacyPayload]) {
-    const { store, provider, key, authorityKey } = await fixture(undefined, payload);
-    const read = await store.readAuthority(authorityKey);
-    assert.deepEqual(Buffer.from(read.payload), payload);
-    assert.equal(read.relocation, undefined);
-    assert.equal(
-      JSON.parse(Buffer.from((await provider.read(key)).value.bytes)).aggregate,
-      undefined
-    );
-  }
+  const { store: nestedStore, authorityKey: nestedKey } = await fixture(undefined, legacyPayload);
+  await assert.rejects(() => nestedStore.readAuthority(nestedKey), {
+    name: ZLinkFrameworkException.name,
+    kind: ZLinkFrameworkErrorKind.DataLost
+  });
 
   const { store, authorityKey } = await fixture(undefined, previousBytes);
   await assert.rejects(() => store.readAuthority(authorityKey), {

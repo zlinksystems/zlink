@@ -90,7 +90,6 @@ export {
 } from './deferred-join-completion';
 export {
   decodeActorAuthorityIdentity,
-  decodeRelocatingActorAuthorityIdentity,
   encodeActorAuthorityIdentity,
   isActorAuthorityPayload,
   rewriteActorAuthorityRoute,
