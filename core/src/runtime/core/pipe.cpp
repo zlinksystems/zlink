@@ -1092,7 +1092,6 @@ void zlink::pipe_t::close_stream_route ()
     scoped_lock_t lock (_transport_lifetime->transport_sync);
     _transport_lifetime->stream_route_closed.store (
       true, std::memory_order_release);
-    _transport_lifetime->stream_packet_state.reset ();
 }
 
 bool zlink::pipe_t::stream_route_closed () const

@@ -444,6 +444,21 @@ QuicListenerIndicateEvent(
             Event);
 }
 
+_IRQL_requires_max_(PASSIVE_LEVEL)
+void
+QuicListenerIndicateAlpnRejected(
+    _In_ QUIC_LISTENER* Listener,
+    _In_ const QUIC_ADDR* RemoteAddress
+    )
+{
+    QUIC_LISTENER_EVENT Event;
+    Event.Type = QUIC_LISTENER_EVENT_ALPN_REJECTED;
+    Event.ALPN_REJECTED.RemoteAddress = RemoteAddress;
+    QuicListenerAttachSilo(Listener);
+    (void)QuicListenerIndicateEvent(Listener, &Event);
+    QuicListenerDetachSilo();
+}
+
 _IRQL_requires_max_(DISPATCH_LEVEL)
 QUIC_STATUS
 QuicListenerIndicateDispatchEvent(

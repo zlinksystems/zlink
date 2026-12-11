@@ -177,6 +177,14 @@ int zlink::options_setsockopt_core_socket (
             }
             break;
 #endif
+#ifdef ZLINK_WITH_QUIC_SERVER
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_CONNECTIONS:
+            if (is_int_ && value_ > 0) {
+                self_->stream_udp_max_connections = value_;
+                return 0;
+            }
+            break;
+#endif
         case ZLINK_INTERNAL_OPT_STREAM_RECV_MODE:
             if (optvallen_ == sizeof (zlink_stream_recv_mode_t)) {
                 zlink_stream_recv_mode_t value =
@@ -354,6 +362,14 @@ int zlink::options_getsockopt_core_socket (
             if (optval_ && *optvallen_ == sizeof (uint32_t)) {
                 const uint32_t value = udp_stream_peer_t::max_unreliable_body;
                 memcpy (optval_, &value, sizeof value);
+                return 0;
+            }
+            break;
+#endif
+#ifdef ZLINK_WITH_QUIC_SERVER
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_CONNECTIONS:
+            if (is_int_) {
+                *value_ = self_->stream_udp_max_connections;
                 return 0;
             }
             break;

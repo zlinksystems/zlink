@@ -207,6 +207,10 @@ struct socket_endpoint_runtime_t
     zlink_routing_id_t last_recv_source_rid;
     bool last_recv_source_rid_valid;
     std::string last_endpoint;
+#ifdef ZLINK_WITH_QUIC_SERVER
+    // Preserve the QUIC missing-route errno after its endpoint and pipe retire.
+    std::atomic<bool> bound_quic{false};
+#endif
 
     socket_endpoint_runtime_t () : last_recv_source_rid (), last_recv_source_rid_valid (false) {}
 

@@ -93,6 +93,7 @@ const option_descriptor_t stream_option_table[] = {
   {ZLINK_STREAM_OPT_UDP_PROTOCOL_ID, ZLINK_INTERNAL_OPT_STREAM_UDP_PROTOCOL_ID},
   {ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY, ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_UNRELIABLE_BODY},
   {ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS, ZLINK_INTERNAL_OPT_STREAM_UDP_PUBLIC_ADDRESS},
+  {ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS, ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_CONNECTIONS},
 };
 
 const option_descriptor_t pub_option_table[] = {
@@ -132,13 +133,15 @@ int map_dealer_option (zlink_dealer_option_t option_)
 
 int map_stream_option (zlink_stream_option_t option_)
 {
-    if (option_ == ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS) {
-        errno = ENOTSUP;
-        return -1;
-    }
     const option_descriptor_t *descriptor = lookup_option_descriptor (stream_option_table, option_);
     if (!descriptor)
         return -1;
+#ifndef ZLINK_WITH_QUIC_SERVER
+    if (descriptor->internal_option == ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_CONNECTIONS) {
+        errno = ENOTSUP;
+        return -1;
+    }
+#endif
 #ifndef ZLINK_HAVE_UDP
     if (option_ >= ZLINK_STREAM_OPT_UDP_PRIVATE_KEY
         && option_ <= ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS) {

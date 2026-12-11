@@ -152,7 +152,7 @@ int zlink::socket_base_t::parse_uri (const char *uri_, std::string &scheme_, std
 
 int zlink::socket_base_t::check_protocol (const std::string &protocol_) const
 {
-#ifdef ZLINK_HAVE_UDP
+#if defined ZLINK_HAVE_UDP || defined ZLINK_WITH_QUIC_SERVER
     if (protocol_ == protocol_name::udp && options.type == ZLINK_CORE_SOCKET_STREAM)
         return 0;
 #endif
@@ -742,6 +742,15 @@ int zlink::socket_base_t::create_resolved_connect_session (
     else
         add_endpoint (endpoint_pair_, static_cast<own_t *> (session), newpipe);
     return 0;
+}
+
+int zlink::socket_base_t::stream_missing_route_errno () const
+{
+#ifdef ZLINK_WITH_QUIC_SERVER
+    if (endpoint_runtime ().bound_quic.load (std::memory_order_acquire))
+        return ENOTCONN;
+#endif
+    return EHOSTUNREACH;
 }
 
 bool zlink::socket_base_t::socket_has_endpoint_history () const

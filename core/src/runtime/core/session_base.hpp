@@ -22,6 +22,9 @@ class zmp_decoder_t;
 
 class session_base_t : public own_t, public io_object_t, public i_pipe_events
 {
+#ifdef ZLINK_WITH_QUIC_SERVER
+    friend class quic_listener_t;
+#endif
 #ifdef ZLINK_BUILD_TESTS
     friend class session_termination_test_access_t;
 #endif

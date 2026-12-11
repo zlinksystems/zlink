@@ -1372,9 +1372,10 @@ if(ZLINK_WITH_QUIC_SERVER)
   add_executable(test_stream_quic_lifetime integration/test_stream_quic_lifetime.cpp)
   target_include_directories(test_stream_quic_lifetime SYSTEM PRIVATE
     "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
-  target_sources(test_stream_quic_lifetime PRIVATE
-    $<TARGET_OBJECTS:msquic_core> $<TARGET_OBJECTS:msquic_platform>)
-  target_link_libraries(test_stream_quic_lifetime PRIVATE testutil-common libzlink-static)
+  set_source_files_properties("${ZLINK_MSQUIC_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+  target_sources(test_stream_quic_lifetime PRIVATE "${ZLINK_MSQUIC_OBJECT}")
+  add_dependencies(test_stream_quic_lifetime zlink-msquic-embedded)
+  target_link_libraries(test_stream_quic_lifetime PRIVATE testutil-common libzlink ${ZLINK_MSQUIC_PLATFORM_LIBRARIES})
   add_test(NAME test_stream_quic_lifetime COMMAND test_stream_quic_lifetime)
   set_tests_properties(test_stream_quic_lifetime PROPERTIES TIMEOUT 45)
 endif()

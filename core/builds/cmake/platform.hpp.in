@@ -10,6 +10,7 @@
 #cmakedefine ZLINK_IOTHREAD_POLLER_USE_ASIO
 #cmakedefine ZLINK_HAVE_ASIO_SSL
 #cmakedefine ZLINK_HAVE_UDP 1
+#cmakedefine ZLINK_WITH_QUIC_SERVER 1
 #cmakedefine ZLINK_HAVE_ASIO_WS
 #cmakedefine ZLINK_HAVE_ASIO_WSS
 // Poller feature macros retained only as inert placeholders.

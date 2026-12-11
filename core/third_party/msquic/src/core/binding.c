@@ -442,6 +442,7 @@ QuicBindingGetListener(
     )
 {
     QUIC_LISTENER* Listener = NULL;
+    QUIC_LISTENER* AlpnRejectedListener = NULL;
 
     const QUIC_ADDR* Addr = Info->LocalAddress;
     const QUIC_ADDRESS_FAMILY Family = QuicAddrGetFamily(Addr);
@@ -478,12 +479,26 @@ QuicBindingGetListener(
             goto Done;
         } else {
             FailedAlpnMatch = TRUE;
+            if (AlpnRejectedListener == NULL) {
+                AlpnRejectedListener = ExistingListener;
+            }
         }
     }
 
 Done:
 
+    // Report a failed ALPN lookup to the most specific address match.
+    // Hold its start reference across the callback, outside the binding lock.
+    if (Listener != NULL || AlpnRejectedListener == NULL ||
+        !CxPlatRefIncrementNonZero(&AlpnRejectedListener->StartRefCount, 1)) {
+        AlpnRejectedListener = NULL;
+    }
     CxPlatDispatchRwLockReleaseShared(&Binding->RwLock, PrevIrql);
+
+    if (AlpnRejectedListener != NULL) {
+        QuicListenerIndicateAlpnRejected(AlpnRejectedListener, Info->RemoteAddress);
+        QuicListenerStartRelease(AlpnRejectedListener, TRUE);
+    }
 
     if (FailedAddrMatch) {
         QuicTraceEvent(

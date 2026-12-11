@@ -215,7 +215,8 @@ int zlink::socket_base_t::register_send_writable_wait_after_failure (
     if (!readiness_scope.acquired ())
         return -1;
     if (routed && !xsend_writable_target_known (target_rid_or_null_)) {
-        errno = EHOSTUNREACH;
+        errno = type == ZLINK_CORE_SOCKET_STREAM ? stream_missing_route_errno ()
+                                               : EHOSTUNREACH;
         return -1;
     }
 
