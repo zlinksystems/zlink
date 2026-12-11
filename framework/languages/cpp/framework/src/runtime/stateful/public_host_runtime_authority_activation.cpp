@@ -180,11 +180,20 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         return output;
     };
     const auto decode_current_authority =
-      [] (const authority_read_result_t &read) -> std::optional<instance_spot_authority_payload_t> {
+      [&request, &authority_key] (const authority_read_result_t &read)
+        -> std::optional<instance_spot_authority_payload_t> {
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
-        if (!snapshot)
+        if (!snapshot || snapshot->allocation.object_kind != placement_object_kind_t::instance_spot)
             return std::nullopt;
-        return decode_instance_spot_authority_payload (snapshot->payload);
+        auto decoded = decode_instance_spot_authority_payload (snapshot->payload);
+        const bool reserved = snapshot->allocation.state == placement_allocation_state_t::reserved;
+        if (!decoded || reserved != (decoded->state == instance_spot_authority_state_t::cold_activating)
+            || decoded->stable_type != snapshot->allocation.stable_type
+            || decoded->spot_id != request.target.spot_id)
+            throw framework_exception_t (framework_error_kind_t::data_lost,
+                                         "Unreadable Instance Spot authority " + request.target.spot_id
+                                           + " at Location Store key " + authority_key.value);
+        return decoded;
     };
     const auto validate_retransmission =
       [&] (const protocol::instance_activation_recovery_t &stored) {
@@ -345,17 +354,6 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 co_return true;
             }
             if (snapshot->allocation.state == placement_allocation_state_t::active) {
-                if (!ready_state
-                    || (ready_state->state != instance_spot_authority_state_t::ready
-                     && ready_state->state != instance_spot_authority_state_t::closing)
-                    || ready_state->stable_type != snapshot->allocation.stable_type
-                    || ready_state->spot_id != request.target.spot_id) {
-                    reply_terminal (
-                      {105,
-                       static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed),
-                       std::nullopt});
-                    co_return true;
-                }
                 if (ready_state->state == instance_spot_authority_state_t::closing
                     && request.target.authority_owner_generation != 0
                     && !request.target.instance_intent) {

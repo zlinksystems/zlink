@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/stateful_ingress_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
@@ -709,7 +710,7 @@ void verify_raw_spot_and_actor_routing ()
     {
         assert (bound_delivery->turn.application_record.has_value ());
         const auto encoded_bound =
-          protocol::encode_frozen_application_record (*bound_delivery->turn.application_record);
+          ::zlink::framework::tests::make_saved_application_fixture (*bound_delivery->turn.application_record);
         assert (!encoded_bound.canonical_bytes.empty ());
         const auto canonical = protocol::decode_frozen_record (encoded_bound.canonical_bytes);
         assert (canonical.source_kind == protocol::frozen_source_kind_t::bound_session);

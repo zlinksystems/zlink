@@ -5,8 +5,6 @@
 #include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/stateful/relocation_transfer.hpp"
 
-#include <service_wire_codec_formats.hpp>
-
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -25,7 +23,6 @@ namespace
 {
 namespace runtime = zlink::framework::runtime;
 namespace wire = runtime::protocol::service_wire;
-namespace stored = runtime::protocol::generated::detail;
 using nlohmann::json;
 
 std::string decode_hex (std::string_view hex)
@@ -172,24 +169,23 @@ void check_stream (const json &test, bool canonical)
 
 void check_authority_phase (const json &value)
 {
-    // The migrated rows retain the stored authority relocation state bytes.
-    const auto bytes = decode_hex (value.at ("payloadHex").get<std::string> ());
-    const auto input =
-      std::span (reinterpret_cast<const std::uint8_t *> (bytes.data ()), bytes.size ());
-    const auto state = stored::decode_authority_relocation_state (input);
-    using state_t = stored::authority_relocation_state_t;
-    if (!state || state.value.tag != state_t::tag_t::case_1)
-        throw std::runtime_error ("stored authority relocation state was rejected");
+    // The v2 catalog preserves the source fixture's opaque authority record.
+    std::ifstream source (
+      std::filesystem::path (ZLINK_SERVICE_WIRE_GOLDEN_DIR) / "canonical-wire-regressions-v1.json");
+    const auto original = json::parse (source);
+    const auto &boundary = original.at ("B");
     const auto &phase = value.at ("phase");
     if (phase != "preparing" && phase != "captured")
         throw std::runtime_error ("unknown authority relocation phase");
-    const auto expected = phase == "preparing" ? stored::relocation_phase_t::preparing
-                                               : stored::relocation_phase_t::captured;
-    const auto &decoded = std::get<state_t::case_1_t> (state.value.value);
-    const auto encoded = stored::encode_authority_relocation_state (state.value);
-    if (decoded.phase != expected || decoded.relocationChecksumCrc32c.value != 4046516766u
-        || !encoded || !std::ranges::equal (encoded.value, input))
-        throw std::runtime_error ("stored authority relocation state differs from golden");
+    const auto &reference = boundary.at ("records").at (phase == "preparing" ? 0 : 1);
+    if (phase != reference.at ("phase") || value.at ("payloadHex") != reference.at ("payloadHex"))
+        throw std::runtime_error ("migrated authority fixture differs from golden");
+
+    const auto checksum_input = decode_hex (boundary.at ("captureChecksumInputHex").get<std::string> ());
+    const auto expected_crc =
+      boundary.at ("expected").at ("relocationChecksumCrc32c").get<std::uint32_t> ();
+    if (wire::crc32c (std::as_bytes (std::span (checksum_input))) != expected_crc)
+        throw std::runtime_error ("authority relocation checksum differs from golden");
 }
 
 void check_aggregate (const json &value)
