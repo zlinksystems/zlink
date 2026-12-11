@@ -1,4 +1,3 @@
-import { RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
 import { NODE_MAX_TIMER_DELAY_MS } from '../execution/deadline-timer';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { requireOneWayCompletion } from '../messaging/submission-result';
@@ -107,10 +106,10 @@ import { sessionSerialTurn, ZLinkSessionSerialExecutor } from './session-serial-
 import { ZLinkStreamMessageTooLargeError } from './stream-frame-factory';
 import { ownedMessage } from './stream-message-utils';
 import { normalizeStreamLiveness } from '../../contracts/Configuration/RegistrationNormalizers';
+import { ZLINK_STREAM_ACTOR_BINDING_REPLACEMENT_CLOSE_DELAY_MS } from '../foundation/service-wire-constants';
 
 const ZLINK_RECV_DONT_WAIT = 1;
-const [, , ZLINK_STREAM_ACTOR_BINDING_REPLACEMENT_CLOSE_DELAY_MS] =
-  RUNTIME_RULES['callback-terminal-then-fixed-100ms-delay-then-framework-close'];
+
 const ZLINK_STREAM_MONITOR_IDLE_MIN_DELAY_MS = 1;
 const ZLINK_STREAM_MONITOR_IDLE_MAX_DELAY_MS = 20;
 const ZLINK_STREAM_MONITOR_IDLE_MAX_STEPS = 7;

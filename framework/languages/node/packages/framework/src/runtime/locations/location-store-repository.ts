@@ -25,10 +25,10 @@ import {
   decodeSpotAuthority
 } from '../foundation/service-authority-payload-codec';
 import { logDiagnostic } from '../diagnostics/diagnostic-log';
-import { RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
 import { projectRelocationAuthorityPayload } from './authority-payload-projection';
 import { ZLinkSpotKind } from '../../contracts';
+import { ZLINK_ACTOR_CREATE_TERMINAL_RETENTION_MS } from '../foundation/service-wire-constants';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { createHash, randomUUID } from 'node:crypto';
 import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
@@ -178,8 +178,7 @@ type AuthorityCounter = typeof OBJECT_COUNTER | typeof AUTHORITY_OWNER_COUNTER;
 const MAX_GENERATION = 0x7fff_ffff_ffff_ffffn;
 const MAX_U64 = UINT64_MAX;
 
-const [, , , CREATION_TERMINAL_RETENTION_MS] =
-  RUNTIME_RULES['actor-create-terminal-operation-integrity'];
+const CREATION_TERMINAL_RETENTION_MS = ZLINK_ACTOR_CREATE_TERMINAL_RETENTION_MS;
 const MAX_DESCRIPTOR_WRITE_RETRIES = 3;
 
 type SingleKeyCondition = Exclude<ZLinkStoreCondition, { kind: 'sumAtMost' }>;

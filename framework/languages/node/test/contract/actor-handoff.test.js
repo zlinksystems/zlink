@@ -2540,6 +2540,78 @@ test('Message Follow rejects a visited target owner before transport admission',
   );
 });
 
+test('hop-one ActorRequest with a stale Session binding returns an Unavailable terminal', async (t) => {
+  const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
+  const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+  const { decodeStatefulReply, encodeActorHeader } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+  const { ServiceWireFrameworkErrorCode } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+  const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+  let ingress;
+  let replyParts;
+  const runtime = new ServiceStatefulRuntime({
+    setServiceIngress(receive) { ingress = receive; },
+    replyService(_record, parts) { replyParts = parts; }
+  }, 'target-node', 5n);
+  t.after(() => runtime.close());
+  const actor = { actorId: 'bound-actor', nodeRid: 'target-node', generation: 3n };
+  runtime.registry.restoreActor(
+    actor,
+    'actor-type',
+    runtime.registry.createEntrySpot().ref,
+    1n,
+    7n
+  );
+  runtime.registry.installSessionBinding({
+    actor,
+    sessionRid: 'current-session',
+    bindingGeneration: 2n,
+    membershipEpoch: 1n,
+    sessionOwnerNodeRid: 'session-owner',
+    sessionOwnerNodeGeneration: 9n
+  });
+  const correlation = 0x1234n;
+  const streamHeader = streamProtocol.encodeStreamHeader({
+    kind: streamProtocol.ZLinkStreamMessageKind.Request,
+    codec: streamProtocol.ZLinkStreamCodec.Json,
+    flags: streamProtocol.ZLinkStreamHeaderFlags.None,
+    requestSeq: 1n,
+    name: 'Probe',
+    metadata: new Map()
+  });
+  const parts = [
+    encodeActorHeader(
+      'actorRequest',
+      {
+        actor,
+        targetNodeGeneration: 5n,
+        authorityOwnerGeneration: 7n,
+        ownerLeaseGeneration: 1n
+      },
+      correlation,
+      undefined,
+      { sessionRid: 'retired-session', bindingGeneration: 1n, sequence: 1n },
+      { high: 0x1111n, low: 0x2222n },
+      1,
+      { packetName: 'Probe', contentType: 'application/json' }
+    ),
+    encodeMultipartPayload([streamHeader, '{}'])
+  ];
+  await ingress({
+    ...decodeRouteMeshIngress(parts, true),
+    sourceRoutingId: 'relay-node',
+    parts
+  });
+
+  assert.ok(replyParts, 'the rejected forwarded request must receive a terminal reply');
+  const reply = decodeStatefulReply(replyParts, correlation, 'actorRequest');
+  assert.equal(reply.terminalResult, RequestResult.Conflict);
+  assert.equal(reply.failureCode, ServiceWireFrameworkErrorCode.actorLocationStale);
+  assert.equal(
+    framework.wireReplyFailureException(reply.terminalResult, reply.failureCode, 'stale binding').kind,
+    framework.ZLinkFrameworkErrorKind.Unavailable
+  );
+});
+
 test('Java bound ActorSend golden enters the native Actor mailbox once', async (t) => {
   const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
   const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');

@@ -8,6 +8,31 @@ export const SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME = 'ZLinkFrameworkMultipart'
 export const SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE = 'application/x-zlink-multipart';
 export const JSON_CONTENT_TYPE = 'application/json';
 
+// Location runtime §5 (05-location-relocation/01-location-runtime.ko.md:724-727).
+export const ZLINK_OWNER_LEASE_RENEW_INTERVAL_MS = 5_000;
+export const ZLINK_OWNER_LEASE_TTL_MS = 30_000;
+export const ZLINK_OWNER_LEASE_RENEW_TIMEOUT_MS = 3_000;
+export const ZLINK_OWNER_LEASE_FENCING_MARGIN_MS = 5_000;
+
+// Location runtime §9.1 (05-location-relocation/01-location-runtime.ko.md:501).
+export const SERVICE_RELOCATION_AUTHORITY_PHASE = {
+  preparing: 'preparing',
+  captured: 'captured',
+  prepared: 'prepared',
+  committed: 'committed',
+  activating: 'activating',
+  activated: 'activated',
+  cleaning: 'cleaning',
+  completed: 'completed',
+  aborted: 'aborted'
+} as const;
+
+// Framework API §15 (00-foundation/06-framework-api.ko.md:867).
+export const ZLINK_ACTOR_CREATE_TERMINAL_RETENTION_MS = 300_000;
+
+// Session·Actor binding §14 (04-session/02-session-actor-binding.ko.md:1022).
+export const ZLINK_STREAM_ACTOR_BINDING_REPLACEMENT_CLOSE_DELAY_MS = 100;
+
 type GeneratedCommand = (typeof COMMANDS)[keyof typeof COMMANDS];
 
 export function serviceWireCase<T extends { readonly message: string }>(

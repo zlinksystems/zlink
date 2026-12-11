@@ -547,7 +547,7 @@ export class ZLinkFrameworkRuntimeHost
           actorType: route.actorType
         };
       },
-      confirmRemoteActorSessionBinding: (actor, _sessionRid, signal, options) => {
+      confirmRemoteActorSessionBinding: (actor, signal, options) => {
         const sessionNode = this.spotNodeRuntime?.primaryMeshNode;
         return sessionNode === undefined
           ? Promise.resolve()

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
+import { SERVICE_RELOCATION_AUTHORITY_PHASE } from '../foundation/service-wire-constants';
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
 import { decodeRoutingId, routingIdsEqual } from '../routing-id';
 import { encodeAuthorityKey } from './authority-key-codec';
@@ -32,16 +32,16 @@ export interface AuthorityRelocation {
   readonly applicationVersion: bigint;
 }
 
-const [, preparing, captured, prepared, committed, completed, aborted] =
-  RUNTIME_RULES['relocation-authority-phase-boundaries'];
+const { preparing, captured, prepared, committed, completed, aborted } =
+  SERVICE_RELOCATION_AUTHORITY_PHASE;
 const phases = [
   preparing,
   captured,
   prepared,
   committed,
-  'activating',
-  'activated',
-  'cleaning',
+  SERVICE_RELOCATION_AUTHORITY_PHASE.activating,
+  SERVICE_RELOCATION_AUTHORITY_PHASE.activated,
+  SERVICE_RELOCATION_AUTHORITY_PHASE.cleaning,
   completed,
   aborted
 ] as const;

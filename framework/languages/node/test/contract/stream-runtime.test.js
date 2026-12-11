@@ -1551,11 +1551,11 @@ test('managed stream remote actor bind records the remote actor ref on the strea
 test('managed stream remote binding keeps the opaque backend session routing id', async () => {
   const socket = new FakeStreamSocket();
   const backendSessionRid = zlink.RoutingId.from(Buffer.from([0x00, 0x81, 0xfe, 0x7f]));
-  const confirmedSessionRids = [];
+  const confirmedActorIds = [];
   const runtime = new framework.ZLinkStreamBindingRuntime({
     actorBindTimeoutMs: 1234,
-    confirmRemoteActorSessionBinding: async (_actor, sessionRid) => {
-      confirmedSessionRids.push(sessionRid);
+    confirmRemoteActorSessionBinding: async (actor) => {
+      confirmedActorIds.push(actor.actorId);
     }
   });
   const context = runtime.createSessionContext(
@@ -1566,8 +1566,8 @@ test('managed stream remote binding keeps the opaque backend session routing id'
   await context.actors.bind(actorRef);
 
   assert.equal(context.sessionId, backendSessionRid.toHex());
+  assert.equal(confirmedActorIds[0], actorRef.actorId);
   assert.equal(socket.boundActors[0].sessionRid, backendSessionRid);
-  assert.equal(confirmedSessionRids[0], backendSessionRid);
 });
 
 test('initial managed stream actor bind waits for remote Session route admission', async () => {
@@ -1578,7 +1578,7 @@ test('initial managed stream actor bind waits for remote Session route admission
     releaseConfirmation = resolve;
   });
   const runtime = new framework.ZLinkStreamBindingRuntime({
-    async confirmRemoteActorSessionBinding(_actor, _sessionRid, _signal, options) {
+    async confirmRemoteActorSessionBinding(_actor, _signal, options) {
       confirmationStarted = true;
       assert.equal(options.waitForAcknowledgement, true);
       await confirmation;
@@ -1717,7 +1717,7 @@ test('initial managed stream actor bind removes its provisional route and surfac
     'remote session binding was rejected'
   );
   const runtime = new framework.ZLinkStreamBindingRuntime({
-    confirmRemoteActorSessionBinding: async (_actor, _sessionRid, _signal, options) => {
+    confirmRemoteActorSessionBinding: async (_actor, _signal, options) => {
       assert.equal(options.waitForAcknowledgement, true);
       throw confirmationFailure;
     }
@@ -8872,7 +8872,7 @@ for (const [status, kind] of [
     let oneWaySends = 0;
     const failures = [];
     const runtime = new framework.ZLinkStreamBindingRuntime({
-      async confirmRemoteActorSessionBinding(_actor, _sessionRid, _signal, options) {
+      async confirmRemoteActorSessionBinding(_actor, _signal, options) {
         if (options.waitForAcknowledgement) {
           acknowledgedRequests += 1;
           return;
@@ -8938,7 +8938,7 @@ test('stream session replacement waits for the one-way remote binding submission
     releaseReplacement = resolve;
   });
   const runtime = new framework.ZLinkStreamBindingRuntime({
-    async confirmRemoteActorSessionBinding(_actor, _sessionRid, _signal, options) {
+    async confirmRemoteActorSessionBinding(_actor, _signal, options) {
       confirmationCount += 1;
       if (confirmationCount === 1) {
         assert.equal(options.waitForAcknowledgement, true);
