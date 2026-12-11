@@ -12,7 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
@@ -562,6 +564,60 @@ final class ZLinkBoundSessionSendCallContractTest {
         assertEquals(
                 ZLinkFrameworkErrorKind.NOT_FOUND,
                 ((ZLinkFrameworkException) failure.getCause()).kind());
+        assertEquals(0, sends.get());
+    }
+
+    @Test
+    void missingBoundSessionRouteForLocalOwnerIsUnavailableWithoutSending() {
+        AtomicInteger sends = new AtomicInteger();
+        AtomicInteger admissions = new AtomicInteger();
+        ZLinkInternalSpotNode spotNode =
+                spotNode(
+                        sends,
+                        admissions,
+                        CompletableFuture.failedFuture(
+                                new ZlinkSubmitException(SubmitResult.NOT_CONNECTED)),
+                        new AtomicBoolean(false));
+        ZLinkActorRuntime actors =
+                new ZLinkActorRuntime(
+                        spotNode,
+                        Map.of("probe", ProbeFactory.class),
+                        Map.of(),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(1),
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkHandlerActivator.reflection(),
+                        ZLinkStreamCodec.RAW,
+                        unusedAdmission());
+        ZLinkActor actor =
+                actors.getOrCreateLocalActor("actor-1", ZLinkActor.class)
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        actors.bindNativeSession(
+                        actor,
+                        spotNode,
+                        new ZLinkBackendActorRef(RoutingId.from("node-a"), "actor-1", 7),
+                        spotNode.routingId(),
+                        RoutingId.from("retired-session"))
+                .toCompletableFuture()
+                .join();
+
+        CompletionException failure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                actor.context()
+                                        .boundSession()
+                                        .send("payload")
+                                        .submit()
+                                        .toCompletableFuture()
+                                        .join());
+
+        assertEquals(
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                ((ZLinkFrameworkException) failure.getCause()).kind());
+        assertEquals(1, admissions.get());
         assertEquals(0, sends.get());
     }
 
