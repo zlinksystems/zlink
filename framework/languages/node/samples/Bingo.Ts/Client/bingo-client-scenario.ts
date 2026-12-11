@@ -114,18 +114,18 @@ class BingoClientScenario {
       .submit(ObserveBingoEventsRes, signal);
     zlinkStreamAssert.ensure(observed.subscribed, 'Sample scenario assertion failed.');
     const observerRewardTask = waitForNotification(
-      observer, BingoRewardAnnouncedNotify, signal,
+      observer, PacketNames.rewardAnnouncedNotify, BingoRewardAnnouncedNotify, signal,
       (message) => message.roomId === client1MatchRes.roomId
     );
 
     // 4-6. player-2 joins the same room; player-1 observes join and both clients observe start.
     const client1SawClient2Join = waitForNotification(
-      client1, PlayerJoinedNotify, signal,
+      client1, PacketNames.playerJoinedNotify, PlayerJoinedNotify, signal,
       (message) => message.actorId === client2Auth.actorId
     );
     // --8<-- [start:doc-e2e-multi-wait]
-    const client1StartedTask = waitForNotification(client1, BingoGameStartedNotify, signal);
-    const client2StartedTask = waitForNotification(client2, BingoGameStartedNotify, signal);
+    const client1StartedTask = waitForNotification(client1, PacketNames.gameStartedNotify, BingoGameStartedNotify, signal);
+    const client2StartedTask = waitForNotification(client2, PacketNames.gameStartedNotify, BingoGameStartedNotify, signal);
     // --8<-- [end:doc-e2e-multi-wait]
     const [client2MatchRes] = await Promise.all([
       client2
@@ -233,8 +233,8 @@ class BingoClientScenario {
         client2: waitForDraw(client2, drawSeq, drawWaitController.signal)
       };
     });
-    const client1EndedTask = waitForNotification(client1, BingoGameEndedNotify, signal);
-    const client2EndedTask = waitForNotification(client2, BingoGameEndedNotify, signal);
+    const client1EndedTask = waitForNotification(client1, PacketNames.gameEndedNotify, BingoGameEndedNotify, signal);
+    const client2EndedTask = waitForNotification(client2, PacketNames.gameEndedNotify, BingoGameEndedNotify, signal);
 
     const client1Card = await client1
       .request(
@@ -415,18 +415,19 @@ function waitForDraw(
   signal?: AbortSignal
 ): Promise<ZlinkStreamMessage<NumberDrawnNotify>> {
   return waitForNotification(
-    client, BingoNumberDrawnNotify, signal,
+    client, PacketNames.numberDrawnNotify, BingoNumberDrawnNotify, signal,
     (message) => message.drawSeq === drawSeq
   );
 }
 
 async function waitForNotification<T>(
   client: ZlinkStreamConnector,
+  packetName: string,
   type: Function & ProtobufType<T>,
   signal?: AbortSignal,
   matches?: (payload: T) => boolean
 ): Promise<ZlinkStreamMessage<T>> {
-  const wait = client.waitFor(type);
+  const wait = client.waitFor(packetName);
   if (matches !== undefined) {
     wait.where((message) => matches(fromProto(message.payload, type)));
   }
