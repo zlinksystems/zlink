@@ -582,8 +582,8 @@ application은 package를 더하거나 codec을 등록하지 않는다. Protobuf
 type(.NET `Google.Protobuf.IMessage`, Java `com.google.protobuf.MessageLite`, Node.js protobufjs가 생성한 message class, C++
 `google::protobuf::MessageLite`를 구현한 type)에 맞고 content-type `application/x-protobuf`로 기록한다. 그 밖의
 typed message는 JSON codec을 쓴다. Node.js의 plain object와 같이 생성 type이 아닌 값은 Protobuf로 보내지
-않고 JSON으로 보낸다. 값마다 종류를 붙이는 동적 값 형식은 다른 언어의 생성 type이 읽을 수 없으므로 쓰지 않는다. Framework는 header codec 때문에 protobuf runtime을 이미 포함하므로 내장에 따른
-의존성 추가는 없다. MessagePack과 사용자 codec은 선택 extension package로 root codec registry에 등록하며, 아래
+않고 JSON으로 보낸다. 생성 type 없이 값마다 종류 tag를 붙여 protobuf로 쓰는 동적 값 형식(옛 Node.js `framework-codec-protobuf`의 dynamic value wire)은 다른 언어의 생성 type이 읽을 수 없으므로 쓰지 않는다. 내장에 따른
+protobuf runtime 의존은 언어마다 다르다. .NET과 Node.js는 Framework가 header codec 때문에 이미 쓰는 runtime이라 추가가 없다. Java와 C++는 내장 codec이 사용자가 생성한 message와 같은 runtime type을 봐야 하므로 protobuf runtime을 공개 의존으로 내보낸다(각 언어 interface 문서). MessagePack과 사용자 codec은 선택 extension package로 root codec registry에 등록하며, 아래
 순서 규칙에 따라 내장 등록보다 뒤에 등록한 것으로 취급한다.
 
 Codec extension은 content-type을 parameter가 없는 ASCII media type인 `type/subtype`으로
