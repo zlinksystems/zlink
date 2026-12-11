@@ -34,6 +34,10 @@ class TemplateVersionTests(unittest.TestCase):
                 SOURCE / parent, self.root / parent,
                 ignore=shutil.ignore_patterns('.logs', 'bin', 'obj', 'node_modules'),
             )
+        shutil.copyfile(
+            SOURCE / 'framework/languages/dotnet/VERSION',
+            self.root / 'framework/languages/dotnet/VERSION',
+        )
         bundle_files = {sync_version.CONNECTOR_EXAMPLE_VERSIONS}
         bundle_files.update(
             f'{sync_version.CONNECTOR_EXAMPLES}/{relative}'
@@ -71,6 +75,11 @@ class TemplateVersionTests(unittest.TestCase):
         lines = [f'ZLINK_TEMPLATE_FRAMEWORK_VERSION={framework}']
         if binding:
             lines.append(f'ZLINK_TEMPLATE_BINDING_VERSION={binding}')
+        if language == 'dotnet':
+            lines.extend((
+                'ZLINK_TEMPLATE_NETWORK_SYNC_VERSION=0.36.0',
+                'ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION=1.30.1',
+            ))
         (self.root / f'framework/languages/{language}/templates/TEMPLATE_VERSIONS').write_text(
             '\n'.join(lines) + '\n', encoding='utf-8', newline='\n'
         )
@@ -168,6 +177,7 @@ class TemplateVersionTests(unittest.TestCase):
         self.assertIn('eclipse-temurin:25.0.2', text('java/templates/java/starter/my-game/Dockerfile'))
         self.assertIn('"rxjs": "7.8.2"', text('node/templates/starter/my-game/package.json'))
         self.assertIn('kotlin("jvm") version "2.3.21"', text('java/templates/kotlin/starter/my-game/build.gradle.kts'))
+
         readme = text('cpp/templates/board-tables/my-game/README.md')
         self.assertIn('planned for 0.31.0', readme)
         self.assertIn('not observed in 0.31.0 validation', readme)
@@ -182,6 +192,23 @@ class TemplateVersionTests(unittest.TestCase):
             historical = 'Framework 0.31.0 검증에서는 재현되지 않았습니다'
             before = self.original[f'framework/languages/{relative}'].decode('utf-8')
             self.assertEqual(text(relative).count(historical), before.count(historical))
+
+    def test_dotnet_opt_in_pins_follow_template_owner_not_development_version(self):
+        version_file = self.root / 'framework/languages/dotnet/VERSION'
+        version_file.write_text('ZLINK_FRAMEWORK_VERSION=9.9.9\n', encoding='utf-8')
+        owner = self.root / 'framework/languages/dotnet/templates/TEMPLATE_VERSIONS'
+        with owner.open('a', encoding='utf-8') as stream:
+            stream.write(
+                'ZLINK_TEMPLATE_NETWORK_SYNC_VERSION=8.8.8\n'
+                'ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION=7.7.7\n'
+            )
+
+        relative = 'framework/languages/dotnet/templates/fps-entry-lobby/my-game/Directory.Packages.props'
+        self.assertEqual(self.changed(write=True), [relative])
+        content = (self.root / relative).read_text(encoding='utf-8')
+        self.assertIn('<NetworkSyncPackageVersion>8.8.8</NetworkSyncPackageVersion>', content)
+        self.assertIn('<NetworkSyncBindingVersion>7.7.7</NetworkSyncBindingVersion>', content)
+        self.assertNotIn('9.9.9', content)
 
     def test_korean_template_readme_check_detects_stale_pin(self):
         relative = 'framework/languages/cpp/templates/starter/my-game/README.ko.md'
