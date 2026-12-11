@@ -213,6 +213,10 @@ record 하나는 다음 순서의 bytes다.
   record를 소비한 뒤 정리한다. header 길이는 `relocationRecordHeaderBytes`(16,384 byte) 이하여야 하고, 선언한 `payload_length`는 아래 한도 이하여야 한다. 넘으면 buffer를 할당하기 전에 거부한다.
 - **성공은 마지막 chunk에서만 확정한다.** 누적 길이와 CRC-32C가 [Prepare](06-wire-protocol.ko.md#relocation-manifest와-direct-chunk-transfer)가 선언한 값과 같고, 마지막 record가 완결되어 있고, 마지막 record 뒤에 남는 byte가 없어야 한다.
   마지막 chunk에서 record가 미완성이거나 record 뒤에 byte가 남으면 실패다.
+- **join relocation saved work(case 15)의 고정 값은 validator 상수가 소유한다.** payload descriptor의 packet name은 `__zlink.actor.routed_join.recovery`,
+  content type은 `application/x-zlink-actor-routed-join-recovery-v2`다. metadata는 serialized protobuf byte 수로 `joinRelocationMetadataBytes`(262,144 byte = 256 KiB)
+  이하다. relocation content type은 `application/vnd.zlink.actor-relocation.recreate`와 `application/vnd.zlink.actor-relocation.snapshot` 둘 중 하나다.
+  언어 코드는 이 값을 다시 적지 않고 생성 상수를 쓴다.
 - **한도는 이 절 하나가 소유한다.** participant 하나의 application state(capture 결과)는 64 MiB 이하, relocation envelope(stream bytes 전체)는 256 MiB 이하다. 네 언어가 같은 값을 쓴다.
   source는 capture에서 거부하고 relocation 결과는 `Blocked/StateIncompatible`이다([Host relocation 흐름 §13](../05-location-relocation/05-host-relocation-flow.ko.md#13-relocate-완료와-실패)).
   target은 header나 선언된 전체 길이를 읽는 즉시 `ProtocolError`로 거부하며 source의 결과는 `Blocked/RelocationFailed`다.

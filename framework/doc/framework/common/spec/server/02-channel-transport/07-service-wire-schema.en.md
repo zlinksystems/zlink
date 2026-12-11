@@ -272,6 +272,11 @@ protobuf message but a sequence of records, and one record is the following byte
 - **Success is confirmed only at the last chunk.** The accumulated length and CRC-32C must equal the values the
   [Prepare](06-wire-protocol.en.md#relocation-manifest-and-direct-chunk-transfer) declared, the last record must be complete, and no
   byte may remain after the last record. A record that is incomplete at the last chunk, or a byte left after the last record, is a failure.
+- **Validator constants own the fixed values of join-relocation saved work (case 15).** The payload descriptor packet name is
+  `__zlink.actor.routed_join.recovery` and its content type is `application/x-zlink-actor-routed-join-recovery-v2`. Metadata is at most
+  `joinRelocationMetadataBytes` (262,144 bytes = 256 KiB), measured as serialized protobuf bytes. The relocation content type is one of
+  `application/vnd.zlink.actor-relocation.recreate` and `application/vnd.zlink.actor-relocation.snapshot`. Language code uses the generated
+  constants instead of restating these values.
 - **This section alone owns the limits.** The application state of one participant (the capture result) is at most 64 MiB and the relocation
   envelope (the whole stream bytes) is at most 256 MiB. All four languages use the same values. The source rejects at capture and the
   relocation result is `Blocked/StateIncompatible` ([Host relocation flow §13](../05-location-relocation/05-host-relocation-flow.en.md#13-relocate-completion-and-failure)).
