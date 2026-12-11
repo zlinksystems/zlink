@@ -7,6 +7,7 @@ const framework = require('../../packages/framework/dist/internal');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { channelErrorCodeName } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
+const { ZLinkSpotActivation } = require('../../packages/framework/dist/runtime/spots/spot-activation-state');
 const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
 
 function scenario(t, ownerUsable) {
@@ -129,6 +130,7 @@ async function actorEndpoint(t, s, entry) {
   class Spot {}
   class Handler { async handle() { actorCalls++; return 'reply'; } }
   const actor = new Actor();
+  let activation;
   let dispatch;
   let execute;
   let observeAdmission;
@@ -149,7 +151,7 @@ async function actorEndpoint(t, s, entry) {
       entrySpotType: Spot,
       entrySpotActorRequestHandlers: [{ entrySpotType: Spot, actorType: Actor, handlerType: Handler, packetName: 'Probe' }]
     });
-    const activation = manager.entryActivations.get('mesh');
+    activation = manager.entryActivations.get('mesh');
     t.after(() => activation.dispose());
     dispatch = (origin, _actorId, parts, returnResponse) => activation.dispatchActorPacket({ origin, actorId: 'actor', parts, returnResponse });
     execute = operation => activation.executeActor('actor', operation);
@@ -161,19 +163,29 @@ async function actorEndpoint(t, s, entry) {
     const serial = new framework.ZLinkSpotSerialTurnExecutor(true, 'actor');
     const barrier = new framework.ZLinkExecutionBarrier();
     barrier.setExecutionPolicy(() => s.host.locationOwner.runtime);
-    serial.setExecutionBarrier(barrier);
     t.after(async () => { serial.closeAdmission(); await serial.whenIdle(); });
-    const activation = {
-      meshName: 'mesh', spotId: 'room', spot: { context: { meshName: 'mesh' } },
+    activation = new ZLinkSpotActivation({
+      meshName: 'mesh',
+      spotId: 'room',
+      domain: {
+        kind: 'user',
+        executionMode: framework.ZLinkUserSpotExecutionMode.SpotWide,
+        relocationCoordinationMode: framework.ZLinkSpotRelocationCoordinationMode.FrameworkManaged
+      },
+      spotType: Spot,
+      spot: { context: { meshName: 'mesh' } },
+      serial,
+      executionBarrier: barrier,
+      timers: {},
       actorHandlers: registry,
-      resolveJoinedActor: () => actor,
-      executeActor: (_id, operation) => operation(serial)
-    };
+      handlers: {}
+    });
+    activation.commitActorJoin(actor);
     const coordinator = new framework.ZLinkSpotActorAdmissionCoordinator({ admission: s.admission });
     dispatch = (...args) => coordinator.dispatchActorPacketDirect(args[0], activation, ...args.slice(1));
-    execute = operation => serial.execute(operation);
-    admissionExecutor = serial;
-    admissionMethod = 'execute';
+    execute = operation => activation.executeActor('actor', operation);
+    admissionExecutor = activation;
+    admissionMethod = 'executeActor';
   }
   const admit = admissionExecutor[admissionMethod].bind(admissionExecutor);
   t.mock.method(admissionExecutor, admissionMethod, (...args) => {
@@ -182,7 +194,7 @@ async function actorEndpoint(t, s, entry) {
     observeAdmission = undefined;
     return pending;
   });
-  return { dispatch, execute, actorCalls: () => actorCalls,
+  return { activation, dispatch, execute, actorCalls: () => actorCalls,
     nextAdmission: () => new Promise(resolve => { observeAdmission = resolve; }) };
 }
 
@@ -203,14 +215,12 @@ for (const entry of [true, false]) {
       const s = scenario(t, ownerUsable);
       const endpoint = await actorEndpoint(t, s, entry);
       const spotManager = new DefaultZLinkSpotManager({
+        admission: s.admission,
         detachedTaskRunner: {},
         dispatchEntryActorDelivery: ({ origin, actorId, parts, returnResponse }) =>
           endpoint.dispatch(origin, actorId, parts, returnResponse)
       });
-      if (!entry) {
-        spotManager.dispatchMeshActorPacket = (origin, _mesh, _spot, ...args) =>
-          endpoint.dispatch(origin, ...args);
-      }
+      if (!entry) spotManager.activations.register(endpoint.activation);
       s.host.setSpotManager(spotManager);
       const parts = actorParts();
       let reply;

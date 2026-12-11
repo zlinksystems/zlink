@@ -2661,9 +2661,10 @@ test('Message Follow preserves an Unavailable reply from the remote Actor execut
   const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
   const { ZLinkMeshCompletionTable } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
   const { ReceiveKind } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
-  const spot = Object.create(DefaultZLinkSpotManager.prototype);
   let dispatched = 0;
-  spot.options = {
+  const spot = new DefaultZLinkSpotManager({
+    spotFactories: [],
+    detachedTaskRunner: {},
     dispatchEntryActorDelivery() {
       dispatched++;
       throw new framework.ZLinkFrameworkException(
@@ -2671,7 +2672,7 @@ test('Message Follow preserves an Unavailable reply from the remote Actor execut
         'Actor Join completion did not release application dispatch.'
       );
     }
-  };
+  });
   const targetRelay = new ZLinkActorPacketRelay({
     meshRouters: {},
     spotNodeRuntime: () => ({

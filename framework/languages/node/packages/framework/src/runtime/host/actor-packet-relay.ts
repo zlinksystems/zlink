@@ -339,6 +339,15 @@ export class ZLinkActorPacketRelay {
     const target = {
       actorId, generation: bindingActorRef.objectGeneration, nodeRid: bindingActorRef.nodeRid
     };
+    const peer = node.observePeerRoute?.(target.nodeRid);
+    if (peer !== undefined && peer.endpoint === undefined) {
+      // Disconnect addresses the binding's registered owner. Its lifecycle can
+      // already have ended when the Session cleanup reaches this notification (§7).
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        `Actor '${actorId}' disconnect target is no longer in the RouteMesh.`
+      );
+    }
     const routeFence = authorityFence?.ownerNodeGeneration === undefined ? undefined : {
       actor: target,
       targetNodeGeneration: authorityFence.ownerNodeGeneration,
