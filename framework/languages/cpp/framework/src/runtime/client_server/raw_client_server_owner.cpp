@@ -8,7 +8,7 @@
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 #include "runtime/transport/listener_identity.hpp"
-#include "service-wire-v1.pb.h"
+#include "runtime/protocol/service_record_codec.hpp"
 
 #include <zlink/Contracts/Eventing/poller.hpp>
 #include <zlink/Contracts/Core/byte_count.hpp>
@@ -175,6 +175,11 @@ std::uint64_t make_lifecycle_generation ()
                  & static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ());
     return value == 0 ? 1 : value;
 }
+
+struct raw_client_server_server_t::control_record_t
+{
+    ServiceRecord record;
+};
 
 raw_client_server_server_t::raw_client_server_server_t (
   raw_client_server_server_options_t options,
@@ -487,10 +492,10 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
     }
     if (application_records && !application_records->empty ())
         (void) co_await enqueue_application_records (*application_records, dispatch_options);
-    ServiceRecord control;
+    control_record_t control;
     const auto &parts = received->parts ();
     if (parts.empty ()
-        || !protocol::parse_service_record_head (protocol::message_bytes (parts.front ()), control)) {
+        || !protocol::parse_service_record_head (protocol::message_bytes (parts.front ()), control.record)) {
         if (application_header && !*application_header) {
             auto rejected = mesh::service_mailbox_record_t::from_received (
               channel_name, mesh::service_mailbox_domain_t::application, std::move (*received));
@@ -527,8 +532,8 @@ raw_client_server_server_t::consume_control (const zlink::received_t &received)
     const auto &parts = received.parts ();
     if (parts.empty ())
         return client_server_pump_result_t::protocol_error;
-    ServiceRecord control;
-    if (!protocol::parse_service_record_head (protocol::message_bytes (parts.front ()), control)) {
+    control_record_t control;
+    if (!protocol::parse_service_record_head (protocol::message_bytes (parts.front ()), control.record)) {
         if (parts.size () == 1)
             return client_server_pump_result_t::protocol_error;
         return std::nullopt;
@@ -541,9 +546,10 @@ raw_client_server_server_t::consume_control (const zlink::received_t &received)
 
 client_server_pump_result_t raw_client_server_server_t::process_control_received (
   const detail::backend::raw_received_t &received,
-  const ServiceRecord &control,
+  const control_record_t &parsed,
   mesh::service_liveness_registry_t::clock_t::time_point now)
 {
+    const auto &control = parsed.record;
     const auto source =
       received.routing_id () ? received.routing_id ()->to_bytes () : std::vector<std::uint8_t>{};
     try {
