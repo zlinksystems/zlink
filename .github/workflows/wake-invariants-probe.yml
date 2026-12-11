@@ -38,9 +38,19 @@ jobs:
           mkdir -p probe-logs
           clang++ -O2 -std=c++17 -pthread core/tests/integration/loopback_baseline.cpp -o /tmp/loopback_baseline
           { uname -m; sysctl -n kern.boottime; } > probe-logs/loopback-baseline.txt 2>&1
-          /tmp/loopback_baseline >> probe-logs/loopback-baseline.txt 2>&1
-          printf 'loopback_rc=%s\n' "$?" | tee -a probe-logs/loopback-baseline.txt
-          grep -E '^LOOPBACK_' probe-logs/loopback-baseline.txt | cut -c1-400
+          # Probe 9: one change at a time, each step keeps the previous ones.
+          # (clients stays 100 = test_wake_invariants.cpp:706, so no connection-count step.)
+          lb() { name="$1"; shift; printf 'variant=%s\n' "$name" >> probe-logs/loopback-baseline.txt
+                 /tmp/loopback_baseline --name "$name" "$@" >> probe-logs/loopback-baseline.txt 2>&1
+                 printf 'loopback_rc=%s variant=%s\n' "$?" "$name" >> probe-logs/loopback-baseline.txt; }
+          lb v0_baseline
+          lb v1_senders4_shared --senders 4 --assign shared
+          lb v2_fixed --senders 4 --assign fixed
+          lb v3_size8192 --senders 4 --assign fixed --size 8192
+          lb v4_size57352 --senders 4 --assign fixed --size 57352
+          lb v5_size8192_nowait --senders 4 --assign fixed --size 8192 --wait 0
+          lb v6_size8192_recv4 --senders 4 --assign fixed --size 8192 --receivers 4
+          grep -E '^(LOOPBACK_VARIANT|loopback_rc)' probe-logs/loopback-baseline.txt | cut -c1-400
       - name: Build Core tests
         run: |
           set -euo pipefail

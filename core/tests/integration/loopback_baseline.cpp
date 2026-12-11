@@ -28,6 +28,8 @@
 #include <cstdlib>
 #include <csignal>
 #include <cstring>
+#include <deque>
+#include <mutex>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -47,7 +49,6 @@
 
 namespace
 {
-const size_t client_count = 100;
 const size_t message_size = 64 * 1024;
 const size_t messages_per_client = 8;
 const int socket_buffer = 4096;
@@ -165,60 +166,159 @@ std::atomic<uint64_t> g_received (0);
 std::atomic<bool> g_stop (false);
 std::atomic<size_t> g_sender_done (0);
 
-void sender_thread (const std::vector<int> *clients_, stats_t *st_)
+//  Variant (command line, see usage in main). Defaults = probe 8 baseline.
+struct cfg_t
 {
-    poller_t poller;
-    std::vector<unsigned char> msg (message_size, 'p');
-    std::vector<size_t> sent (clients_->size (), 0);  //  bytes sent per client
-    const size_t target = message_size * messages_per_client;
-    std::vector<size_t> ready;
-    size_t done = 0;
-    std::vector<size_t> todo;
-    for (size_t i = 0; i < clients_->size (); ++i)
-        todo.push_back (i);
-    while (done < clients_->size () && !g_stop.load ()) {
-        for (size_t t = 0; t < todo.size (); ++t) {
-            const size_t i = todo[t];
-            bool blocked = false;
-            while (sent[i] < target) {
-                const size_t off = sent[i] % message_size;
-                const uint64_t t0 = now_ns ();
-                const ssize_t n = send ((*clients_)[i], &msg[off],
-                                        message_size - off, 0);
-                const int e = errno;
-                st_->add (k_send, now_ns () - t0, 0);
-                if (n > 0) {
-                    sent[i] += static_cast<size_t> (n);
-                    continue;
-                }
-                if (n < 0 && (e == EAGAIN || e == EWOULDBLOCK)) {
-                    blocked = true;
-                    break;
-                }
-                if (n < 0 && e == EINTR)
-                    continue;
-                fprintf (stderr, "send failed idx=%zu errno=%d\n", i, e);
-                g_stop.store (true);
-                return;
-            }
-            if (blocked)
-                poller.arm ((*clients_)[i], true, i);
-            else
-                ++done;
-        }
-        todo.clear ();
-        while (todo.empty () && done < clients_->size () && !g_stop.load ()) {
-            const uint64_t t0 = now_ns ();
-            poller.wait (&ready, wait_timeout_ms);
-            st_->add (k_wait, now_ns () - t0,
-                      static_cast<uint64_t> (wait_timeout_ms) * 1000000ull);
-            todo = ready;
-        }
+    size_t clients;       //  --clients N      (100: test_wake_invariants.cpp:706)
+    size_t senders;       //  --senders 1|4    sending threads
+    size_t receivers;     //  --receivers 1|4  receiving threads
+    bool fixed;           //  --assign fixed|shared  socket -> one thread only
+    size_t send_size;     //  --size B         bytes per send() call
+    bool kq_wait;         //  --wait 1|0       EVFILT_WRITE/EPOLLOUT vs busy retry
+    cfg_t ()
+        : clients (100),
+          senders (1),
+          receivers (1),
+          fixed (true),
+          send_size (message_size),
+          kq_wait (true)
+    {
     }
-    g_sender_done.store (done);
+};
+cfg_t g_cfg;
+
+//  Shared-assignment state: any sender thread may take any ready client.
+std::mutex g_q_mutex;
+std::deque<size_t> g_q;
+std::vector<size_t> g_sent;  //  bytes sent per client (one owner at a time)
+
+enum svc_t
+{
+    svc_done,
+    svc_blocked,
+    svc_error
+};
+
+//  Sends client i until target, EAGAIN, or error.
+svc_t service (const std::vector<int> &clients_, size_t i_, stats_t *st_,
+               const unsigned char *msg_)
+{
+    const size_t target = message_size * messages_per_client;
+    while (g_sent[i_] < target) {
+        const size_t len = std::min (g_cfg.send_size, target - g_sent[i_]);
+        const uint64_t t0 = now_ns ();
+        const ssize_t n = send (clients_[i_], msg_, len, 0);
+        const int e = errno;
+        st_->add (k_send, now_ns () - t0, 0);
+        if (n > 0) {
+            g_sent[i_] += static_cast<size_t> (n);
+            continue;
+        }
+        if (n < 0 && (e == EAGAIN || e == EWOULDBLOCK))
+            return svc_blocked;
+        if (n < 0 && e == EINTR)
+            continue;
+        fprintf (stderr, "send failed idx=%zu errno=%d\n", i_, e);
+        g_stop.store (true);
+        return svc_error;
+    }
+    return svc_done;
 }
 
-void receiver_thread (const std::vector<int> *servers_, stats_t *st_)
+void timed_wait (poller_t *p_, std::vector<size_t> *ready_, stats_t *st_)
+{
+    const uint64_t t0 = now_ns ();
+    p_->wait (ready_, wait_timeout_ms);
+    st_->add (k_wait, now_ns () - t0,
+              static_cast<uint64_t> (wait_timeout_ms) * 1000000ull);
+}
+
+//  Fixed assignment: client i belongs to thread i % senders for good.
+void sender_fixed (const std::vector<int> *clients_, size_t tid_, stats_t *st_)
+{
+    poller_t poller;
+    std::vector<unsigned char> msg (std::max (g_cfg.send_size, message_size),
+                                    'p');
+    std::vector<size_t> todo, ready;
+    size_t mine = 0;
+    for (size_t i = tid_; i < clients_->size (); i += g_cfg.senders) {
+        todo.push_back (i);
+        ++mine;
+    }
+    size_t done = 0;
+    while (done < mine && !g_stop.load ()) {
+        std::vector<size_t> blocked;
+        for (size_t t = 0; t < todo.size (); ++t) {
+            const svc_t r = service (*clients_, todo[t], st_, &msg[0]);
+            if (r == svc_error)
+                return;
+            if (r == svc_done)
+                ++done;
+            else if (g_cfg.kq_wait)
+                poller.arm ((*clients_)[todo[t]], true, todo[t]);
+            else
+                blocked.push_back (todo[t]);
+        }
+        todo.clear ();
+        if (g_cfg.kq_wait) {
+            while (todo.empty () && done < mine && !g_stop.load ()) {
+                timed_wait (&poller, &ready, st_);
+                todo = ready;
+            }
+        } else {
+            todo = blocked;  //  busy retry, no wait syscall
+        }
+    }
+    g_sender_done.fetch_add (done);
+}
+
+//  Shared assignment: any thread takes whichever client is ready next.
+void sender_shared (const std::vector<int> *clients_, poller_t *poller_,
+                    stats_t *st_)
+{
+    std::vector<unsigned char> msg (std::max (g_cfg.send_size, message_size),
+                                    'p');
+    std::vector<size_t> ready;
+    size_t my_done = 0;
+    while (g_sender_done.load () < clients_->size () && !g_stop.load ()) {
+        size_t i = 0;
+        bool have = false;
+        {
+            std::lock_guard<std::mutex> l (g_q_mutex);
+            if (!g_q.empty ()) {
+                i = g_q.front ();
+                g_q.pop_front ();
+                have = true;
+            }
+        }
+        if (!have) {
+            if (g_cfg.kq_wait) {
+                timed_wait (poller_, &ready, st_);
+                std::lock_guard<std::mutex> l (g_q_mutex);
+                for (size_t k = 0; k < ready.size (); ++k)
+                    g_q.push_back (ready[k]);
+            } else {
+                std::this_thread::yield ();
+            }
+            continue;
+        }
+        const svc_t r = service (*clients_, i, st_, &msg[0]);
+        if (r == svc_error)
+            return;
+        if (r == svc_done) {
+            g_sender_done.fetch_add (1);
+            ++my_done;
+        } else if (g_cfg.kq_wait) {
+            poller_->arm ((*clients_)[i], true, i);
+        } else {
+            std::lock_guard<std::mutex> l (g_q_mutex);
+            g_q.push_back (i);
+        }
+    }
+}
+
+void receiver_thread (const std::vector<int> *servers_, size_t tid_,
+                      stats_t *st_)
 {
     poller_t poller;
     std::vector<unsigned char> buf (message_size);
@@ -226,7 +326,7 @@ void receiver_thread (const std::vector<int> *servers_, stats_t *st_)
     const uint64_t target =
       static_cast<uint64_t> (message_size) * messages_per_client
       * servers_->size ();
-    for (size_t i = 0; i < servers_->size (); ++i)
+    for (size_t i = tid_; i < servers_->size (); i += g_cfg.receivers)
         poller.arm ((*servers_)[i], false, i);
     while (g_received.load () < target && !g_stop.load ()) {
         const uint64_t t0 = now_ns ();
@@ -259,6 +359,16 @@ void receiver_thread (const std::vector<int> *servers_, stats_t *st_)
     }
 }
 
+void merge (stats_t *into_, const stats_t &from_)
+{
+    for (int k = 0; k < k_kinds; ++k) {
+        into_->dur[k].insert (into_->dur[k].end (), from_.dur[k].begin (),
+                              from_.dur[k].end ());
+        into_->over[k] += from_.over[k];
+        into_->total_ns[k] += from_.total_ns[k];
+    }
+}
+
 uint64_t pct (std::vector<uint64_t> &v_, double p_)
 {
     if (v_.empty ())
@@ -283,8 +393,32 @@ void report (const char *thread_, stats_t &st_)
 }
 }
 
-int main ()
+int main (int argc, char **argv)
 {
+    std::string name = "baseline";
+    for (int a = 1; a + 1 < argc; a += 2) {
+        const std::string k = argv[a];
+        const std::string v = argv[a + 1];
+        if (k == "--name")
+            name = v;
+        else if (k == "--clients")
+            g_cfg.clients = static_cast<size_t> (atol (v.c_str ()));
+        else if (k == "--senders")
+            g_cfg.senders = static_cast<size_t> (atol (v.c_str ()));
+        else if (k == "--receivers")
+            g_cfg.receivers = static_cast<size_t> (atol (v.c_str ()));
+        else if (k == "--assign")
+            g_cfg.fixed = (v == "fixed");
+        else if (k == "--size")
+            g_cfg.send_size = static_cast<size_t> (atol (v.c_str ()));
+        else if (k == "--wait")
+            g_cfg.kq_wait = (v != "0");
+        else {
+            fprintf (stderr, "unknown arg %s\n", k.c_str ());
+            return 2;
+        }
+    }
+    const size_t client_count = g_cfg.clients;
     signal (SIGPIPE, SIG_IGN);
     const int listener = socket (AF_INET, SOCK_STREAM, 0);
     const int reuse = 1;
@@ -334,10 +468,23 @@ int main ()
             client_count, message_size, messages_per_client, socket_buffer,
             socket_buffer, got_snd, got_rcv, wait_timeout_ms);
 
-    stats_t send_stats, recv_stats;
+    g_sent.assign (client_count, 0);
+    std::vector<stats_t> tx_st (g_cfg.senders), rx_st (g_cfg.receivers);
+    poller_t shared_poller;
     const uint64_t t_start = now_ns ();
-    std::thread rx (receiver_thread, &servers, &recv_stats);
-    std::thread tx (sender_thread, &clients, &send_stats);
+    std::vector<std::thread> rxs, txs;
+    for (size_t r = 0; r < g_cfg.receivers; ++r)
+        rxs.push_back (std::thread (receiver_thread, &servers, r, &rx_st[r]));
+    if (!g_cfg.fixed)
+        for (size_t i = 0; i < client_count; ++i)
+            g_q.push_back (i);
+    for (size_t t = 0; t < g_cfg.senders; ++t) {
+        if (g_cfg.fixed)
+            txs.push_back (std::thread (sender_fixed, &clients, t, &tx_st[t]));
+        else
+            txs.push_back (std::thread (sender_shared, &clients, &shared_poller,
+                                        &tx_st[t]));
+    }
     //  Watchdog on this thread.
     const uint64_t target =
       static_cast<uint64_t> (message_size) * messages_per_client * client_count;
@@ -348,8 +495,15 @@ int main ()
             fprintf (stderr, "timeout after %d s\n", total_timeout_s);
         }
     }
-    tx.join ();
-    rx.join ();
+    for (size_t t = 0; t < txs.size (); ++t)
+        txs[t].join ();
+    for (size_t r = 0; r < rxs.size (); ++r)
+        rxs[r].join ();
+    stats_t send_stats, recv_stats;
+    for (size_t t = 0; t < tx_st.size (); ++t)
+        merge (&send_stats, tx_st[t]);
+    for (size_t r = 0; r < rx_st.size (); ++r)
+        merge (&recv_stats, rx_st[r]);
     const double wall_ms = (now_ns () - t_start) / 1e6;
 
     report ("sender", send_stats);
@@ -362,6 +516,22 @@ int main ()
             (unsigned long long) (send_stats.over[0] + send_stats.over[1]
                                   + send_stats.over[2] + recv_stats.over[0]
                                   + recv_stats.over[1] + recv_stats.over[2]));
+    {
+        std::vector<uint64_t> &v = send_stats.dur[k_send];  //  sorted by report
+        printf ("LOOPBACK_VARIANT name=%s senders=%zu receivers=%zu assign=%s "
+                "size=%zu wait=%d clients=%zu ok=%d send_calls=%zu "
+                "send_p50_us=%.1f send_p99_us=%.1f send_max_ms=%.3f "
+                "over_100ms=%llu wall_ms=%.3f\n",
+                name.c_str (), g_cfg.senders, g_cfg.receivers,
+                g_cfg.fixed ? "fixed" : "shared", g_cfg.send_size,
+                g_cfg.kq_wait ? 1 : 0, client_count, ok ? 1 : 0, v.size (),
+                pct (v, 0.5) / 1e3, pct (v, 0.99) / 1e3,
+                (v.empty () ? 0 : v.back ()) / 1e6,
+                (unsigned long long) (send_stats.over[0] + send_stats.over[1]
+                                      + send_stats.over[2] + recv_stats.over[0]
+                                      + recv_stats.over[1] + recv_stats.over[2]),
+                wall_ms);
+    }
     fflush (stdout);
     return ok ? 0 : 1;
 }
