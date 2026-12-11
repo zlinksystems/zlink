@@ -3,16 +3,13 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Handlers;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Service;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Streams;
 
 internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 {
-    private static readonly TimeSpan ActorBindingReplacementCloseDelay = TimeSpan.FromMilliseconds(
-        100
-    );
-
     private readonly ZLinkSessionContext _context;
     private readonly ZLinkAdmissionQueueNode? _admissionQueue;
     private readonly string? _streamName;
@@ -1185,7 +1182,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     private async Task CloseRetiredSessionAfterGraceAsync(ActorBindingReplacementIdentity identity)
     {
-        await Task.Delay(ActorBindingReplacementCloseDelay, _timeProvider).ConfigureAwait(false);
+        await Task.Delay(ZLinkServiceRuntimeRules.ActorBindingReplacementCloseDelay, _timeProvider)
+            .ConfigureAwait(false);
         await CloseRetiredSessionIfExactAsync(identity).ConfigureAwait(false);
     }
 

@@ -1,0 +1,28 @@
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+
+namespace Zlink.Framework.Runtime.Service;
+
+internal static class ZLinkServiceRuntimeRules
+{
+    internal static readonly uint MaximumCompleteMessageBytes = checked((uint)ReadNumber(
+        "complete-message-bound-integrity", 2
+    ));
+
+    internal static readonly TimeSpan ActorBindingReplacementCloseDelay = TimeSpan.FromMilliseconds(
+        ReadNumber("callback-terminal-then-fixed-100ms-delay-then-framework-close", 2)
+    );
+
+    internal static readonly TimeSpan ActorCreationTerminalRetention = TimeSpan.FromMilliseconds(
+        ReadNumber("actor-create-terminal-operation-integrity", 3)
+    );
+
+    private static long ReadNumber(string name, int index)
+    {
+        foreach (var rule in ServiceWireValidator.RUNTIME_RULES)
+        {
+            if (StringComparer.Ordinal.Equals(rule.Name, name))
+                return rule.Tuple[index].Number!.Value;
+        }
+        throw new InvalidOperationException($"The generated service wire rule '{name}' is missing.");
+    }
+}

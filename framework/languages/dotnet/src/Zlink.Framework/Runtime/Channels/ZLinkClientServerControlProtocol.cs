@@ -179,10 +179,8 @@ internal static class ZLinkClientServerControlProtocol
     private static string ToWireSecurityIdentity(string identity) =>
         ZLinkTransportSecurityIdentity.ToAdmissionIdentity(identity);
 
-    private static readonly uint MaximumMessageBytes = checked((uint)ServiceWireValidator
-        .RUNTIME_RULES.ToArray().Single(static rule => rule.Name == "complete-message-bound-integrity")
-        .Tuple[2].Number!.Value);
-
     internal static uint NormalizeMaximumMessageBytes(long configured) =>
-        configured <= 0 ? MaximumMessageBytes : checked((uint)Math.Min(configured, MaximumMessageBytes));
+        configured <= 0
+            ? ZLinkServiceRuntimeRules.MaximumCompleteMessageBytes
+            : checked((uint)Math.Min(configured, ZLinkServiceRuntimeRules.MaximumCompleteMessageBytes));
 }
