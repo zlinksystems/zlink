@@ -6239,7 +6239,7 @@ function actorRootTargetMembership(
 
   // Maintenance preserves the logical PerActor User Spot (§10.2) or uses
   // the target's startup Entry Spot for an Entry member (§10.1).
-  const sourceUserSpot = source?.spotKind === ZLinkSpotKind.User ? source : undefined;
+  const sourceUserSpot = source.spotKind === ZLinkSpotKind.User ? source : undefined;
   const spotId = sourceUserSpot?.spotId ?? localDescriptor?.entrySpotId;
   const spotGeneration = sourceUserSpot?.spotGeneration ?? localDescriptor?.lifecycleGeneration;
   if (spotId === undefined || spotGeneration === undefined) {
@@ -6995,7 +6995,7 @@ function previousActorMembership(
     authority.payload,
     authority.objectGeneration
   );
-  if (source === undefined || source.spotId === '' || source.spotGeneration === 0n)
+  if (source.spotId === '' || source.spotGeneration === 0n)
     return undefined;
   return {
     previousMembershipSpotId: source.spotId,
@@ -7017,7 +7017,6 @@ function appendCanonicalActorJoinRecovery(
   );
   if (
     actorType === undefined ||
-    sourceAuthority === undefined ||
     sourceAuthority.actor.actorId !== profile.state.actorId ||
     sourceAuthority.actor.objectGeneration !== profile.sourceActorRef.generation ||
     !routingIdsEqual(

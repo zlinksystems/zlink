@@ -307,7 +307,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     }
     this.statefulCapabilities = [...capabilities.values()].sort((left, right) => {
       const kindOrder = statefulKindToWire[left.objectKind] - statefulKindToWire[right.objectKind];
-      return kindOrder || compareServiceWireText(left.stableType, right.stableType);
+      return kindOrder === 0 ? compareServiceWireText(left.stableType, right.stableType) : kindOrder;
     });
     this.spotTypes = [...new Set(options.spotTypes)].sort(compareServiceWireText);
     this.maintenanceWave = options.maintenanceWave;
@@ -2865,7 +2865,7 @@ function decodeMultipartRecord(
   }
   const command = record.command;
   const descriptor = record.payloadDescriptor;
-  const payload = record.parts[1];
+  const payload = record.parts.at(1);
   if (descriptor === undefined || payload === undefined) {
     throw new ServiceWireProtocolError('Application payload requires a descriptor and a frame.');
   }
@@ -3041,7 +3041,7 @@ function decodeStatefulRecord(
         ? []
         : canonicalActorJoinPayload
           ? [Message.from(application.payload)]
-          : decodeApplicationParts(application, application.payload),
+          : decodeMultipart(application.payload),
     ...(stateful.isPending === undefined ? {} : { isPending: stateful.isPending }),
     ...(stateful.deadlineUnixMs === undefined ? {} : { deadlineUnixMs: stateful.deadlineUnixMs }),
     ...(stateful.activationRecord === undefined
