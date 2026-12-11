@@ -11,6 +11,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 public final class ZLinkObjectCreationDeadline {
@@ -18,6 +19,11 @@ public final class ZLinkObjectCreationDeadline {
 
     public static <T> CompletionStage<T> classify(
             CompletionStage<T> creation, long deadlineUnixMs) {
+        return classify(creation, deadlineUnixMs, System::currentTimeMillis);
+    }
+
+    public static <T> CompletionStage<T> classify(
+            CompletionStage<T> creation, long deadlineUnixMs, LongSupplier currentTimeMillis) {
         return creation.exceptionallyCompose(
                 error -> {
                     Throwable cause = error;
@@ -26,7 +32,7 @@ public final class ZLinkObjectCreationDeadline {
                     }
                     if ((cause instanceof CancellationException
                                     || cause instanceof TimeoutException)
-                            && System.currentTimeMillis() >= deadlineUnixMs) {
+                            && currentTimeMillis.getAsLong() >= deadlineUnixMs) {
                         return CompletableFuture.failedFuture(exceeded(cause));
                     }
                     return CompletableFuture.failedFuture(cause);

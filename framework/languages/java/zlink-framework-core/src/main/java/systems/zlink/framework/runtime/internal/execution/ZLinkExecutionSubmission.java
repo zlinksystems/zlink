@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /** Owns the resources for independent Framework submissions and deferred work. */
 public final class ZLinkExecutionSubmission {
@@ -71,16 +72,19 @@ public final class ZLinkExecutionSubmission {
 
     public static <T> CompletableFuture<T> orTimeout(
             CompletableFuture<T> future, long delay, TimeUnit unit) {
+        return orTimeout(future, wake -> scheduleAfter(wake, delay, unit));
+    }
+
+    public static <T> CompletableFuture<T> orTimeout(
+            CompletableFuture<T> future, Function<Runnable, ScheduledFuture<?>> scheduler) {
         if (!future.isDone()) {
             var deadline =
-                    scheduleAfter(
+                    scheduler.apply(
                             () -> {
                                 if (!future.isDone()) {
                                     future.completeExceptionally(new TimeoutException());
                                 }
-                            },
-                            delay,
-                            unit);
+                            });
             future.whenComplete((value, failure) -> deadline.cancel(false));
         }
         return future;

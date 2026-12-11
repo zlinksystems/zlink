@@ -3075,22 +3075,38 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         });
     }
 
-    private static final class InstanceSpotReadDeadline {
+    static final class InstanceSpotReadDeadline {
         private final long deadlineMillis;
+        private final Clock clock;
         private final CompletableFuture<Void> timer;
         private final ZLinkStoreCancellation cancellation = this::isCancellationRequested;
 
         InstanceSpotReadDeadline(long deadlineMillis) {
+            this(
+                    deadlineMillis,
+                    Clock.systemUTC(),
+                    (delay, wake) ->
+                            ZLinkExecutionSubmission.scheduleAfter(
+                                    wake, delay.toMillis(), TimeUnit.MILLISECONDS));
+        }
+
+        InstanceSpotReadDeadline(
+                long deadlineMillis,
+                Clock clock,
+                BiFunction<Duration, Runnable, ScheduledFuture<?>> scheduler) {
             this.deadlineMillis = deadlineMillis;
+            this.clock = clock;
             this.timer = new CompletableFuture<>();
             ZLinkExecutionSubmission.orTimeout(
                     timer,
-                    Math.max(0, deadlineMillis - System.currentTimeMillis()),
-                    TimeUnit.MILLISECONDS);
+                    wake ->
+                            scheduler.apply(
+                                    Duration.ofMillis(Math.max(0, deadlineMillis - clock.millis())),
+                                    wake));
         }
 
         boolean isCancellationRequested() {
-            return timer.isCompletedExceptionally() || System.currentTimeMillis() >= deadlineMillis;
+            return timer.isCompletedExceptionally() || clock.millis() >= deadlineMillis;
         }
 
         CompletionStage<ZLinkAuthorityReadResult> bound(
@@ -3108,7 +3124,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             });
             var bounded =
                     checkedRead.toCompletableFuture().applyToEither(expired, result -> result);
-            return ZLinkObjectCreationDeadline.classify(bounded, deadlineMillis);
+            return ZLinkObjectCreationDeadline.classify(bounded, deadlineMillis, clock::millis);
         }
 
         void close() {
