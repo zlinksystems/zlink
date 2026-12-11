@@ -79,6 +79,8 @@ bool immutable_fields_match (const service_node_descriptor_t &current,
         || current.security_identity != incoming.security_identity
         || current.application_version != incoming.application_version
         || current.protocol_capabilities != incoming.protocol_capabilities
+        || current.spot_types != incoming.spot_types
+        || current.stateful_capabilities != incoming.stateful_capabilities
         || current.object_role != incoming.object_role
         || current.active_capacity_limit != incoming.active_capacity_limit
         || current.pending_capacity_limit != incoming.pending_capacity_limit
@@ -149,7 +151,7 @@ bool service_topology_registry_t::valid_descriptor (const service_node_descripto
                                   descriptor.protocol_capabilities.end ())
                 == descriptor.protocol_capabilities.end ()
            && std::find (descriptor.protocol_capabilities.begin (),
-                         descriptor.protocol_capabilities.end (), protocol::required_capability)
+                         descriptor.protocol_capabilities.end (), route_mesh_required_capability ())
                 != descriptor.protocol_capabilities.end ();
 }
 
