@@ -12,6 +12,7 @@ internal static class ZLinkLocationStoreFailure
                 or ZLinkRelocationTargetSettledException
                 or ZLinkRelocationReplyBatchLimitException
                 or ZLinkRelocationDataLostException
+                or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.DataLost }
                 or ZLinkAuthorityGenerationExhaustedException
             );
 
