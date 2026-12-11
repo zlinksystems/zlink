@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,13 +13,19 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
+import zlink.framework.service.v1.ServiceWireV1;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 final class ZLinkActorSpotRoutePacketsTest {
+    private static final long JOIN_CORRELATION = 42L;
+    private static final int JOIN = ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN_VALUE;
+
     @Test
     void entrySpotJoinMetadataRoundTrips() {
         RoutingId node = RoutingId.from("node");
@@ -135,38 +142,71 @@ final class ZLinkActorSpotRoutePacketsTest {
      */
     @Test
     void admissionReplyRoundTripsAcceptedAndAdvertisedChunkLimit() {
+        var tail = ServiceWireV1.ActorJoinReplyTail.newBuilder()
+                .setCase1(ServiceWireV1.ActorJoinReplyTail.Case1.newBuilder()
+                        .setSpotId("spot-1").setSpotObjectGeneration(3L)
+                        .setMembershipEpoch(5L).setReceiveChunkLimitBytes(32_768))
+                .build();
         try (Message reply = Message.from("payload")) {
-            List<Message> encoded =
-                    ZLinkActorSpotRoutePackets.encodeAdmissionReply(
-                            true, "spot-1", 3L, 5L, 32_768L, reply);
-            try (ZLinkActorSpotRoutePackets.AdmissionReply decoded =
-                    ZLinkActorSpotRoutePackets.decodeAdmissionReply(encoded)) {
-                assertTrue(decoded.accepted());
-                assertEquals("spot-1", decoded.spotId());
-                assertEquals(3L, decoded.spotGeneration());
-                assertEquals(5L, decoded.membershipEpoch());
-                assertEquals(32_768L, decoded.receiveChunkLimitBytes());
-                assertArrayEquals(
-                        "payload".getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                        decoded.reply().toByteArray());
+            var frames = encodeJoinReply(tail, reply);
+            try {
+                assertEquals(2, frames.size());
+                var decoded = readJoinReply(frames);
+                var join = decoded.getTail().getCase2().getJoin();
+                assertTrue(join.hasCase1());
+                assertEquals("spot-1", join.getCase1().getSpotId());
+                assertEquals(3L, join.getCase1().getSpotObjectGeneration());
+                assertEquals(5L, join.getCase1().getMembershipEpoch());
+                assertEquals(32_768L, join.getCase1().getReceiveChunkLimitBytes());
+                var payload = ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(decoded, frames.get(1));
+                try {
+                    assertEquals(1, payload.size());
+                    assertArrayEquals(
+                            "payload".getBytes(StandardCharsets.UTF_8), payload.getFirst().toByteArray());
+                } finally {
+                    Message.closeAll(payload);
+                }
             } finally {
-                encoded.forEach(Message::close);
+                Message.closeAll(frames);
             }
         }
     }
 
     @Test
     void admissionReplyRoundTripsRejected() {
+        var tail = ServiceWireV1.ActorJoinReplyTail.newBuilder()
+                .setCase2(ServiceWireV1.ActorJoinReplyTail.Case2.getDefaultInstance()).build();
         try (Message reply = Message.from(new byte[0])) {
-            List<Message> encoded =
-                    ZLinkActorSpotRoutePackets.encodeAdmissionReply(false, null, 0L, 0L, 0L, reply);
-            try (ZLinkActorSpotRoutePackets.AdmissionReply decoded =
-                    ZLinkActorSpotRoutePackets.decodeAdmissionReply(encoded)) {
-                assertTrue(!decoded.accepted());
-                assertEquals(0, decoded.reply().toByteArray().length);
+            var frames = encodeJoinReply(tail, reply);
+            try {
+                assertEquals(2, frames.size());
+                var decoded = readJoinReply(frames);
+                var join = decoded.getTail().getCase2().getJoin();
+                assertFalse(join.hasCase1());
+                assertTrue(join.hasCase2());
+                var payload = ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(decoded, frames.get(1));
+                try {
+                    assertEquals(1, payload.size());
+                    assertEquals(0, payload.getFirst().toByteArray().length);
+                } finally {
+                    Message.closeAll(payload);
+                }
             } finally {
-                encoded.forEach(Message::close);
+                Message.closeAll(frames);
             }
         }
+    }
+
+    private static List<Message> encodeJoinReply(ServiceWireV1.ActorJoinReplyTail join, Message reply) {
+        var tail = ServiceWireV1.RequestSpecificTail.newBuilder()
+                .setCase2(ServiceWireV1.RequestSpecificTail.Case2.newBuilder().setJoin(join))
+                .build();
+        return ZLinkServiceM6AWireCodec.encodeReplyParts(JOIN_CORRELATION, tail, JOIN, List.of(reply));
+    }
+
+    private static ServiceWireV1.Reply readJoinReply(List<Message> frames) {
+        return ZLinkServiceM6AWireCodec.readReply(
+                frames.getFirst().dataBuffer(), frames.size(), frames.get(1).dataBuffer().remaining(),
+                JOIN, JOIN_CORRELATION);
     }
 }

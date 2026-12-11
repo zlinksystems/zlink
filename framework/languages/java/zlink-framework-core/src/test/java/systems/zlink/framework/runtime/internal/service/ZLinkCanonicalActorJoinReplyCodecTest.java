@@ -65,17 +65,19 @@ final class ZLinkCanonicalActorJoinReplyCodecTest {
             assertThrows(IllegalArgumentException.class, () -> readReply(truncated), name);
         }
 
-        // The routed Spot packet still owns the earlier tail-only representation.
-        var notAdvertised = byName(previous, "actorJoinAcceptedNotAdvertised");
-        byte[] legacyHead = HexFormat.of().parseHex(notAdvertised.path("hex").asText());
-        byte[] tail = Arrays.copyOfRange(legacyHead, 21, legacyHead.length);
-        var spotPacket = new ZLinkCanonicalActorJoinReplyCodec();
-        var decoded = spotPacket.decodeTail(tail);
-        assertEquals(0, decoded.receiveChunkLimitBytes());
-        assertEquals(1, decoded.membershipEpoch());
-        assertEquals("spot-7", decoded.spot().spotId());
-        assertEquals(1, decoded.spot().objectGeneration());
-        assertArrayEquals(tail, spotPacket.encodeTail(decoded));
+    }
+
+    @Test
+    void zeroReceiveChunkLimitRoundTripsProtobufAndFailsValidation() {
+        byte[] head = HexFormat.of().parseHex("a2011a08071001221412120a100a0e0a0673706f742d37100118012000");
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
+        var accepted = record.getReply().getTail().getCase2().getJoin().getCase1();
+        assertEquals(0, accepted.getReceiveChunkLimitBytes());
+        assertEquals(1, accepted.getMembershipEpoch());
+        assertEquals("spot-7", accepted.getSpotId());
+        assertEquals(1, accepted.getSpotObjectGeneration());
+        assertArrayEquals(head, record.toByteArray());
+        assertThrows(IllegalArgumentException.class, () -> readReply(head));
     }
 
     @Test

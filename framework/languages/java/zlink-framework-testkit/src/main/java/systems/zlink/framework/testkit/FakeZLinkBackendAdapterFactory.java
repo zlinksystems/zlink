@@ -7,7 +7,6 @@ import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
-import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinRequest;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinResult;
@@ -937,56 +936,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                 Duration timeout,
                 CompletableFuture<Void> requestAdmission) {
             record("request." + routingId + "." + firstPart(parts));
-            if (isRoutedActorJoinRequest(parts)) {
-                ZLinkActorSpotRoutePackets.TransferRequest request =
-                        ZLinkActorSpotRoutePackets.decodeTransferRequest(parts.get(1));
-                List<Message> routeReply;
-                Message joinedPayload = jsonStringMessage("joined");
-                Message rejectedPayload = Message.from(new byte[0]);
-                Message joinReply = null;
-                List<Message> joinReplyParts = null;
-                try {
-                    boolean accepted = !request.actorId().contains("reject");
-                    if (request.admission()) {
-                        joinReplyParts =
-                                ZLinkActorSpotRoutePackets.encodeAdmissionReply(
-                                        accepted,
-                                        accepted ? "fake-spot" : null,
-                                        accepted ? 1L : 0L,
-                                        accepted ? request.coreMembershipEpoch() + 1 : 0L,
-                                        0L,
-                                        accepted ? joinedPayload : rejectedPayload);
-                        routeReply = joinReplyParts.stream().map(Message::from).toList();
-                    } else {
-                        joinReply =
-                                ZLinkActorSpotRoutePackets.encodeJoinReply(
-                                        true,
-                                        new ZLinkBackendActorRef(
-                                                routingId,
-                                                request.actorId(),
-                                                request.actorGeneration()),
-                                        rejectedPayload);
-                        routeReply = List.of(Message.from(joinReply));
-                    }
-                } finally {
-                    if (joinReply != null) {
-                        joinReply.close();
-                    }
-                    if (joinReplyParts != null) {
-                        joinReplyParts.forEach(Message::close);
-                    }
-                    joinedPayload.close();
-                    rejectedPayload.close();
-                }
-                return requestReply(
-                        CompletableFuture.completedFuture(
-                                new ZLinkBackendReceived(
-                                        Optional.empty(),
-                                        Optional.empty(),
-                                        Optional.empty(),
-                                        routeReply)),
-                        requestAdmission);
-            }
             Message reply = jsonStringMessage("reply");
             try {
                 return requestReply(
@@ -1457,51 +1406,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                             + targetSpotId
                             + "."
                             + firstPart(parts));
-            if (isRoutedActorJoinRequest(parts)) {
-                ZLinkActorSpotRoutePackets.TransferRequest request =
-                        ZLinkActorSpotRoutePackets.decodeTransferRequest(parts.get(1));
-                Message joinedPayload = jsonStringMessage("joined");
-                Message rejectedPayload = Message.from(new byte[0]);
-                Message joinReply = null;
-                List<Message> joinReplyParts = null;
-                try {
-                    boolean accepted = !request.actorId().contains("reject");
-                    if (request.admission()) {
-                        joinReplyParts =
-                                ZLinkActorSpotRoutePackets.encodeAdmissionReply(
-                                        accepted,
-                                        accepted ? targetSpotId : null,
-                                        accepted ? 1L : 0L,
-                                        accepted ? request.coreMembershipEpoch() + 1 : 0L,
-                                        0L,
-                                        accepted ? joinedPayload : rejectedPayload);
-                        return requestReply(
-                                CompletableFuture.completedFuture(
-                                        joinReplyParts.stream().map(Message::from).toList()),
-                                requestAdmission);
-                    }
-                    joinReply =
-                            ZLinkActorSpotRoutePackets.encodeJoinReply(
-                                    true,
-                                    new ZLinkBackendActorRef(
-                                            targetNodeRid,
-                                            request.actorId(),
-                                            request.actorGeneration()),
-                                    rejectedPayload);
-                    return requestReply(
-                            CompletableFuture.completedFuture(List.of(Message.from(joinReply))),
-                            requestAdmission);
-                } finally {
-                    if (joinReply != null) {
-                        joinReply.close();
-                    }
-                    if (joinReplyParts != null) {
-                        joinReplyParts.forEach(Message::close);
-                    }
-                    joinedPayload.close();
-                    rejectedPayload.close();
-                }
-            }
             Message reply = jsonStringMessage("reply");
             try {
                 return requestReply(
@@ -2092,11 +1996,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
 
     private static String firstPart(List<Message> parts) {
         return parts.isEmpty() ? "" : parts.get(0).toUtf8String();
-    }
-
-    private static boolean isRoutedActorJoinRequest(List<Message> parts) {
-        return parts.size() >= 2
-                && ZLinkActorSpotRoutePackets.JOIN_SPOT_PACKET_NAME.equals(firstPart(parts));
     }
 
     private static List<Message> copyMessages(List<Message> parts) {
