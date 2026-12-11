@@ -527,6 +527,8 @@ class KotlinFrameworkExtensionsContractTest {
             )
         }
 
+        override fun submit_sync(): ZLinkActorCreateResult = submit().toCompletableFuture().join()
+
         override fun yield(): CompletionStage<ZLinkActorCreateResult> = submit()
     }
 

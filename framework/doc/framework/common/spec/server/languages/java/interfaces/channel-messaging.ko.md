@@ -211,6 +211,7 @@ public interface systems.zlink.framework.channels.ZLinkFanoutClient {
 }
 public interface systems.zlink.framework.channels.ZLinkFanoutPublishCall {
  public abstract java.util.concurrent.CompletionStage<java.lang.Void> submit();
+ public default void submit_sync();
 }
 public interface systems.zlink.framework.channels.ZLinkMeshChannelRuntimeOptions {
  public abstract int weight();
@@ -220,6 +221,7 @@ public interface systems.zlink.framework.channels.ZLinkPublishCall {
  public default systems.zlink.framework.channels.ZLinkPublishCall metadata(java.lang.String, java.lang.String);
  public default systems.zlink.framework.channels.ZLinkPublishCall metadata(java.util.Map<java.lang.String, java.lang.String>);
  public abstract java.util.concurrent.CompletionStage<java.lang.Void> submit();
+ public default void submit_sync();
 }
 public interface systems.zlink.framework.channels.ZLinkPublishMessageContext extends systems.zlink.framework.ZLinkMessageContext {
  public abstract java.lang.String topic();

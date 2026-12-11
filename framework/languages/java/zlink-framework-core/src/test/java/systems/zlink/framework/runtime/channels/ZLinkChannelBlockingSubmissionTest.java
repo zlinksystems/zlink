@@ -8,6 +8,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.actors.ZLinkActorCreateCall;
+import systems.zlink.framework.actors.ZLinkActorGetOrCreateCall;
+import systems.zlink.framework.actors.ZLinkActorRequestCall;
+import systems.zlink.framework.actors.ZLinkActorSendCall;
+import systems.zlink.framework.actors.ZLinkBoundSessionSendCall;
+import systems.zlink.framework.channels.ZLinkFanoutPublishCall;
+import systems.zlink.framework.channels.ZLinkPublishCall;
 import systems.zlink.framework.channels.ZLinkRequestCall;
 import systems.zlink.framework.channels.ZLinkSendCall;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
@@ -31,6 +38,11 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationC
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
+import systems.zlink.framework.spots.ZLinkSpotCreateCall;
+import systems.zlink.framework.spots.ZLinkSpotGetOrCreateCall;
+import systems.zlink.framework.spots.ZLinkWorkerCall;
+import systems.zlink.framework.streams.ZLinkSessionReplyCall;
+import systems.zlink.framework.streams.ZLinkSessionSendCall;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -60,6 +72,114 @@ final class ZLinkChannelBlockingSubmissionTest {
         // framework/doc/.../languages/java/interfaces/channel-messaging.ko.md:239,275
         assertTrue(send.isDefault());
         assertTrue(request.isDefault());
+        for (var type : addedBlockingCallTypes()) {
+            var method = type.getMethod("submit_sync", syncParameters(type));
+            assertTrue(method.isDefault(), type.getName());
+        }
+    }
+
+    @Test
+    void addedBlockingTerminalsWaitOnApplicationThreadsAndRejectRuntimeTurns() throws Exception {
+        for (var type : addedBlockingCallTypes()) {
+            var parameters = syncParameters(type);
+            var call = completedCall(type);
+            var method = type.getMethod("submit_sync", parameters);
+            Object result =
+                    parameters.length == 0
+                            ? method.invoke(call)
+                            : method.invoke(call, String.class);
+            if (parameters.length != 0) assertEquals("completed", result, type.getName());
+
+            var lane = new ZLinkStateLane(Runnable::run);
+            try {
+                lane.runAsync(
+                                () -> {
+                                    var rejected = completedCall(type);
+                                    var failure =
+                                            assertThrows(
+                                                    ZLinkFrameworkException.class,
+                                                    () -> {
+                                                        try {
+                                                            if (parameters.length == 0)
+                                                                method.invoke(rejected);
+                                                            else
+                                                                method.invoke(
+                                                                        rejected, String.class);
+                                                        } catch (
+                                                                java.lang.reflect
+                                                                                .InvocationTargetException
+                                                                        wrapped) {
+                                                            if (wrapped.getCause()
+                                                                    instanceof
+                                                                    RuntimeException runtime)
+                                                                throw runtime;
+                                                            throw new AssertionError(
+                                                                    wrapped.getCause());
+                                                        } catch (
+                                                                ReflectiveOperationException
+                                                                        reflectionFailure) {
+                                                            throw new AssertionError(
+                                                                    reflectionFailure);
+                                                        }
+                                                    });
+                                    assertInvalid(failure);
+                                })
+                        .toCompletableFuture()
+                        .join();
+            } finally {
+                lane.closeAsync().toCompletableFuture().join();
+            }
+        }
+    }
+
+    private static Class<?>[] syncParameters(Class<?> type) {
+        return type == ZLinkActorRequestCall.class ? new Class<?>[] {Class.class} : new Class<?>[0];
+    }
+
+    private static Class<?>[] addedBlockingCallTypes() {
+        return new Class<?>[] {
+            ZLinkActorCreateCall.class, ZLinkActorGetOrCreateCall.class,
+                    ZLinkActorRequestCall.class,
+            ZLinkActorSendCall.class, ZLinkBoundSessionSendCall.class, ZLinkFanoutPublishCall.class,
+            ZLinkPublishCall.class, ZLinkSpotCreateCall.class, ZLinkSpotGetOrCreateCall.class,
+            ZLinkWorkerCall.class, ZLinkSessionSendCall.class, ZLinkSessionReplyCall.class
+        };
+    }
+
+    private static Object completedCall(Class<?> type) {
+        return Proxy.newProxyInstance(
+                type.getClassLoader(),
+                new Class<?>[] {type},
+                (proxy, method, args) -> {
+                    if (method.isDefault())
+                        return java.lang.reflect.InvocationHandler.invokeDefault(
+                                proxy, method, args);
+                    if (method.getName().equals("submit")) {
+                        Object result = method.getParameterCount() == 1 ? "completed" : null;
+                        if (type == ZLinkActorRequestCall.class) {
+                            var stage = CompletableFuture.completedFuture(result);
+                            return Proxy.newProxyInstance(
+                                    type.getClassLoader(),
+                                    new Class<?>[] {
+                                        systems.zlink.framework.channels.ZLinkRequestStage.class
+                                    },
+                                    (stageProxy, stageMethod, stageArgs) -> {
+                                        if (stageMethod.getName().equals("admitted")) {
+                                            return CompletableFuture.completedFuture(null);
+                                        }
+                                        try {
+                                            return stageMethod.invoke(stage, stageArgs);
+                                        } catch (
+                                                java.lang.reflect.InvocationTargetException
+                                                        failure) {
+                                            throw failure.getCause();
+                                        }
+                                    });
+                        }
+                        return CompletableFuture.completedFuture(result);
+                    }
+                    return null;
+                });
     }
 
     @Test

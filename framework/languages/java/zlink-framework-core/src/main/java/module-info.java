@@ -31,6 +31,8 @@ module systems.zlink.framework {
     exports systems.zlink.framework.runtime.internal.backend to
             zlink.framework.spring.boot.starter,
             zlink.framework.testkit;
+    exports systems.zlink.framework.runtime.internal.calls to
+            zlink.framework.kotlin;
     exports systems.zlink.framework.runtime.internal.diagnostics to
             zlink.framework.kotlin;
     exports systems.zlink.framework.runtime.internal.handlers to

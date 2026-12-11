@@ -1,5 +1,7 @@
 package systems.zlink.framework.channels;
 
+import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
+
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
 
@@ -17,4 +19,8 @@ public interface ZLinkPublishCall {
      * not wait for a remote queue or handler.
      */
     CompletionStage<Void> submit();
+
+    default void submit_sync() {
+        ZLinkBlockingCalls.submit(this::submit);
+    }
 }
