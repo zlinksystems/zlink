@@ -1,3 +1,6 @@
+using Google.Protobuf;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
@@ -11,14 +14,6 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class EntrySpotActorDispatchTests
 {
     private const string RelocatedRoomType = "Tests.InstanceSpot";
-    private static readonly Wire.DecodeContext RelocatedRoomWire = new(
-        null,
-        null,
-        null,
-        4096,
-        4096
-    );
-
     [Theory]
     [InlineData(false, 0)]
     [InlineData(true, 0)]
@@ -60,17 +55,19 @@ public sealed partial class EntrySpotActorDispatchTests
                 ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
                 {
                     ApplicationState = new() { ParticipantId = 1 },
-                }, []);
+                }, default);
                 if (!relay)
                 {
-                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, 1, ZLinkFrozenRecordCodec.Encode(RelocatedRoomRecord(false)));
-                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, 2, ZLinkFrozenRecordCodec.Encode(RelocatedRoomRecord(true)));
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, new(1, RelocatedRoomRecord(false)));
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, new(2, RelocatedRoomRecord(true)));
                 }
                 else if (replayedPrefixCount > 0)
                 {
-                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, 5, ZLinkFrozenRecordCodec.Encode(RelocatedRoomRecord(false)));
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, new(5, RelocatedRoomRecord(false)));
                 }
-                var envelope = ZLinkRelocationEnvelopeCodec.Decode(stream.ToArray());
+                var encoded = stream.ToArray();
+                var envelope = ZLinkRelocationEnvelopeCodec.DecodeOwned(encoded,
+                    expectedStream: ((ulong)encoded.Length, GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(encoded)));
                 var stage = new TargetStage(
                     target,
                     prepared,
@@ -109,27 +106,18 @@ public sealed partial class EntrySpotActorDispatchTests
                             17,
                             0
                         ),
-                        new(
-                            Wire.EncodeFrozenRecord(
-                                RelocatedRoomRecord(false, multipart: true),
-                                RelocatedRoomWire
-                            )
-                        )
+                        RelocatedRoomRecord(false, multipart: true)
                     );
                     var request = data with
                     {
-                        FrozenRecord = new(
-                            Wire.EncodeFrozenRecord(
-                                RelocatedRoomRecord(true, multipart: true),
-                                RelocatedRoomWire
-                            )
-                        ),
+                        FrozenRecord = RelocatedRoomRecord(true, multipart: true),
                     };
                     var batch = new[] { data, request };
+                    var checksum = ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(batch);
                     foreach (var record in batch.Take(replayedPrefixCount).Concat(batch))
                     {
                         Assert.True(
-                            ZLinkServiceWireCodec.TryDecodeRelocationData(
+                            ServiceWireIngressTestDecoders.TryDecodeRelocationData(
                                 ZLinkServiceWireCodec.EncodeRelocationData(record),
                                 out var decoded,
                                 out _
@@ -145,10 +133,7 @@ public sealed partial class EntrySpotActorDispatchTests
                             1,
                             data.Object,
                             2,
-                            ZLinkRelocationBoundaryBatch.ComputeChecksum([
-                                data.FrozenRecord.Encoded,
-                                request.FrozenRecord.Encoded,
-                            ])
+                            checksum
                         )
                     );
                     var held = stage.SnapshotHeldRecords();
@@ -156,8 +141,10 @@ public sealed partial class EntrySpotActorDispatchTests
                         replayedPrefixCount > 0 ? new[] { 6UL, 7UL } : new[] { 1UL, 2UL },
                         held.Select(static job => job.AcceptedSequence)
                     );
-                    Assert.Equal(data.FrozenRecord.Encoded.ToArray(), held[0].Payload.ToArray());
-                    Assert.Equal(request.FrozenRecord.Encoded.ToArray(), held[1].Payload.ToArray());
+                    Assert.Equal(data.FrozenRecord.Head, held[0].RequireFrozenRecord().Head);
+                    Assert.Equal(request.FrozenRecord.Head, held[1].RequireFrozenRecord().Head);
+                    Assert.Equal(data.FrozenRecord.Payload!.Value.ToArray(), held[0].Payload.ToArray());
+                    Assert.Equal(request.FrozenRecord.Payload!.Value.ToArray(), held[1].Payload.ToArray());
                 }
                 var spot = Assert.IsType<RelocatedRoomSpot>(activation.Spot);
                 Assert.Empty(spot.Deliveries);
@@ -170,7 +157,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 )
                 {
                     var journal = ZLinkSpotActivation.DecodeRelocationReplayRecord(job, "entry");
-                    Assert.Equal("v", journal.Metadata.Values["k"]);
+                    Assert.Contains(journal.Metadata!.Items, static item => item.Key == "k" && item.Value == "v");
                     Assert.Equal("source-room", journal.SpotId);
                     var delivery = await activation.AdmitAcceptedRelocationJobAsync(
                         job,
@@ -295,26 +282,20 @@ public sealed partial class EntrySpotActorDispatchTests
             route.TargetNodeRid.RoutingId,
             0
         );
-        var wire = Wire.DecodeFrozenRecord(
-            Assert.Single(Assert.Single(saved.Participants).AcceptedJobs).Payload.ToArray(),
-            RelocatedRoomWire
-        );
-        Assert.Equal(Wire.MeshRecordKind.InstanceSpotActivation, wire.RecordKind);
-        Assert.Equal(
-            request ? Wire.MeshOperationKind.InstanceSpotRequest : Wire.MeshOperationKind.None,
-            wire.OperationKind
-        );
-        Assert.Equal(operation.High, wire.OperationId.High.Value);
-        Assert.Equal(operation.Low, wire.OperationId.Low.Value);
-        var instance = Assert.IsType<Wire.FrozenRecordBodyCase13>(wire.Body);
-        Assert.Equal(
-            route.Authority,
-            Assert.IsType<Wire.InstanceRouteV1Case0>(instance.Route).Authority
-        );
-        Assert.Equal(
-            request ? Wire.InstanceOperationKind.Request : Wire.InstanceOperationKind.Send,
-            instance.OperationKind
-        );
+        var wire = Assert.Single(Assert.Single(saved.Participants).AcceptedJobs).RequireFrozenRecord().Head;
+        Assert.Equal(Pb.FrozenRecordBody.SelectedCaseOneofCase.Case14, wire.Body.SelectedCaseCase);
+        Assert.Equal(request, wire.HasOperationKind);
+        if (request)
+            Assert.Equal(Pb.MeshOperationKind.InstanceSpotRequest, wire.OperationKind);
+        Assert.Equal(operation.High, wire.OperationId?.High ?? 0);
+        Assert.Equal(operation.Low, wire.OperationId?.Low ?? 0);
+        var instance = wire.Body.Case14;
+        Assert.Equal(route.Authority.ObjectGeneration.Value, instance.Route.Case1.Authority.ObjectGeneration);
+        Assert.Equal(route.Authority.OwnerId.Value, instance.Route.Case1.Authority.OwnerId);
+        Assert.Equal(route.Authority.AuthorityOwnerGeneration.Value, instance.Route.Case1.Authority.AuthorityOwnerGeneration);
+        Assert.Equal(route.Authority.LeaseGeneration.Value, instance.Route.Case1.Authority.LeaseGeneration);
+        Assert.Equal(route.Authority.StoreVersion.Value, instance.Route.Case1.Authority.StoreVersion);
+        Assert.Equal(request ? Pb.InstanceOperationKind.Request : Pb.InstanceOperationKind.Send, instance.OperationKind);
     }
 
     private static Wire.InstanceRouteV1Case0 RelocatedRoomRoute() =>
@@ -327,7 +308,7 @@ public sealed partial class EntrySpotActorDispatchTests
             Wire.Bool8.True
         );
 
-    private static Wire.FrozenRecord RelocatedRoomRecord(
+    private static ZLinkServiceWireCodec.FrozenRecord RelocatedRoomRecord(
         bool request,
         bool javaInput = false,
         bool multipart = false
@@ -339,9 +320,17 @@ public sealed partial class EntrySpotActorDispatchTests
             ? """{"value":"request"}"""u8.ToArray()
             : """{"value":"send"}"""u8.ToArray();
         var packetName = request ? "room-query" : "room-packet";
-        Wire.ApplicationPayloadEnvelopeV1 application;
+        var descriptor = new Pb.PayloadDescriptor
+        {
+            PacketName = packetName,
+            ContentType = "application/json",
+        };
         if (javaInput)
-            application = new(new("room-packet"), new("application/octet-stream"), new([3, 5, 8]));
+        {
+            descriptor.PacketName = "room-packet";
+            descriptor.ContentType = "application/octet-stream";
+            payload = [3, 5, 8];
+        }
         else if (multipart)
         {
             using var header = ZLinkEnvelopeCodec.EncodeHeader(
@@ -358,40 +347,47 @@ public sealed partial class EntrySpotActorDispatchTests
                     "source-room"
                 )
             );
-            using var body = Message.From(payload);
-            application = Wire.DecodeApplicationPayloadEnvelopeV1(
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
-                    new[] { header, body }
-                ),
-                RelocatedRoomWire
-            );
+            descriptor = ZLinkServiceWireCodec.FrameworkMultipartDescriptor();
+            payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
+                (ReadOnlyMemory<byte>[])[header.ToArray(), payload]);
         }
-        else
-            application = new(new(packetName), new("application/json"), new(payload));
-        return new(
-            Wire.MeshRecordKind.InstanceSpotActivation,
-            new Wire.FrozenSourceIdentityCase1(
-                Wire.FrozenSourceKind.Spot,
-                new(RoutingId.From("source")),
-                new(7),
-                new("source-owner"),
-                new(11),
-                new("source-room")
-            ),
-            Wire.Bool8.True,
-            new([new(new("k"), new("v"))]),
-            new(new(request ? 1UL << 63 : 0), new(request ? 37UL : 0)),
-            request ? Wire.MeshOperationKind.InstanceSpotRequest : Wire.MeshOperationKind.None,
-            request
-                ? new Wire.FrozenReplyRouteCase4(new(41))
-                : new Wire.FrozenReplyRouteOtherwise(),
-            new Wire.FrozenRecordBodyCase13(
-                RelocatedRoomRoute(),
-                new(7),
-                request ? Wire.InstanceOperationKind.Request : Wire.InstanceOperationKind.Send,
-                application
-            )
-        );
+        var head = new Pb.FrozenRecord
+        {
+            Source = new() { Case2 = new()
+            {
+                SourceNodeRid = ByteString.CopyFromUtf8("source"),
+                SourceNodeGeneration = 7,
+                SourceOwnerId = "source-owner",
+                SourceOwnerLeaseGeneration = 11,
+                SourceSpotId = "source-room",
+            } },
+            Metadata = new() { Items = { new Pb.MetadataEntry { Key = "k", Value = "v" } } },
+            Body = new() { Case14 = new()
+            {
+                Route = new() { Case1 = new()
+                {
+                    TargetNodeRid = ByteString.CopyFromUtf8("target"),
+                    TargetNodeGeneration = 13,
+                    TargetSpotId = "room",
+                    Authority = new()
+                    {
+                        ObjectGeneration = 17, AuthorityOwnerGeneration = 19, LeaseGeneration = 23,
+                        OwnerId = "target-owner", StoreVersion = "store-version",
+                    },
+                    InstanceIntent = false,
+                } },
+                SourceNodeGeneration = 7,
+                OperationKind = request ? Pb.InstanceOperationKind.Request : Pb.InstanceOperationKind.Send,
+                PayloadDescriptor = descriptor,
+            } },
+        };
+        if (request)
+        {
+            head.OperationId = new() { High = 1UL << 63, Low = 37 };
+            head.OperationKind = Pb.MeshOperationKind.InstanceSpotRequest;
+            head.ReplyRoute = new() { Case5 = new() { ReplyRouteId = 41 } };
+        }
+        return new(head, payload);
     }
 
     [Theory]
@@ -399,14 +395,10 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData(true)]
     public void InstanceSpotRelocationReadsJavaReferenceFrozenRecord(bool request)
     {
-        var encoded = Wire.EncodeFrozenRecord(
-            RelocatedRoomRecord(request, javaInput: true),
-            RelocatedRoomWire
-        );
-        var job = ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
-            1,
-            encoded,
-            new((byte)Wire.StatefulObjectKind.InstanceSpot, RelocatedRoomType, "room", 17, 0)
+        var encoded = RelocatedRoomRecord(request, javaInput: true);
+        Assert.Null(ServiceWireValidator.Validate(encoded.Head));
+        var job = ZLinkRelocationEnvelopeCodec.ProjectSavedWork(
+            1, encoded, new((byte)ZLinkPlacementObjectKind.InstanceSpot, RelocatedRoomType, "room", 17, 0)
         );
         var projection = Assert.IsType<ZLinkCanonicalAcceptedRequest>(job.CanonicalRequest);
         Assert.Equal("room", projection.TargetSpotId);
@@ -427,20 +419,22 @@ public sealed partial class EntrySpotActorDispatchTests
         bool request
     )
     {
-        var wire = RelocatedRoomRecord(request, javaInput: true) with
-        {
-            OperationId = new(new(0), new(request ? 0UL : 1UL)),
-        };
-        var encoded = Wire.EncodeFrozenRecord(wire, RelocatedRoomWire);
+        var wire = RelocatedRoomRecord(request, javaInput: true);
+        wire.Head.OperationId = new() { Low = request ? 0UL : 1UL };
+        Assert.NotNull(ServiceWireValidator.Validate(wire.Head));
 
-        Assert.False(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded));
-        Assert.Throws<InvalidDataException>(() =>
-            ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
-                1,
-                encoded,
-                new((byte)Wire.StatefulObjectKind.InstanceSpot, RelocatedRoomType, "room", 17, 0)
-            )
-        );
+        using var stream = new MemoryStream();
+        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream,
+            new Guid("00000000-0000-0001-0000-000000000002"),
+            new((byte)ZLinkPlacementObjectKind.InstanceSpot, RelocatedRoomType, "room", 17, 0), 0);
+        ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
+        {
+            ApplicationState = new() { ParticipantId = 1 },
+        }, default);
+        ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, 1, new(1, wire));
+        var encoded = stream.ToArray();
+        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.DecodeOwned(encoded,
+            expectedStream: ((ulong)encoded.Length, GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(encoded))));
     }
 
     private sealed class RelocatedRoomSpot(IZLinkInstanceSpotContext context) : IZLinkInstanceSpot

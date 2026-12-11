@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Diagnostics;
 using Systems.Zlink.Framework.Runtime.Protocol;
 
@@ -34,7 +35,7 @@ internal static class RawMeshPeerAdmission
                     received.Dispose();
                     throw new Xunit.Sdk.XunitException("Expected a route admission record.");
                 }
-                if (command == ServiceWireConstants.Command.Hello)
+                if (command == WireCommand.Hello)
                 {
                     received.Dispose();
                     Assert.False(sawHello);
@@ -49,7 +50,7 @@ internal static class RawMeshPeerAdmission
                 }
                 else
                 {
-                    if (command != ServiceWireConstants.Command.Admit || response is not null)
+                    if (command != WireCommand.Admit || response is not null)
                     {
                         received.Dispose();
                         throw new Xunit.Sdk.XunitException("Expected one HELLO and one ADMIT.");
@@ -84,7 +85,7 @@ internal static class RawMeshPeerAdmission
                 out _
             )
         );
-        Assert.Equal(ServiceWireConstants.Command.Hello, command);
+        Assert.Equal(WireCommand.Hello, command);
         await SubmitAdmitAsync(
             source,
             meshName,
@@ -104,7 +105,7 @@ internal static class RawMeshPeerAdmission
     {
         using var admit = Message.From(
             ZLinkServiceWireCodec.EncodeRouteAdmission(
-                ServiceWireConstants.Command.Admit,
+                WireCommand.Admit,
                 meshName,
                 sourceEndpoint,
                 lifecycleGeneration,

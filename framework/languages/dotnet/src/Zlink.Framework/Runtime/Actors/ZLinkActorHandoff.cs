@@ -123,7 +123,7 @@ internal static class ZLinkActorHandoffFrames
             );
         return ZLinkCanonicalActorAcceptedJournal
             .Encode(new ZLinkActorAcceptedRecord(frame, source, targetActor), targetActor)
-            .LongLength;
+            .MeasureLength();
     }
 
     private static RoutingId RidOrDefault(byte[] rid) =>

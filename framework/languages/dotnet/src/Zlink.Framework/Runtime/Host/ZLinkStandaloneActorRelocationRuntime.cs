@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Systems.Zlink.Framework.Runtime.Protocol;
@@ -350,9 +351,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     prepare.Coordinator,
                     1,
                     prepare.Object,
-                    new ZLinkServiceWireCodec.FrozenRecord(
-                        ZLinkCanonicalActorAcceptedJournal.Encode(accepted, sourceRef.Value)
-                    )
+                    ZLinkCanonicalActorAcceptedJournal.Encode(accepted, sourceRef.Value)
                 ))
                 .ToArray();
             //  Spec 28 §4.4: the cutover carries the boundary record
@@ -365,9 +364,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 1,
                 prepare.Object,
                 checked((ulong)data.Length),
-                ZLinkRelocationBoundaryBatch.ComputeChecksum(
-                    data.Select(static record => record.FrozenRecord.Encoded)
-                )
+                ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(data)
             );
             var boundaryCanonical = canonical;
             var settlement = await SettleSourceAsync(
@@ -898,7 +895,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ReadOnlyMemory<byte> applicationState,
         IReadOnlyList<ZLinkActorAcceptedRecord> acceptedRecords,
         ZLinkRemoteActorBoundSessionRoute boundSessionRoute,
-        ReadOnlyMemory<byte> remoteJoinRecovery = default,
+        ZLinkActorRelocationRecoveryRecord? remoteJoinRecovery = null,
         ZLinkObjectMaintenancePolicyKind maintenancePolicy =
             ZLinkObjectMaintenancePolicyKind.Snapshot
     )
@@ -947,7 +944,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ReadOnlyMemory<byte> applicationState,
         IReadOnlyList<ZLinkActorAcceptedRecord> acceptedRecords,
         ZLinkRemoteActorBoundSessionRoute boundSessionRoute,
-        ReadOnlyMemory<byte> remoteJoinRecovery = default,
+        ZLinkActorRelocationRecoveryRecord? remoteJoinRecovery = null,
         ZLinkObjectMaintenancePolicyKind maintenancePolicy =
             ZLinkObjectMaintenancePolicyKind.Snapshot
     )
@@ -1010,25 +1007,22 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             )
         );
         var savedWork = new List<ZLinkRelocationQueuedJob>();
-        if (!remoteJoinRecovery.IsEmpty)
-            savedWork.Add(
-                ZLinkActorRemoteJoinRecoverySavedWork.Create(
-                    1,
-                    ZLinkActorRelocationSourceFenceCodec.Decode(
-                        ZLinkCanonicalParticipantRecoveryCodec
-                            .Decode(recovery)
-                            .MembershipMutation.Span
-                    ),
-                    remoteJoinRecovery
-                )
-            );
+        if (remoteJoinRecovery is not null)
+        {
+            if (remoteJoinRecovery.Request.ActorNodeGeneration != sourceFence.NodeGeneration
+                || remoteJoinRecovery.Request.RelocationCoordinatorOwnerId != sourceFence.OwnerId
+                || remoteJoinRecovery.Request.RelocationCoordinatorLeaseGeneration != sourceFence.LeaseGeneration
+                || !remoteJoinRecovery.Request.SourceNodeRid.AsSpan().SequenceEqual(sourceFence.NodeRid.ToBytes()))
+                throw DataLost("Actor Join recovery source fence does not match its frozen record.");
+            savedWork.Add(new(1, ZLinkActorRemoteJoinRecoveryCodec.Create(remoteJoinRecovery)));
+        }
         savedWork.AddRange(
             acceptedRecords
                 .OrderBy(static accepted => accepted.Frame.ArrivalIndex)
                 .Select(
                     (accepted, index) =>
                         new ZLinkRelocationQueuedJob(
-                            checked((ulong)index + (remoteJoinRecovery.IsEmpty ? 1UL : 2UL)),
+                            checked((ulong)index + (remoteJoinRecovery is null ? 1UL : 2UL)),
                             ZLinkCanonicalActorAcceptedJournal.Encode(accepted, sourceActor)
                         )
                 )
@@ -1184,7 +1178,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 cancellationToken
             )
             .ConfigureAwait(false);
-        if (response.SealResult == ServiceWirePilotCodec.SessionSealResult.BindingAbsent)
+        if (response.SealResult == Pb.SessionSealResult.BindingAbsent)
             return null;
         actorState.BindSession(
             normalized.SessionNodeRid,
@@ -1456,7 +1450,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     foreach (var record in stage.TakeVerifiedBoundary(cutover))
                     {
                         var frame = ZLinkCanonicalActorAcceptedJournal
-                            .Decode(record.EncodeReplay(), stage.NextArrivalIndex)
+                            .Decode(record, stage.NextArrivalIndex)
                             .Frame;
                         if (stage.RemoteJoinRequest is not null)
                             stage.ActorState.Handoff.AppendPreparedImport(
@@ -3284,11 +3278,11 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         {
             return jobs.OrderBy(static job => job.AcceptedSequence)
                 .Where(static job =>
-                    !ZLinkActorRemoteJoinRecoverySavedWork.TryDecode(job.Payload.Span, out _, out _)
+                    !job.IsJoinRecovery
                 )
                 .Select(job =>
                     ZLinkCanonicalActorAcceptedJournal
-                        .Decode(job.Payload.Span, checked((long)job.AcceptedSequence))
+                        .Decode(job.RequireFrozenRecord(), checked((long)job.AcceptedSequence))
                         .Accepted
                 )
                 .ToArray();
@@ -3541,7 +3535,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             if (
                 cutover.BoundaryChecksumCrc32c
                 != ZLinkRelocationBoundaryBatch.ComputeChecksum(
-                    batch.Select(static record => record.Encoded)
+                    batch.Select(static record => record.ReceivedBytes
+                        ?? throw DataLost("The boundary record bytes are missing."))
                 )
             )
                 throw DataLost("Command 34 boundary values do not match the received relay batch.");

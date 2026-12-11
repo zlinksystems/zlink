@@ -6,6 +6,8 @@ using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Handlers;
+using Zlink.Framework.Runtime.Service;
+using Command = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -111,9 +113,12 @@ public sealed class RouteCodecTests
         callMetadata.Set("trace-id", "last");
         callMetadata.Set("tenant", "sample");
 
-        var encoded = callMetadata.Encode();
+        var encoded = ZLinkServiceWireCodec.EncodeApplicationRecord(
+            Command.NodeSend, 0, null, callMetadata.Encode(), payloadBytes: 0
+        );
 
-        Assert.True(ZLinkMeshMetadataCodec.TryDecode(encoded.Span, out var decoded));
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 2, out var wire, out _, 0));
+        var decoded = ZLinkMeshMetadataCodec.ProjectWireMetadata(wire.NodeSend.Metadata);
         Assert.Equal("last", decoded.Find("trace-id"));
         Assert.Equal("sample", decoded.Find("tenant"));
         Assert.Equal(2, decoded.Values.Count);
@@ -122,9 +127,10 @@ public sealed class RouteCodecTests
     [Fact]
     public void MeshMetadataCodec_Rejects_A_Malformed_Ingress_Frame()
     {
-        var malformed = new byte[] { 1, 1, 3, (byte)'k' };
+        // A NodeSend with a truncated MetadataEntry key.
+        var malformed = Convert.FromHexString("8201070a050a030a026b");
 
-        Assert.False(ZLinkMeshMetadataCodec.TryDecode(malformed, out _));
+        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(malformed, 2, out _, out _, 0));
     }
 
     [Fact]

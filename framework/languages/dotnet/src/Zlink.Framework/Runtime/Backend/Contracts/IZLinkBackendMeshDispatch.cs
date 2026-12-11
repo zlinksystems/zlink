@@ -36,7 +36,7 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
         ulong? requestSeq,
         Func<IReadOnlyList<Message>, SubmitResult>? reply,
         string? channelName = null,
-        ZLinkMessageMetadata? metadata = null,
+        Protocol.ServiceWireV1.MetadataFrame? wireMetadata = null,
         MeshOperationId operationId = default,
         ulong targetNodeGeneration = 0,
         ulong authorityOwnerGeneration = 0,
@@ -60,7 +60,8 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
         RequestSeq = requestSeq;
         _replyRoute = reply ?? (object?)nativeApplicationReply;
         ChannelName = channelName;
-        Metadata = metadata ?? ZLinkMessageMetadata.Empty;
+        WireMetadata = wireMetadata;
+        Metadata = ZLinkMeshMetadataCodec.ProjectWireMetadata(wireMetadata);
         OperationId = operationId;
         TargetNodeGeneration = targetNodeGeneration;
         AuthorityOwnerGeneration = authorityOwnerGeneration;
@@ -89,6 +90,8 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
     // The immutable application-metadata snapshot decoded from the record's
     // application-metadata frame (S8-06A). Empty when the sender attached none.
     public ZLinkMessageMetadata Metadata { get; }
+
+    internal Protocol.ServiceWireV1.MetadataFrame? WireMetadata { get; }
 
     internal ServiceWireCodec.InstanceRouteV1Case0? ReadyInstanceRoute { get; }
 

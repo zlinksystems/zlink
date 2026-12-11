@@ -10,6 +10,15 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class GeneratedRelocationCodecConformanceTests
 {
+    internal static readonly (ulong Length, uint Checksum) LogicalGoldenManifest = (322, 0x3A09A84E);
+
+    internal static ZLinkRelocationEnvelope DecodeWriterOutput(ZLinkRelocationEnvelope envelope)
+    {
+        var transfer = ZLinkRelocationTransferPayload.Create(envelope, 1024);
+        return ZLinkRelocationEnvelopeCodec.DecodeOwned(
+            transfer.Encoded, expectedStream: (checked((ulong)transfer.TotalLength), transfer.ChecksumCrc32c));
+    }
+
     [Fact]
     public void RelocationEnvelope_RuntimeAndGeneratedCodecsMatchGoldenBytes()
     {
@@ -20,7 +29,7 @@ public sealed class GeneratedRelocationCodecConformanceTests
         Assert.Null(validator.Push(golden));
         Assert.Null(validator.Finish());
 
-        var runtime = ZLinkRelocationEnvelopeCodec.Decode(golden);
+        var runtime = ZLinkRelocationEnvelopeCodec.DecodeOwned(golden, expectedStream: LogicalGoldenManifest);
         Assert.Equal(golden, ZLinkRelocationEnvelopeCodec.Encode(runtime));
     }
 
@@ -33,7 +42,7 @@ public sealed class GeneratedRelocationCodecConformanceTests
                 work.ParticipantId = 4;
             return payload;
         });
-        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.Decode(membershipMutation));
+        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.DecodeOwned(membershipMutation, expectedStream: ((ulong)membershipMutation.Length, ReferenceCrc32C(membershipMutation))));
 
         var timerReferenceMutation = RewriteLogicalGolden((header, payload) =>
         {
@@ -41,11 +50,11 @@ public sealed class GeneratedRelocationCodecConformanceTests
                 tick.TimerName = "xeartbeat";
             return payload;
         });
-        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.Decode(timerReferenceMutation));
+        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.DecodeOwned(timerReferenceMutation, expectedStream: ((ulong)timerReferenceMutation.Length, ReferenceCrc32C(timerReferenceMutation))));
 
         var emptyApplicationStates = RewriteLogicalGolden((header, payload) =>
             header.ApplicationState is null ? payload : null);
-        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.Decode(emptyApplicationStates));
+        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.DecodeOwned(emptyApplicationStates, expectedStream: ((ulong)emptyApplicationStates.Length, ReferenceCrc32C(emptyApplicationStates))));
     }
 
     [Fact]
@@ -87,7 +96,7 @@ public sealed class GeneratedRelocationCodecConformanceTests
         var manifest = ReadCanonicalDurableGolden("relocation-manifest-v2");
 
         var writer = new GoldenTreeStore();
-        var envelope = ZLinkRelocationEnvelopeCodec.DecodeOwned(logicalStream, inventory);
+        var envelope = ZLinkRelocationEnvelopeCodec.DecodeOwned(logicalStream, inventory, LogicalGoldenManifest);
         _ = await ZLinkRelocationTreeStore.PutAsync(
             writer,
             envelope with { Participants = [envelope.Participants[0]] },

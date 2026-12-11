@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Buffers.Binary;
 using Google.Protobuf;
 using Google.Protobuf.Reflection;
@@ -173,7 +174,7 @@ public sealed class ProtobufNativePayloadTests
                     [payload],
                     SendFlags.None,
                     metadata
-                        ? ZLinkMeshMetadataCodec.Encode(new(new Dictionary<string, string> { ["trace"] = "value" }))
+                        ? ZLinkMeshMetadataCodec.CreateWireMetadata(new Dictionary<string, string> { ["trace"] = "value" })
                         : default,
                     TimeSpan.FromSeconds(5),
                     cancelled.Token
@@ -202,33 +203,20 @@ public sealed class ProtobufNativePayloadTests
     [MemberData(nameof(RequestWireCases))]
     public void Native_request_matches_packed_wire(bool metadata, int count, int size)
     {
-        var parts = Enumerable
-            .Range(0, count)
-            .Select(i => Message.From(new byte[size + i]))
-            .ToArray();
+        var inputs = Enumerable.Range(0, count).Select(i => new byte[size + i]).ToArray();
+        var parts = inputs.Select(static bytes => Message.From(bytes)).ToArray();
         var meta = metadata
-            ? ZLinkMeshMetadataCodec.Encode(new(new Dictionary<string, string> { ["trace"] = "value" }))
-            : Array.Empty<byte>();
+            ? ZLinkMeshMetadataCodec.CreateWireMetadata(new Dictionary<string, string> { ["trace"] = "value" })
+            : null;
         try
         {
-            var head = new Pb.ServiceRecord
-            {
-                NodeRequest = new()
-                {
-                    Correlation = long.MaxValue,
-                    PayloadDescriptor = new()
-                    {
-                        PacketName = ServiceWireConstants.FrameworkMultipartPacketName,
-                        ContentType = ServiceWireConstants.FrameworkMultipartContentType,
-                    },
-                    Metadata = metadata ? new() : null,
-                },
-            };
-            if (metadata)
-                head.NodeRequest.Metadata.Items.Add(new Pb.MetadataEntry { Key = "trace", Value = "value" });
-            byte[][] expected = [head.ToByteArray(), ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts)];
+            // Independent protoc ServiceRecord bytes. The payload size is validation context only.
+            var head = Convert.FromHexString(metadata
+                ? "8a015608ffffffffffffffff7f12100a0e0a057472616365120576616c75651a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274"
+                : "8a014408ffffffffffffffff7f1a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274");
+            byte[][] expected = [head, MessagingHotPathWireTests.ReferenceMultipartPayload(inputs)];
             var actual = ZLinkManagedMeshNode.CreateApplicationWire(
-                ServiceWireConstants.Command.NodeRequest,
+                WireCommand.NodeRequest,
                 long.MaxValue,
                 null,
                 parts,
@@ -297,46 +285,65 @@ public sealed class ProtobufNativePayloadTests
     }
 
     [Theory]
-    [InlineData((byte)ServiceWireConstants.Command.NodeSend, 0UL, null)]
-    [InlineData((byte)ServiceWireConstants.Command.NodeRequest, ulong.MaxValue, null)]
-    [InlineData((byte)ServiceWireConstants.Command.ChannelSend, 0UL, "채널")]
-    [InlineData((byte)ServiceWireConstants.Command.ChannelRequest, 1UL, "channel")]
-    public void Native_application_header_shares_the_byte_writer(
+    [InlineData((byte)Pb.ServiceRecord.CommandOneofCase.NodeSend, 0UL, null, "82013A1238", "82014D0A110A0F0A0674656E616E741205616C7068611238")]
+    [InlineData((byte)Pb.ServiceRecord.CommandOneofCase.NodeRequest, (ulong)long.MaxValue, null, "8A014408FFFFFFFFFFFFFFFF7F1A38", "8A015708FFFFFFFFFFFFFFFF7F12110A0F0A0674656E616E741205616C7068611A38")]
+    [InlineData((byte)Pb.ServiceRecord.CommandOneofCase.ChannelSend, 0UL, "채널", "9201420A06ECB184EB84901238", "9201420A06ECB184EB84901238")]
+    [InlineData((byte)Pb.ServiceRecord.CommandOneofCase.ChannelRequest, 1UL, "channel", "9A0145080112076368616E6E656C1A38", "9A0145080112076368616E6E656C1A38")]
+    public void Native_application_header_matches_protoc_bytes(
         byte commandValue,
         ulong correlation,
-        string? channel
+        string? channel,
+        string plainPrefix,
+        string metadataPrefix
     )
     {
-        var command = (ServiceWireConstants.Command)commandValue;
-        foreach (var metadata in new[] { false, true })
+        const string descriptor = "0A175A4C696E6B4672616D65776F726B4D756C746970617274121D6170706C69636174696F6E2F782D7A6C696E6B2D6D756C746970617274";
+        var command = (WireCommand)commandValue;
+        using var part = ZLinkEnvelopeCodec.EncodeHeader(new(
+            ZLinkMessageKind.Request, channel ?? "route", "packet", "application/json",
+            "corr", null, null, null, null));
+        var metadata = new Pb.MetadataFrame
         {
-            using var header = ServiceWireV1FixtureCodec.EncodeApplicationMessage(
-                command,
-                correlation,
-                channel,
-                metadata
-            );
-            Assert.Equal(
-                ServiceWireV1FixtureCodec.EncodeApplication(command, correlation, channel, metadata),
-                header.ToArray()
-            );
+            Items = { new Pb.MetadataEntry { Key = "tenant", Value = "alpha" } },
+        };
+        foreach (var (frame, goldenPrefix) in new[]
+        {
+            ((Pb.MetadataFrame?)null, plainPrefix),
+            (metadata, metadataPrefix),
+        })
+        {
+            var expected = Convert.FromHexString(goldenPrefix + descriptor);
+            var native = ZLinkManagedMeshNode.CreateApplicationWire(command, correlation, channel, [part], frame);
+            try
+            {
+                Assert.Equal(expected, native[0].ToArray());
+                Assert.Equal(expected, ZLinkServiceWireCodec.EncodeApplicationRecord(
+                    command, correlation, channel, frame, native[1].Size));
+                Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    native[0].AsReadOnlySpan(), native.Count, out var decoded, out _, native[1].Size));
+                Assert.Equal(correlation, decoded.NodeRequest?.Correlation ?? decoded.ChannelRequest?.Correlation ?? 0);
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(native);
+            }
         }
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ServiceWireV1FixtureCodec.EncodeApplicationMessage(
-                command,
-                correlation == 0 ? 1UL : 0UL,
-                channel,
-                false
-            )
-        );
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ServiceWireV1FixtureCodec.EncodeApplication(
-                command,
-                correlation == 0 ? 1UL : 0UL,
-                channel,
-                false
-            )
-        );
+
+        if (correlation == 0)
+        {
+            // The schema has no correlation field on one-way records.
+            Assert.DoesNotContain(
+                Pb.ServiceRecord.Descriptor.FindFieldByNumber(commandValue).MessageType.Fields.InFieldNumberOrder(),
+                field => field.Name == "correlation");
+        }
+        else
+        {
+            Assert.Throws<ArgumentException>(() =>
+                ZLinkMessageParts.DisposeAll(
+                    ZLinkManagedMeshNode.CreateApplicationWire(command, 0, channel, [part], null)));
+            Assert.Throws<ArgumentException>(() =>
+                ZLinkServiceWireCodec.EncodeApplicationRecord(command, 0, channel, null, 1));
+        }
     }
 
     [Theory]

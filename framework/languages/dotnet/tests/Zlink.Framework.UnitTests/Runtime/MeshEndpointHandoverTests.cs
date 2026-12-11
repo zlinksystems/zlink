@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Systems.Zlink.Framework.Runtime.Protocol;
@@ -139,7 +140,7 @@ public sealed partial class StatefulServiceRuntimeTests
             using (
                 var header = Message.From(
                     ZLinkServiceWireCodec.EncodeApplicationRecord(
-                        ServiceWireConstants.Command.NodeSend,
+                        WireCommand.NodeSend,
                         0,
                         null,
                         default, 4 + 4 + "reverse-before-ready"u8.Length

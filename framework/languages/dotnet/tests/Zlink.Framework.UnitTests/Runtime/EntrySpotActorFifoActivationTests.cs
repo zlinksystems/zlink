@@ -317,7 +317,7 @@ public sealed partial class EntrySpotActorDispatchTests
                             RecoveryPayload = ZLinkCanonicalParticipantRecoveryCodec.Encode(
                                 recovery with
                                 {
-                                    OperationRecovery = ZLinkActorRemoteJoinRecoveryCodec.Encode(
+                                    OperationRecovery = ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(
                                         join
                                     ),
                                 }

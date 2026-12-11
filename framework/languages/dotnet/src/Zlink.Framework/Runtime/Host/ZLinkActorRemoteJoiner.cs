@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
@@ -988,7 +989,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                 hasBoundSession
                     ? ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(requestTemplate)
                     : default,
-                ZLinkActorRemoteJoinRecoveryCodec.Encode(recovery),
+                recovery,
                 relocationState.ContentType
                 == ZLinkRemoteActorJoinPackets.SnapshotRelocationContentType
                     ? ZLinkObjectMaintenancePolicyKind.Snapshot
@@ -1112,9 +1113,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                         prepare.Coordinator,
                         1,
                         prepare.Object,
-                        new ZLinkServiceWireCodec.FrozenRecord(
-                            ZLinkCanonicalActorAcceptedJournal.Encode(accepted, actorRef)
-                        )
+                        ZLinkCanonicalActorAcceptedJournal.Encode(accepted, actorRef)
                     ))
                     .ToArray();
                 var cutover = new ZLinkServiceWireCodec.RelocationCutoverRecord(
@@ -1124,9 +1123,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                     1,
                     prepare.Object,
                     checked((ulong)boundaryData.Length),
-                    ZLinkRelocationBoundaryBatch.ComputeChecksum(
-                        boundaryData.Select(static item => item.FrozenRecord.Encoded)
-                    )
+                    ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(boundaryData)
                 );
                 var sourceOwner = new ZLinkLocationOwnerToken(
                     sourceAuthoritySnapshot.OwnerId,
@@ -1675,7 +1672,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return response.SealResult == ServiceWirePilotCodec.SessionSealResult.Sealed;
+        return response.SealResult == Pb.SessionSealResult.Sealed;
     }
 
     private async ValueTask AbortBoundSessionRouteSealBestEffortAsync(

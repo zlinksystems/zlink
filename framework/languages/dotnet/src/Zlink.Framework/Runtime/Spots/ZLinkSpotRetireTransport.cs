@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
@@ -321,9 +322,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 prepare.InitiatorRole,
                 prepare.Object,
                 checked((ulong)data.Length),
-                ZLinkRelocationBoundaryBatch.ComputeChecksum(
-                    data.Select(static record => record.FrozenRecord.Encoded)
-                )
+                ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(data)
             );
             await ZLinkStandaloneActorRelocationRuntime
                 .SubmitBoundaryAsync(
@@ -973,7 +972,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             data.SenderRole,
             data.Object,
             sourceNodeRid,
-            ServiceWireConstants.Command.RelocationData
+            WireCommand.RelocationData
         );
         return stage.AppendCanonicalInboundDataAsync(data);
     }
@@ -994,7 +993,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 cutover.SenderRole,
                 cutover.Object,
                 sourceNodeRid,
-                ServiceWireConstants.Command.RelocationCutover
+                WireCommand.RelocationCutover
             );
         }
         catch (ZLinkFrameworkException exception)
@@ -1084,7 +1083,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         byte senderRole,
         ZLinkServiceWireCodec.RelocationObjectRecord relocationObject,
         RoutingId sourceNodeRid,
-        ServiceWireConstants.Command command
+        WireCommand command
     )
     {
         var fence = ZLinkAggregateInventory.RelocationFence(DecodeRelocationId(relocationId));
@@ -2884,18 +2883,19 @@ internal sealed record TargetStage(
                     || (verified is not null && count != (ulong)verified.Length)
                 )
                     throw new InvalidDataException(
-                        $"Command {(byte)ServiceWireConstants.Command.RelocationCutover} boundary count does not match the staged relay batch."
+                        $"Command {(byte)WireCommand.RelocationCutover} boundary count does not match the staged relay batch."
                     );
 
                 var batch = held.Skip(held.Count - (int)count);
                 if (
                     cutover.BoundaryChecksumCrc32c
                     != ZLinkRelocationBoundaryBatch.ComputeChecksum(
-                        batch.Select(static job => job.Payload)
+                        batch.Select(static job => job.RequireFrozenRecord().ReceivedBytes
+                            ?? throw new InvalidDataException("The boundary record bytes are missing."))
                     )
                 )
                     throw new InvalidDataException(
-                        $"Command {(byte)ServiceWireConstants.Command.RelocationCutover} boundary values do not match the staged relay span."
+                        $"Command {(byte)WireCommand.RelocationCutover} boundary values do not match the staged relay span."
                     );
                 if (verified is not null)
                     return;
@@ -3054,15 +3054,15 @@ internal sealed record TargetStage(
                 || Volatile.Read(ref AuthorityPublished) != 0
             )
                 throw new InvalidDataException(
-                    $"Command {(byte)ServiceWireConstants.Command.RelocationData} arrived after target cutover."
+                    $"Command {(byte)WireCommand.RelocationData} arrived after target cutover."
                 );
             // The verified batch receives its accepted sequences at cutover.
-            var job = ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
+            var job = ZLinkRelocationEnvelopeCodec.ProjectSavedWork(
                 order: 0,
-                data.FrozenRecord.EncodeReplay(),
+                data.FrozenRecord,
                 data.Object
             );
-            held.Add(job with { Payload = data.FrozenRecord.Encoded });
+            held.Add(job);
         });
 
     private AbortCleanupPreparation PrepareAbortCleanup()

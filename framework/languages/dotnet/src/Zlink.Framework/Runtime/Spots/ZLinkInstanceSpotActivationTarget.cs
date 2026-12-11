@@ -488,7 +488,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
     public ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
         InstanceSpotActivationOperation operation,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         CancellationToken cancellationToken
     )
@@ -574,11 +574,11 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         monitoring.Snapshot(stableType);
 
     private static ulong PendingBytes(
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload
     )
     {
-        var bytes = checked((ulong)(metadata?.Length ?? 0));
+        var bytes = checked((ulong)(metadata?.CalculateSize() ?? 0));
         foreach (var part in payload)
             bytes = checked(bytes + (ulong)part.Length);
         return bytes;
@@ -586,7 +586,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
     private async Task<Task<InstanceSpotActivationTerminal>> ActivateCoreAsync(
         InstanceSpotActivationOperation operation,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         CancellationToken cancellationToken
     )
@@ -695,7 +695,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         || prior.DeadlineUnixMs != operation.DeadlineUnixMs
                         || !Equals(
                             prior.Metadata is { Items.Count: > 0 } ? prior.Metadata : null,
-                            ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata)
+                            metadata
                         )
                     )
                 )
@@ -1023,7 +1023,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             );
         var payload = parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray();
         ZLinkMessageParts.DisposeAll(parts);
-        var metadata = ZLinkInstanceActivationRecoveryCodec.FromWireMetadata(record.Metadata);
+        var metadata = record.Metadata;
 
         var activation = await catalog
             .TryGetInstanceActivationAsync(
@@ -1156,7 +1156,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         InstanceSpotActivationOperation operation,
         ZLinkServiceWireCodec.RequestSourceFence requestSource,
         ZLinkAuthoritySnapshot authority,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         CancellationToken cancellationToken,
         Func<CancellationToken, ValueTask>? recordTerminal = null
@@ -1181,7 +1181,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         InstanceSpotActivationOperation operation,
         ZLinkServiceWireCodec.RequestSourceFence requestSource,
         ZLinkAuthoritySnapshot authority,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         CancellationToken cancellationToken,
         Func<CancellationToken, ValueTask>? recordTerminal = null

@@ -44,47 +44,51 @@ public sealed class ServiceWireActorJoinReplyCodecTests
     }
 
     [Fact]
-    public void Generated_request_codec_matches_the_golden_and_rejects_malformed_vectors()
+    public void Runtime_request_codec_matches_the_golden_and_rejects_malformed_vectors()
     {
-        using var document = JsonDocument.Parse(File.ReadAllText(RequestGoldenPath()));
-        var root = document.RootElement;
+        using var document = JsonDocument.Parse(File.ReadAllText(
+            Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-request-v2.json")
+        ));
+        var request = new ActorJoinRequest(
+            1, new ActorRef("actor", 2, "mesh", RoutingId.From(new byte[] { 1, 2 })),
+            3, 4, 5, Entry: true, "spot", 6, RoutingId.From(new byte[] { 7, 8 }), 9, 10, 11);
 
-        foreach (var vector in root.GetProperty("valid").EnumerateArray())
+        foreach (var vector in document.RootElement.GetProperty("canonical").EnumerateArray())
         {
-            var expected = vector
-                .GetProperty("framesHex")
-                .EnumerateArray()
-                .Select(static frame => Convert.FromHexString(frame.GetString()!))
-                .ToArray();
-            var encoded = ServiceWirePilotCodec.EncodeActorJoin28(
-                ReadGeneratedRequest(vector.GetProperty("input"))
-            );
-
-            Assert.Equal(expected, encoded);
-            var decoded = ServiceWirePilotCodec.DecodeActorJoin28(expected);
-            Assert.Equal(encoded, ServiceWirePilotCodec.EncodeActorJoin28(decoded));
+            var expected = vector.GetProperty("framesHex").EnumerateArray()
+                .Select(static frame => Convert.FromHexString(frame.GetString()!)).ToArray();
+            var application = vector.GetProperty("name").GetString() switch
+            {
+                "no-payload" => (ZLinkApplicationPayloadEnvelope?)null,
+                "json-payload" => new("actor.join", "application/json", "{\"name\":\"Ada\"}"u8.ToArray()),
+                "non-json-payload" => new("join.bin", "application/x-zlink-test", new byte[] { 0, 255, 16 }),
+                _ => throw new InvalidDataException("Unknown actor join vector."),
+            };
+            Assert.Equal(expected[0], ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application));
+            if (application is { } payload)
+                Assert.Equal(expected[1], payload.Payload.ToArray());
+            else
+                Assert.Single(expected);
         }
 
-        foreach (var vector in root.GetProperty("invalid").EnumerateArray())
+        foreach (var vector in document.RootElement.GetProperty("reject").EnumerateArray())
         {
-            var malformed = vector
-                .GetProperty("framesHex")
-                .EnumerateArray()
-                .Select(static frame => Convert.FromHexString(frame.GetString()!))
-                .ToArray();
-            Assert.Throws<InvalidDataException>(() =>
-                ServiceWirePilotCodec.DecodeActorJoin28(malformed)
-            );
+            var frames = vector.GetProperty("framesHex").EnumerateArray()
+                .Select(static frame => Message.From(Convert.FromHexString(frame.GetString()!))).ToArray();
+            try
+            {
+                Assert.Null(ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin(frames, "mesh"));
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(frames);
+            }
         }
 
-        var nulInActorId = Convert.FromHexString(
-            root.GetProperty("valid")[0].GetProperty("framesHex")[0].GetString()!
-        );
-        // Prefix (5), correlation (8), then text8 length (1).
-        nulInActorId[14] = 0;
-        Assert.Throws<InvalidDataException>(() =>
-            ServiceWirePilotCodec.DecodeActorJoin28([nulInActorId])
-        );
+        // protoc encoding of the golden request with the first actor_id character replaced by NUL.
+        using var nulInActorId = Message.From(Convert.FromHexString(
+            "e2013b0801121a0a050063746f7210021a02010221030000000000000028043005180122190a0473706f7410061a020708210900000000000000280a300b"));
+        Assert.Null(ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin([nulInActorId], "mesh"));
     }
 
     [Fact]
@@ -466,39 +470,6 @@ public sealed class ServiceWireActorJoinReplyCodecTests
         );
         Assert.Equal(golden, reencoded);
     }
-
-    private static string RequestGoldenPath()
-    {
-        return Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-request-v1.json");
-    }
-
-    private static ServiceWirePilotCodec.ActorJoin28 ReadGeneratedRequest(JsonElement input)
-    {
-        var payload = input.TryGetProperty("payload", out var payloadElement)
-            ? new ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1(
-                payloadElement.GetProperty("packetName").GetString()!,
-                payloadElement.GetProperty("contentType").GetString()!,
-                Convert.FromHexString(payloadElement.GetProperty("payloadHex").GetString()!)
-            )
-            : null;
-        return new ServiceWirePilotCodec.ActorJoin28(
-            ulong.Parse(input.GetProperty("correlation").GetString()!),
-            ReadFence(input.GetProperty("actor")),
-            input.GetProperty("entry").GetBoolean(),
-            ReadFence(input.GetProperty("targetSpot")),
-            payload
-        );
-    }
-
-    private static ServiceWirePilotCodec.Fence ReadFence(JsonElement input) =>
-        new(
-            input.GetProperty("id").GetString()!,
-            ulong.Parse(input.GetProperty("generation").GetString()!),
-            Convert.FromHexString(input.GetProperty("targetNodeRidHex").GetString()!),
-            ulong.Parse(input.GetProperty("targetNodeGeneration").GetString()!),
-            ulong.Parse(input.GetProperty("expectedAuthorityOwnerGeneration").GetString()!),
-            ulong.Parse(input.GetProperty("expectedOwnerLeaseGeneration").GetString()!)
-        );
 
     private static byte[] ReadGolden(string section, string name)
     {

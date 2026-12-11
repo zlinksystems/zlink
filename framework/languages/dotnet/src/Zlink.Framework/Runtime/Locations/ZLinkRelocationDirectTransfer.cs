@@ -71,24 +71,6 @@ internal sealed class ZLinkRelocationTransferPayload
         return new ZLinkRelocationTransferPayload(encoded, checked((int)chunkBytes));
     }
 
-    internal static ZLinkRelocationEnvelope DecodeEnvelope(ReadOnlyMemory<byte> encoded)
-    {
-        if (encoded.IsEmpty)
-            throw new ZLinkRelocationDataLostException(
-                "The direct relocation envelope logical stream is empty."
-            );
-        try
-        {
-            return ZLinkRelocationEnvelopeCodec.Decode(encoded.Span);
-        }
-        catch (InvalidDataException)
-        {
-            throw new ZLinkRelocationDataLostException(
-                "The direct relocation envelope logical stream is invalid."
-            );
-        }
-    }
-
     internal ReadOnlyMemory<byte> Chunk(int ordinal)
     {
         if (ordinal < 0 || ordinal >= ChunkCount)
@@ -219,6 +201,19 @@ internal sealed class ZLinkRelocationChunkAssembler : IDisposable
 /// </summary>
 internal static class ZLinkRelocationBoundaryBatch
 {
+    internal static uint EncodeAndComputeChecksum(ZLinkServiceWireCodec.RelocationDataRecord[] records)
+    {
+        var crc = uint.MaxValue;
+        for (var index = 0; index < records.Length; index++)
+        {
+            var record = records[index];
+            var parts = ZLinkServiceWireCodec.EncodeRelocationData(record);
+            ZLinkCrc32C.Append(ref crc, ZLinkServiceWireCodec.ReadFrozenRecordField(parts[0]).Span);
+            records[index] = record with { EncodedParts = parts };
+        }
+        return ~crc;
+    }
+
     internal static uint ComputeChecksum(IEnumerable<ReadOnlyMemory<byte>> frozenRecords)
     {
         ArgumentNullException.ThrowIfNull(frozenRecords);

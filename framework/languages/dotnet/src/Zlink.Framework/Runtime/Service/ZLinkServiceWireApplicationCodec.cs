@@ -3,14 +3,14 @@ using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
-using Command = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireConstants.Command;
+using Command = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.Runtime.Service;
 
 internal static partial class ZLinkServiceWireCodec
 {
     internal static byte[] EncodeApplicationRecord(
-        Command command, ulong correlation, string? channel, ReadOnlyMemory<byte> metadata, long payloadBytes
+        Command command, ulong correlation, string? channel, Pb.MetadataFrame? metadata, long payloadBytes
     )
     {
         var descriptor = FrameworkMultipartDescriptor();
@@ -20,7 +20,7 @@ internal static partial class ZLinkServiceWireCodec
             {
                 NodeSend = new()
                 {
-                    Metadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata),
+                    Metadata = metadata,
                     PayloadDescriptor = descriptor,
                 },
             },
@@ -29,7 +29,7 @@ internal static partial class ZLinkServiceWireCodec
                 NodeRequest = new()
                 {
                     Correlation = correlation,
-                    Metadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata),
+                    Metadata = metadata,
                     PayloadDescriptor = descriptor,
                 },
             },
@@ -54,11 +54,13 @@ internal static partial class ZLinkServiceWireCodec
         var context = new ValidatorContext { FrameCount = 2, PayloadBytes = payloadBytes };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
             throw new ArgumentException($"Invalid application record at {error.Field} ({error.Rule}).");
-        return wire.ToByteArray();
+        var encoded = new byte[wire.CalculateSize()];
+        wire.WriteTo(encoded.AsSpan());
+        return encoded;
     }
 
     internal static byte[] EncodeLogicalMulticastRecord(
-        string channel, string topic, string sourceSpot, ReadOnlyMemory<byte> metadata, long payloadBytes
+        string channel, string topic, string sourceSpot, Pb.MetadataFrame? metadata, long payloadBytes
     ) =>
         EncodeApplicationRecord(
             new Pb.ServiceRecord
@@ -68,7 +70,7 @@ internal static partial class ZLinkServiceWireCodec
                     ChannelName = channel,
                     Topic = topic,
                     SourceSpotId = sourceSpot,
-                    Metadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata),
+                    Metadata = metadata,
                     PayloadDescriptor = FrameworkMultipartDescriptor(),
                 },
             },
@@ -79,6 +81,18 @@ internal static partial class ZLinkServiceWireCodec
         bool request, ulong correlation, MeshOperationId operation, string sourceSpot,
         string targetSpot, ulong targetSpotGeneration, RoutingId targetNode, ulong targetGeneration,
         ulong authorityGeneration, ulong leaseGeneration, byte hop, long payloadBytes
+    ) => EncodeApplicationRecord(
+        CreateSpotRecord(
+            request, correlation, operation, sourceSpot, targetSpot, targetSpotGeneration,
+            targetNode, targetGeneration, authorityGeneration, leaseGeneration, hop
+        ),
+        payloadBytes
+    );
+
+    private static Pb.ServiceRecord CreateSpotRecord(
+        bool request, ulong correlation, MeshOperationId operation, string sourceSpot,
+        string targetSpot, ulong targetSpotGeneration, RoutingId targetNode, ulong targetGeneration,
+        ulong authorityGeneration, ulong leaseGeneration, byte hop
     )
     {
         var fence = new Pb.SpotRouteFence
@@ -92,7 +106,7 @@ internal static partial class ZLinkServiceWireCodec
         };
         var id = new Pb.OperationId { High = operation.High, Low = operation.Low };
         var descriptor = FrameworkMultipartDescriptor();
-        var wire = request
+        return request
             ? new Pb.ServiceRecord
             {
                 SpotRequest = new()
@@ -109,7 +123,6 @@ internal static partial class ZLinkServiceWireCodec
                     TargetSpot = fence, PayloadDescriptor = descriptor,
                 },
             };
-        return EncodeApplicationRecord(wire, payloadBytes);
     }
 
     internal static long MeasureSpotMessageFollowEncodedBytes(
@@ -124,7 +137,7 @@ internal static partial class ZLinkServiceWireCodec
         ulong leaseGeneration,
         byte hop,
         IReadOnlyList<Message> parts,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         var payloadBytes = checked(
@@ -132,12 +145,12 @@ internal static partial class ZLinkServiceWireCodec
             + ZLinkEnvelopeCodec.MeasureRouteMetadataSizeDelta(parts, metadata)
         );
         // Admission precedes allocation of the outgoing request correlation.
-        var head = EncodeSpotRecord(
+        var head = CreateSpotRecord(
             request, request ? (ulong)ServiceWireValidator.BOUNDS.signed64Max : 0,
             operation, sourceSpot, targetSpot, targetSpotGeneration, targetNode, targetGeneration,
-            authorityGeneration, leaseGeneration, hop, payloadBytes
+            authorityGeneration, leaseGeneration, hop
         );
-        return checked(head.LongLength + payloadBytes);
+        return checked(head.CalculateSize() + payloadBytes);
     }
 
     internal static Pb.BoundSessionTail CreateActorBoundSessionTail(
@@ -152,7 +165,7 @@ internal static partial class ZLinkServiceWireCodec
     internal static byte[] EncodeActorRecord(
         bool request, ulong correlation, MeshOperationId operation, ActorRef actor,
         ulong targetGeneration, ulong authorityGeneration, ulong leaseGeneration, long payloadBytes,
-        byte hop = 0, Pb.BoundSessionTail? boundSession = null, ReadOnlyMemory<byte> metadata = default
+        byte hop = 0, Pb.BoundSessionTail? boundSession = null, Pb.MetadataFrame? metadata = default
     )
     {
         var fence = new Pb.ActorRouteFence
@@ -166,7 +179,6 @@ internal static partial class ZLinkServiceWireCodec
         };
         var id = new Pb.OperationId { High = operation.High, Low = operation.Low };
         var descriptor = FrameworkMultipartDescriptor();
-        var wireMetadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata);
         var wire = request
             ? new Pb.ServiceRecord
             {
@@ -174,7 +186,7 @@ internal static partial class ZLinkServiceWireCodec
                 {
                     Correlation = correlation, Operation = id, MessageFollowHopCount = hop,
                     TargetActor = fence, BoundSessionTail = boundSession,
-                    Metadata = wireMetadata, PayloadDescriptor = descriptor,
+                    Metadata = metadata, PayloadDescriptor = descriptor,
                 },
             }
             : new Pb.ServiceRecord
@@ -183,7 +195,7 @@ internal static partial class ZLinkServiceWireCodec
                 {
                     Operation = id, MessageFollowHopCount = hop,
                     TargetActor = fence, BoundSessionTail = boundSession,
-                    Metadata = wireMetadata, PayloadDescriptor = descriptor,
+                    Metadata = metadata, PayloadDescriptor = descriptor,
                 },
             };
         return EncodeApplicationRecord(wire, payloadBytes);

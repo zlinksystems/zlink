@@ -1,6 +1,6 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Text.Json;
 using Google.Protobuf;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -24,7 +24,7 @@ public sealed class StatefulWireSchemaConformanceTests
                 vector.Header, 2, out var parsed, out var error, vector.PayloadLength
             ), error.ToString());
             var record = ZLinkServiceWireCodec.ProjectStateful(parsed, "mesh");
-            Assert.Equal((ServiceWireConstants.Command)commandId, record.Command);
+            Assert.Equal((WireCommand)commandId, record.Command);
             Assert.Equal(new MeshOperationId(2, 3), record.OperationId);
             Assert.Equal(commandId is 22 or 25 ? 1UL : 0, record.Correlation);
             Assert.Equal(RoutingId.From("dst"), record.TargetNodeRid);
@@ -160,36 +160,45 @@ public sealed class StatefulWireSchemaConformanceTests
     }
 
     [Fact]
-    public void Runtime_text8_encoder_matches_schema_validation()
+    public void Runtime_validates_the_utf8_source_spot_field()
     {
-        foreach (var value in new[]
+        (string Value, bool Accepted)[] cases =
+        [
+            ("valid", true),
+            ("한글", true),
+            (new string('a', 255), true),
+            ("\ud800", false),
+            ("\udc00", false),
+            ("a\0b", false),
+            ("", false),
+            (new string('a', 256), false),
+        ];
+        foreach (var (value, accepted) in cases)
         {
-            "valid", "한글", new string('a', 255), "\ud800", "\udc00", "a\0b", "", new string('a', 256),
-        })
-        {
-            byte[]? expected = null;
-            var generatedError = Record.Exception(() =>
-                expected = ServiceWireCodec.EncodeText8(new(value), ServiceWireCodec.DecodeContext.Empty)
-            );
-            byte[]? actual = null;
-            var runtimeError = Record.Exception(() => actual = ZLinkServiceWireCodec.EncodeText(value));
-            Assert.Equal(generatedError is null, runtimeError is null);
-            if (generatedError is null)
-                Assert.Equal(expected, actual);
-
             foreach (var vector in ReadCanonical())
             {
                 var wire = Pb.ServiceRecord.Parser.ParseFrom(vector.Header);
                 SetSource(wire, value);
-                var statefulError = Record.Exception(() =>
-                    ZLinkServiceWireCodec.EncodeApplicationRecord(wire, vector.PayloadLength)
-                );
-                Assert.Equal(generatedError is null, statefulError is null);
+                if (accepted)
+                {
+                    var encoded = ZLinkServiceWireCodec.EncodeApplicationRecord(wire, vector.PayloadLength);
+                    Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                        encoded, 2, out var parsed, out _, vector.PayloadLength
+                    ));
+                    var projected = ZLinkServiceWireCodec.ProjectStateful(parsed, "mesh");
+                Assert.Equal(value, projected.SourceActor?.ActorId ?? projected.SourceSpotId);
+                }
+                else
+                {
+                    Assert.Throws<ArgumentException>(() =>
+                        ZLinkServiceWireCodec.EncodeApplicationRecord(wire, vector.PayloadLength)
+                    );
+                }
             }
         }
     }
 
-    internal static IEnumerable<(byte[] Header, int PayloadLength, string Name)> ReadCanonical()
+    internal static IEnumerable<(byte[] Header, int PayloadLength, string Name)> ReadCanonical(int? commandId = null)
     {
         using var fixture = JsonDocument.Parse(File.ReadAllText(
             Common.FrameworkTestEnvironment.GetWirePath("golden/stateful-message-v2.json")
@@ -199,69 +208,41 @@ public sealed class StatefulWireSchemaConformanceTests
             var frames = vector.GetProperty("framesHex");
             var header = Convert.FromHexString(frames[0].GetString()!);
             var command = (int)Pb.ServiceRecord.Parser.ParseFrom(header).CommandCase;
-            if (command is 21 or 22 or 24 or 25)
+            if ((command is (int)WireCommand.SpotSend or (int)WireCommand.SpotRequest
+                or (int)WireCommand.ActorSend or (int)WireCommand.ActorRequest)
+                && (commandId is null || command == commandId.Value))
                 yield return (header, frames[1].GetString()!.Length / 2, vector.GetProperty("name").GetString()!);
         }
     }
 
-    internal static IEnumerable<byte[]> ReadFrozenV1Headers(int command)
-    {
-        using var fixture = JsonDocument.Parse(File.ReadAllText(
-            Common.FrameworkTestEnvironment.GetWirePath("golden/stateful-message-v1.json")
-        ));
-        foreach (var vector in fixture.RootElement.GetProperty("valid").EnumerateArray())
-            if (vector.GetProperty("commandId").GetInt32() == command)
-                yield return Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!);
-    }
-
     internal static (long Encode, long Decode, long EncodeOutput, long DecodeOutput)
-        MeasureFrozenV1Header(int command, byte[] header, int calls, int warmup)
+        MeasureCanonicalHeader(byte[] header, int payloadLength, int calls, int warmup)
     {
-        var context = ServiceWireCodec.DecodeContext.Empty;
-        return command switch
-        {
-            21 => Measure(
-                () => ServiceWireCodec.DecodeSpotSend21Header(header, context),
-                value => ServiceWireCodec.EncodeSpotSend21Header(value, context),
-                static value => (value.SourceSpotId.Value,
-                    value.TargetSpot.Spot.SpotId.Value, value.TargetSpot.TargetNodeRid.RoutingId.Size)
-            ),
-            22 => Measure(
-                () => ServiceWireCodec.DecodeSpotRequest22Header(header, context),
-                value => ServiceWireCodec.EncodeSpotRequest22Header(value, context),
-                static value => (value.SourceSpotId.Value,
-                    value.TargetSpot.Spot.SpotId.Value, value.TargetSpot.TargetNodeRid.RoutingId.Size)
-            ),
-            24 => Measure(
-                () => ServiceWireCodec.DecodeActorSend24Header(header, context),
-                value => ServiceWireCodec.EncodeActorSend24Header(value, context),
-                static value => (value.SourceActor.ActorId.Value,
-                    value.TargetActor.Actor.ActorId.Value, value.TargetActor.TargetNodeRid.RoutingId.Size)
-            ),
-            25 => Measure(
-                () => ServiceWireCodec.DecodeActorRequest25Header(header, context),
-                value => ServiceWireCodec.EncodeActorRequest25Header(value, context),
-                static value => (value.SourceActor.ActorId.Value,
-                    value.TargetActor.Actor.ActorId.Value, value.TargetActor.TargetNodeRid.RoutingId.Size)
-            ),
-            _ => throw new ArgumentOutOfRangeException(nameof(command)),
-        };
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            header, 2, out var wire, out _, payloadLength));
+        Assert.Equal(header, ZLinkServiceWireCodec.EncodeApplicationRecord(wire, payloadLength));
+        var value = ZLinkServiceWireCodec.ProjectStateful(wire, "mesh");
+        var source = value.SourceActor?.ActorId ?? value.SourceSpotId;
+        var target = value.TargetActor.ActorId ?? value.TargetSpotId;
+        var bindingRidLength = value.BoundSession?.SourceSessionRid.Length ?? 0;
+        var decodeOutput = Allocated(() => new byte[value.TargetNodeRid.Size])
+            + Allocated(() => new string('x', source.Length))
+            + Allocated(() => new string('x', target.Length));
+        if (bindingRidLength != 0)
+            decodeOutput += Allocated(() => new byte[bindingRidLength]);
 
-        (long Encode, long Decode, long EncodeOutput, long DecodeOutput) Measure<T>(
-            Func<T> decode, Func<T, byte[]> encode, Func<T, (string? Source, string Target, int Rid)> shape
-        )
+        return (
+            Allocated(() => ZLinkServiceWireCodec.EncodeApplicationRecord(wire, payloadLength)),
+            Allocated(Decode),
+            Allocated(() => new byte[header.Length]),
+            decodeOutput
+        );
+
+        ZLinkServiceWireCodec.StatefulRecord Decode()
         {
-            var value = decode();
-            Assert.Equal(header, encode(value));
-            var (source, target, rid) = shape(value);
-            return (
-                Allocated(() => encode(value)),
-                Allocated(decode),
-                Allocated(() => new byte[header.Length]),
-                Allocated(() => new byte[rid])
-                    + Allocated(() => new string('x', source?.Length ?? 0))
-                    + Allocated(() => new string('x', target.Length))
-            );
+            if (!ZLinkServiceWireCodec.TryDecodeServiceRecord(header, 2, out var received, out _, payloadLength))
+                throw new InvalidOperationException("The golden stateful record was rejected.");
+            return ZLinkServiceWireCodec.ProjectStateful(received, "mesh");
         }
 
         long Allocated<T>(Func<T> run)

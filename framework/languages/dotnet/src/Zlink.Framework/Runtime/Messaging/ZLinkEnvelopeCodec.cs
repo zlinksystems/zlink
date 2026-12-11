@@ -1,3 +1,4 @@
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -12,6 +13,8 @@ using ProtoChannelHeader = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.Chan
 using ProtoChannelKind = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelKind;
 using ProtoFlowOrigin = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.FlowOrigin;
 using ProtoMetadataEntry = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.MetadataEntry;
+
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Messaging;
 
@@ -189,9 +192,10 @@ internal static class ZLinkEnvelopeCodec
     }
 
     internal static Message? AttachRouteMetadata(
-        ref IReadOnlyList<Message> parts, ReadOnlyMemory<byte> encodedMetadata
+        ref IReadOnlyList<Message> parts, Pb.MetadataFrame? encodedMetadata
     )
     {
+        ZLinkMeshMetadataCodec.ValidateWireMetadata(encodedMetadata);
         var header = ProjectRouteMetadata(parts, encodedMetadata);
         if (header is null)
             return null;
@@ -203,26 +207,23 @@ internal static class ZLinkEnvelopeCodec
     }
 
     internal static long MeasureRouteMetadataSizeDelta(
-        IReadOnlyList<Message> parts, ReadOnlyMemory<byte> encodedMetadata
+        IReadOnlyList<Message> parts, Pb.MetadataFrame? encodedMetadata
     ) =>
         ProjectRouteMetadata(parts, encodedMetadata) is { } header
             ? header.CalculateSize() - parts[0].Size
             : 0;
 
     private static ProtoChannelHeader? ProjectRouteMetadata(
-        IReadOnlyList<Message> parts, ReadOnlyMemory<byte> encodedMetadata
+        IReadOnlyList<Message> parts, Pb.MetadataFrame? encodedMetadata
     )
     {
-        if (encodedMetadata.IsEmpty)
-            return null;
-        if (!ZLinkMeshMetadataCodec.TryDecode(encodedMetadata.Span, out var metadata))
-            throw new InvalidDataException("Invalid RouteMesh application metadata.");
-        if (metadata.Values.Count == 0)
+        if (encodedMetadata is null)
             return null;
 
         var header = ProtoChannelHeader.Parser.ParseFrom(parts[0].AsReadOnlySpan());
         header.Metadata.Clear();
-        WriteMetadata(header, metadata.Values);
+        foreach (var entry in encodedMetadata.Items)
+            header.Metadata.Add(new ProtoMetadataEntry { Key = entry.Key, Value = entry.Value });
         return header;
     }
 
@@ -905,7 +906,7 @@ internal static class ZLinkEnvelopeCodec
         ValidateHeaderString(header, flowId, validateUnicode);
         if (header.Metadata is { Count: > 0 } metadata)
         {
-            var remaining = ServiceWireConstants.MetadataBytes;
+            var remaining = ServiceWireValidator.BOUNDS.metadataBytes;
             foreach (var (key, value) in metadata)
             {
                 if (string.IsNullOrEmpty(key) || value is null)
@@ -924,7 +925,7 @@ internal static class ZLinkEnvelopeCodec
                 )
                     throw new ZLinkEnvelopeProtocolException(
                         header,
-                        $"ZLink envelope metadata exceeds the {ServiceWireConstants.MetadataBytes}-byte limit."
+                        $"ZLink envelope metadata exceeds the {ServiceWireValidator.BOUNDS.metadataBytes}-byte limit."
                     );
             }
         }

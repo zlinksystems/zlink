@@ -4148,7 +4148,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                     sourceSessionRid, binding.BindingGeneration, binding.SessionSequence
                 );
             }
-            applicationMetadata = default;
         }
 
         using var headerPart = Message.From(header);
@@ -4173,7 +4172,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts),
             routeContext.MessageFollowHopCount,
             tail,
-            applicationMetadata
+            routeContext.WireMetadata
         );
         var timeout = RemainingReplyTime(
             routeContext.DeadlineUnixMs, Registration.DefaultRequestTimeout

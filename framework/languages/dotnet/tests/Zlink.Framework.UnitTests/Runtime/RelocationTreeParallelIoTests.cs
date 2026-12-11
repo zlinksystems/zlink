@@ -341,8 +341,9 @@ public sealed class RelocationTreeParallelIoTests
         var encoded = CreateCanonicalEnvelopeWithState(ZLinkRelocationTreeStore.ChunkBytes);
         using var input = new NonSeekableReadStream(encoded);
 
+        var manifest = ((ulong)encoded.Length, GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(encoded));
         var before = GC.GetAllocatedBytesForCurrentThread();
-        var restored = ZLinkRelocationEnvelopeCodec.Decode(input);
+        var restored = ZLinkRelocationEnvelopeCodec.Decode(input, expectedStream: manifest);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         var state = restored.Participants[0].ApplicationState;
@@ -370,8 +371,9 @@ public sealed class RelocationTreeParallelIoTests
         });
         using var input = new NonSeekableReadStream(expanded);
 
+        var manifest = ((ulong)expanded.Length, GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(expanded));
         var before = GC.GetAllocatedBytesForCurrentThread();
-        var restored = ZLinkRelocationEnvelopeCodec.Decode(input);
+        var restored = ZLinkRelocationEnvelopeCodec.Decode(input, expectedStream: manifest);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         var restoredRequest = Assert.IsType<ZLinkCanonicalAcceptedRequest>(

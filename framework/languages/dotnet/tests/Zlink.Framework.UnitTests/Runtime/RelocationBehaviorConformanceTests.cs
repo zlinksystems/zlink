@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
@@ -23,6 +24,8 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -814,7 +817,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         using (
             var hello = Message.From(
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    ServiceWireConstants.Command.Hello,
+                    WireCommand.Hello,
                     RelocationBehaviorHost.MeshName,
                     sessionOwner
                         .Runtime.GetListenerStatus(
@@ -848,9 +851,9 @@ public sealed partial class RelocationBehaviorConformanceTests
                     out _
                 )
             );
-            if (command == ServiceWireConstants.Command.Admit)
+            if (command == WireCommand.Admit)
                 break;
-            Assert.Equal(ServiceWireConstants.Command.Hello, command);
+            Assert.Equal(WireCommand.Hello, command);
         }
         // The raw Session owner can submit after receiving ADMIT, but never answers HELLO.
         Assert.False(Assert.Single(actorNode.MeshPeers()).IsAdmitted);
@@ -920,7 +923,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                             out _
                         )
                     );
-                    Assert.Equal(ServiceWireConstants.Command.Hello, command);
+                    Assert.Equal(WireCommand.Hello, command);
                 }
                 await Task.Delay(1, stop.Token);
             }
@@ -1099,7 +1102,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .AsTask()
                 .WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(
-                ServiceWirePilotCodec.SessionSealResult.Sealed,
+                Pb.SessionSealResult.Sealed,
                 response!.Value.SealResult
             );
             await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1770,7 +1773,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 if (
                     activity.GetTagItem(ZLinkTraceFormat.ActorIdField)?.ToString() == actorId
                     && activity.GetTagItem(ZLinkTraceFormat.PacketNameField)?.ToString()
-                        == nameof(ServiceWireConstants.Command.RelocationPrepare)
+                        == nameof(WireCommand.RelocationPrepare)
                     && activity.GetTagItem(ZLinkTraceFormat.PhaseField)?.ToString()
                         == ZLinkTraceFormat.OutcomeKey(ZLinkMessageFlowOutcome.Sent)
                     && activity.GetTagItem(ZLinkTraceFormat.DetailField)?.ToString()
@@ -5310,17 +5313,18 @@ internal sealed class CanonicalRelocationTransportProbe
     internal Action? OnCanonicalActorJoinSubmitted { get; init; }
     internal Action<RoutingId, UserSpotCloseFence>? OnUserSpotClose { get; init; }
     internal int TargetAbortCallCount => Volatile.Read(ref _targetAbortCallCount);
-    internal Guid RelocationId =>
-        ZLinkRelocationTransferPayload
-            .DecodeEnvelope(
-                (
-                    _preparePayload
-                    ?? throw new InvalidOperationException(
-                        "No canonical prepare payload was captured."
-                    )
-                ).Encoded
-            )
-            .AggregateId;
+    internal Guid RelocationId => DecodeCapturedEnvelope().AggregateId;
+
+    private ZLinkRelocationEnvelope DecodeCapturedEnvelope()
+    {
+        var payload = _preparePayload
+            ?? throw new InvalidOperationException("No canonical prepare payload was captured.");
+        var manifest = _prepare
+            ?? throw new InvalidOperationException("No canonical prepare was captured.");
+        return ZLinkRelocationEnvelopeCodec.DecodeOwned(
+            payload.Encoded, expectedStream: (manifest.PayloadTotalLength, manifest.PayloadChecksumCrc32c));
+    }
+
     private int _targetRollbackDestroyCount;
     private int _activeRollbackDestroyCallbacks;
     internal int ActiveRollbackDestroyCallbacks =>
@@ -5374,14 +5378,7 @@ internal sealed class CanonicalRelocationTransportProbe
             ?? throw new InvalidOperationException("No canonical relocation target was captured.")
         ).PrepareAsync(
             _prepare ?? throw new InvalidOperationException("No canonical prepare was captured."),
-            ZLinkRelocationTransferPayload.DecodeEnvelope(
-                (
-                    _preparePayload
-                    ?? throw new InvalidOperationException(
-                        "No canonical prepare payload was captured."
-                    )
-                ).Encoded
-            ),
+            DecodeCapturedEnvelope(),
             (
                 _prepare
                 ?? throw new InvalidOperationException("No canonical prepare was captured.")
@@ -5401,14 +5398,7 @@ internal sealed class CanonicalRelocationTransportProbe
             //  Direct transfer carries the schema relocation-envelope-v2
             //  logical stream. Decode it through the transfer payload codec
             //  so the probe follows the production wire boundary.
-            ZLinkRelocationTransferPayload.DecodeEnvelope(
-                (
-                    _preparePayload
-                    ?? throw new InvalidOperationException(
-                        "No canonical prepare payload was captured."
-                    )
-                ).Encoded
-            ),
+            DecodeCapturedEnvelope(),
             (
                 _prepare
                 ?? throw new InvalidOperationException("No canonical prepare was captured.")
@@ -5434,14 +5424,7 @@ internal sealed class CanonicalRelocationTransportProbe
                     _prepare.TargetAttemptGeneration + attemptIncrement
                 ),
             },
-            ZLinkRelocationTransferPayload.DecodeEnvelope(
-                (
-                    _preparePayload
-                    ?? throw new InvalidOperationException(
-                        "No canonical prepare payload was captured."
-                    )
-                ).Encoded
-            ),
+            DecodeCapturedEnvelope(),
             _prepareSourceNodeRid,
             new ZLinkCanonicalRelocationPreparationLease(),
             cancellationToken
@@ -5581,23 +5564,17 @@ internal sealed class CanonicalRelocationTransportProbe
         var cutover = _cutover ?? throw new InvalidOperationException("No cutover was captured.");
         Assert.False(ReleaseCutoverSend.Task.IsCompleted);
         Assert.Equal(0UL, cutover.BoundaryRecordCount);
-        await SendDataAsync(
-            transport,
-            _targetNodeRid,
-            new(
-                cutover.RelocationId,
-                cutover.TargetAttemptGeneration,
-                cutover.Coordinator,
-                cutover.SenderRole,
-                cutover.Object,
-                frozen
-            ),
-            CancellationToken.None
-        );
+        ZLinkServiceWireCodec.RelocationDataRecord[] records =
+        [
+            new(cutover.RelocationId, cutover.TargetAttemptGeneration, cutover.Coordinator,
+                cutover.SenderRole, cutover.Object, frozen),
+        ];
+        var checksum = ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(records);
+        await SendDataAsync(transport, _targetNodeRid, records[0], CancellationToken.None);
         _cutover = cutover with
         {
             BoundaryRecordCount = 1,
-            BoundaryChecksumCrc32c = ZLinkRelocationBoundaryBatch.ComputeChecksum([frozen.Encoded]),
+            BoundaryChecksumCrc32c = checksum,
         };
     }
 
@@ -5674,7 +5651,7 @@ internal sealed class CanonicalRelocationTransportProbe
         IReadOnlyList<Message> parts,
         SendFlags flags,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         await transport
@@ -5769,7 +5746,7 @@ internal sealed class CanonicalRelocationTransportProbe
             node.NativeTerminalReplySubmitOverride = (_, command) =>
             {
                 if (
-                    command != ServiceWireConstants.Command.RelocationReady
+                    command != WireCommand.RelocationReady
                     || Interlocked.Exchange(ref probe._failTargetReadyOnce, 0) == 0
                 )
                     return null;
@@ -6046,7 +6023,7 @@ internal class ProbedBackendSpotNode : DispatchProxy
                 (IReadOnlyList<Message>)args[1]!,
                 (SendFlags)args[2]!,
                 (CancellationToken)args[3]!,
-                (ReadOnlyMemory<byte>)args[4]!
+                (Pb.MetadataFrame?)args[4]
             );
         if (
             targetMethod.Name

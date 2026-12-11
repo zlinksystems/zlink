@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
@@ -30,31 +31,31 @@ public sealed partial class StatefulServiceRuntimeTests
     private const int LocalActorPayloadSize = 4096;
 
     [Theory]
-    [InlineData("user-spot-create-v2.json", (byte)ServiceWireConstants.Command.UserSpotCreate)]
-    [InlineData("user-spot-close-v2.json", (byte)ServiceWireConstants.Command.UserSpotClose)]
-    [InlineData("actor-create-v2.json", (byte)ServiceWireConstants.Command.ActorCreate)]
+    [InlineData("user-spot-create-v2.json", (byte)WireCommand.UserSpotCreate)]
+    [InlineData("user-spot-close-v2.json", (byte)WireCommand.UserSpotClose)]
+    [InlineData("actor-create-v2.json", (byte)WireCommand.ActorCreate)]
     public void Runtime_accepts_generated_v2_creation_commands(
         string golden,
         byte wireCommand
     )
     {
-        var command = (ServiceWireConstants.Command)wireCommand;
+        var command = (WireCommand)wireCommand;
         using var document = JsonDocument.Parse(File.ReadAllText(
             Common.FrameworkTestEnvironment.GetWirePath($"golden/{golden}")
         ));
         var frame = Convert.FromHexString(
             document.RootElement.GetProperty("canonical")[0].GetProperty("framesHex")[0].GetString()!
         );
-        if (command == ServiceWireConstants.Command.ActorCreate)
+        if (command == WireCommand.ActorCreate)
         {
-            Assert.True(ZLinkServiceWireCodec.TryDecodeActorCreateOperation(frame, out var decoded, out _));
+            Assert.True(ServiceWireIngressTestDecoders.TryDecodeActorCreateOperation(frame, out var decoded, out _));
             Assert.Equal(frame, ZLinkServiceWireCodec.EncodeActorCreate(decoded.Operation));
         }
         else
         {
-            Assert.True(ZLinkServiceWireCodec.TryDecodeUserSpotOperation(frame, out var decoded, out _));
+            Assert.True(ServiceWireIngressTestDecoders.TryDecodeUserSpotOperation(frame, out var decoded, out _));
             Assert.Equal(command, decoded.Command);
-            Assert.Equal(frame, command == ServiceWireConstants.Command.UserSpotCreate
+            Assert.Equal(frame, command == WireCommand.UserSpotCreate
                 ? ZLinkServiceWireCodec.EncodeUserSpotCreate(decoded.Create)
                 : ZLinkServiceWireCodec.EncodeUserSpotClose(decoded.Close));
         }
@@ -260,7 +261,7 @@ public sealed partial class StatefulServiceRuntimeTests
 
         var encoded = ZLinkServiceWireCodec.EncodeInstanceSpotActivation(
             operation,
-            ZLinkMeshMetadataCodec.Encode(new ZLinkMessageMetadata(
+            ZLinkMeshMetadataCodec.CreateWireMetadata(new ZLinkMessageMetadata(
                 new Dictionary<string, string> { ["key"] = "value" }
             )),
             payloadBytes: 8
@@ -321,14 +322,14 @@ public sealed partial class StatefulServiceRuntimeTests
 
         var encodedCreate = ZLinkServiceWireCodec.EncodeUserSpotCreate(create);
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeUserSpotOperation(
+            ServiceWireIngressTestDecoders.TryDecodeUserSpotOperation(
                 encodedCreate,
                 out var decodedCreate,
                 out var createError
             )
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, createError);
-        Assert.Equal(ServiceWireConstants.Command.UserSpotCreate, decodedCreate.Command);
+        Assert.Equal(WireCommand.UserSpotCreate, decodedCreate.Command);
         Assert.Equal(create, decodedCreate.Create);
 
         var close = new UserSpotCloseOperation(
@@ -341,14 +342,14 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         var encodedClose = ZLinkServiceWireCodec.EncodeUserSpotClose(close);
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeUserSpotOperation(
+            ServiceWireIngressTestDecoders.TryDecodeUserSpotOperation(
                 encodedClose,
                 out var decodedClose,
                 out var closeError
             )
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, closeError);
-        Assert.Equal(ServiceWireConstants.Command.UserSpotClose, decodedClose.Command);
+        Assert.Equal(WireCommand.UserSpotClose, decodedClose.Command);
         Assert.Equal(close, decodedClose.Close);
 
         var createReply = ZLinkServiceWireCodec.EncodeUserSpotCreateReply(
@@ -385,7 +386,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(new UserSpotCloseCompletion(true), closeCompletion);
 
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeUserSpotOperation(
+            ServiceWireIngressTestDecoders.TryDecodeUserSpotOperation(
                 [.. encodedCreate, 0],
                 out _,
                 out var trailingError
@@ -393,7 +394,7 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailingError);
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeUserSpotOperation(
+            ServiceWireIngressTestDecoders.TryDecodeUserSpotOperation(
                 encodedClose.AsSpan(0, encodedClose.Length - 1),
                 out _,
                 out var truncatedError
@@ -1561,7 +1562,7 @@ public sealed partial class StatefulServiceRuntimeTests
             MeshOperationKind.NodeRequest,
             null,
             null,
-            new byte[] { 19, 23, 29 },
+            new Pb.MetadataFrame { Items = { new Pb.MetadataEntry { Key = "k", Value = "v" } } },
             0,
             1,
             0,
@@ -1577,7 +1578,7 @@ public sealed partial class StatefulServiceRuntimeTests
         try
         {
             Assert.Equal(2UL, queued.PayloadBytes);
-            Assert.Equal(2UL + 3UL + ZLinkMeshQueuedRecord.FixedRecordBytes, queued.PendingBytes);
+            Assert.Equal(2UL + 8UL + ZLinkMeshQueuedRecord.FixedRecordBytes, queued.PendingBytes);
         }
         finally
         {
@@ -3752,7 +3753,7 @@ public sealed partial class StatefulServiceRuntimeTests
 
         var unadmittedRecord = infrastructure
             ? ZLinkServiceWireCodec.EncodeRouteAdmission(
-                ServiceWireConstants.Command.Update,
+                WireCommand.Update,
                 "mesh",
                 peerEndpoint,
                 lifecycleGeneration: 1,
@@ -3765,7 +3766,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 ServiceWireConstants.Magic0,
                 ServiceWireConstants.Magic1,
                 ServiceWireConstants.WireMajor,
-                (byte)ServiceWireConstants.Command.SpotSend,
+                (byte)WireCommand.SpotSend,
                 0,
             };
         using var record = Message.From(unadmittedRecord);
@@ -3776,7 +3777,7 @@ public sealed partial class StatefulServiceRuntimeTests
         // fence it before application validation can report a protocol error.
         using var admit = Message.From(
             ZLinkServiceWireCodec.EncodeRouteAdmission(
-                ServiceWireConstants.Command.Admit,
+                WireCommand.Admit,
                 "mesh",
                 peerEndpoint,
                 lifecycleGeneration: 1,
@@ -3793,7 +3794,7 @@ public sealed partial class StatefulServiceRuntimeTests
         using var invalidAdmittedRecord = Message.From(
             infrastructure
                 ? ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    ServiceWireConstants.Command.Update,
+                    WireCommand.Update,
                     "mesh",
                     peerEndpoint,
                     lifecycleGeneration: 2,
@@ -3837,12 +3838,12 @@ public sealed partial class StatefulServiceRuntimeTests
                     out _
                 )
             );
-            Assert.Equal(ServiceWireConstants.Command.Hello, command);
+            Assert.Equal(WireCommand.Hello, command);
         }
         using (
             var targetHello = Message.From(
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    ServiceWireConstants.Command.Admit,
+                    WireCommand.Admit,
                     "mesh",
                     targetEndpoint,
                     lifecycleGeneration: 1,
@@ -4370,10 +4371,7 @@ public sealed partial class StatefulServiceRuntimeTests
             source.Status().AdmittedPeerCount == 1 && target.Status().AdmittedPeerCount == 1
         );
 
-        var metadata = ServiceWireCodec.EncodeMetadataFrame(
-            new ServiceWireCodec.MetadataFrame([new(new("test"), new("9-8"))]),
-            new ServiceWireCodec.DecodeContext(null, null, null, 4096, 4096)
-        );
+        var metadata = new Pb.MetadataFrame { Items = { new Pb.MetadataEntry { Key = "test", Value = "9-8" } } };
         using var firstMessage = Message.From([1, 2, 3]);
         var activation = new InstanceSpotActivationTarget(
             "objects",
@@ -4417,7 +4415,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(operationId, activationTarget.LastOperation.OperationId);
         Assert.Equal(operationId.Low, activationTarget.LastOperation.ReplyRouteId);
         Assert.Equal(source.RoutingId, activationTarget.LastOperation.SourceNodeRid);
-        Assert.Equal(metadata, activationTarget.LastMetadata.ToArray());
+        Assert.Equal(metadata, activationTarget.LastMetadata);
         Assert.Equal([1, 2, 3], activationTarget.LastPayload.Single().ToArray());
     }
 
@@ -4568,10 +4566,7 @@ public sealed partial class StatefulServiceRuntimeTests
             && winner.Status().AdmittedPeerCount == 2
         );
 
-        var metadata = ServiceWireCodec.EncodeMetadataFrame(
-            new ServiceWireCodec.MetadataFrame([new(new("test"), new("7-8"))]),
-            new ServiceWireCodec.DecodeContext(null, null, null, 4096, 4096)
-        );
+        var metadata = new Pb.MetadataFrame { Items = { new Pb.MetadataEntry { Key = "test", Value = "7-8" } } };
         using var firstMessage = Message.From([4, 5, 6]);
         var activation = new InstanceSpotActivationTarget(
             "objects",
@@ -4857,7 +4852,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(1, target.RetainedUserSpotOperationCount);
 
         var replay = new ZLinkServiceWireCodec.UserSpotOperationRecord(
-            ServiceWireConstants.Command.UserSpotCreate,
+            WireCommand.UserSpotCreate,
             new UserSpotCreateOperation(
                 999,
                 operationId,
@@ -4988,7 +4983,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(1, target.RetainedUserSpotOperationCount);
 
         var replay = new ZLinkServiceWireCodec.UserSpotOperationRecord(
-            ServiceWireConstants.Command.UserSpotCreate,
+            WireCommand.UserSpotCreate,
             new UserSpotCreateOperation(
                 131,
                 operationId,
@@ -5550,7 +5545,7 @@ public sealed partial class StatefulServiceRuntimeTests
     {
         public async ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
             InstanceSpotActivationOperation operation,
-            ReadOnlyMemory<byte>? metadata,
+            Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
             CancellationToken cancellationToken
         )
@@ -5583,7 +5578,7 @@ public sealed partial class StatefulServiceRuntimeTests
 
         public ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
             InstanceSpotActivationOperation operation,
-            ReadOnlyMemory<byte>? metadata,
+            Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
             CancellationToken cancellationToken
         )
@@ -5599,20 +5594,20 @@ public sealed partial class StatefulServiceRuntimeTests
 
         internal int Count => Volatile.Read(ref _count);
         internal InstanceSpotActivationOperation LastOperation { get; private set; }
-        internal ReadOnlyMemory<byte> LastMetadata { get; private set; }
+        internal Pb.MetadataFrame? LastMetadata { get; private set; }
         internal IReadOnlyList<ReadOnlyMemory<byte>> LastPayload { get; private set; } =
             Array.Empty<ReadOnlyMemory<byte>>();
 
         public ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
             InstanceSpotActivationOperation operation,
-            ReadOnlyMemory<byte>? metadata,
+            Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
             CancellationToken cancellationToken
         )
         {
             cancellationToken.ThrowIfCancellationRequested();
             LastOperation = operation;
-            LastMetadata = metadata ?? ReadOnlyMemory<byte>.Empty;
+            LastMetadata = metadata;
             LastPayload = payload;
             Interlocked.Increment(ref _count);
             return ValueTask.FromResult(
@@ -5629,7 +5624,7 @@ public sealed partial class StatefulServiceRuntimeTests
     {
         public ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
             InstanceSpotActivationOperation operation,
-            ReadOnlyMemory<byte>? metadata,
+            Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
             CancellationToken cancellationToken
         ) =>
@@ -5659,7 +5654,7 @@ public sealed partial class StatefulServiceRuntimeTests
 
         public async ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
             InstanceSpotActivationOperation operation,
-            ReadOnlyMemory<byte>? metadata,
+            Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
             CancellationToken cancellationToken
         )

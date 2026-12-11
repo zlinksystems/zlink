@@ -1,6 +1,8 @@
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
 
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.Runtime.Host;
 
 internal sealed class ZLinkSpotRouteRouterDispatcher(Func<ZLinkFrameworkComponentState> getState)
@@ -15,7 +17,7 @@ internal sealed class ZLinkSpotRouteRouterDispatcher(Func<ZLinkFrameworkComponen
         ulong ownerLeaseGeneration,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
+        Pb.MetadataFrame? metadata = default,
         Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
             null
     )
@@ -46,7 +48,7 @@ internal sealed class ZLinkSpotRouteRouterDispatcher(Func<ZLinkFrameworkComponen
         ulong authorityOwnerGeneration,
         ulong ownerLeaseGeneration,
         IReadOnlyList<Message> parts,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         return ResolveMeshNode(routerChannelId)
@@ -73,7 +75,7 @@ internal sealed class ZLinkSpotRouteRouterDispatcher(Func<ZLinkFrameworkComponen
         IReadOnlyList<Message> parts,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
+        Pb.MetadataFrame? metadata = default,
         Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
             null,
         ZLinkRequestAdmission? requestAdmission = null

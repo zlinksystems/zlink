@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Messaging;
@@ -528,7 +529,7 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
         Assert.Equal(SubmitResult.Backpressured, blocked.Result);
         using var request = Message.From(AdmissionPair.Payload(100));
         var wire = ZLinkManagedMeshNode.CreateApplicationWire(
-            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireConstants.Command.NodeRequest,
+            WireCommand.NodeRequest,
             1,
             null,
             [request],

@@ -1113,12 +1113,13 @@ public sealed class StandaloneActorRelocationRuntimeTests
             .Concat(new byte[sizeof(uint)])
             .ToArray();
         Assert.Throws<InvalidDataException>(() =>
-            ZLinkRelocationEnvelopeCodec.Decode(obsoleteTerminalVector)
+            ZLinkRelocationEnvelopeCodec.DecodeOwned(obsoleteTerminalVector, expectedStream: ((ulong)obsoleteTerminalVector.Length,
+                GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(obsoleteTerminalVector)))
         );
         Assert.Equal(
             sourceActor,
             ZLinkCanonicalActorAcceptedJournal
-                .Decode(participant.AcceptedJobs[0].Payload.Span, 1)
+                .Decode(participant.AcceptedJobs[0].RequireFrozenRecord(), 1)
                 .TargetActor
         );
     }

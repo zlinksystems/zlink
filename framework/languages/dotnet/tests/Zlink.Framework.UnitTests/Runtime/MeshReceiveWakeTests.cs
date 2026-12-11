@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Collections.Concurrent;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Xunit.Abstractions;
@@ -1560,7 +1561,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             using var payload = Message.From(new byte[] { 1 });
             var payloadBytes = ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength([payload]);
             var head = ZLinkServiceWireCodec.EncodeApplicationRecord(
-                ServiceWireConstants.Command.NodeSend, 0, null, default, payloadBytes
+                WireCommand.NodeSend, 0, null, default, payloadBytes
             );
             // The baseline retains the one uncontended source lane turn that reads
             // route currency and generation together, the shared ServiceRecord

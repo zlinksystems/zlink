@@ -264,72 +264,24 @@ public sealed partial class EntrySpotActorDispatchTests
             )
         )
             return;
-        using var services = new ServiceCollection().BuildServiceProvider();
-        var registration = new ZLinkFrameworkRegistration();
-        var runtime = new ZLinkFrameworkRuntime(
-            services,
-            new ThrowingBackendAdapterFactory(),
-            registration,
-            new ZLinkHandlerRegistry([]),
-            new ZLinkHandlerDispatcher(
-                services.GetRequiredService<IServiceScopeFactory>(),
-                registration
-            )
-        );
-        await using var activation = new ZLinkUserSpotActivation(
-            runtime,
-            services.CreateAsyncScope(),
-            new CapturingSpot(),
-            "metadata-target",
-            RoutingId.From("node"),
-            "node",
-            "channel",
-            TimeSpan.FromSeconds(5)
-        );
-        var source = RoutingId.From("metadata-source");
-        var operationId = new MeshOperationId(1, 1);
-        var operation = new InstanceSpotActivationOperation(
-            new InstanceSpotActivationTarget(
-                "channel",
-                RoutingId.From("node"),
-                1,
-                "metadata-target",
-                "type",
-                "version"
-            ),
-            source,
-            1,
-            "source-spot",
-            operationId,
-            true,
-            1,
-            checked((ulong)DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds())
+        // The golden recovery record was re-encoded with protoc to duplicate a
+        // metadata key. The envelope length and CRC-32C were computed independently.
+        var malformed = Convert.FromHexString(
+            "5a4c4941020000000000b20a0673706f742d31120571756573741a046d61696e2206746172676574290700000000000000320c64657363726970746f722d39"
+            + "3a06736f757263654103000000000000004a05656e74727950035a0b09000000000000000010096202080b6880d095ffbc31721f0a0c0a0574726163651203616263"
+            + "0a0f0a05747261636512067365636f6e647a1f0a0b71756573742e737461727412106170706c69636174696f6e2f6a736f6e8201077b2278223a317dea61867f"
         );
         using var probe = new MessageFinalizerProbe();
-        var count = await probe.CountAsync(async () =>
+        var count = await probe.CountAsync(() =>
         {
             for (var index = 0; index < 16; index++)
             {
-                var error = await Assert.ThrowsAsync<ArgumentException>(() =>
-                    activation
-                        .AdmitDurableActivationAsync(
-                            operationId,
-                            source,
-                            "source-spot",
-                            new ZLinkServiceWireCodec.RequestSourceFence("owner", 1, source, 1),
-                            1,
-                            1,
-                            1,
-                            new ReadOnlyMemory<byte>[] { new byte[] { 1 }, new byte[] { 2 } },
-                            new byte[] { 255 },
-                            true,
-                            CancellationToken.None,
-                            operation
-                        )
-                        .AsTask()
+                var error = Assert.Throws<InvalidDataException>(() =>
+                    ZLinkInstanceActivationRecoveryCodec.Decode(malformed)
                 );
-                Assert.Equal("metadata", error.ParamName);
+                Assert.Contains("metadata-frame-items-order", error.Message, StringComparison.Ordinal);
             }
+            return Task.CompletedTask;
         });
         Assert.Equal(0, count);
     }

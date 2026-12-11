@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -744,11 +745,11 @@ public sealed class MeshReceiveHandoffTests
                         header, result.Parts.Count, out var record, out _,
                         result.Parts.Count == 2 ? result.Parts[1].Size : null
                     )
-                    && (ServiceWireConstants.Command)record.CommandCase
+                    && record.CommandCase
                         == (
                             channelRequests
-                                ? ServiceWireConstants.Command.ChannelRequest
-                                : ServiceWireConstants.Command.NodeSend
+                                ? WireCommand.ChannelRequest
+                                : WireCommand.NodeSend
                         )
                 )
                 {

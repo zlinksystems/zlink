@@ -213,7 +213,8 @@ public sealed partial class HostRelocationSealStageTests
             "owner",
             4
         );
-        var binding = ZLinkSessionRelocationWire.CaptureBinding(source)! with { ParticipantId = 3 };
+        var binding = ZLinkSessionRelocationWire.CaptureBinding(source)!;
+        binding.ParticipantId = 3;
         var participant = new ZLinkRelocationParticipantEnvelope(
             ZLinkActorAuthorityPayloadCodec.AuthorityKey("actor"),
             ZLinkPlacementObjectKind.Actor,

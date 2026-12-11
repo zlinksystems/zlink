@@ -174,7 +174,10 @@ internal sealed class ZLinkSerialWorkItem
             throw new InvalidOperationException(
                 "Only accepted work can create a relocation record."
             );
-        return new ZLinkAcceptedWorkRecord(AcceptedSequence, AcceptedPayload);
+        return new ZLinkAcceptedWorkRecord(AcceptedSequence, AcceptedPayload)
+        {
+            State = AcceptedState,
+        };
     }
 
     public void ReleaseForRelocation(Action<Exception> onUnhandledException)
@@ -466,8 +469,8 @@ internal enum ZLinkSerialWorkItemResult
 
 internal sealed record ZLinkAcceptedWorkRecord(ulong AcceptedSequence, ReadOnlyMemory<byte> Payload)
 {
-    public ZLinkAcceptedWorkRecord Snapshot()
-    {
-        return new ZLinkAcceptedWorkRecord(AcceptedSequence, Payload.ToArray());
-    }
+    internal object? State { get; init; }
+
+    public ZLinkAcceptedWorkRecord Snapshot() =>
+        this with { Payload = Payload.ToArray() };
 }

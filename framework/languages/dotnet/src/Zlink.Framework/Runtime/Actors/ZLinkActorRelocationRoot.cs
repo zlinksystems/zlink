@@ -67,13 +67,13 @@ internal static class ZLinkActorRelocationRoot
                 throw new InvalidDataException();
             frames = participant
                 .AcceptedJobs.Where(static job =>
-                    !ZLinkActorRemoteJoinRecoverySavedWork.TryDecode(job.Payload.Span, out _, out _)
+                    !job.IsJoinRecovery
                 )
                 .OrderBy(static job => job.AcceptedSequence)
                 .Select(
                     (job, index) =>
                         ZLinkCanonicalActorAcceptedJournal
-                            .Decode(job.Payload.Span, checked((long)index))
+                            .Decode(job.RequireFrozenRecord(), checked((long)index))
                             .Frame
                 )
                 .ToArray();

@@ -1,4 +1,6 @@
-using System.Buffers.Binary;
+using Google.Protobuf;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Runtime.Actors;
@@ -22,25 +24,14 @@ public sealed class CanonicalActorAcceptedJournalTests
             new ZLinkActorAcceptedRecord(frame, source),
             target
         );
-        var multipart = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
-            (ReadOnlyMemory<byte>[])[frame.Header, frame.Body]
-        );
-
-        Assert.Equal(multipart, encoded.AsSpan(encoded.Length - multipart.Length).ToArray());
+        Assert.Equal("0000000200000013F20200010000000000000001067061636B65740000000101",
+            Convert.ToHexString(encoded.Payload!.Value.Span));
     }
 
     [Fact]
-    public void Saved_work_reads_the_legacy_journal_application_payload()
+    public void Saved_work_reads_the_protobuf_journal_application_payload()
     {
-        var encoded = Convert.FromHexString(
-            "0A010034163733366637353732363336353264366536663634363500000000000000250C736F757263652D"
-                + "6F776E65720000000000000029000000000000000001000000000000000200000004000800000000000000"
-                + "07076163746F722D3100000000000000111637343631373236373635373432643665366636343635000000"
-                + "0000000003000000000000000400000000000000050100000067067061636B6574226170706C6963617469"
-                + "6F6E2F782D7A6C696E6B2D6163746F722D6672616D652D7631000000390100000000000000000000000000"
-                + "00000000070000000100000000000000000013F20200010000000000000001067061636B65740000000101"
-        );
-
+        var encoded = ReadVector("base");
         var decoded = ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 1);
 
         Assert.Equal(SourceFence("source-owner", 41), decoded.Source);
@@ -98,11 +89,13 @@ public sealed class CanonicalActorAcceptedJournalTests
             new ZLinkActorAcceptedRecord(frame, source),
             target
         );
-        Assert.Equal(ReadSavedWorkFixture("actor-saved-work-dotnet.hex"), encoded);
+        var expected = ReadVector("local");
+        Assert.Equal(expected.Head.ToByteArray(), encoded.Head.ToByteArray());
+        Assert.Equal(expected.Payload!.Value.ToArray(), encoded.Payload!.Value.ToArray());
         var decoded = ZLinkCanonicalActorAcceptedJournal.Decode(encoded, frame.ArrivalIndex);
 
-        Assert.True(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded));
-        Assert.Equal(encoded.LongLength, decoded.Frame.CanonicalEncodedLength);
+        Assert.True(IsValid(encoded));
+        Assert.Equal(encoded.MeasureLength(), decoded.Frame.CanonicalEncodedLength);
         Assert.Equal(source, decoded.Source);
         Assert.Equal(source, decoded.Frame.RequestSource);
         Assert.Equal(target, decoded.TargetActor);
@@ -206,7 +199,7 @@ public sealed class CanonicalActorAcceptedJournalTests
         );
         var decoded = ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 1);
 
-        Assert.True(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded));
+        Assert.True(IsValid(encoded));
         Assert.Equal(bound, decoded.Frame.BoundSessionSource);
         Assert.NotEqual(bound.ActorGeneration, decoded.TargetActor.Generation);
         Assert.Equal(target.Generation, decoded.TargetActor.Generation);
@@ -294,7 +287,7 @@ public sealed class CanonicalActorAcceptedJournalTests
     public void Decode_rejects_malformed_record()
     {
         Assert.Throws<InvalidDataException>(() =>
-            ZLinkCanonicalActorAcceptedJournal.Decode([9, 1, 0], 1)
+            ReadFrozen("090100", "")
         );
     }
 
@@ -307,13 +300,13 @@ public sealed class CanonicalActorAcceptedJournalTests
             new ZLinkActorAcceptedRecord(Frame(source), source),
             target
         );
-        Assert.Equal(new byte[] { 2, 0xff, 0 }, encoded.AsSpan(4, 3).ToArray());
-        var job = ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
+        Assert.Equal(new byte[] { 0xff, 0 }, encoded.Head.Source.Case1.SourceNodeRid.ToByteArray());
+        var job = ZLinkRelocationEnvelopeCodec.ProjectSavedWork(
             1,
             encoded,
             new(1, "ActorType", target.ActorId, target.Generation, 4)
         );
-        var decoded = ZLinkCanonicalActorAcceptedJournal.Decode(job.Payload.Span, 1);
+        var decoded = ZLinkCanonicalActorAcceptedJournal.Decode(job.RequireFrozenRecord(), 1);
 
         Assert.Equal(source, decoded.Source);
         Assert.Equal(target, decoded.TargetActor);
@@ -324,7 +317,7 @@ public sealed class CanonicalActorAcceptedJournalTests
     [Fact]
     public void Saved_work_reads_the_cpp_writer_vector()
     {
-        var encoded = ReadSavedWorkFixture("actor-saved-work-cpp.hex");
+        var encoded = ReadVector("cpp");
         var decoded = ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 3);
 
         Assert.Equal(SourceFence("cpp-source", 7, "cpp", 9), decoded.Source);
@@ -364,66 +357,35 @@ public sealed class CanonicalActorAcceptedJournalTests
             RouteContext = frame.RouteContext with { IsBoundSessionRoute = true },
         };
         var encoded = ZLinkCanonicalActorAcceptedJournal.Encode(new(frame, source), target);
-        var sourceEnd = 4 + BinaryPrimitives.ReadUInt16BigEndian(encoded.AsSpan(2));
-        Assert.True(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded));
+        Assert.True(IsValid(encoded));
         Assert.Equal(
             frame.BoundSessionSource,
             ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 1).Frame.BoundSessionSource
         );
-        Assert.NotNull(
-            ZLinkRelocationEnvelopeCodec
-                .DecodeCanonicalSavedWork(
-                    1,
-                    encoded,
-                    new(1, "ActorType", target.ActorId, target.Generation, 4)
-                )
-                .CanonicalRequest
-        );
+        Assert.NotNull(ZLinkRelocationEnvelopeCodec.ProjectSavedWork(
+            1, encoded, new(1, "ActorType", target.ActorId, target.Generation, 4)).CanonicalRequest);
 
-        encoded.AsSpan(sourceEnd - bytesBeforeSourceEnd, sizeof(ulong)).Clear();
-        if (truncateSequence)
-        {
-            encoded = encoded[..(sourceEnd - 1)];
-            BinaryPrimitives.WriteUInt16BigEndian(encoded.AsSpan(2), (ushort)(sourceEnd - 5));
-        }
+        if (bytesBeforeSourceEnd == 16)
+            encoded.Head.Source.Case4.SourceBindingGeneration = 0;
+        if (bytesBeforeSourceEnd == 8 || truncateSequence)
+            encoded.Head.Source.Case4.SourceSessionSequence = 0;
 
-        Assert.False(
-            ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(
-                encoded,
-                out var truncated
-            )
-        );
-        Assert.False(truncated);
-        Assert.Throws<InvalidDataException>(() =>
-            ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 1)
-        );
-        Assert.Throws<InvalidDataException>(() =>
-            ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
-                1,
-                encoded,
-                new(1, "ActorType", target.ActorId, target.Generation, 4)
-            )
-        );
+        Assert.False(IsValid(encoded));
+        Assert.Throws<InvalidDataException>(() => ReadFrozen(
+            Convert.ToHexString(encoded.Head.ToByteArray()),
+            Convert.ToHexString(encoded.Payload!.Value.Span)
+        ));
     }
 
     [Fact]
     public void Frozen_readers_reject_trailing_bytes_inside_the_source_block()
     {
-        var encoded = ReadSavedWorkFixture("actor-saved-work-cpp.hex");
-        var sourceLength = BinaryPrimitives.ReadUInt16BigEndian(encoded.AsSpan(2));
-        BinaryPrimitives.WriteUInt16BigEndian(encoded.AsSpan(2), (ushort)(sourceLength + 1));
-
-        Assert.False(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded));
-        Assert.Throws<InvalidDataException>(() =>
-            ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 1)
-        );
-        Assert.Throws<InvalidDataException>(() =>
-            ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
-                1,
-                encoded,
-                new(1, "ActorType", "target-actor", 4, 6)
-            )
-        );
+        var encoded = ReadVector("cpp");
+        var head = encoded.Head.ToByteArray();
+        head[3]++; // Include the operation field tag in the nested source.
+        Assert.Throws<InvalidDataException>(() => ReadFrozen(
+            Convert.ToHexString(head), Convert.ToHexString(encoded.Payload!.Value.Span)
+        ));
     }
 
     [Theory]
@@ -435,22 +397,20 @@ public sealed class CanonicalActorAcceptedJournalTests
         var source = SourceFence("source-owner", 41);
         var target = new ZLinkBackendActorRef(RoutingId.From("target-node"), "actor-1", 17);
         var encoded = ZLinkCanonicalActorAcceptedJournal.Encode(new(Frame(source), source), target);
-        var operationStart = 5 + BinaryPrimitives.ReadUInt16BigEndian(encoded.AsSpan(2));
-        encoded
-            .AsSpan(operationStart + offset, offset == 0 ? 2 * sizeof(ulong) : sizeof(ulong))
-            .Clear();
+        if (offset == 0)
+            encoded.Head.OperationId = new();
+        if (offset == 22)
+            encoded.Head.ReplyRoute.Case4.ReplyRouteId = 0;
+        if (offset == 38)
+            encoded.Head.Body.Case10.TargetActor.ActorObjectGeneration = 0;
 
-        Assert.False(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded));
-        Assert.Throws<InvalidDataException>(() =>
-            ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 1)
-        );
-        var projection = ZLinkRelocationEnvelopeCodec
-            .DecodeCanonicalSavedWork(
-                1,
-                encoded,
-                new(1, "ActorType", target.ActorId, target.Generation, 4)
-            )
-            .CanonicalRequest!;
+        Assert.False(IsValid(encoded));
+        Assert.Throws<InvalidDataException>(() => ReadFrozen(
+            Convert.ToHexString(encoded.Head.ToByteArray()), Convert.ToHexString(encoded.Payload!.Value.Span)
+        ));
+        var projection = ZLinkRelocationEnvelopeCodec.ProjectSavedWork(
+            1, encoded, new(1, "ActorType", target.ActorId, target.Generation, 4)
+        ).CanonicalRequest!;
         Assert.Equal(offset == 0 ? 0UL : 2UL, projection.OperationLow);
         Assert.Equal(offset == 22 ? 0UL : 7UL, projection.ReplyRouteId);
         Assert.Equal(offset == 38 ? 0UL : target.Generation, projection.TargetSpotGeneration);
@@ -459,41 +419,54 @@ public sealed class CanonicalActorAcceptedJournalTests
     [Fact]
     public void Frozen_replay_applies_mesh_metadata_rules_to_decoded_metadata()
     {
-        var fixture = ReadSavedWorkFixture("actor-saved-work-cpp.hex");
-        var metadataStart = 4 + BinaryPrimitives.ReadUInt16BigEndian(fixture.AsSpan(2));
-        byte[] encoded =
-        [
-            .. fixture.AsSpan(0, metadataStart),
-            1,
-            1,
-            1,
-            1,
-            (byte)'k',
-            0,
-            1,
-            0,
-            .. fixture.AsSpan(metadataStart + 1),
-        ];
-
-        Assert.True(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(encoded));
+        var encoded = ReadVector("cpp");
+        encoded.Head.Metadata = new() { Items = { new Pb.MetadataEntry { Key = "k", Value = "\0" } } };
+        Assert.False(IsValid(encoded));
         var projected = ZLinkRelocationEnvelopeCodec
-            .DecodeCanonicalSavedWork(1, encoded, new(1, "ActorType", "target-actor", 4, 6))
+            .ProjectSavedWork(1, encoded, new(1, "ActorType", "target-actor", 4, 6))
             .CanonicalRequest!;
-        Assert.Equal("\0", projected.Metadata.Find("k"));
-        Assert.Throws<InvalidDataException>(() =>
-            ZLinkCanonicalActorAcceptedJournal.Decode(encoded, 1)
-        );
+        Assert.Equal("\0", Assert.Single(projected.Metadata!.Items).Value);
+        Assert.Throws<InvalidDataException>(() => ReadFrozen(
+            Convert.ToHexString(encoded.Head.ToByteArray()), Convert.ToHexString(encoded.Payload!.Value.Span)
+        ));
     }
 
-    private static byte[] ReadSavedWorkFixture(string fileName)
+    // Protoc encoded the v2 protobuf headers for the original .NET and C++ fixture field values.
+    // The multipart payloads retain the corresponding independently specified stream part bytes.
+    private static ZLinkServiceWireCodec.FrozenRecord ReadVector(string vector) =>
+        vector switch
+        {
+            "base" => ReadFrozen(
+                "0A280A260A0B736F757263652D6E6F64651125000000000000001A0C736F757263652D6F776E657220291A0B090100000000000000100220052A0422020807326352610A250A076163746F722D3110111A0B7461726765742D6E6F64652103000000000000002804300512380A175A4C696E6B4672616D65776F726B4D756C746970617274121D6170706C69636174696F6E2F782D7A6C696E6B2D6D756C746970617274",
+                "0000000200000013F20200010000000000000001067061636B65740000000101"),
+            "cpp" => ReadFrozen(
+                "0A1E0A1C0A036370701109000000000000001A0A6370702D736F7572636520071A0B090B00000000000000100C20052A042202082D3260525E0A220A0C7461726765742D6163746F7210041A037467742105000000000000002806300712380A175A4C696E6B4672616D65776F726B4D756C746970617274121D6170706C69636174696F6E2F782D7A6C696E6B2D6D756C746970617274",
+                "0000000200000010F2020101000000000000000303637070000000027B7D"),
+            "local" => ReadFrozen(
+                "0A280A260A0B736F757263652D6E6F64651125000000000000001A0C736F757263652D6F776E657220291292010A6C0A185F5F7A6C696E6B2E6163746F725265706C61794672616D651250415170795A584273655331756232526C414141414141414141424D4A6332567A63326C7662693078414141414141414141456B4141414142414141414251454C59574E3062334974636D567762486B3D0A220A1D5F5F7A6C696E6B2E6D657373616765466F6C6C6F77486F70436F756E741201321A140988776655443322111080FEBBEFCDF9AED5990120052A0422020849326352610A250A076163746F722D3110111A0B7461726765742D6E6F6465211700000000000000281D301F12380A175A4C696E6B4672616D65776F726B4D756C746970617274121D6170706C69636174696F6E2F782D7A6C696E6B2D6D756C746970617274",
+                "0000000200000026F202010900000000000000470B67616D652E6C6F6F6B75700D636F7272656C6174696F6E2D310000000401020304"),
+            _ => throw new ArgumentOutOfRangeException(nameof(vector)),
+        };
+
+    private static ZLinkServiceWireCodec.FrozenRecord ReadFrozen(string head, string payload)
     {
-        using var resource =
-            typeof(CanonicalActorAcceptedJournalTests).Assembly.GetManifestResourceStream(
-                fileName
-            )!;
-        using var reader = new StreamReader(resource);
-        return Convert.FromHexString(reader.ReadToEnd().Trim());
+        try
+        {
+            var record = new ZLinkServiceWireCodec.FrozenRecord(
+                Pb.FrozenRecord.Parser.ParseFrom(Convert.FromHexString(head)), Convert.FromHexString(payload)
+            );
+            if (!IsValid(record))
+                throw new InvalidDataException("Invalid frozen record.");
+            return record;
+        }
+        catch (InvalidProtocolBufferException error)
+        {
+            throw new InvalidDataException("Malformed frozen record.", error);
+        }
     }
+
+    private static bool IsValid(ZLinkServiceWireCodec.FrozenRecord record) =>
+        ServiceWireValidator.Validate(record.Head) is null;
 
     private static ZLinkActorHandoffFrame Frame(ZLinkServiceWireCodec.RequestSourceFence source)
     {

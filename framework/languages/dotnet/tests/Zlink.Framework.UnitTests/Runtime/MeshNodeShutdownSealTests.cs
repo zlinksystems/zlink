@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -1134,7 +1135,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             2
         );
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeRelocationReady(
+            ServiceWireIngressTestDecoders.TryDecodeRelocationReady(
                 ZLinkServiceWireCodec.EncodeRelocationReady(expectedReady),
                 out var roundtrip,
                 out var codecError
@@ -1684,7 +1685,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                 if (ObservePrepare(chunk))
                     continue;
                 if (
-                    ZLinkServiceWireCodec.TryDecodeRelocationState(
+                    ServiceWireIngressTestDecoders.TryDecodeRelocationState(
                         chunk.Parts[0].AsReadOnlySpan(),
                         out var state,
                         out _
@@ -1709,7 +1710,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         {
             if (
                 received.MessageType != ReceivedMessageType.Request
-                || !ZLinkServiceWireCodec.TryDecodeRelocationPrepare(
+                || !ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(
                     received.Parts[0].AsReadOnlySpan(), out _, out _
                 )
             )
@@ -1725,7 +1726,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         {
             using var head = Message.From(
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    ServiceWireConstants.Command.Admit,
+                    WireCommand.Admit,
                     MeshName,
                     "inproc://late-physical-target",
                     lifecycleGeneration: 1,
@@ -1796,7 +1797,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                 if (_submit is null)
                     _chunk =
                         owner.ChunkGate is not null
-                        && ZLinkServiceWireCodec.TryDecodeRelocationState(
+                        && ServiceWireIngressTestDecoders.TryDecodeRelocationState(
                             message.AsReadOnlySpan(),
                             out _,
                             out _
@@ -2287,13 +2288,13 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             var endpoint = peer.Options.LastEndpoint;
             intent = node.ConnectPeer(endpoint, rid);
             Assert.Equal(
-                ServiceWireConstants.Command.Hello,
+                WireCommand.Hello,
                 await ReceiveAdmissionCommandAsync(peer)
             );
             await SendAsync(
                 peer,
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    ServiceWireConstants.Command.Hello,
+                    WireCommand.Hello,
                     MeshName,
                     endpoint,
                     7,
@@ -2329,8 +2330,8 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         var index = node._peersByRid;
         index.Add(rid, new ZLinkMeshPeer(999) { RoutingId = rid, RouteGeneration = 12 });
 
-        Assert.False(node.HasCurrentControlTarget(rid, 11UL, ServiceWireConstants.Command.Admit));
-        Assert.True(node.HasCurrentControlTarget(rid, 12UL, ServiceWireConstants.Command.Admit));
+        Assert.False(node.HasCurrentControlTarget(rid, 11UL, WireCommand.Admit));
+        Assert.True(node.HasCurrentControlTarget(rid, 12UL, WireCommand.Admit));
     }
 
     [Fact]
@@ -2373,10 +2374,10 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             null
         );
         node.ApplySelectedRoutes([new RouterRoute(rid, 12)]);
-        node.ProcessAdmissionCore(rid, 12UL, ServiceWireConstants.Command.Hello, wrongMesh, null);
+        node.ProcessAdmissionCore(rid, 12UL, WireCommand.Hello, wrongMesh, null);
 
-        Assert.False(node.HasCurrentControlTarget(rid, 11UL, ServiceWireConstants.Command.Admit));
-        Assert.False(node.HasCurrentControlTarget(rid, 12UL, ServiceWireConstants.Command.Admit));
+        Assert.False(node.HasCurrentControlTarget(rid, 11UL, WireCommand.Admit));
+        Assert.False(node.HasCurrentControlTarget(rid, 12UL, WireCommand.Admit));
         Assert.True(index.TryGetValue(rid, out var disconnected));
         Assert.Equal(0UL, disconnected.RouteGeneration);
         Assert.False(disconnected.Admitted);
@@ -2524,7 +2525,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             await SendAsync(
                 peer,
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    ServiceWireConstants.Command.Hello,
+                    WireCommand.Hello,
                     MeshName,
                     $"inproc://record-route-peer-{suffix}",
                     lifecycleGeneration: 7,
@@ -2566,7 +2567,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         using var peer = context.CreateDealerSocket();
         peer.SetRoutingId(peerRid);
         peer.Connect(endpoint);
-        byte[] Descriptor(ServiceWireConstants.Command command) =>
+        byte[] Descriptor(WireCommand command) =>
             ZLinkServiceWireCodec.EncodeRouteAdmission(
                 command,
                 MeshName,
@@ -2577,7 +2578,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                 objectRole: (byte)ZLinkMeshNodeObjectRole.Server
             );
 
-        await SendAsync(peer, Descriptor(ServiceWireConstants.Command.Hello));
+        await SendAsync(peer, Descriptor(WireCommand.Hello));
         using var initialAdmission = await RawMeshPeerAdmission.CompleteAsync(
             peer,
             MeshName,
@@ -2592,8 +2593,8 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         // The same descriptor again, first as Admit then as Hello: both are
         // idempotent completions. The Hello still gets its Admit reply; the
         // peer is neither re-admitted nor moved to a new epoch.
-        await SendAsync(peer, Descriptor(ServiceWireConstants.Command.Admit));
-        await SendAsync(peer, Descriptor(ServiceWireConstants.Command.Hello));
+        await SendAsync(peer, Descriptor(WireCommand.Admit));
+        await SendAsync(peer, Descriptor(WireCommand.Hello));
         await ReceiveAdmitAsync(peer);
 
         var status = monitor.Status();
@@ -2635,7 +2636,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
 
         byte[] Hello() =>
             ZLinkServiceWireCodec.EncodeRouteAdmission(
-                ServiceWireConstants.Command.Hello,
+                WireCommand.Hello,
                 MeshName,
                 $"inproc://same-connection-peer-{suffix}",
                 lifecycleGeneration: 7,
@@ -2698,7 +2699,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             using (
                 var hello = Message.From(
                     ZLinkServiceWireCodec.EncodeRouteAdmission(
-                        ServiceWireConstants.Command.Hello,
+                        WireCommand.Hello,
                         MeshName,
                         $"inproc://late-ready-peer-{suffix}",
                         lifecycleGeneration: 7,
@@ -2739,7 +2740,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             node.PublishDraining();
             await scheduler.ReleaseAsync();
             Assert.Equal(
-                ServiceWireConstants.Command.Update,
+                WireCommand.Update,
                 await ReceiveAdmissionCommandAsync(peer)
             );
 
@@ -2799,7 +2800,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         await SendAsync(
             peer,
             ZLinkServiceWireCodec.EncodeRouteAdmission(
-                ServiceWireConstants.Command.Hello,
+                WireCommand.Hello,
                 MeshName,
                 $"inproc://inbound-peer-{suffix}",
                 lifecycleGeneration: 7,
@@ -2865,7 +2866,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                         SendAsync(
                             peer,
                             ZLinkServiceWireCodec.EncodeRouteAdmission(
-                                ServiceWireConstants.Command.Hello,
+                                WireCommand.Hello,
                                 MeshName,
                                 $"inproc://admit-order-peer-{index}-{suffix}",
                                 lifecycleGeneration: 7,
@@ -2914,7 +2915,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         using var peer = context.CreateDealerSocket();
         peer.SetRoutingId(RoutingId.From($"update-peer-{suffix}"));
         peer.Connect(endpoint);
-        byte[] Descriptor(ServiceWireConstants.Command command, ulong revision, byte state) =>
+        byte[] Descriptor(WireCommand command, ulong revision, byte state) =>
             ZLinkServiceWireCodec.EncodeRouteAdmission(
                 command,
                 MeshName,
@@ -2926,7 +2927,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                 runtimeState: state
             );
 
-        await SendAsync(peer, Descriptor(ServiceWireConstants.Command.Hello, 3, 1));
+        await SendAsync(peer, Descriptor(WireCommand.Hello, 3, 1));
         using var initialAdmission = await RawMeshPeerAdmission.CompleteAsync(
             peer,
             MeshName,
@@ -2941,8 +2942,8 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
 
         // If the sealed Hello mutates the descriptor to revision 99, the
         // following revision-4 Update cannot be accepted as the next revision.
-        await SendAsync(peer, Descriptor(ServiceWireConstants.Command.Hello, 99, 1));
-        await SendAsync(peer, Descriptor(ServiceWireConstants.Command.Update, 4, 2));
+        await SendAsync(peer, Descriptor(WireCommand.Hello, 99, 1));
+        await SendAsync(peer, Descriptor(WireCommand.Update, 4, 2));
         await WaitUntilAsync(() =>
             node.Peers()
                 .Any(remote =>
@@ -3178,12 +3179,12 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
     // Skips liveness probes; returns once a route Admit arrives.
     private static async Task ReceiveAdmitAsync(IDealerSocket socket)
     {
-        while (await ReceiveAdmissionCommandAsync(socket) != ServiceWireConstants.Command.Admit) { }
+        while (await ReceiveAdmissionCommandAsync(socket) != WireCommand.Admit) { }
     }
 
     // Skips records that are not route admission records (liveness probes) and returns
     // the next admission command.
-    private static async Task<ServiceWireConstants.Command> ReceiveAdmissionCommandAsync(
+    private static async Task<WireCommand> ReceiveAdmissionCommandAsync(
         IDealerSocket socket
     )
     {
@@ -3226,7 +3227,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                         out _
                     )
                 )
-                    Assert.NotEqual(ServiceWireConstants.Command.Admit, command);
+                    Assert.NotEqual(WireCommand.Admit, command);
                 continue;
             }
             await Task.Delay(10);

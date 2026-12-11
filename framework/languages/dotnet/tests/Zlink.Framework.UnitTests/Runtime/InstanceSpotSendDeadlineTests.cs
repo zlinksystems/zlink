@@ -11,6 +11,8 @@ using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
@@ -187,7 +189,7 @@ public sealed partial class EntrySpotActorDispatchTests
             bool request,
             ulong deadlineUnixMs,
             TimeSpan timeout,
-            ReadOnlyMemory<byte> metadata,
+            Pb.MetadataFrame? metadata,
             CancellationToken cancellationToken,
             ZLinkRequestAdmission? requestAdmission = null
         ) => ValueTask.FromResult<IReadOnlyList<Message>>(Array.Empty<Message>());
@@ -300,7 +302,7 @@ public sealed partial class EntrySpotActorDispatchTests
             bool request,
             ulong deadlineUnixMs,
             TimeSpan timeout,
-            ReadOnlyMemory<byte> metadata,
+            Pb.MetadataFrame? metadata,
             CancellationToken cancellationToken,
             ZLinkRequestAdmission? requestAdmission = null
         )
@@ -490,7 +492,7 @@ public sealed partial class EntrySpotActorDispatchTests
             bool request,
             ulong deadlineUnixMs,
             TimeSpan timeout,
-            ReadOnlyMemory<byte> metadata,
+            Pb.MetadataFrame? metadata,
             CancellationToken cancellationToken,
             ZLinkRequestAdmission? requestAdmission = null
         )
@@ -1468,7 +1470,7 @@ public sealed partial class EntrySpotActorDispatchTests
             bool request,
             ulong deadlineUnixMs,
             TimeSpan timeout,
-            ReadOnlyMemory<byte> metadata,
+            Pb.MetadataFrame? metadata,
             CancellationToken cancellationToken,
             Zlink.Framework.Runtime.Messaging.ZLinkRequestAdmission? requestAdmission = null
         )

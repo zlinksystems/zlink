@@ -687,12 +687,6 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         ref SpotDispatchState? routeDispatch
     )
     {
-        // Malformed application metadata is a protocol error: reject the ingress
-        // and do not deliver it to a handler (spec 03 §3). The batch reset
-        // releases the Core-owned parts we never retained.
-        if (!TryDecodeMetadata(record, out var metadata))
-            return;
-
         var state = ResolveSpotState(
             string.IsNullOrEmpty(ownerSpotId) ? record.SourceSpotId : ownerSpotId
         );
@@ -713,7 +707,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 : record.OperationId == default ? null
                 : record.OperationId.Low,
             reply,
-            metadata: metadata,
+            wireMetadata: record.ApplicationMetadata,
             operationId: record.OperationId,
             targetNodeGeneration: record.TargetNodeGeneration,
             authorityOwnerGeneration: record.AuthorityOwnerGeneration,
@@ -743,11 +737,6 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         ref List<ZLinkBackendRouteReceived>? nodeRoutes
     )
     {
-        // Malformed application metadata is a protocol error: reject the ingress
-        // (spec 03 §3). No parts are retained before this point.
-        if (!TryDecodeMetadata(record, out var metadata))
-            return;
-
         var nativeReply = record.NativeApplicationReply;
         var reply =
             nativeReply is null
@@ -767,13 +756,13 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             record.Kind is MeshRecordKind.ChannelSend or MeshRecordKind.ChannelRequest
                 ? record.ChannelName
                 : null,
-            metadata,
-            record.OperationId,
-            record.TargetNodeGeneration,
-            record.AuthorityOwnerGeneration,
-            record.OwnerLeaseGeneration,
-            record.MessageFollowHopCount,
-            record.SourceBindingGeneration,
+            operationId: record.OperationId,
+            targetNodeGeneration: record.TargetNodeGeneration,
+            authorityOwnerGeneration: record.AuthorityOwnerGeneration,
+            ownerLeaseGeneration: record.OwnerLeaseGeneration,
+            messageFollowHopCount: record.MessageFollowHopCount,
+            sourceNodeGeneration: record.SourceBindingGeneration,
+            wireMetadata: record.ApplicationMetadata,
             payloadOwner: payloadOwner,
             applicationPayloadView: record.ApplicationPayloadView,
             nativeApplicationReply: nativeReply
@@ -813,11 +802,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         List<Task> pending
     )
     {
-        // Malformed application metadata is a protocol error: reject the ingress
-        // (spec 03 §3). The same publish snapshot is delivered to every matching
-        // Spot handler, so the decoded view is immutable and shared.
-        if (!TryDecodeMetadata(record, out var metadata))
-            return;
+        var metadata = ZLinkMeshMetadataCodec.ProjectWireMetadata(record.ApplicationMetadata);
 
         var state = ResolveSpotState(
             string.IsNullOrEmpty(ownerSpotId) ? record.SourceSpotId : ownerSpotId
@@ -835,24 +820,6 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             state.Raise(ZLinkBackendSpotDispatchEvent.SubscribeReadable),
             pending
         );
-    }
-
-    // Decodes the record's application-metadata frame into an immutable snapshot.
-    // Returns false only when the frame is present but malformed, so callers
-    // drop the record as a protocol error rather than deliver it.
-    private static bool TryDecodeMetadata(
-        MeshReceiveRecord record,
-        out ZLinkMessageMetadata metadata
-    )
-    {
-        var frame = record.ApplicationMetadata;
-        if (frame is null || frame.Length == 0)
-        {
-            metadata = ZLinkMessageMetadata.Empty;
-            return true;
-        }
-
-        return ZLinkMeshMetadataCodec.TryDecode(frame, out metadata);
     }
 
     private void EnqueueSpotControl(

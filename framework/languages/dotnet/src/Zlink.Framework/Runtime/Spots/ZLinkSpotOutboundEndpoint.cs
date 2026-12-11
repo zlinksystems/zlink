@@ -1,3 +1,5 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.Runtime.Spots;
 
 internal sealed class ZLinkSpotOutboundEndpoint(
@@ -46,7 +48,7 @@ internal sealed class ZLinkSpotOutboundEndpoint(
         IReadOnlyList<Message> parts,
         TimeSpan? timeout,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
+        Pb.MetadataFrame? metadata = default,
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
@@ -92,7 +94,7 @@ internal sealed class ZLinkSpotOutboundEndpoint(
         string channelName,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         activation.EnsureOperationAllowed();
@@ -113,7 +115,7 @@ internal sealed class ZLinkSpotOutboundEndpoint(
         IReadOnlyList<Message> parts,
         TimeSpan? timeout,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         activation.EnsureOperationAllowed();
@@ -137,7 +139,7 @@ internal sealed class ZLinkSpotOutboundEndpoint(
         string topic,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         Action release,
         IZLinkRuntimeFailureReporter errorSink
     )
@@ -186,7 +188,7 @@ internal sealed class ZLinkSpotOutboundEndpoint(
         ulong authorityOwnerGeneration,
         ulong ownerLeaseGeneration,
         IReadOnlyList<Message> parts,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         activation.EnsureOperationAllowed();
@@ -213,7 +215,7 @@ internal sealed class ZLinkSpotOutboundEndpoint(
         ulong ownerLeaseGeneration,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         activation.EnsureOperationAllowed();

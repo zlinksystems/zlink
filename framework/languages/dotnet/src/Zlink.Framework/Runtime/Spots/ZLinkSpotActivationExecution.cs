@@ -9,6 +9,8 @@ using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.Runtime.Spots;
 
 // CapturedMembers are the member Actors whose handoff capture this seal
@@ -728,7 +730,7 @@ internal abstract partial class ZLinkSpotActivation
         ulong authorityOwnerGeneration,
         ulong ownerLeaseGeneration,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         bool request,
         CancellationToken cancellationToken,
         InstanceSpotActivationOperation originalOperation,
@@ -763,7 +765,7 @@ internal abstract partial class ZLinkSpotActivation
         ulong authorityOwnerGeneration,
         ulong ownerLeaseGeneration,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         bool request,
         CancellationToken cancellationToken,
         InstanceSpotActivationOperation originalOperation,
@@ -793,9 +795,6 @@ internal abstract partial class ZLinkSpotActivation
         var completion = new TaskCompletionSource<InstanceSpotActivationTerminal>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var metadataBytes = metadata.HasValue ? metadata.Value : ReadOnlyMemory<byte>.Empty;
-        if (!ZLinkMeshMetadataCodec.TryDecode(metadataBytes.Span, out var decodedMetadata))
-            throw new ArgumentException("Application metadata is malformed.", nameof(metadata));
         Func<IReadOnlyList<Message>, SubmitResult>? replyCallback = null;
         if (request)
             replyCallback = reply =>
@@ -823,7 +822,7 @@ internal abstract partial class ZLinkSpotActivation
             sourceSpotId,
             request ? originalOperation.ReplyRouteId : null,
             replyCallback,
-            metadata: decodedMetadata,
+            wireMetadata: metadata,
             operationId: operationId,
             targetNodeGeneration: targetNodeGeneration,
             authorityOwnerGeneration: authorityOwnerGeneration,
@@ -2174,7 +2173,7 @@ internal abstract partial class ZLinkSpotActivation
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return response.SealResult == ServiceWirePilotCodec.SessionSealResult.BindingAbsent
+        return response.SealResult == Pb.SessionSealResult.BindingAbsent
             ? default
             : route;
     }
@@ -2345,11 +2344,11 @@ internal abstract partial class ZLinkSpotActivation
             received.Dispose();
             return ZLinkSpotMessageFollowResult.Followed;
         }
-        ReadOnlyMemory<byte> metadata;
+        Pb.MetadataFrame? metadata;
         long bytes;
         try
         {
-            metadata = ZLinkMeshMetadataCodec.Encode(received.Metadata);
+            metadata = received.WireMetadata;
             bytes = ZLinkServiceWireCodec.MeasureSpotMessageFollowEncodedBytes(
                 received.CanReply,
                 received.OperationId,
@@ -2455,7 +2454,7 @@ internal abstract partial class ZLinkSpotActivation
         RoutingId? sourceNodeRid,
         ulong replyRouteId,
         IReadOnlyList<Message> retained,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         ZLinkSpotMessageFollow.AdmissionLease admission
     )
     {
@@ -2883,7 +2882,7 @@ internal abstract partial class ZLinkSpotActivation
             journal.SpotId,
             journal.RequestSequence,
             reply,
-            metadata: journal.Metadata,
+            wireMetadata: journal.Metadata,
             operationId: journal.OperationId,
             targetNodeGeneration: journal.TargetNodeGeneration,
             authorityOwnerGeneration: journal.AuthorityOwnerGeneration,
@@ -2895,17 +2894,10 @@ internal abstract partial class ZLinkSpotActivation
         );
         try
         {
-            var payload = job.CanonicalRequest is null
-                ? job.Payload
-                : ZLinkSpotAcceptedJournal.Encode(
-                    received,
-                    journal.ReplyRouteId,
-                    journal.RequestSource
-                );
             return await _serial
                 .ImportAcceptedRelocationAsync(
                     admissionSeal.QueueSeal,
-                    payload,
+                    job,
                     async (activation, token) =>
                     {
                         using (received)
@@ -2965,25 +2957,10 @@ internal abstract partial class ZLinkSpotActivation
         var application = request.ApplicationPayload;
         if (application.PacketName == ServiceWireConstants.FrameworkMultipartPacketName)
         {
-            if (
-                !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
-                    new ZLinkApplicationPayloadEnvelope(
-                        application.PacketName,
-                        application.ContentType,
-                        application.Payload
-                    ),
-                    out var parts
-                )
-            )
+            if (application.ContentType != ServiceWireConstants.FrameworkMultipartContentType
+                || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(application.Payload, out var parts))
                 throw new InvalidDataException("The accepted Spot multipart payload is invalid.");
-            try
-            {
-                return parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray();
-            }
-            finally
-            {
-                ZLinkMessageParts.DisposeAll(parts);
-            }
+            return parts;
         }
         var kind = request.ReplyRouteId == 0 ? ZLinkMessageKind.Command : ZLinkMessageKind.Request;
         using var header = ZLinkEnvelopeCodec.EncodeHeader(

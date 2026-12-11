@@ -331,8 +331,8 @@
         <Compile Include="Runtime/ZLinkMeshPeerAdmissionTests.cs"/>
         <Compile Include="Runtime/ServiceWireActorJoinReplyCodecTests.cs"/>
         <Compile Include="Runtime/ServiceWireActorDestroyCodecTests.cs"/>
-        <Compile Include="Runtime/ServiceWireV1FixtureCodec.cs"/>
         <Compile Include="Runtime/ServiceWireInstanceReadyCodecTests.cs"/>
+        <Compile Include="Runtime/ServiceWireIngressTestDecoders.cs"/>
         <Compile Include="Runtime/ServiceWireRelocationCodecTests.cs"/>
         <Compile Include="Runtime/ServiceWireSessionRelocationCodecTests.cs"/>
         <Compile Include="Runtime/StatefulServiceRuntimeTests.cs"/>

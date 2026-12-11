@@ -1,4 +1,5 @@
 using Systems.Zlink.Stream.Connector.Runtime;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Messaging;
 
@@ -18,15 +19,15 @@ internal sealed class ZLinkCallMetadata
     private static ZLinkCallMetadata GetOrCreate(ref ZLinkCallMetadata? metadata) =>
         metadata ??= new ZLinkCallMetadata();
 
-    internal static ReadOnlyMemory<byte> Encode(ZLinkCallMetadata? metadata) =>
-        metadata?.Encode() ?? default;
+    internal static Pb.MetadataFrame? Encode(ZLinkCallMetadata? metadata) =>
+        metadata?.Encode();
 
     internal static ZLinkMessageMetadata Snapshot(ZLinkCallMetadata? metadata) =>
         metadata?.Snapshot() ?? ZLinkMessageMetadata.Empty;
 
     internal static (
         IReadOnlyDictionary<string, string>? Header,
-        ReadOnlyMemory<byte> Frame
+        Pb.MetadataFrame? Frame
     ) EncodeChannel(ZLinkCallMetadata? metadata, bool clientServer) =>
         clientServer ? (Snapshot(metadata).Values, default) : (null, Encode(metadata));
 
@@ -47,16 +48,11 @@ internal sealed class ZLinkCallMetadata
             Set(pair.Key, pair.Value);
     }
 
-    /// <summary>
-    ///     Encodes the accumulated entries as the canonical application
-    ///     metadata frame. Throws <see cref="ArgumentException" /> when
-    ///     the entries exceed the ChannelHeader field 13 size limit.
-    /// </summary>
-    public ReadOnlyMemory<byte> Encode()
+    public Pb.MetadataFrame? Encode()
     {
         if (_values is null || _values.Count == 0)
             return default;
-        return ZLinkMeshMetadataCodec.Encode(Snapshot());
+        return ZLinkMeshMetadataCodec.CreateWireMetadata(_values);
     }
 
     internal ZLinkMessageMetadata Snapshot() =>
@@ -66,7 +62,7 @@ internal sealed class ZLinkCallMetadata
 
     public ZlinkStreamMetadata ToStreamMetadata()
     {
-        _ = ZLinkMeshMetadataCodec.MeasureEncodedLength(Snapshot());
+        ZLinkMeshMetadataCodec.ValidateWireMetadata(ZLinkMeshMetadataCodec.CreateWireMetadata(Snapshot()));
         var metadata = ZlinkStreamMetadata.Empty;
         if (_values is null)
             return metadata;

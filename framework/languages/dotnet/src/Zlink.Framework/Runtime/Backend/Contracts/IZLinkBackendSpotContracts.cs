@@ -1,5 +1,7 @@
 using Systems.Zlink.Framework.Runtime.Protocol;
 
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.Runtime.Backend.Contracts;
 
 internal delegate void ZLinkBackendRequestCallback(
@@ -168,7 +170,7 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         RoutingId targetNodeRid,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         Action<Exception>? failureObserver = null
     )
     {
@@ -176,7 +178,7 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
             throw new NotSupportedException(
                 "This MeshNode backend does not support node send failure observation."
             );
-        if (!metadata.IsEmpty)
+        if (metadata is not null)
             throw new NotSupportedException(
                 "This MeshNode backend does not support node metadata."
             );
@@ -188,7 +190,7 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         IReadOnlyList<Message> parts,
         SendFlags flags,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     ) =>
         ValueTask.FromException(
             new NotSupportedException("This MeshNode backend does not support direct node sends.")
@@ -200,7 +202,7 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan timeout,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         throw new NotSupportedException("This MeshNode backend does not support node requests.");
@@ -224,7 +226,7 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         CancellationToken cancellationToken,
         Func<ZLinkBackendRouteReceived, TReply> decodeReply,
         Func<Exception?, Exception?> receive,
-        ReadOnlyMemory<byte> metadata = default,
+        Pb.MetadataFrame? metadata = default,
         ZLinkRequestAdmission? requestAdmission = null
     ) =>
         ValueTask.FromException<TReply>(
@@ -393,7 +395,7 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         bool request,
         ulong deadlineUnixMs,
         TimeSpan timeout,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         CancellationToken cancellationToken,
         ZLinkRequestAdmission? requestAdmission = null
     ) =>
@@ -562,7 +564,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     );
 
     bool RequestToChannel(
@@ -571,21 +573,21 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     );
 
     SubmitResult SendToChannel(
         string channelName,
         Message message,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     );
 
     SubmitResult SendToChannel(
         string channelName,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     );
 
     ValueTask SendToChannelAsync(
@@ -593,7 +595,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         IReadOnlyList<Message> parts,
         SendFlags flags,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     ) =>
         ValueTask.FromException(
             new NotSupportedException("This Spot backend does not support direct channel sends.")
@@ -605,7 +607,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         SendFlags flags,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
+        Pb.MetadataFrame? metadata = default,
         ZLinkRequestAdmission? requestAdmission = null
     ) =>
         ValueTask.FromException<ZLinkBackendRouteReceived>(
@@ -617,7 +619,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         string topic,
         Message message,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     );
 
     void Publish(
@@ -625,7 +627,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         string topic,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     );
 
     //  `spotGeneration` is the target Spot lifecycle generation from the
@@ -636,7 +638,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         ulong spotGeneration,
         Message message,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     );
 
     SubmitResult SendToSpot(
@@ -645,7 +647,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         ulong spotGeneration,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     );
 
     ValueTask SendToSpotAsync(
@@ -655,7 +657,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         IReadOnlyList<Message> parts,
         SendFlags flags,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
+        Pb.MetadataFrame? metadata = default,
         Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
             null
     ) =>
@@ -671,7 +673,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         SendFlags flags,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
+        Pb.MetadataFrame? metadata = default,
         Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
             null,
         ZLinkRequestAdmission? requestAdmission = null
@@ -688,7 +690,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     );
 
     bool RequestToSpot(
@@ -699,7 +701,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     );
 
     ZLinkBackendActorJoinRequest? RecvActorJoin(RecvFlags flags);
@@ -727,7 +729,7 @@ internal interface IZLinkBackendSpotMessageFollower
         ulong ownerLeaseGeneration,
         byte messageFollowHopCount,
         IReadOnlyList<Message> parts,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         CancellationToken cancellationToken
     );
 
@@ -745,6 +747,6 @@ internal interface IZLinkBackendSpotMessageFollower
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     );
 }

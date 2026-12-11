@@ -38,7 +38,8 @@ internal static class ZLinkCanonicalSpotRelocationWriter
             spot.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot ? 0 : spot.AuthorityOwnerGeneration
         );
         using var stream = new MemoryStream();
-        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream, inventory.AggregateId, identity, applicationVersion);
+        var projection = new ZLinkRelocationEnvelopeCodec.CanonicalStreamProjection();
+        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream, inventory.AggregateId, identity, applicationVersion, projection);
         for (var index = 0; index < ordered.Length; index++)
             ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
             {
@@ -47,7 +48,7 @@ internal static class ZLinkCanonicalSpotRelocationWriter
                     ParticipantId = checked((ulong)index + 1),
                     ApplicationState = new(),
                 },
-            }, ordered[index].ApplicationState.Span);
+            }, ordered[index].ApplicationState, projection);
 
         for (var index = 0; index < ordered.Length; index++)
         {
@@ -59,11 +60,11 @@ internal static class ZLinkCanonicalSpotRelocationWriter
                 {
                     var work = CreateAcceptedRecord(job, spotId, spot, targetNodeRid);
                     ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(
-                        stream, participantId, job.AcceptedSequence, (work.Head, work.Payload)
+                        stream, participantId, new(job.AcceptedSequence, work), projection
                     );
                 }
                 else
-                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, participantId, job);
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, participantId, job, projection);
             }
         }
 
@@ -91,7 +92,7 @@ internal static class ZLinkCanonicalSpotRelocationWriter
                     NextScheduledAtUnixMilliseconds = checked((ulong)
                         (timer.NextScheduledAt ?? timer.StartedAt + timer.Period).ToUnixTimeMilliseconds()),
                 },
-            }, []);
+            }, default, projection);
         }
         foreach (var snapshot in snapshots.Where(static item => item.Snapshot.Timer.PendingTick.HasValue)
             .OrderBy(static item => item.Timer.PendingAcceptedSequence))
@@ -109,12 +110,15 @@ internal static class ZLinkCanonicalSpotRelocationWriter
                     ScheduledAtUnixMilliseconds = checked((ulong)tick.ScheduledAt.ToUnixTimeMilliseconds()),
                     SkippedTicks = tick.SkippedTicks,
                 },
-            }, []);
+            }, default, projection);
         }
         for (var index = 0; index < ordered.Length; index++)
             if (ordered[index].SessionBinding is { } binding)
-                ZLinkRelocationEnvelopeCodec.WriteStreamBinding(stream, checked((ulong)index + 1), binding);
-        var canonical = ZLinkRelocationEnvelopeCodec.DecodeOwned(stream.ToArray(), inventory.InventoryDigest);
+                ZLinkRelocationEnvelopeCodec.WriteStreamBinding(stream, checked((ulong)index + 1), binding, projection);
+        var canonical = projection.Complete(inventory.InventoryDigest) with
+        {
+            CanonicalLogicalStream = new(stream.ToArray()),
+        };
         var projected = ordered
             .Select(
                 (participant, index) =>
@@ -148,6 +152,8 @@ internal static class ZLinkCanonicalSpotRelocationWriter
         RoutingId targetNodeRid
     )
     {
+        if (job.FrozenRecord is { } imported)
+            return imported;
         var journal = ZLinkSpotAcceptedJournal.Decode(job.Payload.Span);
         var source =
             job.RequestSource
@@ -192,7 +198,7 @@ internal static class ZLinkCanonicalSpotRelocationWriter
             OperationId = journal.OperationId == default
                 ? null
                 : new() { High = journal.OperationId.High, Low = journal.OperationId.Low },
-            Metadata = ZLinkMeshMetadataCodec.CreateWireMetadata(journal.Metadata),
+            Metadata = journal.Metadata,
         };
         var targetRid = ByteString.CopyFrom(targetNodeRid.ToBytes());
         if (ready is { } authority)

@@ -42,7 +42,7 @@ internal static class ZLinkCanonicalActorRelocationWriter
         if (
             !participant.RecoveryPayload.IsEmpty
             && !accepted.Any(static job =>
-                ZLinkActorRemoteJoinRecoverySavedWork.TryDecode(job.Payload.Span, out _, out _)
+                job.IsJoinRecovery
             )
             && TryReadParticipantJoinRecovery(
                 participant.RecoveryPayload.Span,
@@ -60,18 +60,22 @@ internal static class ZLinkCanonicalActorRelocationWriter
             );
         }
         using var stream = new MemoryStream();
+        var projection = new ZLinkRelocationEnvelopeCodec.CanonicalStreamProjection();
         ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream, inventory.AggregateId,
             new((byte)ZLinkPlacementObjectKind.Actor, string.Empty, actorId, participant.ObjectGeneration,
-                participant.AuthorityOwnerGeneration), applicationVersion);
+                participant.AuthorityOwnerGeneration), applicationVersion, projection);
         ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
         {
             ApplicationState = new() { ParticipantId = ParticipantId, ApplicationState = new() },
-        }, participant.ApplicationState.Span);
+        }, participant.ApplicationState, projection);
         foreach (var job in accepted)
-            ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, ParticipantId, job);
+            ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, ParticipantId, job, projection);
         if (participant.SessionBinding is { } binding)
-            ZLinkRelocationEnvelopeCodec.WriteStreamBinding(stream, ParticipantId, binding);
-        var canonical = ZLinkRelocationEnvelopeCodec.DecodeOwned(stream.ToArray(), inventory.InventoryDigest);
+            ZLinkRelocationEnvelopeCodec.WriteStreamBinding(stream, ParticipantId, binding, projection);
+        var canonical = projection.Complete(inventory.InventoryDigest) with
+        {
+            CanonicalLogicalStream = new(stream.ToArray()),
+        };
         var projected = canonical.Participants.Single() with
         {
             AuthorityKey = participant.AuthorityKey,

@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Spots;
@@ -107,7 +108,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
                 break;
             default:
                 throw new InvalidDataException(
-                    $"Command {(byte)ServiceWireConstants.Command.RelocationPrepare} object kind is invalid."
+                    $"Command {(byte)WireCommand.RelocationPrepare} object kind is invalid."
                 );
         }
 
@@ -278,7 +279,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
             || prepare.Target.NodeGeneration != localNodeGeneration
         )
             throw new InvalidDataException(
-                $"Command {(byte)ServiceWireConstants.Command.RelocationPrepare} does not match its authenticated physical route."
+                $"Command {(byte)WireCommand.RelocationPrepare} does not match its authenticated physical route."
             );
     }
 
@@ -289,7 +290,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     {
         if (data.SenderRole != 1 || data.Coordinator.NodeRid != authenticatedSourceNodeRid)
             throw new InvalidDataException(
-                $"Command {(byte)ServiceWireConstants.Command.RelocationData} does not match its authenticated source."
+                $"Command {(byte)WireCommand.RelocationData} does not match its authenticated source."
             );
     }
 
@@ -300,7 +301,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     {
         if (cutover.SenderRole != 1 || cutover.Coordinator.NodeRid != authenticatedSourceNodeRid)
             throw new InvalidDataException(
-                $"Command {(byte)ServiceWireConstants.Command.RelocationCutover} does not match its authenticated source."
+                $"Command {(byte)WireCommand.RelocationCutover} does not match its authenticated source."
             );
     }
 

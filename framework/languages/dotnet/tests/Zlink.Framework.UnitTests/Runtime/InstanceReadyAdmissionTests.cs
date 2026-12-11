@@ -93,7 +93,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 resolvedGeneration,
                 [payload],
                 SendFlags.None,
-                ReadOnlyMemory<byte>.Empty,
+                null,
                 TimeSpan.FromSeconds(5),
                 CancellationToken.None,
                 readyRoute

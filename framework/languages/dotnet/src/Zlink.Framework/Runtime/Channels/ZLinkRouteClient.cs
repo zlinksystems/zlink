@@ -1,3 +1,5 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.Runtime.Channels;
 
 using System.Diagnostics;
@@ -149,7 +151,7 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
         ZLinkOneWaySubmitOutcome.EnsureAccepted(result, "Channel send");
     }
 
-    private IReadOnlyList<Message> EncodePayloadParts(out ReadOnlyMemory<byte> metadata)
+    private IReadOnlyList<Message> EncodePayloadParts(out Pb.MetadataFrame? metadata)
     {
         var selected = ZLinkCallMetadata.EncodeChannel(
             _metadata,
@@ -317,6 +319,7 @@ internal sealed class ZLinkRouteSendCall<TMessage>(
         var cancellationToken = runtime.GetSendCancellationToken();
         _submission.Claim();
         var nodeRuntime = runtime.GetMeshNodeRuntime(meshName);
+        var metadata = ZLinkCallMetadata.Encode(_metadata);
         var parts = EncodePayloadParts();
         var handedOff = false;
         try
@@ -334,7 +337,7 @@ internal sealed class ZLinkRouteSendCall<TMessage>(
                     targetNodeRid,
                     parts,
                     cancellationToken,
-                    ZLinkCallMetadata.Encode(_metadata)
+                    metadata
                 )
                 .ConfigureAwait(false);
             ZLinkOneWaySubmitOutcome.EnsureAccepted(result, "Node send");
@@ -462,6 +465,7 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
                 encoding: prefix
             );
             terminal?.SetCorrelation(header.CorrelationId);
+            var metadata = ZLinkCallMetadata.Encode(_metadata);
             var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
                 header,
                 request,
@@ -494,7 +498,7 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
                         packetName
                     ),
                 Complete,
-                ZLinkCallMetadata.Encode(_metadata),
+                metadata,
                 requestAdmission: requestAdmission
             );
         }
