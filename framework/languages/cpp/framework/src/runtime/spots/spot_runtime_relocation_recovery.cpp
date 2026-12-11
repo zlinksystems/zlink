@@ -191,7 +191,7 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
             return framework_exception_t (kind,
                                           "Actor Join relocation preparation is stale or invalid");
         };
-        std::optional<runtime::protocol::actor_join_recovery_t> recovery;
+        std::shared_ptr<const runtime::protocol::actor_join_recovery_t> recovery;
         auto recovery_record = frozen.pending_application.end ();
         try {
             for (auto current = frozen.pending_application.begin ();
@@ -212,7 +212,7 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
                     continue;
                 if (recovery)
                     throw rejected ();
-                recovery = std::move (*decoded);
+                recovery = std::move (decoded);
                 recovery_record = current;
             }
         }
@@ -326,7 +326,7 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
           admission->source_actor,
           recovery->operation.high,
           recovery->operation.low,
-          std::move (recovery->reply),
+          recovery->reply,
           prior_spot_generation,
           deadline};
         frozen.pending_application.erase (recovery_record);
