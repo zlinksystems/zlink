@@ -916,7 +916,7 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/02-location-store-redis.ko.md",
         "section": "10"
       },
-      "expectedObservation": "§9의 여섯 record는 store record golden fixture(`framework/runtime/wire/golden/store-record-v1.json`)의 key 파생 벡터(preimage → SHA-256 → 전체 key 문자열)를, 그중 canonical JSON value를 갖는 다섯 record는 value byte 벡터(tombstone·만료 variant 포함)도 그대로 소비하는 conformance test로 검증한다. Creation terminal의 value byte 형식은 service-wire schema가 소유한다.",
+      "expectedObservation": "§9의 여섯 record는 store record golden fixture(`framework/runtime/wire/golden/store-record-v1.json`)의 key 파생 벡터(preimage → SHA-256 → 전체 key 문자열)를, 그중 canonical JSON value를 갖는 다섯 record는 value byte 벡터(tombstone·만료 variant 포함)도 그대로 소비하는 conformance test로 검증한다. Creation terminal의 value byte 형식은 service wire `.proto`와 [07 §10 durable envelope](../02-channel-transport/07-service-wire-schema.ko.md#10-durable-envelope)(`creation-operation-terminal-v2`)가 소유한다.",
       "reason": "이 항목은 Redis provider 또는 Redis 배치만 지정하며 etcd provider에는 적용하지 않는다."
     },
     {
