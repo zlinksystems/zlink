@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const deferred = require('./helpers/deferred.cjs');
 const { testRedisUrl, connectTestRedis } = require('./helpers/test-redis');
 const {
   aggregateDescriptor,
@@ -866,8 +867,8 @@ test('Actor callback cancellation releases capacity while the callback is still 
   const publication = terminalPublication();
   const command = creationCommand(request, reserved, publication);
   const controller = new AbortController();
-  const started = Promise.withResolvers();
-  const callback = Promise.withResolvers();
+  const started = deferred();
+  const callback = deferred();
   const reason = new Error('operation cancelled');
   const coordinator = new ZLinkActorPlacementCoordinator({ store });
   const creation = coordinator.handleRemoteCreate(
@@ -978,7 +979,7 @@ test(
       decodeStatefulReply,
       encodeActorCreateHeader
     } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-    const reply = Promise.withResolvers();
+    const reply = deferred();
     let ingress;
     const runtime = new ServiceStatefulRuntime(
       {
@@ -1057,9 +1058,9 @@ for (const kind of ['actor', 'user_spot']) {
         resolveLifecycleHandler
       } = require('../../packages/framework/dist/runtime/handlers/handler-instance-scope');
       const taskRunner = creationTaskRunner();
-      const entered = Promise.withResolvers();
-      const release = Promise.withResolvers();
-      const materialized = Promise.withResolvers();
+      const entered = deferred();
+      const release = deferred();
+      const materialized = deferred();
       let disposals = 0;
       class Handler {
         dispose() {
