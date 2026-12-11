@@ -1,9 +1,11 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -18,6 +20,28 @@ public final class ZLinkServiceRelocationWireCodec {
     }
 
     public List<byte[]> encodeReplyRelayFrames(
+            ReplyRelay value, ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1 payload) {
+        var relay = ServiceWireV1.ReplyRelay.newBuilder()
+                .setOperation(protobufOperation(value.operation()))
+                .setReplyRouteId(value.replyRouteId())
+                .setContext(ServiceWireV1.ReplyRelayContext.newBuilder()
+                        .setCase2(ServiceWireV1.ReplyRelayContext.Case2.newBuilder()
+                                .setRelocation(protobufRelocation(value.relocation()))
+                                .setTargetAttemptGeneration(value.targetAttemptGeneration())
+                                .setCoordinator(protobufCoordinator(value.coordinator()))
+                                .setParticipantId(value.participantId())
+                                .setSequence(value.sequence())))
+                .setTerminalResultValue(value.terminalResult() + 1);
+        if (value.failureCode() != 0) relay.setFailureCodeValue(value.failureCode() + 1);
+        if (payload != null) relay.setPayloadDescriptor(ServiceWireV1.PayloadDescriptor.newBuilder()
+                .setPacketName(payload.packetName()).setContentType(payload.contentType()));
+        var record = ServiceWireV1.ServiceRecord.newBuilder().setReplyRelay(relay).build();
+        byte[] body = payload == null ? null : payload.payload();
+        ZLinkServiceM6AWireCodec.validateRecord(record, body == null ? 1 : 2, body == null ? -1 : body.length);
+        return body == null ? List.of(record.toByteArray()) : List.of(record.toByteArray(), body);
+    }
+
+    private List<byte[]> encodeStoredReplyFrames(
             ReplyRelay value, ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1 payload) {
         Objects.requireNonNull(value, "value");
         value.validate();
@@ -45,6 +69,28 @@ public final class ZLinkServiceRelocationWireCodec {
     }
 
     public StoredReply decodeReplyRelayFrames(List<byte[]> frames) {
+        if (frames.isEmpty()) throw invalid("missing command 33 head");
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frames.getFirst()));
+        byte[] payload = frames.size() == 2 ? frames.get(1) : null;
+        ZLinkServiceM6AWireCodec.validateRecord(record, frames.size(), payload == null ? -1 : payload.length);
+        if (!record.hasReplyRelay()) throw invalid("expected command 33");
+        return projectReplyRelay(record.getReplyRelay(), payload);
+    }
+
+    public StoredReply projectReplyRelay(ServiceWireV1.ReplyRelay value, byte[] payload) {
+        if (!value.getContext().hasCase2()) throw invalid("command 33 maintenance context");
+        var context = value.getContext().getCase2();
+        var relay = new ReplyRelay(projectOperation(value.getOperation()), value.getReplyRouteId(),
+                projectRelocation(context.getRelocation()), context.getTargetAttemptGeneration(),
+                projectCoordinator(context.getCoordinator()), context.getParticipantId(), context.getSequence(),
+                value.getTerminalResultValue() - 1, value.hasFailureCode() ? value.getFailureCodeValue() - 1 : 0);
+        var descriptor = value.getPayloadDescriptor();
+        return new StoredReply(relay, payload == null ? null
+                : new ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1(
+                        descriptor.getPacketName(), descriptor.getContentType(), payload));
+    }
+
+    private StoredReply decodeStoredReplyFrames(List<byte[]> frames) {
         try {
             var generated = ServiceWirePilotCodec.decodeReplyRelay33(frames);
             if (!(generated.context()
@@ -74,7 +120,7 @@ public final class ZLinkServiceRelocationWireCodec {
 
     public byte[] encodeStoredReply(
             ReplyRelay value, ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1 payload) {
-        var frames = encodeReplyRelayFrames(value, payload);
+        var frames = encodeStoredReplyFrames(value, payload);
         int size = Integer.BYTES;
         for (byte[] frame : frames)
             size = Math.addExact(size, Math.addExact(Integer.BYTES, frame.length));
@@ -99,43 +145,72 @@ public final class ZLinkServiceRelocationWireCodec {
             frames.add(frame);
         }
         if (bytes.hasRemaining()) throw invalid("stored command 33 trailing bytes");
-        return decodeReplyRelayFrames(frames);
+        return decodeStoredReplyFrames(frames);
     }
 
     public byte[] encodeReplyRelayAck(ReplyRelayAck value) {
-        Objects.requireNonNull(value, "value");
-        value.validate();
-        try {
-            return ServiceWirePilotCodec.encodeReplyRelayAck46(
-                    new ServiceWirePilotCodec.ReplyRelayAck46(
-                            toGenerated(value.relocation()),
-                            toGenerated(value.coordinator()),
-                            toGenerated(value.operation()),
-                            value.replyRouteId(),
-                            toGenerated(value.requestSource()),
-                            value.status()));
-        } catch (IOException failure) {
-            throw invalid("command 46 field", failure);
-        }
+        var source = value.requestSource();
+        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
+                .setReplyRelayAck(ServiceWireV1.ReplyRelayAck.newBuilder()
+                        .setRelocation(protobufRelocation(value.relocation()))
+                        .setCoordinator(protobufCoordinator(value.coordinator()))
+                        .setOperation(protobufOperation(value.operation()))
+                        .setReplyRouteId(value.replyRouteId())
+                        .setRequestSource(ServiceWireV1.RequestSourceFence.newBuilder()
+                                .setSourceOwnerId(source.ownerId())
+                                .setSourceOwnerLeaseGeneration(source.leaseGeneration())
+                                .setSourceNodeRid(ByteString.copyFrom(source.nodeRid().toBytes()))
+                                .setSourceNodeGeneration(source.nodeGeneration()))
+                        .setStatusValue(value.status() + 1))
+                .build());
     }
 
     public ReplyRelayAck decodeReplyRelayAck(byte[] encoded) {
-        Objects.requireNonNull(encoded, "encoded");
-        try {
-            var generated = ServiceWirePilotCodec.decodeReplyRelayAck46(encoded);
-            ReplyRelayAck result =
-                    new ReplyRelayAck(
-                            fromGenerated(generated.relocation()),
-                            fromGenerated(generated.coordinator()),
-                            fromGenerated(generated.operation()),
-                            generated.replyRouteId(),
-                            fromGenerated(generated.requestSource()),
-                            generated.status());
-            result.validate();
-            return result;
-        } catch (IOException failure) {
-            throw invalid("command 46 frame", failure);
-        }
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded));
+        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+        if (!record.hasReplyRelayAck()) throw invalid("expected command 46");
+        return projectReplyRelayAck(record.getReplyRelayAck());
+    }
+
+    public ReplyRelayAck projectReplyRelayAck(ServiceWireV1.ReplyRelayAck value) {
+        var source = value.getRequestSource();
+        return new ReplyRelayAck(projectRelocation(value.getRelocation()), projectCoordinator(value.getCoordinator()),
+                projectOperation(value.getOperation()), value.getReplyRouteId(),
+                new RequestSourceFence(source.getSourceOwnerId(), source.getSourceOwnerLeaseGeneration(),
+                        RoutingId.from(source.getSourceNodeRid().toByteArray()), source.getSourceNodeGeneration()),
+                value.getStatusValue() - 1);
+    }
+
+    private static ServiceWireV1.OperationId protobufOperation(Operation value) {
+        return ServiceWireV1.OperationId.newBuilder().setHigh(value.high()).setLow(value.low()).build();
+    }
+
+    private static Operation projectOperation(ServiceWireV1.OperationId value) {
+        return new Operation(value.getHigh(), value.getLow());
+    }
+
+    private static ServiceWireV1.RelocationId protobufRelocation(RelocationId value) {
+        return ServiceWireV1.RelocationId.newBuilder().setHigh(value.high()).setLow(value.low()).build();
+    }
+
+    private static RelocationId projectRelocation(ServiceWireV1.RelocationId value) {
+        return new RelocationId(value.getHigh(), value.getLow());
+    }
+
+    private static ServiceWireV1.RelocationCoordinatorFence protobufCoordinator(CoordinatorFence value) {
+        return ServiceWireV1.RelocationCoordinatorFence.newBuilder()
+                .setCoordinatorOwnerId(value.ownerId())
+                .setCoordinatorLeaseGeneration(value.leaseGeneration())
+                .setCoordinatorNodeRid(ByteString.copyFrom(value.nodeRid().toBytes()))
+                .setCoordinatorNodeGeneration(value.nodeGeneration())
+                .setExpectedAuthorityStoreVersion(value.expectedAuthorityStoreVersion())
+                .build();
+    }
+
+    private static CoordinatorFence projectCoordinator(ServiceWireV1.RelocationCoordinatorFence value) {
+        return new CoordinatorFence(value.getCoordinatorOwnerId(),
+                value.getCoordinatorLeaseGeneration(), RoutingId.from(value.getCoordinatorNodeRid().toByteArray()),
+                value.getCoordinatorNodeGeneration(), value.getExpectedAuthorityStoreVersion());
     }
 
     private static ServiceWirePilotCodec.OperationId toGenerated(Operation value) {
@@ -170,23 +245,6 @@ public final class ZLinkServiceRelocationWireCodec {
                 RoutingId.from(value.coordinatorNodeRid()),
                 value.coordinatorNodeGeneration(),
                 value.expectedAuthorityStoreVersion());
-    }
-
-    private static ServiceWirePilotCodec.RequestSourceFence toGenerated(RequestSourceFence value) {
-        return new ServiceWirePilotCodec.RequestSourceFence(
-                value.ownerId(),
-                value.leaseGeneration(),
-                value.nodeRid().toBytes(),
-                value.nodeGeneration());
-    }
-
-    private static RequestSourceFence fromGenerated(
-            ServiceWirePilotCodec.RequestSourceFence value) {
-        return new RequestSourceFence(
-                value.sourceOwnerId(),
-                value.sourceOwnerLeaseGeneration(),
-                RoutingId.from(value.sourceNodeRid()),
-                value.sourceNodeGeneration());
     }
 
     private static boolean validFailureCode(int value) {
@@ -245,15 +303,7 @@ public final class ZLinkServiceRelocationWireCodec {
     }
 
     public record RequestSourceFence(
-            String ownerId, long leaseGeneration, RoutingId nodeRid, long nodeGeneration) {
-        private void validate() {
-            requireText(ownerId, "request source owner");
-            Objects.requireNonNull(nodeRid, "nodeRid");
-            if (leaseGeneration == 0 || nodeGeneration == 0) {
-                throw invalid("request source fence");
-            }
-        }
-    }
+            String ownerId, long leaseGeneration, RoutingId nodeRid, long nodeGeneration) {}
 
     public record ReplyRelay(
             Operation operation,
@@ -291,15 +341,6 @@ public final class ZLinkServiceRelocationWireCodec {
         public static final int TERMINAL_RECEIVED = 1;
         public static final int ALREADY_TERMINAL = 2;
 
-        private void validate() {
-            Objects.requireNonNull(relocation, "relocation").validate();
-            Objects.requireNonNull(coordinator, "coordinator").validate();
-            Objects.requireNonNull(operation, "operation").validate();
-            Objects.requireNonNull(requestSource, "requestSource").validate();
-            if (replyRouteId == 0 || status != TERMINAL_RECEIVED && status != ALREADY_TERMINAL) {
-                throw invalid("command 46 field");
-            }
-        }
     }
 
     private static void requireText(String value, String field) {

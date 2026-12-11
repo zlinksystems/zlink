@@ -9,6 +9,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import zlink.framework.service.v1.ServiceWireV1.MeshOperationKind;
 
 import java.util.List;
 import java.util.Optional;
@@ -67,7 +68,8 @@ final class ZLinkJavaSpotAuthorityFailureTest {
 
     @Test
     void absentAuthorityRemainsUnavailable() throws Exception {
-        try (var fixture = new ZLinkJavaActorAuthorityFailureTest.Fixture()) {
+        try (var fixture = new ZLinkJavaActorAuthorityFailureTest.Fixture(
+                MeshOperationKind.MESH_OPERATION_KIND_SPOT_REQUEST)) {
             var inbound = fixture.dispatchSpot(1);
             fixture.authority.complete(Optional.empty());
             int[] pair = ZLinkRequestFailureMapping.outgoing(ZLinkFrameworkErrorKind.UNAVAILABLE);
@@ -82,7 +84,8 @@ final class ZLinkJavaSpotAuthorityFailureTest {
     private static void verifyFailure(
             RuntimeException failure, ZLinkFrameworkErrorKind kind, boolean synchronous)
             throws Exception {
-        try (var fixture = new ZLinkJavaActorAuthorityFailureTest.Fixture()) {
+        try (var fixture = new ZLinkJavaActorAuthorityFailureTest.Fixture(
+                MeshOperationKind.MESH_OPERATION_KIND_SPOT_REQUEST)) {
             fixture.synchronousFailure = synchronous ? failure : null;
             var failed = fixture.dispatchSpot(1);
             if (!synchronous) fixture.authority.completeExceptionally(failure);

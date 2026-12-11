@@ -20,7 +20,6 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.io.ByteArrayOutputStream;
@@ -350,14 +349,16 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
         assertEquals(54, decoded.id());
         assertArrayEquals(bytes, ServiceWireCodec.encodeCommand(decoded, CONTEXT));
         var adapter = new ZLinkServiceM6BWireCodec();
-        var reply = new ZLinkServiceM6AWireCodec().encodeReplyHeader(1, 0, 0);
+        var reply = ZLinkServiceM6AWireCodec.encodeGenericReply(1, 0, 0);
+        var canonical = fixture("bound-session-close-v2.json").path("canonical").get(0);
+        byte[] v2 = HexFormat.of().parseHex(canonical.path("framesHex").get(0).asText());
         assertEquals(1, adapter.decodeBoundSessionCloseReply(reply).correlation());
         assertThrows(
                 ZLinkServiceWireException.class,
                 () -> adapter.decodeBoundSessionCloseReply(Arrays.copyOf(reply, reply.length + 1)));
-        assertEquals("player", adapter.decodeBoundSessionClose(bytes).actorId());
+        assertEquals("player", adapter.decodeBoundSessionClose(v2).actorId());
         assertArrayEquals(
-                bytes, adapter.encodeBoundSessionClose(adapter.decodeBoundSessionClose(bytes)));
+                v2, adapter.encodeBoundSessionClose(adapter.decodeBoundSessionClose(v2)));
         for (var malformed : shared.path("malformed"))
             assertThrows(
                     IOException.class,
@@ -417,56 +418,46 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
 
     @Test
     void batch3RuntimeAndGeneratedCodecsMatchCanonicalGoldens() throws Exception {
-        for (byte[] bytes : canonicalArray("reply-relay-v1.json")) {
-            assertArrayEquals(bytes, runtimeCommandRoundTrip(bytes));
-            assertArrayEquals(bytes, generatedCommandRoundTrip(bytes));
-        }
-        for (byte[] bytes : canonicalArray("session-relocation-barrier-v1.json")) {
-            assertArrayEquals(bytes, runtimeCommandRoundTrip(bytes));
-            assertArrayEquals(bytes, generatedCommandRoundTrip(bytes));
-        }
+        assertCanonicalV2Commands("reply-relay-v2.json", "session-relocation-barrier-v2.json");
     }
 
     @Test
     void batch3RuntimeAndGeneratedCodecsRejectTheSameMalformedBytes() throws Exception {
-        List<byte[]> malformed = new ArrayList<>(array("session-relocation-barrier-v1.json", "malformed"));
-        for (byte[] bytes : canonicalArray("reply-relay-v1.json")) {
-            malformed.addAll(mutations(bytes));
+        String relay = "reply-relay-v2.json";
+        String sessions = "session-relocation-barrier-v2.json";
+        List<byte[]> malformed = new ArrayList<>(v2Heads(sessions, "reject"));
+        malformed.addAll(v2Heads(relay, "reject"));
+        for (String file : List.of(relay, sessions)) {
+            for (byte[] bytes : v2Heads(file, "canonical")) {
+                malformed.add(Arrays.copyOf(bytes, bytes.length - 1));
+                malformed.add(Arrays.copyOf(bytes, bytes.length + 1));
+            }
         }
-        for (byte[] bytes : canonicalArray("session-relocation-barrier-v1.json")) {
-            malformed.addAll(mutations(bytes));
-        }
-        for (byte[] bytes : malformed) {
-            assertTrue(runtimeCommandRejects(bytes));
-            assertThrows(Exception.class, () -> generatedCommandRoundTrip(bytes));
-        }
+        var sealed = ServiceWireV1.ServiceRecord.parseFrom(v2Heads(sessions, "canonical").get(1)).toBuilder();
+        var explicitZero = com.google.protobuf.UnknownFieldSet.newBuilder()
+                .addField(ServiceWireV1.SessionRelocationSealed.SEAL_RESULT_FIELD_NUMBER,
+                        com.google.protobuf.UnknownFieldSet.Field.newBuilder().addVarint(0).build())
+                .build();
+        sealed.getSessionRelocationSealedBuilder().clearSealResult().setUnknownFields(explicitZero);
+        malformed.add(sealed.build().toByteArray());
+        for (byte[] bytes : malformed) assertBothReject(bytes);
     }
 
     @Test
     void batch4RuntimeAndGeneratedCodecsMatchCanonicalGoldens() throws Exception {
-        for (String file :
-                List.of(
-                        "user-spot-create-v1.json",
-                        "user-spot-close-v1.json",
-                        "actor-create-v1.json")) {
-            byte[] bytes = canonicalObject(file);
-            assertArrayEquals(bytes, runtimeCommandRoundTrip(bytes));
-            assertArrayEquals(bytes, generatedCommandRoundTrip(bytes));
-        }
+        assertCanonicalV2Commands("user-spot-create-v2.json", "user-spot-close-v2.json", "actor-create-v2.json");
     }
 
     @Test
     void batch4RuntimeAndGeneratedCodecsRejectTheSameMalformedGoldens() throws Exception {
-        for (String file :
-                List.of(
-                        "user-spot-create-v1.json",
-                        "user-spot-close-v1.json",
-                        "actor-create-v1.json")) {
-            for (byte[] bytes : array(file, "malformed")) {
-                assertTrue(runtimeCommandRejects(bytes));
-                assertThrows(Exception.class, () -> generatedCommandRoundTrip(bytes));
-            }
+        String close = "user-spot-close-v2.json";
+        for (String file : List.of("user-spot-create-v2.json", close, "actor-create-v2.json")) {
+            for (byte[] bytes : v2Heads(file, "reject")) assertBothReject(bytes);
         }
+        var incompleteTarget = ServiceWireV1.ServiceRecord.parseFrom(v2Heads(close, "canonical").getFirst())
+                .toBuilder();
+        incompleteTarget.getUserSpotCloseBuilder().getTargetBuilder().clearExpectedStoreVersion();
+        assertBothReject(incompleteTarget.build().toByteArray());
     }
 
     @Test
@@ -537,86 +528,51 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
 
     private static byte[] runtimeCommandRoundTrip(byte[] bytes) {
         var codec = new ZLinkServiceM6BWireCodec();
-        return switch (Byte.toUnsignedInt(bytes[3])) {
-            case 33 -> {
+        return switch (ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(bytes)).getCommandCase()) {
+            case REPLY_RELAY -> {
                 var relocation = new ZLinkServiceRelocationWireCodec();
                 yield relocation.encodeReplyRelay(relocation.decodeReplyRelay(bytes));
             }
-            case 42 -> codec.encodeSessionRelocationSeal(codec.decodeSessionRelocationSeal(bytes));
-            case 43 ->
+            case SESSION_RELOCATION_SEAL -> codec.encodeSessionRelocationSeal(codec.decodeSessionRelocationSeal(bytes));
+            case SESSION_RELOCATION_SEALED ->
                     codec.encodeSessionRelocationSealed(codec.decodeSessionRelocationSealed(bytes));
-            case 44 ->
+            case SESSION_RELOCATION_ROUTE ->
                     codec.encodeSessionRelocationRoute(codec.decodeSessionRelocationRoute(bytes));
-            case 46 -> {
+            case REPLY_RELAY_ACK -> {
                 var relocation = new ZLinkServiceRelocationWireCodec();
                 yield relocation.encodeReplyRelayAck(relocation.decodeReplyRelayAck(bytes));
             }
-            case 47 -> codec.encodeUserSpotCreateHeader(codec.decodeUserSpotCreateHeader(bytes));
-            case 48 -> codec.encodeUserSpotCloseHeader(codec.decodeUserSpotCloseHeader(bytes));
-            case 49 -> codec.encodeActorCreateHeader(codec.decodeActorCreateHeader(bytes));
+            case USER_SPOT_CREATE -> codec.encodeUserSpotCreateHeader(codec.decodeUserSpotCreateHeader(bytes));
+            case USER_SPOT_CLOSE -> codec.encodeUserSpotCloseHeader(codec.decodeUserSpotCloseHeader(bytes));
+            case ACTOR_CREATE -> codec.encodeActorCreateHeader(codec.decodeActorCreateHeader(bytes));
             default -> throw new IllegalArgumentException("unknown command");
         };
     }
 
     private static byte[] generatedCommandRoundTrip(byte[] bytes) throws Exception {
-        return switch (Byte.toUnsignedInt(bytes[3])) {
-            case 33 ->
-                    ServiceWirePilotCodec.encodeReplyRelay33(
-                                    ServiceWirePilotCodec.decodeReplyRelay33(List.of(bytes)))
-                            .get(0);
-            case 42 ->
-                    new ZLinkServiceM6BWireCodec()
-                            .encodeSessionRelocationSeal(
-                                    new ZLinkServiceM6BWireCodec()
-                                            .decodeSessionRelocationSeal(bytes));
-            case 43 ->
-                    ServiceWirePilotCodec.encodeSessionRelocationSealed43(
-                            ServiceWirePilotCodec.decodeSessionRelocationSealed43(bytes));
-            case 44 ->
-                    ServiceWirePilotCodec.encodeSessionRelocationRoute44(
-                            ServiceWirePilotCodec.decodeSessionRelocationRoute44(bytes));
-            case 46 ->
-                    ServiceWirePilotCodec.encodeReplyRelayAck46(
-                            ServiceWirePilotCodec.decodeReplyRelayAck46(bytes));
-            case 47 ->
-                    ServiceWirePilotCodec.encodeUserSpotCreate47(
-                            ServiceWirePilotCodec.decodeUserSpotCreate47(bytes));
-            case 48 ->
-                    ServiceWirePilotCodec.encodeUserSpotClose48(
-                            ServiceWirePilotCodec.decodeUserSpotClose48(bytes));
-            case 49 ->
-                    ServiceWirePilotCodec.encodeActorCreate49(
-                            ServiceWirePilotCodec.decodeActorCreate49(bytes));
-            default -> throw new IllegalArgumentException("unknown command");
-        };
+        var value = ServiceWireV1.ServiceRecord.parseFrom(bytes);
+        ZLinkServiceM6AWireCodec.validateRecord(value, 1, -1);
+        return value.toByteArray();
     }
 
-    private static boolean runtimeCommandRejects(byte[] bytes) {
-        try {
-            runtimeCommandRoundTrip(bytes);
-            return false;
-        } catch (Exception expected) {
-            return true;
+    private static void assertCanonicalV2Commands(String... files) throws Exception {
+        for (String file : files) {
+            for (byte[] bytes : v2Heads(file, "canonical")) {
+                assertArrayEquals(bytes, runtimeCommandRoundTrip(bytes));
+                assertArrayEquals(bytes, generatedCommandRoundTrip(bytes));
+            }
         }
     }
 
-    private static List<byte[]> mutations(byte[] bytes) {
-        return List.of(
-                Arrays.copyOf(bytes, bytes.length - 1), Arrays.copyOf(bytes, bytes.length + 1));
+    private static void assertBothReject(byte[] bytes) {
+        assertThrows(IllegalArgumentException.class, () -> runtimeCommandRoundTrip(bytes));
+        assertThrows(Exception.class, () -> generatedCommandRoundTrip(bytes));
     }
 
-    private static byte[] canonicalObject(String file) throws Exception {
-        return hex(fixture(file).path("canonical"));
-    }
-
-    private static List<byte[]> canonicalArray(String file) throws Exception {
-        return array(file, "canonical");
-    }
-
-    private static List<byte[]> array(String file, String section) throws Exception {
+    private static List<byte[]> v2Heads(String file, String section) throws Exception {
         List<byte[]> result = new ArrayList<>();
         for (JsonNode entry : fixture(file).path(section)) {
-            result.add(hex(entry));
+            result.add(HexFormat.of().parseHex(entry.path("framesHex").get(0).asText()));
         }
         return result;
     }

@@ -50,11 +50,15 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobCont
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkStringMessageSerializer;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
+import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
@@ -64,6 +68,7 @@ import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -235,7 +240,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                 .NOT_FOUND,
                                         "Closing owner rejects a request without Instance intent"));
                     });
-            var codec = new ZLinkServiceM6BWireCodec();
             var message =
                     new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
                             0,
@@ -256,11 +260,14 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             6,
                             7,
                             8L);
+            var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(
+                    ZLinkRouteMeshApplicationWire.instance(message, new byte[0]).toByteArray()));
+            ZLinkServiceM6AWireCodec.validateRecord(record, 2, 0);
             CompletableFuture<Throwable> rejected = new CompletableFuture<>();
             assertTrue(
                     spots.enqueueRemoteInstanceSpot(
                             RoutingId.from("source"),
-                            codec.decodeInstanceSpotHeader(codec.encodeInstanceSpotHeader(message)),
+                            ZLinkRouteMeshApplicationWire.instance(record.getInstanceSpot()),
                             new byte[0],
                             List.of(),
                             null,
@@ -1949,11 +1956,17 @@ final class ZLinkJavaRawSpotNodeM6BTest {
         RoutingId leftRid = RoutingId.from("jvm-m6b-native-spot-left");
         RoutingId rightRid = RoutingId.from("jvm-m6b-native-spot-right");
         String targetSpotId = "jvm-m6b-native-spot-target";
-        byte[] sendMetadata = {1, 3, 5, 7};
-        byte[] requestMetadata = {2, 4, 6, 8};
-        byte[] sendHead = payloadBytes(1_024, 11);
+        var sendFields = Map.of("trace", "1357" + "s".repeat(936));
+        var requestFields = Map.of("trace", "2468" + "r".repeat(936));
+        byte[] sendMetadata = ZLinkApplicationMetadata.copyOf(sendFields).encode();
+        byte[] requestMetadata = ZLinkApplicationMetadata.copyOf(requestFields).encode();
+        byte[] sendHead = ZLinkChannelEnvelope.encodeHeaderBytes(ZLinkChannelEnvelope.create(
+                ZLinkChannelEnvelope.KIND_COMMAND, "events", "Packet", "application/json",
+                null, sendFields, null));
         byte[] sendBody = payloadBytes(4_096, 17);
-        byte[] requestHead = payloadBytes(1_024, 23);
+        byte[] requestHead = ZLinkChannelEnvelope.encodeHeaderBytes(ZLinkChannelEnvelope.create(
+                ZLinkChannelEnvelope.KIND_REQUEST, "events", "Packet", "application/json",
+                null, requestFields, null));
         byte[] requestBody = payloadBytes(4_096, 29);
         byte[] replyHead = payloadBytes(1_024, 31);
         byte[] replyBody = payloadBytes(4_096, 37);
@@ -2397,10 +2410,11 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             assertEquals(leftRid, awaitPlacementTarget(right));
 
             var source = (ZLinkJavaRawSpot) right.spotNode().createSpot("jvm-m6b-multicast-source");
+            var metadata = ZLinkApplicationMetadata.copyOf(Map.of("trace", "7")).encode();
             try (Message packet = Message.from("Packet");
                     Message payload = Message.from("multicast")) {
                 right.publishLogicalMulticast(
-                        source, "events", "orders", new byte[] {7}, List.of(packet, payload));
+                        source, "events", "orders", metadata, List.of(packet, payload));
             }
 
             ZLinkBackendTopicMessage received = null;
@@ -2416,7 +2430,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 assertEquals("events", received.channelName());
                 assertEquals("orders", received.topic());
                 assertEquals("multicast", received.parts().getLast().toUtf8String());
-                assertEquals(7, received.applicationMetadata()[0]);
+                assertArrayEquals(metadata, received.applicationMetadata());
             } finally {
                 received.parts().forEach(Message::close);
             }
@@ -2594,10 +2608,11 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             "store-3");
             target.registerInstanceSpotAuthority("orders", route);
 
+            var metadata = ZLinkApplicationMetadata.copyOf(Map.of("trace", "3")).encode();
             try (Message packet = Message.from("Packet");
                     Message payload = Message.from("activate")) {
                 right.sendInstanceSpot(
-                                route, "orders", null, new byte[] {3}, List.of(packet, payload))
+                                route, "orders", null, metadata, List.of(packet, payload))
                         .toCompletableFuture()
                         .get(2, TimeUnit.SECONDS);
             }
@@ -2622,7 +2637,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var delivered = received;
             try (delivered) {
                 assertEquals("activate", delivered.parts().getLast().toUtf8String());
-                assertEquals(3, delivered.applicationMetadata()[0]);
+                assertArrayEquals(metadata, delivered.applicationMetadata());
             }
 
             var stale =

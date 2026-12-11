@@ -978,12 +978,12 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
 
     @FunctionalInterface
     interface SessionRelocationRouteHandler {
-        CompletionStage<Void> handle(RoutingId sourceNodeRid, byte[] command44);
+        CompletionStage<Void> handle(RoutingId sourceNodeRid, ZLinkServiceM6BWireCodec.SessionRelocationRoute command);
     }
 
     @FunctionalInterface
     interface SessionRelocationSealHandler {
-        CompletionStage<byte[]> handle(RoutingId sourceNodeRid, byte[] command42);
+        CompletionStage<byte[]> handle(RoutingId sourceNodeRid, ZLinkServiceM6BWireCodec.SessionRelocationSeal command);
     }
 
     @FunctionalInterface

@@ -226,12 +226,23 @@ public final class ZLinkServiceM6AWireCodec {
         }
     }
 
+    static ServiceWireV1.RequestSpecificTail genericReplyTail() {
+        return GENERIC_REPLY_TAIL;
+    }
+
     private static byte[] encodeReplyRecord(long correlation, int terminal, int failure,
             ServiceWireV1.RequestSpecificTail tail, int payloadSize, int operationKind) {
+        return encodeReplyRecord(correlation, terminal, failure, tail,
+                payloadSize < 0 ? null : MULTIPART_DESCRIPTOR, payloadSize, operationKind);
+    }
+
+    static byte[] encodeReplyRecord(long correlation, int terminal, int failure,
+            ServiceWireV1.RequestSpecificTail tail, ServiceWireV1.PayloadDescriptor descriptor,
+            int payloadSize, int operationKind) {
         var reply = ServiceWireV1.Reply.newBuilder().setCorrelation(correlation)
                 .setTerminalResultValue(terminal + 1).setTail(tail);
         if (failure != 0) reply.setFailureCodeValue(failure + 1);
-        if (payloadSize >= 0) reply.setPayloadDescriptor(MULTIPART_DESCRIPTOR);
+        if (descriptor != null) reply.setPayloadDescriptor(descriptor);
         var record = ServiceWireV1.ServiceRecord.newBuilder().setReply(reply).build();
         validateRecord(record, payloadSize < 0 ? 1 : 2, payloadSize, operationKind);
         return record.toByteArray();
@@ -239,10 +250,18 @@ public final class ZLinkServiceM6AWireCodec {
 
     public static ServiceWireV1.Reply readReply(
             ByteBuffer head, int frameCount, long payloadSize, int operationKind, long correlation) {
+        var reply = readReply(head, frameCount, payloadSize, operationKind);
+        if (reply.getCorrelation() != correlation) {
+            throw protocol("unexpected reply correlation");
+        }
+        return reply;
+    }
+
+    static ServiceWireV1.Reply readReply(ByteBuffer head, int frameCount, long payloadSize, int operationKind) {
         var record = parseRecord(head);
         validateRecord(record, frameCount, payloadSize, operationKind);
-        if (!record.hasReply() || record.getReply().getCorrelation() != correlation) {
-            throw protocol("unexpected reply command or correlation");
+        if (!record.hasReply()) {
+            throw protocol("unexpected reply command");
         }
         return record.getReply();
     }
@@ -267,6 +286,41 @@ public final class ZLinkServiceM6AWireCodec {
             if (ownsPayload) payload.close();
             throw failure;
         }
+    }
+
+    public static ServiceWireV1.PayloadDescriptor multipartDescriptor() {
+        return MULTIPART_DESCRIPTOR;
+    }
+
+    public static byte[] encodeMultipartPayloadBytes(List<Message> parts) {
+        ByteBuffer payload = ByteBuffer.allocate(multipartSize(parts));
+        writeMultipart(payload, parts);
+        return payload.array();
+    }
+
+    static Message encodeMultipartPayload(List<Message> parts) {
+        Message payload = Message.allocate(multipartSize(parts));
+        try {
+            writeMultipart(payload.mutableDataBuffer().order(ByteOrder.BIG_ENDIAN), parts);
+            return payload;
+        } catch (RuntimeException | Error failure) {
+            payload.close();
+            throw failure;
+        }
+    }
+
+    static ZLinkFrameworkMultipartView decodeApplicationPayloadView(
+            ServiceWireV1.PayloadDescriptor descriptor, ByteBuffer payload) {
+        String packet = descriptor.getPacketName();
+        String content = descriptor.getContentType();
+        if (MULTIPART_DESCRIPTOR.getPacketName().equals(packet)
+                && MULTIPART_DESCRIPTOR.getContentType().equals(content)) {
+            return decodeMultipartView(packet, content, Reader.view(payload), null);
+        }
+        return new ZLinkFrameworkMultipartView(new Object[] {
+                packet.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                payload.asReadOnlyBuffer(),
+                systems.zlink.framework.runtime.channels.ZLinkChannelContentTypeFrame.encode(content)}, null);
     }
 
     public byte[] encodeNodeSendHeader(int flags) {

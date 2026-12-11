@@ -1,14 +1,13 @@
 package systems.zlink.framework.runtime.internal.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 
 import java.nio.ByteBuffer;
-import java.util.Arrays;
 
 final class ZLinkInstanceReadyWireContractTest {
     @Test
@@ -21,8 +20,7 @@ final class ZLinkInstanceReadyWireContractTest {
         assertCanonicalIntent(false);
     }
 
-    private static void assertCanonicalIntent(boolean instanceIntent) throws Exception {
-        var codec = new ZLinkServiceM6BWireCodec();
+    private static void assertCanonicalIntent(boolean instanceIntent) {
         var message =
                 new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
                         0,
@@ -43,16 +41,12 @@ final class ZLinkInstanceReadyWireContractTest {
                         6,
                         7,
                         8L);
-        byte[] encoded = codec.encodeInstanceSpotHeader(message);
-        int bodyLength = Short.toUnsignedInt(ByteBuffer.wrap(encoded, 6, 2).getShort());
-        var route =
-                assertInstanceOf(
-                        ServiceWireCodec.InstanceRouteV1Ready.class,
-                        ServiceWireCodec.decodeInstanceRouteV1(
-                                Arrays.copyOfRange(encoded, 5, 8 + bodyLength), null));
-        assertEquals(
-                instanceIntent ? ServiceWireCodec.Bool8.TRUE : ServiceWireCodec.Bool8.FALSE,
-                route.instanceIntent());
-        assertEquals(message, codec.decodeInstanceSpotHeader(encoded));
+        byte[] head = ZLinkRouteMeshApplicationWire.instance(message, new byte[0]).toByteArray();
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
+        ZLinkServiceM6AWireCodec.validateRecord(record, 2, 0);
+        var route = record.getInstanceSpot().getRoute();
+        assertTrue(route.hasCase1());
+        assertEquals(instanceIntent, route.getCase1().getInstanceIntent());
+        assertEquals(message, ZLinkRouteMeshApplicationWire.instance(record.getInstanceSpot()));
     }
 }

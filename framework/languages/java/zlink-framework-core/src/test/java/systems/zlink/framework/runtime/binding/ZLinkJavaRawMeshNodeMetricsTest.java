@@ -27,6 +27,7 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
@@ -518,12 +519,10 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
         RecordingSink sink = new RecordingSink();
         try (var metrics = ZLinkRuntimeMetrics.install(sink);
                 Pair pair = new Pair()) {
-            var wire = new ZLinkServiceM6AWireCodec();
-            var stateful = new ZLinkServiceM6BWireCodec();
             byte[] invalidPayload = {0};
-            pair.send(List.of(wire.encodeNodeSendHeader(0), invalidPayload));
+            pair.send(List.of(ZLinkRouteMeshApplicationWire.node(null, null).toByteArray(), invalidPayload));
             sink.expectDrop("node", "decode_error");
-            pair.send(List.of(wire.encodeChannelSendHeader("orders", 0), invalidPayload));
+            pair.send(List.of(ZLinkRouteMeshApplicationWire.channel("orders", null).toByteArray(), invalidPayload));
             sink.expectDrop("channel", "decode_error");
             var fence =
                     new ZLinkServiceM6BWireCodec.SpotRouteFence(
@@ -535,8 +534,9 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             1);
             pair.send(
                     List.of(
-                            stateful.encodeSpotHeader(
-                                    false, 0, null, 1, 1, 0, "source-spot", fence),
+                            ZLinkRouteMeshApplicationWire.spot(
+                                    new ZLinkServiceM6BWireCodec.SpotMessage(
+                                            false, 0, null, 1, 1, 0, "source-spot", fence)).toByteArray(),
                             invalidPayload));
             sink.expectDrop("spot", "decode_error");
             assertTrue(sink.events.isEmpty());
@@ -548,14 +548,13 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
         RecordingSink sink = new RecordingSink();
         try (var metrics = ZLinkRuntimeMetrics.install(sink);
                 Pair pair = new Pair()) {
-            var wire = new ZLinkServiceM6AWireCodec();
             // The request's terminal reply is a deterministic receive barrier.
             List<byte[]> reply =
                     pair.port()
                             .request(
                                     pair.router(),
                                     pair.target.routingId(),
-                                    List.of(wire.encodeNodeRequestHeader(41, 0), new byte[] {0}),
+                                    List.of(ZLinkRouteMeshApplicationWire.node(41L, null).toByteArray(), new byte[] {0}),
                                     Duration.ofSeconds(2),
                                     null)
                             .toCompletableFuture()
@@ -564,17 +563,16 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                     ZLinkServiceM6AWireCodec.readReply(java.nio.ByteBuffer.wrap(reply.getFirst()), 1, -1,
                             zlink.framework.service.v1.ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
                             41)).terminalResult());
-            var multicast = new ZLinkServiceM6BWireCodec();
             pair.send(
                     List.of(
-                            multicast.encodeLogicalMulticastHeader(
-                                    0, "orders", "topic", "source-spot"),
+                            ZLinkRouteMeshApplicationWire.multicast(
+                                    "orders", "topic", "source-spot", null).toByteArray(),
                             new byte[] {0}));
             pair.port()
                     .request(
                             pair.router(),
                             pair.target.routingId(),
-                            List.of(wire.encodeNodeRequestHeader(42, 0), new byte[] {0}),
+                            List.of(ZLinkRouteMeshApplicationWire.node(42L, null).toByteArray(), new byte[] {0}),
                             Duration.ofSeconds(2),
                             null)
                     .toCompletableFuture()
@@ -673,11 +671,49 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
     }
 
     @Test
+    void generatedNodeSendDispatchesRawApplicationPayload() throws Exception {
+        var delivered = new CompletableFuture<java.util.List<byte[]>>();
+        var head = zlink.framework.service.v1.ServiceWireV1.ServiceRecord.newBuilder()
+                .setNodeSend(zlink.framework.service.v1.ServiceWireV1.NodeSend.newBuilder()
+                        .setPayloadDescriptor(
+                                zlink.framework.service.v1.ServiceWireV1.PayloadDescriptor.newBuilder()
+                                        .setPacketName("Packet")
+                                        .setContentType("application/json")))
+                .build();
+        byte[] payload = "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        org.junit.jupiter.api.Assertions.assertNull(ZLinkServiceM6AWireCodec.recordViolation(
+                head, 2, payload.length,
+                systems.zlink.framework.runtime.internal.service.ServiceWireValidator.NO_CONTEXT));
+        try (Pair pair = new Pair()) {
+            pair.target.setApplicationReceiver(
+                    new systems.zlink.framework.runtime.internal.backend.ZLinkMeshApplicationReceiver() {
+                        @Override
+                        public void accept(
+                                systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord record) {
+                            try (record) {
+                                delivered.complete(
+                                        record.parts().stream().map(Message::toByteArray).toList());
+                            }
+                        }
+
+                        @Override
+                        public CompletableFuture<Integer> submitLocalNodeSend(
+                                RoutingId source, byte[] metadata, List<Message> parts) {
+                            throw new AssertionError("Expected remote Node dispatch");
+                        }
+                    });
+            pair.send(List.of(head.toByteArray(), payload));
+            var parts = delivered.get(2, TimeUnit.SECONDS);
+            org.junit.jupiter.api.Assertions.assertArrayEquals("Packet".getBytes(java.nio.charset.StandardCharsets.UTF_8), parts.get(0));
+            org.junit.jupiter.api.Assertions.assertArrayEquals(payload, parts.get(1));
+        }
+    }
+
+    @Test
     void instanceAdmissionFenceFailureCountsStaleTargetOnce() throws Exception {
         RecordingSink sink = new RecordingSink();
         try (var metrics = ZLinkRuntimeMetrics.install(sink);
                 Pair pair = new Pair()) {
-            var stateful = new ZLinkServiceM6BWireCodec();
             var stale =
                     new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
                             0,
@@ -692,11 +728,8 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             null);
             try (Message packet = Message.from("Packet");
                     Message body = Message.from("body")) {
-                pair.send(
-                        List.of(
-                                stateful.encodeInstanceSpotHeader(stale),
-                                new ZLinkServiceM6AWireCodec()
-                                        .encodeFrameworkMultipartFrame(List.of(packet, body))));
+                pair.send(ZLinkRouteMeshApplicationWire.bytes(
+                        ZLinkRouteMeshApplicationWire.instance(stale, null), List.of(packet, body)));
             }
             sink.expectDrop("instance_spot", "stale_target");
             assertTrue(sink.events.isEmpty());

@@ -99,7 +99,12 @@ final class ZLinkUserSpotRetireTargetFixture {
                                 relayDestinations.add((RoutingId) arguments[0]);
                                 var expected = (RequestSourceFence) arguments[1];
                                 relayExpectedSources.add(expected);
-                                var relay = relocationWire.decodeReplyRelay((byte[]) arguments[2]);
+                                var frames = new ArrayList<byte[]>();
+                                frames.add((byte[]) arguments[2]);
+                                for (var payload : (List<?>) arguments[3]) {
+                                    frames.add((byte[]) payload);
+                                }
+                                var relay = relocationWire.decodeReplyRelayFrames(frames).relay();
                                 relayAttempts.add(relay.targetAttemptGeneration());
                                 int status =
                                         relays.incrementAndGet() == 1
