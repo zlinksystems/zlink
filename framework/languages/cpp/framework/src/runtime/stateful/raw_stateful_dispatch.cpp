@@ -1743,9 +1743,8 @@ raw_relocation_replay_coordinator_t::process (const mesh::service_mailbox_record
     try {
         const auto header = record.service_header ();
         if (header.kind == protocol::command::relocationData) {
-            const auto control = protocol::decode_relocation_control (
-              protocol::message_bytes (record.parts ().front ()));
-            const auto *data = std::get_if<protocol::relocation_data_t> (&control);
+            const auto *data = std::get_if<protocol::relocation_data_t> (
+              record.relocation_control.get ());
             co_return data ? process_data (record, *data) : raw_relocation_replay_result_t::invalid;
         }
         if (header.kind == protocol::command::replyRelay)
@@ -1767,12 +1766,6 @@ raw_relocation_replay_result_t
 raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_record_t &record,
                                                    const protocol::relocation_data_t &data)
 {
-    if (record.parts ().size () != 1 || !nonzero (data.relocation)
-        || data.target_attempt_generation == 0 || !valid_coordinator (data.coordinator)
-        || data.sender_role != protocol::relocation_role_t::source
-        || !valid_relocation_object (data.object))
-        return raw_relocation_replay_result_t::invalid;
-
     const auto state_key = key (data.relocation, data.target_attempt_generation, data.object);
     target_activity_guard_t activity_guard (this, state_key);
     struct stage_work_t

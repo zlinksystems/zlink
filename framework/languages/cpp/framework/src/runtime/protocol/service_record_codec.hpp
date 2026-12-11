@@ -21,6 +21,8 @@ bool parse_service_record_head (std::span<const std::uint8_t> head,
                                 service::v1::ServiceRecord &record);
 void validate_service_record (const service::v1::ServiceRecord &record, std::size_t frame_count,
                               std::optional<std::size_t> payload_bytes = std::nullopt);
+relocation_control_t relocation_service_record (
+  const service::v1::ServiceRecord &record, std::span<const std::uint8_t> payload = {});
 mesh::service_node_descriptor_t
 route_mesh_descriptor (const service::v1::ServiceRecord &record,
                        std::vector<std::uint8_t> source_routing_id);

@@ -161,8 +161,8 @@ class HandlerEntryPermit : public ::testing::Test
         auto record = queued (owner);
         record.replace_parts (
           {zlink::message_t::from (protocol::encode_node_send_header ()),
-           zlink::message_t::from (protocol::encode_application_payload (
-             protocol::application_payload_t::from_parts (std::move (parts))))});
+           protocol::encode_service_payload_frame (
+             protocol::application_payload_t::from_parts (std::move (parts)))});
         record.source_routing_id = {'p', 'e', 'e', 'r'};
         ASSERT_TRUE (mailbox.try_enqueue (std::move (record)));
         auto waiter = jobs->wait_for_supply (

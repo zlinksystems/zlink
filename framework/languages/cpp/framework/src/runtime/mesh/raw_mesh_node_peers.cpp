@@ -673,9 +673,9 @@ raw_mesh_node_owner_t::send_to_node_result (std::span<const std::uint8_t> target
                                             protocol::application_payload_t application_payload)
 {
     try {
-        return send_with_header_result (target_routing_id,
-                                        protocol::encode_node_send_header_message (),
-                                        std::move (application_payload));
+        auto body = protocol::encode_service_payload_frame (application_payload);
+        auto head = protocol::encode_route_mesh_send ({}, application_payload, body.size ());
+        return send_with_header_result (target_routing_id, std::move (head), std::move (body));
     }
     catch (...) {
         return task_t<zlink::submit_result_t> (

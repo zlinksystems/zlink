@@ -30,37 +30,42 @@ const protocol::service_wire_header_t &service_mailbox_record_t::service_header 
             ++receive_path_probe->classifications;
 #endif
         const auto header = protocol::decode_header (protocol::message_bytes (parts ().front ()));
-        switch (header.kind) {
-            case protocol::command::nodeSend:
-                _application_kind = host::record_kind_t::node_send;
-                break;
-            case protocol::command::nodeRequest:
-                _application_kind = host::record_kind_t::node_request;
-                break;
-            case protocol::command::channelSend:
-                _application_kind = host::record_kind_t::channel_send;
-                break;
-            case protocol::command::channelRequest:
-                _application_kind = host::record_kind_t::channel_request;
-                break;
-            case protocol::command::spotSend:
-                _application_kind = host::record_kind_t::spot_send;
-                break;
-            case protocol::command::spotRequest:
-                _application_kind = host::record_kind_t::spot_request;
-                break;
-            case protocol::command::actorSend:
-                _application_kind = host::record_kind_t::actor_send;
-                break;
-            case protocol::command::actorRequest:
-                _application_kind = host::record_kind_t::actor_request;
-                break;
-            default:
-                break;
-        }
-        _service_header = header;
+        classify (header);
     }
     return *_service_header;
+}
+
+void service_mailbox_record_t::classify (protocol::service_wire_header_t header) const
+{
+    switch (header.kind) {
+        case protocol::command::nodeSend:
+            _application_kind = host::record_kind_t::node_send;
+            break;
+        case protocol::command::nodeRequest:
+            _application_kind = host::record_kind_t::node_request;
+            break;
+        case protocol::command::channelSend:
+            _application_kind = host::record_kind_t::channel_send;
+            break;
+        case protocol::command::channelRequest:
+            _application_kind = host::record_kind_t::channel_request;
+            break;
+        case protocol::command::spotSend:
+            _application_kind = host::record_kind_t::spot_send;
+            break;
+        case protocol::command::spotRequest:
+            _application_kind = host::record_kind_t::spot_request;
+            break;
+        case protocol::command::actorSend:
+            _application_kind = host::record_kind_t::actor_send;
+            break;
+        case protocol::command::actorRequest:
+            _application_kind = host::record_kind_t::actor_request;
+            break;
+        default:
+            break;
+    }
+    _service_header = header;
 }
 
 std::optional<host::record_kind_t> service_mailbox_record_t::application_kind () const
@@ -73,6 +78,7 @@ service_mailbox_reply_target_t::service_mailbox_reply_target_t (
   const service_mailbox_record_t &record) :
     source_routing_id (record.source_routing_id),
     correlation (record.correlation),
+    request_command (record.classified_command ()),
     _routing_id (record.routing_id ()),
     _token (record.reply_token ()),
     _route_generation (record.route_generation ())

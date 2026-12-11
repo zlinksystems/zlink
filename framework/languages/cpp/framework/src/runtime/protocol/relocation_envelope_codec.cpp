@@ -2,170 +2,487 @@
 
 #include "runtime/protocol/relocation_envelope_codec.hpp"
 
-#include "service_wire_pilot_codec.hpp"
+#include "runtime/protocol/actor_join_recovery_record.hpp"
+#include "runtime/protocol/relocation_stream_record.hpp"
 
 #include <algorithm>
+#include <google/protobuf/io/coded_stream.h>
+#include <charconv>
 #include <set>
 #include <string_view>
-#include <tuple>
 #include <utility>
 
 namespace zlink::framework::runtime::protocol
 {
+namespace pb = service_wire::pb;
+
+void write_relocation_object (const relocation_object_t &object, pb::RelocationObjectIdentity &wire)
+{
+    switch (object.kind) {
+        case relocation_object_kind_t::actor: {
+            auto &value = *wire.mutable_case_1 ();
+            value.set_actor_id (object.object_id);
+            value.set_actor_object_generation (object.object_generation);
+            value.set_expected_authority_owner_generation (object.expected_authority_owner_generation);
+            break;
+        }
+        case relocation_object_kind_t::user_spot: {
+            auto &value = *wire.mutable_case_2 ();
+            value.set_spot_id (object.object_id);
+            value.set_spot_object_generation (object.object_generation);
+            value.set_expected_authority_owner_generation (object.expected_authority_owner_generation);
+            break;
+        }
+        case relocation_object_kind_t::instance_spot: {
+            auto &value = *wire.mutable_case_3 ();
+            value.set_instance_type (object.stable_type);
+            value.set_spot_id (object.object_id);
+            value.set_object_generation (object.object_generation);
+            break;
+        }
+    }
+}
+
+relocation_object_t read_relocation_object (const pb::RelocationObjectIdentity &wire)
+{
+    switch (wire.selected_case_case ()) {
+        case pb::RelocationObjectIdentity::kCase1: {
+            const auto &value = wire.case_1 ();
+            return {relocation_object_kind_t::actor, {}, value.actor_id (),
+                    value.actor_object_generation (), value.expected_authority_owner_generation ()};
+        }
+        case pb::RelocationObjectIdentity::kCase2: {
+            const auto &value = wire.case_2 ();
+            return {relocation_object_kind_t::user_spot, {}, value.spot_id (),
+                    value.spot_object_generation (), value.expected_authority_owner_generation ()};
+        }
+        case pb::RelocationObjectIdentity::kCase3: {
+            const auto &value = wire.case_3 ();
+            return {relocation_object_kind_t::instance_spot, value.instance_type (), value.spot_id (),
+                    value.object_generation (), 1};
+        }
+        default:
+            throw service_wire_error_t ("missing relocation object");
+    }
+}
+
 namespace
 {
-
-using generated_envelope_t = service_wire_pilot_relocation_envelope_v1;
-using generated_object_t = service_wire_pilot_relocation_object_identity;
-using generated_object_kind_t = service_wire_pilot_relocation_object_kind;
-
-generated_object_t to_generated (const relocation_object_t &object)
+template <typename Source>
+void write_source_fence (const request_source_fence_t &source, Source &wire)
 {
-    generated_object_t result;
-    result.object_generation = object.object_generation;
-    result.expected_authority_owner_generation = object.expected_authority_owner_generation;
-    switch (object.kind) {
-        case relocation_object_kind_t::actor:
-            result.kind = generated_object_kind_t::actor;
-            result.primary_id = object.object_id;
+    wire.set_source_node_rid (source.node_routing_id.data (), source.node_routing_id.size ());
+    wire.set_source_node_generation (source.node_generation);
+    wire.set_source_owner_id (source.owner_id);
+    wire.set_source_owner_lease_generation (source.lease_generation);
+}
+
+template <typename Source>
+request_source_fence_t read_source_fence (const Source &source)
+{
+    return {source.source_owner_id (), source.source_owner_lease_generation (),
+            {source.source_node_rid ().begin (), source.source_node_rid ().end ()},
+            source.source_node_generation ()};
+}
+
+void write_source (const frozen_record_t &record, pb::FrozenSourceIdentity &wire)
+{
+    switch (record.source_kind) {
+        case frozen_source_kind_t::node:
+            write_source_fence (record.source, *wire.mutable_case_1 ());
             break;
-        case relocation_object_kind_t::user_spot:
-            result.kind = generated_object_kind_t::user_spot;
-            result.spot_id = object.object_id;
+        case frozen_source_kind_t::spot: {
+            auto &source = *wire.mutable_case_2 ();
+            write_source_fence (record.source, source);
+            source.set_source_spot_id (record.source_spot_id.value ());
             break;
-        case relocation_object_kind_t::instance_spot:
-            result.kind = generated_object_kind_t::instance_spot;
-            result.primary_id = object.stable_type;
-            result.spot_id = object.object_id;
+        }
+        case frozen_source_kind_t::actor: {
+            auto &source = *wire.mutable_case_3 ();
+            write_source_fence (record.source, source);
+            source.set_source_actor_id (record.source_actor.value ().first);
+            source.set_source_actor_object_generation (record.source_actor->second);
+            break;
+        }
+        case frozen_source_kind_t::bound_session: {
+            auto &source = *wire.mutable_case_4 ();
+            write_source_fence (record.source, source);
+            source.set_source_actor_id (record.source_actor.value ().first);
+            source.set_source_actor_object_generation (record.source_actor->second);
+            const auto &session = record.source_session_routing_id.value ();
+            source.set_source_session_rid (session.data (), session.size ());
+            source.set_source_binding_generation (record.source_binding_generation);
+            source.set_source_session_sequence (record.source_session_sequence);
+            break;
+        }
+    }
+}
+
+void read_source (const pb::FrozenSourceIdentity &wire, frozen_record_t &record)
+{
+    switch (wire.selected_case_case ()) {
+        case pb::FrozenSourceIdentity::kCase1:
+            record.source_kind = frozen_source_kind_t::node;
+            record.source = read_source_fence (wire.case_1 ());
+            break;
+        case pb::FrozenSourceIdentity::kCase2:
+            record.source_kind = frozen_source_kind_t::spot;
+            record.source = read_source_fence (wire.case_2 ());
+            record.source_spot_id = wire.case_2 ().source_spot_id ();
+            break;
+        case pb::FrozenSourceIdentity::kCase3: {
+            const auto &source = wire.case_3 ();
+            record.source_kind = frozen_source_kind_t::actor;
+            record.source = read_source_fence (source);
+            record.source_actor.emplace (source.source_actor_id (),
+                                         source.source_actor_object_generation ());
+            break;
+        }
+        case pb::FrozenSourceIdentity::kCase4: {
+            const auto &source = wire.case_4 ();
+            record.source_kind = frozen_source_kind_t::bound_session;
+            record.source = read_source_fence (source);
+            record.source_actor.emplace (source.source_actor_id (),
+                                         source.source_actor_object_generation ());
+            record.source_session_routing_id.emplace (source.source_session_rid ().begin (),
+                                                      source.source_session_rid ().end ());
+            record.source_binding_generation = source.source_binding_generation ();
+            record.source_session_sequence = source.source_session_sequence ();
+            break;
+        }
+        default:
+            throw service_wire_error_t ("missing frozen source");
+    }
+}
+
+template <typename Target>
+void write_target_fence (const frozen_target_identity_t &target, Target &wire)
+{
+    wire.set_target_node_rid (target.target_node_routing_id.data (),
+                              target.target_node_routing_id.size ());
+    wire.set_target_node_generation (target.target_node_generation);
+    wire.set_expected_authority_owner_generation (target.authority_owner_generation);
+    wire.set_expected_owner_lease_generation (target.owner_lease_generation);
+}
+
+template <typename Target>
+frozen_target_identity_t read_target_fence (relocation_object_kind_t kind, std::string id,
+                                           std::uint64_t generation, const Target &wire)
+{
+    return {kind, std::move (id), generation,
+            {wire.target_node_rid ().begin (), wire.target_node_rid ().end ()},
+            wire.target_node_generation (), wire.expected_authority_owner_generation (),
+            wire.expected_owner_lease_generation ()};
+}
+
+void write_instance_route (const instance_spot_activation_target_t &target, pb::InstanceRouteV1 &wire)
+{
+    const auto set_route = [&] (auto &route) {
+        route.set_target_node_rid (target.target_node_routing_id.data (),
+                                   target.target_node_routing_id.size ());
+        route.set_target_node_generation (target.target_node_generation);
+        route.set_target_spot_id (target.spot_id);
+    };
+    if (target.authority_owner_generation != 0) {
+        auto &ready = *wire.mutable_case_1 ();
+        set_route (ready);
+        auto &fence = *ready.mutable_authority ();
+        fence.set_object_generation (target.object_generation);
+        fence.set_owner_id (target.owner_id);
+        fence.set_authority_owner_generation (target.authority_owner_generation);
+        fence.set_lease_generation (target.owner_lease_generation);
+        fence.set_store_version (target.store_version);
+        ready.set_instance_intent (target.instance_intent);
+    } else {
+        auto &cold = *wire.mutable_case_2 ();
+        set_route (cold);
+        cold.set_target_mesh_name (target.mesh_name);
+        cold.set_stable_type (target.stable_type);
+        cold.set_target_descriptor_version (target.descriptor_version);
+        cold.set_deadline_unix_ms (target.deadline_unix_ms);
+    }
+}
+
+instance_spot_activation_target_t read_instance_route (const pb::InstanceRouteV1 &wire)
+{
+    instance_spot_activation_target_t target;
+    const auto get_route = [&] (const auto &route) {
+        target.target_node_routing_id.assign (route.target_node_rid ().begin (),
+                                              route.target_node_rid ().end ());
+        target.target_node_generation = route.target_node_generation ();
+        target.spot_id = route.target_spot_id ();
+    };
+    if (wire.has_case_1 ()) {
+        const auto &ready = wire.case_1 ();
+        get_route (ready);
+        const auto &fence = ready.authority ();
+        target.object_generation = fence.object_generation ();
+        target.owner_id = fence.owner_id ();
+        target.authority_owner_generation = fence.authority_owner_generation ();
+        target.owner_lease_generation = fence.lease_generation ();
+        target.store_version = fence.store_version ();
+        target.instance_intent = ready.instance_intent ();
+    } else {
+        const auto &cold = wire.case_2 ();
+        get_route (cold);
+        target.mesh_name = cold.target_mesh_name ();
+        target.stable_type = cold.stable_type ();
+        target.descriptor_version = cold.target_descriptor_version ();
+        target.deadline_unix_ms = cold.deadline_unix_ms ();
+    }
+    return target;
+}
+
+void write_metadata (const frozen_record_t &record, pb::FrozenRecord &wire)
+{
+    auto add = [&] (std::string_view key, const std::string &value) {
+        auto &entry = *wire.mutable_metadata ()->add_items ();
+        entry.set_key (key.data (), key.size ());
+        entry.set_value (value);
+    };
+    for (const auto &entry : record.instance_metadata)
+        add (entry.key, entry.value);
+    if (record.message_follow_hop_count != 0)
+        add (message_follow_hop_count_metadata_key, std::to_string (record.message_follow_hop_count));
+    if (wire.has_metadata ()) {
+        auto *items = wire.mutable_metadata ()->mutable_items ();
+        std::sort (items->begin (), items->end (), [] (const auto &left, const auto &right) {
+            return left.key () < right.key ();
+        });
+    }
+}
+
+void read_metadata (const pb::MetadataFrame &wire, frozen_record_t &record)
+{
+    record.has_metadata = !wire.items ().empty ();
+    for (const auto &entry : wire.items ()) {
+        if (entry.key () == message_follow_hop_count_metadata_key) {
+            unsigned int hop = 0;
+            const auto value = std::string_view (entry.value ());
+            const auto end = value.data () + value.size ();
+            const auto parsed = std::from_chars (value.data (), end, hop);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || hop > messageFollowHopCount)
+                throw service_wire_error_t ("invalid frozen Message Follow hop count");
+            record.message_follow_hop_count = static_cast<std::uint8_t> (hop);
+        } else {
+            record.instance_metadata.push_back ({entry.key (), entry.value ()});
+        }
+    }
+}
+
+void write_reply_route (const frozen_record_t &record, pb::FrozenReplyRoute &wire)
+{
+    const auto id = *record.reply_route_id;
+    switch (static_cast<pb::MeshOperationKind> (record.operation_kind + 1)) {
+        case pb::MESH_OPERATION_KIND_NODE_REQUEST:
+            wire.mutable_case_1 ()->set_reply_route_id (id);
+            break;
+        case pb::MESH_OPERATION_KIND_CHANNEL_REQUEST:
+            wire.mutable_case_2 ()->set_reply_route_id (id);
+            break;
+        case pb::MESH_OPERATION_KIND_SPOT_REQUEST:
+            wire.mutable_case_3 ()->set_reply_route_id (id);
+            break;
+        case pb::MESH_OPERATION_KIND_ACTOR_REQUEST:
+            wire.mutable_case_4 ()->set_reply_route_id (id);
+            break;
+        case pb::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST:
+            wire.mutable_case_5 ()->set_reply_route_id (id);
             break;
         default:
-            throw service_wire_error_t ("relocation envelope object kind is invalid");
+            throw service_wire_error_t ("frozen reply route has no request kind");
     }
-    return result;
 }
 
-relocation_object_t from_generated (const generated_object_t &object)
+std::optional<std::uint64_t> read_reply_route (const pb::FrozenReplyRoute &wire)
 {
-    relocation_object_t result;
-    result.object_generation = object.object_generation;
-    result.expected_authority_owner_generation = object.expected_authority_owner_generation;
-    switch (object.kind) {
-        case generated_object_kind_t::actor:
-            result.kind = relocation_object_kind_t::actor;
-            result.object_id = object.primary_id;
-            break;
-        case generated_object_kind_t::user_spot:
-            result.kind = relocation_object_kind_t::user_spot;
-            result.object_id = object.spot_id;
-            break;
-        case generated_object_kind_t::instance_spot:
-            result.kind = relocation_object_kind_t::instance_spot;
-            result.stable_type = object.primary_id;
-            result.object_id = object.spot_id;
-            break;
+    switch (wire.selected_case_case ()) {
+        case pb::FrozenReplyRoute::kCase1:
+            return wire.case_1 ().reply_route_id ();
+        case pb::FrozenReplyRoute::kCase2:
+            return wire.case_2 ().reply_route_id ();
+        case pb::FrozenReplyRoute::kCase3:
+            return wire.case_3 ().reply_route_id ();
+        case pb::FrozenReplyRoute::kCase4:
+            return wire.case_4 ().reply_route_id ();
+        case pb::FrozenReplyRoute::kCase5:
+            return wire.case_5 ().reply_route_id ();
         default:
-            throw service_wire_error_t ("relocation envelope object kind is invalid");
-    }
-    return result;
-}
-
-generated_envelope_t to_generated (const relocation_envelope_t &envelope)
-{
-    generated_envelope_t result;
-    result.relocation_high = envelope.relocation.high;
-    result.relocation_low = envelope.relocation.low;
-    result.object = to_generated (envelope.object);
-    result.application_version = envelope.application_version;
-    result.application_states.reserve (envelope.application_states.size ());
-    for (const auto &state : envelope.application_states) {
-        result.application_states.push_back ({state.participant_id, state.has_state, state.state});
-    }
-    result.saved_work.reserve (envelope.saved_work.size ());
-    for (const auto &work : envelope.saved_work) {
-        result.saved_work.push_back (
-          {work.participant_id, work.order, encode_frozen_record (work.record)});
-    }
-    result.timer_registrations.reserve (envelope.timer_registrations.size ());
-    for (const auto &timer : envelope.timer_registrations) {
-        result.timer_registrations.push_back (
-          {timer.participant_id, timer.name, timer.handler_type, timer.period_milliseconds,
-           timer.overrun_policy, timer.max_catch_up_ticks, timer.stop_on_unhandled_exception,
-           timer.last_completed_delivery_index, timer.last_completed_scheduled_index,
-           timer.next_scheduled_at_unix_milliseconds});
-    }
-    result.pending_timer_ticks.reserve (envelope.pending_timer_ticks.size ());
-    for (const auto &tick : envelope.pending_timer_ticks) {
-        result.pending_timer_ticks.push_back (
-          {tick.participant_id, tick.order, tick.timer_name, tick.delivery_index,
-           tick.scheduled_index, tick.scheduled_at_unix_milliseconds, tick.skipped_ticks});
-    }
-    for (const auto &binding : envelope.session_bindings)
-        result.session_bindings.push_back ({binding.participant_id, binding.session_owner_node_rid,
-                                            binding.session_owner_node_generation,
-                                            binding.session_owner_id,
-                                            binding.session_owner_lease_generation,
-                                            binding.session_rid, binding.binding_generation});
-    return result;
-}
-
-relocation_envelope_t from_generated (const generated_envelope_t &envelope)
-{
-    relocation_envelope_t result;
-    result.relocation = {envelope.relocation_high, envelope.relocation_low};
-    result.object = from_generated (envelope.object);
-    result.application_version = envelope.application_version;
-    result.application_states.reserve (envelope.application_states.size ());
-    for (const auto &state : envelope.application_states) {
-        result.application_states.push_back (
-          {state.participant_id, state.has_state, state.payload});
-    }
-    result.saved_work.reserve (envelope.saved_work.size ());
-    for (const auto &work : envelope.saved_work) {
-        result.saved_work.push_back (
-          {work.participant_id, work.order, decode_frozen_record (work.frozen_record)});
-    }
-    result.timer_registrations.reserve (envelope.timer_registrations.size ());
-    for (const auto &timer : envelope.timer_registrations) {
-        result.timer_registrations.push_back (
-          {timer.participant_id, timer.name, timer.handler_type, timer.period_milliseconds,
-           timer.overrun_policy, timer.max_catch_up_ticks, timer.stop_on_unhandled_exception,
-           timer.last_completed_delivery_index, timer.last_completed_scheduled_index,
-           timer.next_scheduled_at_unix_milliseconds});
-    }
-    result.pending_timer_ticks.reserve (envelope.pending_timer_ticks.size ());
-    for (const auto &tick : envelope.pending_timer_ticks) {
-        result.pending_timer_ticks.push_back (
-          {tick.participant_id, tick.order, tick.timer_name, tick.delivery_index,
-           tick.scheduled_index, tick.scheduled_at_unix_milliseconds, tick.skipped_ticks});
-    }
-    for (const auto &binding : envelope.session_bindings)
-        result.session_bindings.push_back ({binding.participant_id, binding.session_owner_node_rid,
-                                            binding.session_owner_node_generation,
-                                            binding.session_owner_id,
-                                            binding.session_owner_lease_generation,
-                                            binding.session_rid, binding.binding_generation});
-    return result;
-}
-
-template <class operation_t> auto generated (operation_t &&operation)
-{
-    try {
-        return std::forward<operation_t> (operation) ();
-    }
-    catch (const std::invalid_argument &error) {
-        throw service_wire_error_t (error.what ());
+            return std::nullopt;
     }
 }
 
-void validate_saved_work_order (const relocation_envelope_t &envelope)
+pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::FrozenRecordBody &wire)
 {
-    const auto unordered =
-      std::ranges::adjacent_find (envelope.saved_work, [] (const auto &left, const auto &right) {
-          return std::tie (left.participant_id, left.order)
-                 >= std::tie (right.participant_id, right.order);
-      });
-    if (unordered != envelope.saved_work.end ())
-        throw service_wire_error_t ("Relocation saved work must be ordered and unique");
+    const auto write_spot = [&] (auto &body) -> pb::PayloadDescriptor * {
+        const auto &target = record.target.value ();
+        auto &spot = *body.mutable_target_spot ();
+        write_target_fence (target, spot);
+        spot.set_spot_id (target.object_id);
+        spot.set_spot_object_generation (target.object_generation);
+        return body.mutable_payload_descriptor ();
+    };
+    const auto write_actor = [&] (auto &body) -> pb::PayloadDescriptor * {
+        const auto &target = record.target.value ();
+        auto &actor = *body.mutable_target_actor ();
+        write_target_fence (target, actor);
+        actor.set_actor_id (target.object_id);
+        actor.set_actor_object_generation (target.object_generation);
+        return body.mutable_payload_descriptor ();
+    };
+    switch (record.kind) {
+        case frozen_record_kind_t::node_send:
+            return wire.mutable_case_1 ()->mutable_payload_descriptor ();
+        case frozen_record_kind_t::node_request:
+            return wire.mutable_case_2 ()->mutable_payload_descriptor ();
+        case frozen_record_kind_t::channel_send: {
+            auto &body = *wire.mutable_case_3 ();
+            body.set_channel_name (record.channel_name);
+            return body.mutable_payload_descriptor ();
+        }
+        case frozen_record_kind_t::channel_request: {
+            auto &body = *wire.mutable_case_4 ();
+            body.set_channel_name (record.channel_name);
+            return body.mutable_payload_descriptor ();
+        }
+        case frozen_record_kind_t::spot_multicast: {
+            auto &body = *wire.mutable_case_7 ();
+            body.set_channel_name (record.channel_name);
+            body.set_topic (record.topic);
+            return body.mutable_payload_descriptor ();
+        }
+        case frozen_record_kind_t::completion: {
+            auto &body = *wire.mutable_case_11 ();
+            body.set_terminal_result (static_cast<pb::RequestTerminalResult> (record.terminal_result + 1));
+            if (record.failure_code != 0)
+                body.set_failure_code (static_cast<pb::FrameworkErrorCode> (record.failure_code + 1));
+            return record.application ? body.mutable_payload_descriptor () : nullptr;
+        }
+        case frozen_record_kind_t::spot_control:
+        case frozen_record_kind_t::send_ready:
+        case frozen_record_kind_t::relocation_control:
+            if (!wire.ParseFromString (record.control_body)
+                || static_cast<frozen_record_kind_t> (wire.selected_case_case ()) != record.kind)
+                throw service_wire_error_t ("invalid frozen infrastructure body");
+            return nullptr;
+        case frozen_record_kind_t::spot_send:
+            return write_spot (*wire.mutable_case_5 ());
+        case frozen_record_kind_t::spot_request:
+            return write_spot (*wire.mutable_case_6 ());
+        case frozen_record_kind_t::actor_send:
+            return write_actor (*wire.mutable_case_9 ());
+        case frozen_record_kind_t::actor_request:
+            return write_actor (*wire.mutable_case_10 ());
+        case frozen_record_kind_t::instance_spot_activation: {
+            auto &body = *wire.mutable_case_14 ();
+            const auto &route = record.instance_route.value ();
+            write_instance_route (route.target, *body.mutable_route ());
+            body.set_source_node_generation (route.source_node_generation);
+            body.set_operation_kind (record.operation_kind == 0 ? pb::INSTANCE_OPERATION_KIND_SEND
+                                                                 : pb::INSTANCE_OPERATION_KIND_REQUEST);
+            return body.mutable_payload_descriptor ();
+        }
+        default:
+            throw service_wire_error_t ("unsupported frozen application record");
+    }
+}
+
+const pb::PayloadDescriptor *read_saved_body (const pb::FrozenRecordBody &wire, frozen_record_t &record)
+{
+    const auto read_spot = [&] (const auto &body) -> const pb::PayloadDescriptor * {
+        const auto &spot = body.target_spot ();
+        record.target = read_target_fence (relocation_object_kind_t::user_spot, spot.spot_id (),
+                                           spot.spot_object_generation (), spot);
+        return &body.payload_descriptor ();
+    };
+    const auto read_actor = [&] (const auto &body) -> const pb::PayloadDescriptor * {
+        const auto &actor = body.target_actor ();
+        record.target = read_target_fence (relocation_object_kind_t::actor, actor.actor_id (),
+                                           actor.actor_object_generation (), actor);
+        return &body.payload_descriptor ();
+    };
+    switch (wire.selected_case_case ()) {
+        case pb::FrozenRecordBody::kCase1:
+            return &wire.case_1 ().payload_descriptor ();
+        case pb::FrozenRecordBody::kCase2:
+            return &wire.case_2 ().payload_descriptor ();
+        case pb::FrozenRecordBody::kCase3:
+            record.channel_name = wire.case_3 ().channel_name ();
+            return &wire.case_3 ().payload_descriptor ();
+        case pb::FrozenRecordBody::kCase4:
+            record.channel_name = wire.case_4 ().channel_name ();
+            return &wire.case_4 ().payload_descriptor ();
+        case pb::FrozenRecordBody::kCase7:
+            record.channel_name = wire.case_7 ().channel_name ();
+            record.topic = wire.case_7 ().topic ();
+            return &wire.case_7 ().payload_descriptor ();
+        case pb::FrozenRecordBody::kCase11: {
+            const auto &body = wire.case_11 ();
+            record.terminal_result = static_cast<std::uint32_t> (body.terminal_result ()) - 1;
+            if (body.has_failure_code ())
+                record.failure_code = static_cast<std::uint32_t> (body.failure_code ()) - 1;
+            return body.has_payload_descriptor () ? &body.payload_descriptor () : nullptr;
+        }
+        case pb::FrozenRecordBody::kCase8:
+        case pb::FrozenRecordBody::kCase12:
+        case pb::FrozenRecordBody::kCase13:
+            record.control_body = wire.SerializeAsString ();
+            return nullptr;
+        case pb::FrozenRecordBody::kCase5:
+            return read_spot (wire.case_5 ());
+        case pb::FrozenRecordBody::kCase6:
+            return read_spot (wire.case_6 ());
+        case pb::FrozenRecordBody::kCase9:
+            return read_actor (wire.case_9 ());
+        case pb::FrozenRecordBody::kCase10:
+            return read_actor (wire.case_10 ());
+        case pb::FrozenRecordBody::kCase14: {
+            const auto &body = wire.case_14 ();
+            record.instance_route = frozen_instance_spot_route_t{
+              read_instance_route (body.route ()), body.source_node_generation ()};
+            const auto &target = record.instance_route->target;
+            if (target.authority_owner_generation != 0)
+                record.target = frozen_target_identity_t{
+                  relocation_object_kind_t::instance_spot, target.spot_id, target.object_generation,
+                  target.target_node_routing_id, target.target_node_generation,
+                  target.authority_owner_generation, target.owner_lease_generation};
+            return &body.payload_descriptor ();
+        }
+        default:
+            throw service_wire_error_t ("unsupported frozen application record");
+    }
+}
+
+bool write_frozen_header (const frozen_record_t &record, pb::FrozenRecord &wire,
+                          pb::JoinRelocationSavedWorkPayload &attachment)
+{
+    if (write_join_relocation_record (record, wire, attachment))
+        return true;
+
+    write_source (record, *wire.mutable_source ());
+    write_metadata (record, wire);
+    if (record.operation_kind != 0)
+        wire.set_operation_kind (static_cast<pb::MeshOperationKind> (record.operation_kind + 1));
+    if (record.operation.high != 0 || record.operation.low != 0) {
+        auto &operation = *wire.mutable_operation_id ();
+        operation.set_high (record.operation.high);
+        operation.set_low (record.operation.low);
+    }
+    if (record.reply_route_id)
+        write_reply_route (record, *wire.mutable_reply_route ());
+    if (auto *descriptor = write_saved_body (record, *wire.mutable_body ())) {
+        const auto &payload = record.application.value ();
+        descriptor->set_packet_name (payload.packet_name ());
+        descriptor->set_content_type (payload.content_type ());
+    }
+    return false;
+}
+
+void require_valid (const service_wire::ValidationResult &error)
+{
+    if (error)
+        throw service_wire_error_t (std::string (error->rule) + ": "
+                                    + std::string (error->field.view ()));
 }
 
 void validate_references (const relocation_envelope_t &envelope)
@@ -187,24 +504,253 @@ void validate_references (const relocation_envelope_t &envelope)
     for (const auto &work : envelope.saved_work)
         if (!has_participant (work.participant_id))
             throw service_wire_error_t ("Relocation saved work refers to an unknown participant");
+    for (const auto &binding : envelope.session_bindings)
+        if (!has_participant (binding.participant_id))
+            throw service_wire_error_t ("Relocation binding refers to an unknown participant");
+}
+
+void append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &header,
+                    std::span<const std::uint8_t> payload = {})
+{
+    using google::protobuf::io::CodedOutputStream;
+    header.set_payload_length (payload.size ());
+    const auto header_size = header.ByteSizeLong ();
+    if (header_size > service_wire::BOUNDS.relocationRecordHeaderBytes)
+        throw service_wire_error_t ("relocation-record-header-size");
+    const auto prefix_size = CodedOutputStream::VarintSize64 (header_size);
+    const auto next_size = stream.size () + prefix_size + header_size + payload.size ();
+    if (next_size > service_wire::BOUNDS.relocationEnvelopeBytes)
+        throw service_wire_error_t ("relocation-stream-envelope-size");
+    const auto offset = stream.size ();
+    stream.resize (offset + prefix_size + header_size);
+    auto *wire = CodedOutputStream::WriteVarint64ToArray (header_size, stream.data () + offset);
+    if (!header.SerializeToArray (wire, static_cast<int> (header_size)))
+        throw service_wire_error_t ("cannot serialize relocation stream header");
+    stream.insert (stream.end (), payload.begin (), payload.end ());
 }
 
 } // namespace
 
+std::vector<std::uint8_t>
+write_frozen_service_record (const frozen_record_t &record, pb::FrozenRecord &wire)
+{
+    pb::JoinRelocationSavedWorkPayload attachment;
+    if (!write_frozen_header (record, wire, attachment))
+        return record.application ? encode_raw_application_payload (*record.application)
+                                  : std::vector<std::uint8_t>{};
+    std::vector<std::uint8_t> payload (attachment.ByteSizeLong ());
+    if (!attachment.SerializeToArray (payload.data (), static_cast<int> (payload.size ())))
+        throw service_wire_error_t ("cannot serialize saved Join relocation attachment");
+    return payload;
+}
+
+frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
+                                            std::span<const std::uint8_t> payload,
+                                            const pb::JoinRelocationSavedWorkPayload *attachment)
+{
+    frozen_record_t record;
+    if (wire.body ().has_join_relocation_saved_work ()) {
+        if (!attachment)
+            throw service_wire_error_t ("saved Join relocation attachment is missing");
+        read_join_relocation_record (record, wire, *attachment);
+        return record;
+    }
+    record.kind = static_cast<frozen_record_kind_t> (wire.body ().selected_case_case ());
+    read_source (wire.source (), record);
+    read_metadata (wire.metadata (), record);
+    if (wire.has_operation_kind ())
+        record.operation_kind = static_cast<std::uint32_t> (wire.operation_kind ()) - 1;
+    record.operation = {wire.operation_id ().high (), wire.operation_id ().low ()};
+    record.reply_route_id = read_reply_route (wire.reply_route ());
+    if (const auto *descriptor = read_saved_body (wire.body (), record))
+        record.application.emplace (descriptor->packet_name (), descriptor->content_type (),
+                                    std::vector<std::uint8_t> (payload.begin (), payload.end ()));
+    return record;
+}
+
+std::string frozen_service_record_checksum_bytes (const frozen_record_t &record)
+{
+    pb::FrozenRecord wire;
+    pb::JoinRelocationSavedWorkPayload attachment;
+    write_frozen_header (record, wire, attachment);
+    return wire.SerializeAsString ();
+}
+
 std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_t &envelope)
 {
-    validate_saved_work_order (envelope);
-    return generated ([&] { return encode_relocation_envelope_v1 (to_generated (envelope)); });
+    std::vector<std::uint8_t> stream;
+    pb::RelocationRecordHeader header;
+    auto &root = *header.mutable_root ();
+    root.mutable_relocation ()->set_high (envelope.relocation.high);
+    root.mutable_relocation ()->set_low (envelope.relocation.low);
+    write_relocation_object (envelope.object, *root.mutable_object ());
+    root.set_application_version (envelope.application_version);
+    append_record (stream, header);
+
+    for (const auto &state : envelope.application_states) {
+        header.Clear ();
+        auto &value = *header.mutable_application_state ();
+        value.set_participant_id (state.participant_id);
+        if (state.has_state)
+            (void) value.mutable_application_state ();
+        append_record (stream, header, state.state);
+    }
+    for (const auto &work : envelope.saved_work) {
+        header.Clear ();
+        auto &value = *header.mutable_saved_work ();
+        value.set_participant_id (work.participant_id);
+        value.set_order (work.order);
+        const auto payload = write_frozen_service_record (work.record, *value.mutable_record ());
+        append_record (stream, header, payload);
+    }
+    for (const auto &timer : envelope.timer_registrations) {
+        header.Clear ();
+        auto &value = *header.mutable_timer_registration ();
+        value.set_participant_id (timer.participant_id);
+        value.set_name (timer.name);
+        value.set_handler_type (timer.handler_type);
+        value.set_period_milliseconds (timer.period_milliseconds);
+        value.set_overrun_policy (static_cast<pb::TimerOverrunPolicyKind> (timer.overrun_policy + 1));
+        value.set_max_catch_up_ticks (timer.max_catch_up_ticks);
+        value.set_stop_on_unhandled_exception (timer.stop_on_unhandled_exception);
+        value.set_last_completed_delivery_index (timer.last_completed_delivery_index);
+        value.set_last_completed_scheduled_index (timer.last_completed_scheduled_index);
+        value.set_next_scheduled_at_unix_milliseconds (timer.next_scheduled_at_unix_milliseconds);
+        append_record (stream, header);
+    }
+    for (const auto &tick : envelope.pending_timer_ticks) {
+        header.Clear ();
+        auto &value = *header.mutable_pending_timer_tick ();
+        value.set_participant_id (tick.participant_id);
+        value.set_order (tick.order);
+        value.set_timer_name (tick.timer_name);
+        value.set_delivery_index (tick.delivery_index);
+        value.set_scheduled_index (tick.scheduled_index);
+        value.set_scheduled_at_unix_milliseconds (tick.scheduled_at_unix_milliseconds);
+        value.set_skipped_ticks (tick.skipped_ticks);
+        append_record (stream, header);
+    }
+    for (const auto &binding : envelope.session_bindings) {
+        header.Clear ();
+        auto &value = *header.mutable_session_binding ();
+        value.set_participant_id (binding.participant_id);
+        value.set_session_owner_node_rid (binding.session_owner_node_rid.data (),
+                                          binding.session_owner_node_rid.size ());
+        value.set_session_owner_node_generation (binding.session_owner_node_generation);
+        value.set_session_owner_id (binding.session_owner_id);
+        value.set_session_owner_lease_generation (binding.session_owner_lease_generation);
+        value.set_session_rid (binding.session_rid.data (), binding.session_rid.size ());
+        value.set_binding_generation (binding.binding_generation);
+        append_record (stream, header);
+    }
+
+    const auto wire = std::as_bytes (std::span (stream));
+    service_wire::RelocationStreamValidator verify (
+      {.declaredBytes = wire.size (), .expectedCrc32c = service_wire::crc32c (wire)});
+    require_valid (verify.push (wire));
+    require_valid (verify.finish ());
+    validate_references (envelope);
+    return stream;
+}
+
+struct relocation_stream_reader_t::state_t
+{
+    state_t (std::size_t length, std::uint32_t crc) :
+        validator ({.declaredBytes = length, .expectedCrc32c = crc,
+                    .onRecord = consume, .userData = this})
+    {
+    }
+
+    static void consume (void *context, const pb::RelocationRecordHeader &header,
+                         service_wire::ByteView payload, const service_wire::RelocationAttachment &attachment)
+    {
+        auto &envelope = static_cast<state_t *> (context)->envelope;
+        const std::span bytes{reinterpret_cast<const std::uint8_t *> (payload.data ()), payload.size ()};
+        switch (header.record_case ()) {
+            case pb::RelocationRecordHeader::kRoot: {
+                const auto &value = header.root ();
+                envelope.relocation = {value.relocation ().high (), value.relocation ().low ()};
+                envelope.object = read_relocation_object (value.object ());
+                envelope.application_version = value.application_version ();
+                break;
+            }
+            case pb::RelocationRecordHeader::kApplicationState: {
+                const auto &value = header.application_state ();
+                envelope.application_states.push_back (
+                  {value.participant_id (), value.has_application_state (), {bytes.begin (), bytes.end ()}});
+                break;
+            }
+            case pb::RelocationRecordHeader::kSavedWork: {
+                const auto &value = header.saved_work ();
+                envelope.saved_work.push_back (
+                  {value.participant_id (), value.order (), read_frozen_service_record (
+                     value.record (), bytes, std::get_if<pb::JoinRelocationSavedWorkPayload> (&attachment))});
+                break;
+            }
+            case pb::RelocationRecordHeader::kTimerRegistration: {
+                const auto &value = header.timer_registration ();
+                envelope.timer_registrations.push_back (
+                  {value.participant_id (), value.name (), value.handler_type (), value.period_milliseconds (),
+                   static_cast<std::uint8_t> (value.overrun_policy () - 1), value.max_catch_up_ticks (),
+                   value.stop_on_unhandled_exception (), value.last_completed_delivery_index (),
+                   value.last_completed_scheduled_index (), value.next_scheduled_at_unix_milliseconds ()});
+                break;
+            }
+            case pb::RelocationRecordHeader::kPendingTimerTick: {
+                const auto &value = header.pending_timer_tick ();
+                envelope.pending_timer_ticks.push_back (
+                  {value.participant_id (), value.order (), value.timer_name (), value.delivery_index (),
+                   value.scheduled_index (), value.scheduled_at_unix_milliseconds (), value.skipped_ticks ()});
+                break;
+            }
+            case pb::RelocationRecordHeader::kSessionBinding: {
+                const auto &value = header.session_binding ();
+                envelope.session_bindings.push_back (
+                  {value.participant_id (),
+                   {value.session_owner_node_rid ().begin (), value.session_owner_node_rid ().end ()},
+                   value.session_owner_node_generation (), value.session_owner_id (),
+                   value.session_owner_lease_generation (),
+                   {value.session_rid ().begin (), value.session_rid ().end ()}, value.binding_generation ()});
+                break;
+            }
+            default:
+                throw service_wire_error_t ("missing relocation stream record");
+        }
+    }
+
+    relocation_envelope_t envelope;
+    service_wire::RelocationStreamValidator validator;
+};
+
+relocation_stream_reader_t::relocation_stream_reader_t (std::uint64_t length, std::uint32_t crc) :
+    _state (std::make_unique<state_t> (length, crc))
+{
+}
+
+relocation_stream_reader_t::relocation_stream_reader_t (relocation_stream_reader_t &&) noexcept = default;
+
+relocation_stream_reader_t &relocation_stream_reader_t::operator= (
+  relocation_stream_reader_t &&) noexcept = default;
+
+relocation_stream_reader_t::~relocation_stream_reader_t () = default;
+
+void relocation_stream_reader_t::push (std::span<const std::uint8_t> bytes)
+{
+    require_valid (_state->validator.push (std::as_bytes (bytes)));
+}
+
+relocation_envelope_t relocation_stream_reader_t::finish ()
+{
+    require_valid (_state->validator.finish ());
+    validate_references (_state->envelope);
+    return std::move (_state->envelope);
 }
 
 relocation_envelope_t decode_relocation_envelope (std::span<const std::uint8_t> bytes)
 {
-    auto result = generated ([&] {
-        return from_generated (decode_relocation_envelope_v1 ({{bytes.begin (), bytes.end ()}}));
-    });
-    validate_saved_work_order (result);
-    validate_references (result);
-    return result;
+    relocation_stream_reader_t reader (bytes.size (), service_wire::crc32c (std::as_bytes (bytes)));
+    reader.push (bytes);
+    return reader.finish ();
 }
 
 } // namespace zlink::framework::runtime::protocol
