@@ -1,0 +1,46 @@
+# Temporary probe (not for merge, PR #110): repeat test_wake_invariants 30 times on macos-15-intel
+# at the PR head to see whether test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout fails again.
+name: wake invariants probe (macOS Intel)
+on:
+  push:
+    branches: [probe/wake-invariants-macos-intel]
+permissions:
+  contents: read
+jobs:
+  repeat:
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build Core tests (same configure as core/builds/macos/build.sh x86_64 ON)
+        run: |
+          set -euo pipefail
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          ssl="$(brew --prefix openssl@3)"
+          uname -m; sysctl -n machdep.cpu.brand_string hw.ncpu
+          cmake -S core -B build -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED=ON -DBUILD_STATIC=OFF -DBUILD_TESTS=ON \
+            -DZLINK_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_MACOSX_RPATH=ON \
+            -DOPENSSL_ROOT_DIR="$ssl"
+          cmake --build build --target test_wake_invariants --parallel "$(sysctl -n hw.ncpu)"
+      - name: Run test_wake_invariants 30 times
+        run: |
+          set -uo pipefail
+          cd build
+          pass=0; fail=0
+          for i in $(seq 1 30); do
+            if ctest -R '^test_wake_invariants$' --output-on-failure > run-$i.log 2>&1; then
+              pass=$((pass+1)); echo "run $i PASS"
+            else
+              fail=$((fail+1)); echo "run $i FAIL"; grep -E ':FAIL' run-$i.log | cut -c1-400
+            fi
+          done
+          echo "RESULT pass=$pass fail=$fail of 30"
+          grep -h -E 'large_hwm_drain_wakes_all_pollout:(PASS|FAIL)' run-*.log | cut -d: -f4 | sort | uniq -c
+          [ "$fail" -eq 0 ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wake-invariants-probe-logs
+          path: build/run-*.log
+          retention-days: 7
