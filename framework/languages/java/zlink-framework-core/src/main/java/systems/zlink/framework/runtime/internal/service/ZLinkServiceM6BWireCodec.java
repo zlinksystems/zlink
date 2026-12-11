@@ -27,8 +27,7 @@ import java.util.Objects;
  * record can enter a Framework-owned Spot mailbox.
  */
 public final class ZLinkServiceM6BWireCodec {
-    private static final long MAX_U32_VALUE = 0xffff_ffffL;
-    private static final long GENERATED_MAX_PAYLOAD_BYTES = 4_294_966_774L;
+    private static final long MAX_U32_VALUE = ServiceWireValidator.BOUNDS.uint32Max;
 
     public byte[] encodeSpotHeader(
             boolean request,
@@ -1073,7 +1072,8 @@ public final class ZLinkServiceM6BWireCodec {
 
     static ServiceWireCodec.DecoderContext generatedContext() {
         return new ServiceWireCodec.DecoderContext(
-                null, null, null, MAX_U32_VALUE, GENERATED_MAX_PAYLOAD_BYTES);
+                null, null, null, MAX_U32_VALUE,
+                ServiceWireValidator.BOUNDS.applicationPayloadAbsoluteBytes);
     }
 
     private static void requireActorTerminalShape(

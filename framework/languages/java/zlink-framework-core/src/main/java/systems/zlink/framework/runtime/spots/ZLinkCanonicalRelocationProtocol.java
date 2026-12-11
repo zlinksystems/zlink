@@ -365,7 +365,7 @@ final class ZLinkCanonicalRelocationProtocol {
             if (chunkCount < 0 || chunkCount > PAYLOAD_CHUNK_COUNT_BOUND) {
                 throw invalid("payload chunk count");
             }
-            if (checksumCrc32c < 0 || checksumCrc32c > 0xffff_ffffL) {
+            if (checksumCrc32c < 0 || checksumCrc32c > ServiceWireValidator.BOUNDS.uint32Max) {
                 throw invalid("payload checksum");
             }
         }
@@ -435,7 +435,7 @@ final class ZLinkCanonicalRelocationProtocol {
             if (senderRole != ROLE_TARGET) {
                 throw invalid("failure sender role");
             }
-            if (failureCode <= 0 || failureCode > 0xffff_ffffL) {
+            if (failureCode <= 0 || failureCode > ServiceWireValidator.BOUNDS.uint32Max) {
                 throw invalid("failure code");
             }
         }
@@ -485,7 +485,7 @@ final class ZLinkCanonicalRelocationProtocol {
             if (boundaryRecordCount < 0) {
                 throw invalid("boundary record count");
             }
-            if (boundaryChecksumCrc32c < 0 || boundaryChecksumCrc32c > 0xffff_ffffL) {
+            if (boundaryChecksumCrc32c < 0 || boundaryChecksumCrc32c > ServiceWireValidator.BOUNDS.uint32Max) {
                 throw invalid("boundary checksum");
             }
         }
@@ -507,7 +507,7 @@ final class ZLinkCanonicalRelocationProtocol {
                 throw invalid("state sender role");
             }
             Objects.requireNonNull(object, "object");
-            if (chunkOrdinal < 0 || chunkOrdinal > 0xffff_ffffL) {
+            if (chunkOrdinal < 0 || chunkOrdinal > ServiceWireValidator.BOUNDS.uint32Max) {
                 throw invalid("chunk ordinal");
             }
             chunkData = Objects.requireNonNull(chunkData, "chunkData").clone();
@@ -583,7 +583,7 @@ final class ZLinkCanonicalRelocationProtocol {
         }
 
         void u32(long value) {
-            if (value < 0 || value > 0xffff_ffffL) {
+            if (value < 0 || value > ServiceWireValidator.BOUNDS.uint32Max) {
                 throw invalid("u32");
             }
             raw(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt((int) value).array());

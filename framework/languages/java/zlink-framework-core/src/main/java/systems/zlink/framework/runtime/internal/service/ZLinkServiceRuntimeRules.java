@@ -9,6 +9,14 @@ public final class ZLinkServiceRuntimeRules {
     public static final Duration ACTOR_CREATION_TERMINAL_RETENTION = Duration.ofMillis(
             number("actor-create-terminal-operation-integrity", 3));
 
+    private static final String OWNER_LEASE_TIMING = "owner-lease-timing-integrity";
+    public static final Duration OWNER_LEASE_RENEW_INTERVAL =
+            Duration.ofMillis(number(OWNER_LEASE_TIMING, 1));
+    public static final Duration OWNER_LEASE_RENEW_TIMEOUT =
+            Duration.ofMillis(number(OWNER_LEASE_TIMING, 3));
+    public static final Duration OWNER_LEASE_FENCING_MARGIN =
+            Duration.ofMillis(number(OWNER_LEASE_TIMING, 4));
+
     private ZLinkServiceRuntimeRules() {}
 
     private static long number(String name, int index) {
