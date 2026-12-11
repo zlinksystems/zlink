@@ -86,7 +86,12 @@ export class ZLinkBoundSessionService {
     throwIfAborted(signal);
     if (unreliableChannel !== undefined) {
       return this.submitLocalBoundSession(
-        actorId, message, packetName, metadata, signal, unreliableChannel
+        actorId,
+        message,
+        packetName,
+        metadata,
+        signal,
+        unreliableChannel
       );
     }
     return this.sendRelayedBoundSession(actorId, message, packetName, metadata, signal);
@@ -146,17 +151,19 @@ export class ZLinkBoundSessionService {
       metadata,
       message
     );
-    return this.routes.submitCurrent(actorId, route.bindingToken, (current) => {
-      throwIfAborted(signal);
-      const { stream } = current.context;
-      const submit = (payload: typeof frame) =>
-        stream.submitUnreliableFrame(payload, unreliableChannel, current);
-      return (stream.captureBoundActorSubmission?.(actorId, submit) ?? submit)(frame);
-    }).then((result) =>
-      result === undefined || result.status === ZLinkSubmitStatus.TargetNotFound
-        ? { status: ZLinkSubmitStatus.RouteNotConnected }
-        : result
-    );
+    return this.routes
+      .submitCurrent(actorId, route.bindingToken, (current) => {
+        throwIfAborted(signal);
+        const { stream } = current.context;
+        const submit = (payload: typeof frame) =>
+          stream.submitUnreliableFrame(payload, unreliableChannel, current);
+        return (stream.captureBoundActorSubmission?.(actorId, submit) ?? submit)(frame);
+      })
+      .then((result) =>
+        result === undefined || result.status === ZLinkSubmitStatus.TargetNotFound
+          ? { status: ZLinkSubmitStatus.RouteNotConnected }
+          : result
+      );
   }
 
   private async submitLocalReliableBoundSession(

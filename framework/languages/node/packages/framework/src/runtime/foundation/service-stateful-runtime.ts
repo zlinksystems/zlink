@@ -4707,7 +4707,14 @@ export class ServiceStatefulRuntime {
       return Promise.resolve(SubmitResult.NotFound);
     }
 
-    return this.deliverCurrentBoundSession(delivery, payload, channel, sourceRid, localUnreliable, ingressOwner);
+    return this.deliverCurrentBoundSession(
+      delivery,
+      payload,
+      channel,
+      sourceRid,
+      localUnreliable,
+      ingressOwner
+    );
   }
 
   private async deliverCurrentBoundSession(
@@ -4746,7 +4753,9 @@ export class ServiceStatefulRuntime {
         submitResultReason(result),
         error
       );
-      return localUnreliable && result === SubmitResult.NotFound ? SubmitResult.NotConnected : result;
+      return localUnreliable && result === SubmitResult.NotFound
+        ? SubmitResult.NotConnected
+        : result;
     } finally {
       job?.close();
     }

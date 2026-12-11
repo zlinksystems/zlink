@@ -135,7 +135,13 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         channel === undefined || remoteSession ? this.options.nativeActorNodeProvider() : undefined;
       if (actorRef !== undefined && node !== undefined && bindingGeneration !== undefined) {
         return this.options.runtime.sendNativeBoundSession(
-          node, actorRef, this.message, packetName, this.selectedMetadata, undefined, channel
+          node,
+          actorRef,
+          this.message,
+          packetName,
+          this.selectedMetadata,
+          undefined,
+          channel
         );
       }
       if (channel !== undefined) {
@@ -149,15 +155,25 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         );
       }
       return this.options.runtime.sendBoundSession(
-        this.options.actorId, this.message, packetName, this.selectedMetadata
+        this.options.actorId,
+        this.message,
+        packetName,
+        this.selectedMetadata
       );
     };
     if (!shouldSubmitLocally) return fallback();
     const local = this.options.runtime.submitLocalBoundSession(
-      this.options.actorId, this.message, packetName, this.selectedMetadata, undefined, channel
+      this.options.actorId,
+      this.message,
+      packetName,
+      this.selectedMetadata,
+      undefined,
+      channel
     );
     return channel === undefined
-      ? local.then((result) => result.status === ZLinkSubmitStatus.TargetNotFound ? fallback() : result)
+      ? local.then((result) =>
+          result.status === ZLinkSubmitStatus.TargetNotFound ? fallback() : result
+        )
       : local;
   }
 
