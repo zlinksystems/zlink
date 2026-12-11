@@ -2,6 +2,23 @@
 
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
+#include "runtime/protocol/service_runtime_rule.hpp"
+
+namespace zlink::framework::detail
+{
+
+using runtime::protocol::service_wire::runtime_rule_value;
+
+constinit const std::chrono::milliseconds default_owner_lease_renew_interval{
+  runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 1)};
+constinit const std::chrono::milliseconds default_owner_lease_ttl{
+  runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 2)};
+constinit const std::chrono::milliseconds default_owner_lease_renew_timeout{
+  runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 3)};
+constinit const std::chrono::milliseconds default_owner_lease_fencing_margin{
+  runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 4)};
+
+} // namespace zlink::framework::detail
 
 namespace zlink::framework::runtime
 {
