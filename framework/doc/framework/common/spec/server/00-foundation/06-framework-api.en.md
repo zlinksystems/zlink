@@ -852,7 +852,10 @@ and Entry Spot use the same diagnostic prefix but each generates its own separat
 The same Entry Spot ID is kept within the same lifecycle, and a new Entry Spot ID is issued on a
 replacement lifecycle. The MeshNode descriptor publishes the relationship between that
 Entry Spot ID and lifecycle generation, and Actor placement and Entry Spot join use this
-mapping. Node relationships aren't inferred by parsing the Spot ID string.
+mapping. Node relationships aren't inferred by parsing the Spot ID string. A route fence that
+targets an Entry Spot carries, as its object generation and authority owner generation, the
+lifecycle generation of the MeshNode descriptor that published that Entry Spot; the value range
+follows the issuance range of [lifecycle generation](02-glossary.en.md#lifecycle-generation).
 
 The Framework issues the Entry Spot ID as a new UUID v4 for each lifecycle, so the Store doesn't
 judge its conflicts ([Transport RID and Spot ID Policy §6.3](../02-channel-transport/04-network-listener-identity.en.md#63-entry-spot-id)). If a caller specifies the
