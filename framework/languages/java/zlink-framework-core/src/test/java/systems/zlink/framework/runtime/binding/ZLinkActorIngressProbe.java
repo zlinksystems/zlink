@@ -8,7 +8,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshBackendAdapter;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -22,7 +21,6 @@ import java.util.function.Supplier;
 
 /** Observes real backend fences without replacing admission or dispatch decisions. */
 public final class ZLinkActorIngressProbe {
-    private static final int COMMAND_OFFSET = 3;
 
     public record Ingress(
             ZLinkServiceM6BWireCodec.ActorRouteFence forwarded,
@@ -104,22 +102,20 @@ public final class ZLinkActorIngressProbe {
                                                         RoutingId source,
                                                         Long sequence,
                                                         byte[] command) {
-                                                    return handler.handle(source, sequence, command)
-                                                            .whenComplete(
-                                                                    (reply, failure) -> {
-                                                                        // CUTOVER completion
-                                                                        // includes
-                                                                        // publication and stage
-                                                                        // release.
-                                                                        if (failure == null
-                                                                                && command[
-                                                                                                COMMAND_OFFSET]
-                                                                                        == ServiceWireConstants
-                                                                                                .COMMAND_RELOCATION_CUTOVER) {
-                                                                            published.complete(
-                                                                                    null);
-                                                                        }
-                                                                    });
+                                                    return handler.handle(source, sequence, command);
+                                                }
+
+                                                @Override
+                                                public CompletionStage<byte[]> handleRecord(
+                                                        RoutingId source,
+                                                        ServiceWireV1.ServiceRecord record,
+                                                        byte[] payload) {
+                                                    return handler.handleRecord(source, record, payload)
+                                                            .whenComplete((reply, failure) -> {
+                                                                if (failure == null && record.hasRelocationCutover()) {
+                                                                    published.complete(null);
+                                                                }
+                                                            });
                                                 }
                                             }
                                         };

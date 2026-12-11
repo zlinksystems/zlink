@@ -263,7 +263,10 @@ final class ZLinkSpotWideAuthorityFenceTest {
                                         root)))
                 .toCompletableFuture()
                 .join();
-        return Byte.toUnsignedInt(reply.get(5, TimeUnit.SECONDS)[3]);
+        return zlink.framework.service.v1.ServiceWireV1.ServiceRecord
+                .parseFrom(reply.get(5, TimeUnit.SECONDS))
+                .getCommandCase()
+                .getNumber();
     }
 
     private static final class AuthorityFixture extends ZLinkLocationStoreTestAdapter
