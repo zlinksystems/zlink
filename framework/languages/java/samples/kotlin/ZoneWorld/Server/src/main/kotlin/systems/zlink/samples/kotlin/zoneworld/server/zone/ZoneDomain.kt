@@ -2,6 +2,9 @@ package systems.zlink.samples.kotlin.zoneworld.server.zone
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
 import java.util.HexFormat
@@ -21,6 +24,7 @@ import systems.zlink.framework.actors.ZLinkActorRelocationAdapter
 import systems.zlink.framework.actors.ZLinkRelocationCancellation
 import systems.zlink.framework.channels.ZLinkPublishMessageContext
 import systems.zlink.framework.channels.ZLinkRouteClient
+import systems.zlink.framework.errors.ZLinkFrameworkException
 import systems.zlink.framework.handlers.ZLinkHandlerGroup
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest
 import systems.zlink.framework.handlers.ZLinkSpotActorSend
@@ -184,6 +188,14 @@ class PlayerActor(val actorId: String, override val context: ZLinkActorContext) 
 
     suspend fun send(message: Any) {
         if (!isBot) context.boundSession().kotlin().send(message).await()
+    }
+
+    suspend fun deliverWorldAnnouncement(message: Messages.DeliverWorldAnnounceMsg) {
+        if (isBot || zoneId != message.zoneId) return
+        context.boundSession()
+            .kotlin()
+            .send(Messages.WorldAnnounceNotify(message.announcementId, message.text))
+            .await()
     }
 
     // --8<-- [start:doc-zw-join-completed]
@@ -400,6 +412,7 @@ class ZoneSpot(
     private val pending = mutableMapOf<String, Messages.EnterZoneReq>()
     private val borders = mutableMapOf<String, BorderSnapshot>()
     private var tickValue = 0L
+    private var testD1LeavingPlayer: PlayerActor? = null
     private var tickTimer: ZLinkTimer? = null
     private var botTimer: ZLinkTimer? = null
 
@@ -462,6 +475,28 @@ class ZoneSpot(
     }
 
     override suspend fun onLeaveActorSuspending(actor: PlayerActor) {
+        val markerFile = topology.testD1SourceLeaveFile
+        // NW and NE share an owner in this lane. Retain the NW resident through the announcement.
+        if (
+            !markerFile.isNullOrBlank() &&
+                context.spotId() == "zone-nw" &&
+                actor.actorId.startsWith(ZoneWorldNames.d1ScenarioPlayerIdPrefix("zone-ne") + "-")
+        ) {
+            testD1LeavingPlayer = actor
+            try {
+                Files.writeString(Path.of(markerFile), actor.actorId)
+            } catch (error: IOException) {
+                removeLeavingActor(actor)
+                throw error
+            }
+            println("ZW-D1 test held source leave zone=${context.spotId()} actor=${actor.actorId}")
+        } else {
+            removeLeavingActor(actor)
+        }
+    }
+
+    private fun removeLeavingActor(actor: PlayerActor) {
+        if (testD1LeavingPlayer === actor) testD1LeavingPlayer = null
         residents.remove(actor.actorId, actor)
         census.record(context.spotId(), residents.size)
         println("zone actor left zone=${context.spotId()} actor=${actor.actorId}")
@@ -642,12 +677,17 @@ class ZoneSpot(
     }
 
     suspend fun announce(message: Messages.DeliverAnnounceMsg) {
-        println(
-            "zone spot: announcement delivered zone=${context.spotId()} id=${message.announcementId}"
-        )
-        residents.values
-            .filterNot { it.isBot }
-            .forEach { it.send(Messages.WorldAnnounceNotify(message.announcementId, message.text)) }
+        val zoneId = context.spotId()
+        println("zone spot: announcement delivered zone=$zoneId id=${message.announcementId}")
+        val delivery = Messages.DeliverWorldAnnounceMsg(message.announcementId, message.text, zoneId)
+        for (actorId in residents.keys.toList()) {
+            try {
+                kotlinActors.sendToActor(actorId, delivery).await()
+            } catch (error: ZLinkFrameworkException) {
+                println("zone announcement delivery error zone=$zoneId actor=$actorId detail=$error")
+            }
+        }
+        testD1LeavingPlayer?.let(::removeLeavingActor)
     }
 
     fun statePlayers(): List<Messages.PlayerView> {
@@ -811,6 +851,18 @@ class DeliverZoneStateHandler :
         context: ZLinkMessageContext,
         message: Messages.DeliverZoneStateMsg,
     ) = spot.deliverState(actor, message)
+}
+
+@ZLinkHandlerGroup(ZoneWorldNames.ZONE_CHANNEL)
+class DeliverWorldAnnouncementHandler :
+    ZLinkSuspendingSpotActorSendHandler<ZoneSpot, PlayerActor, Messages.DeliverWorldAnnounceMsg> {
+    @ZLinkSpotActorSend
+    override suspend fun handle(
+        spot: ZoneSpot,
+        actor: PlayerActor,
+        context: ZLinkMessageContext,
+        message: Messages.DeliverWorldAnnounceMsg,
+    ) = actor.deliverWorldAnnouncement(message)
 }
 
 @ZLinkHandlerGroup(ZoneWorldNames.ZONE_CHANNEL)
