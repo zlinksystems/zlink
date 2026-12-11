@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "allocation_counter.hpp"
-#include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/foundation/operation_registry.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -16,27 +17,34 @@ void verify_reply_header_cost ()
 {
     namespace wire = zlink::framework::runtime::protocol;
     using namespace zlink::framework;
-    std::vector<std::uint8_t> baseline;
-    const auto budget =
-      tests::measure_allocations ([&] { baseline.reserve (wire::reply_header_t::encoded_size); });
-    std::vector<std::uint8_t> encoded;
-    const auto actual =
-      tests::measure_allocations ([&] { encoded = wire::encode_reply_header (7, 0, 0); });
-    const auto decoded = wire::decode_reply_header (encoded);
-    require (encoded.size () == wire::reply_header_t::encoded_size && decoded.correlation == 7,
+    const std::vector<std::uint8_t> golden{0xa2, 0x01, 0x08, 0x08, 0x07, 0x10,
+                                           0x01, 0x22, 0x02, 0x42, 0x00};
+    const auto encoded =
+      wire::encode_route_mesh_reply (wire::command::boundSessionClose, {7, 0, 0});
+    std::vector<zlink::message_t> frames;
+    frames.push_back (zlink::message_t::from (encoded));
+    const auto decoded =
+      std::get<wire::reply_header_t> (wire::complete_service_infrastructure_reply (
+                                        wire::command::boundSessionClose, 7, std::move (frames))
+                                        .value);
+    require (encoded == golden && decoded.correlation == 7,
              "reply header wire representation changed");
-    std::cout << "reply-header count=" << actual.count << " bytes=" << actual.bytes
-              << " budget-count=" << budget.count << " budget-bytes=" << budget.bytes << '\n';
-    require (actual.count <= budget.count && actual.bytes <= budget.bytes,
-             "reply header allocates more than its final wire buffer");
+    runtime::foundation::completion_payload_t delivered;
+    const auto project = [&] { delivered = decoded; };
+    const auto actual = tests::measure_allocations (project);
+    require (delivered.reply_status () && delivered.reply_status ()->correlation == 7,
+             "native completion lost the projected reply status");
+    std::cout << "reply status completion count=" << actual.count << " bytes=" << actual.bytes
+              << '\n';
+    require (actual.count == 0 && actual.bytes == 0, "reply status completion allocates a buffer");
     const auto injected = tests::measure_allocations ([&] {
-        encoded = wire::encode_reply_header (7, 0, 0);
+        project ();
         void *(*volatile allocate) (std::size_t) = &::operator new;
-        auto *memory = allocate (wire::reply_header_t::encoded_size);
+        auto *memory = allocate (encoded.size ());
         ::operator delete (memory);
     });
-    require (injected.count > budget.count && injected.bytes > budget.bytes,
-             "reply header cost check did not reject an added allocation");
+    require (injected.count > 0 && injected.bytes > 0,
+             "reply status cost check did not observe an added allocation");
 }
 
 void verify_payload_accounting_cost ()

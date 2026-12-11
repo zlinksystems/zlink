@@ -156,40 +156,39 @@ void test_boundary_application_preserves_original_reply (test_context_t &test,
             {actor.key, actor.object_generation, src.node_routing_id, src.lifecycle_generation,
              actor.authority_owner_generation, 1},
             {"ActorPacket", "application/json", {static_cast<std::uint8_t> (id)}}, 5s,
-            foundation::completion_sink_t::with_reply ([&, id] (foundation::operation_terminal_t terminal,
-                     foundation::completion_payload_t completion_payload) {
-                auto native_bytes = std::move (completion_payload.frame.value ());
-                auto bytes = native_bytes.to_bytes ();
-                if (id == 92 || (source_expired && id == 77)) {
-                    if (terminal != foundation::operation_terminal_t::transport_failed
-                        || bytes.empty ())
-                        reply_matches = false;
-                    else {
-                        const auto reply = protocol::decode_reply_header (bytes);
-                        reply_matches =
-                          reply_matches
-                          && framework::runtime::messaging::request_failure_mapper_t{}
-                                 .reply_header_exception (reply.terminal_result, reply.failure_code,
-                                                          "source relocation")
-                                 .kind ()
-                               == framework::framework_error_kind_t::unavailable;
-                    }
-                } else if (id == 91) {
-                    reply_matches =
-                      reply_matches
-                      && terminal == foundation::operation_terminal_t::transport_failed
-                      && protocol::decode_reply_header (bytes).failure_code
-                           == static_cast<std::uint32_t> (
-                             protocol::framework_error_code::requestFailed);
-                } else {
-                    reply_matches = reply_matches
-                                    && terminal == foundation::operation_terminal_t::completed
-                                    && completion_payload.application
-                                    && completion_payload.application->payload_bytes ()
-                                         == std::vector<std::uint8_t>{0x7a};
-                }
-                ++completed;
-            }),
+            foundation::completion_sink_t::with_reply (
+              [&, id] (foundation::operation_terminal_t terminal,
+                       foundation::completion_payload_t completion_payload) {
+                  const auto *reply = completion_payload.reply_status ();
+                  if (id == 92 || (source_expired && id == 77)) {
+                      if (terminal != foundation::operation_terminal_t::transport_failed || !reply)
+                          reply_matches = false;
+                      else {
+                          reply_matches =
+                            reply_matches
+                            && framework::runtime::messaging::request_failure_mapper_t{}
+                                   .reply_header_exception (reply->terminal_result,
+                                                            reply->failure_code,
+                                                            "source relocation")
+                                   .kind ()
+                                 == framework::framework_error_kind_t::unavailable;
+                      }
+                  } else if (id == 91) {
+                      reply_matches =
+                        reply_matches
+                        && terminal == foundation::operation_terminal_t::transport_failed && reply
+                        && reply->failure_code
+                             == static_cast<std::uint32_t> (
+                               protocol::framework_error_code::requestFailed);
+                  } else {
+                      reply_matches = reply_matches
+                                      && terminal == foundation::operation_terminal_t::completed
+                                      && completion_payload.application
+                                      && completion_payload.application->payload_bytes ()
+                                           == std::vector<std::uint8_t>{0x7a};
+                  }
+                  ++completed;
+              }),
             protocol::wire_operation_id_t{0x1087, id}, std::nullopt, id)),
           "original request must submit");
         const auto accepted = pump_ingress (objects, source, ingress, actor);

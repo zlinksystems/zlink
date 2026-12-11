@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/service_record_codec.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include <service_wire_codec.hpp>
 #include "../support/stateful_ingress_fixture.hpp"
@@ -316,14 +317,14 @@ void verify_raw_terminal_reply_relay ()
             continue;
         for (const auto &slot : claim->records) {
             const auto &record = *slot;
-            if (protocol::decode_header (protocol::message_bytes (record.parts ().front ())).kind
-                != protocol::command::replyRelay)
+            if (record.service_header ().kind != protocol::command::replyRelay)
                 continue;
-            assert (
-              protocol::decode_reply_relay (protocol::message_bytes (record.parts ().front ()))
-              == relay);
-            assert (protocol::decode_application_payload (
-                      protocol::message_bytes (record.parts ().back ()))
+            const auto &wire = record.service_control->record.reply_relay ();
+            assert (protocol::read_reply_relay (wire) == relay);
+            const auto &descriptor = wire.payload_descriptor ();
+            assert (protocol::application_payload_t::from_service_frame (
+                      descriptor.packet_name (), descriptor.content_type (),
+                      record.parts ().back ().copy ())
                     == payload);
             received = true;
         }
@@ -522,8 +523,7 @@ void verify_durable_reply_relay_single_winner ()
             continue;
         for (const auto &slot : claim->records) {
             const auto &record = *slot;
-            if (protocol::decode_header (protocol::message_bytes (record.parts ().front ())).kind
-                == protocol::command::replyRelayAck) {
+            if (record.service_header ().kind == protocol::command::replyRelayAck) {
                 assert (protocol::decode_reply_relay_ack (
                           protocol::message_bytes (record.parts ().front ()))
                           .status

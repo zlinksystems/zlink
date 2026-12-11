@@ -333,14 +333,13 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     auto claim = zlink::framework::test::claim_mailbox (
       second.mailbox (), mesh::service_mailbox_domain_t::application, 1, 1024);
     assert (claim && claim->records.size () == 1);
-    assert (
-      protocol::decode_header (protocol::message_bytes (claim->records.front ()->parts ().front ()))
-        .kind
-      == protocol::command::nodeSend);
+    const auto &record = *claim->records.front ();
+    assert (record.service_header ().kind == protocol::command::nodeSend);
     const protocol::application_payload_t expected_payload{"Probe", "application/json",
                                                            bytes ("payload")};
-    assert (protocol::decode_application_payload (
-              protocol::message_bytes (claim->records.front ()->parts ().at (1)))
+    const auto &descriptor = record.service_control->record.node_send ().payload_descriptor ();
+    assert (protocol::application_payload_t::from_service_frame (
+              descriptor.packet_name (), descriptor.content_type (), record.parts ().at (1).copy ())
             == expected_payload);
     assert (second.mailbox ().release (*claim));
 

@@ -925,10 +925,11 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                      std::chrono::milliseconds timeout,
                      foundation::operation_registry_t::callback_t &&completion,
                      std::shared_ptr<task_completion_source_t<void>> admitted = {});
-    result_t<receive_record_t> decode_operation_record (call_id_t operation,
-                                                        operation_kind_t kind,
-                                                        foundation::operation_terminal_t terminal,
-                                                        const zlink::message_t &payload) const;
+    result_t<receive_record_t>
+    decode_operation_record (call_id_t operation,
+                             operation_kind_t kind,
+                             foundation::operation_terminal_t terminal,
+                             const protocol::reply_header_t *reply) const;
     task_t<zlink::submit_result_t> request_to_node (const zlink::routing_id_t &target,
                                                     std::vector<zlink::message_t> parts,
                                                     pending_operation_t &operation,
@@ -1130,12 +1131,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     decode_operation_completion (const pending_operation_t &operation,
                                  operation_kind_t kind,
                                  foundation::operation_terminal_t terminal,
-                                 zlink::message_t payload, bool service_multipart = false,
-                                 std::shared_ptr<const protocol::application_payload_t> application = {});
-    void complete_operation (const pending_operation_t &operation,
-                             operation_kind_t kind,
-                             foundation::operation_terminal_t terminal,
-                             zlink::message_t payload, bool service_multipart = false);
+                                 foundation::completion_payload_t payload,
+                                 bool service_multipart = false);
     task_t<std::pair<std::size_t, receive_batch_budget_t>> dispatch_user_spot_batch (
       std::shared_ptr<location_repository_t> store,
       user_spot_materializer_t materializer,
@@ -1506,8 +1503,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::uint64_t deadline_unix_ms = 0;
         std::vector<std::uint8_t> request_fingerprint;
         // Empty while the operation runs; its one terminal result afterwards.
-        result_t<std::vector<std::uint8_t>> header =
-          result_t<std::vector<std::uint8_t>>::success ({});
+        using reply_t = std::variant<std::monostate,
+                                     protocol::user_spot_create_reply_t,
+                                     protocol::user_spot_close_reply_t>;
+        result_t<reply_t> reply = result_t<reply_t>::success ({});
         std::optional<protocol::application_payload_t> application_reply;
         // Retransmissions of the running operation, with their correlations.
         // They receive the same terminal result (§7.1 operation ID).
