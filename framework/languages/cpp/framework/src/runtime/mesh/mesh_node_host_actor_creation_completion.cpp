@@ -22,6 +22,7 @@ namespace zlink::framework::runtime
 
 using mesh_node_host_service_detail::actor_result_from_terminal;
 using mesh_node_host_service_detail::actor_terminal_envelope;
+using mesh_node_host_service_detail::creation_failed_envelope;
 using mesh_node_host_service_detail::complete_actor_creation;
 using mesh_node_host_service_detail::target_actor_authority_payload;
 
@@ -368,10 +369,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
         joined = detail::current_exception_result<zlink::framework::detail::actor_join_reply_t> ();
     }
     if (!joined) {
-        const auto failed_envelope =
-          actor_terminal_envelope (terminal_codec::request_terminal_result_t::internalError,
-                                   terminal_codec::framework_error_code_t::actorCreateFailed,
-                                   std::nullopt, std::nullopt, std::nullopt);
+        const auto failed_envelope = creation_failed_envelope (placement_object_kind_t::actor);
         const creation_terminal_publication_t failed_publication{operation, failed_envelope,
                                                                  operation_deadline};
         (void) co_await await_result (_location_store->complete_creation (

@@ -71,6 +71,19 @@ std::optional<std::vector<std::byte>>
 read_actor_creation_request (const std::shared_ptr<location_repository_t> &store,
                              const protocol::actor_create_header_t &request);
 
+// The one typed Failed terminal of a creation (01-location-runtime.ko.md §7 Exception row, error model 07
+// InternalFailure row): internalError with actorCreateFailed or spotCreateFailed by object kind.
+// PM 결정 12-11 #19-3.
+struct creation_failed_terminal_t
+{
+    std::uint32_t terminal_result = 0;
+    std::uint32_t failure_code = 0;
+};
+std::vector<std::byte> creation_failed_envelope (placement_object_kind_t kind);
+// Reads the stored terminal's own values; a replay never compares bytes with a freshly built failure.
+std::optional<creation_failed_terminal_t>
+decode_creation_failed_terminal (const std::vector<std::byte> &envelope);
+
 std::vector<std::byte> actor_terminal_envelope (
   protocol::generated::detail::request_terminal_result_t terminal_result,
   protocol::generated::detail::framework_error_code_t failure_code,

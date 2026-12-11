@@ -68,4 +68,34 @@ actor_terminal_envelope (terminal_codec::request_terminal_result_t terminal_resu
     return result;
 }
 
+std::vector<std::byte> creation_failed_envelope (placement_object_kind_t kind)
+{
+    return actor_terminal_envelope (
+      terminal_codec::request_terminal_result_t::internalError,
+      kind == placement_object_kind_t::user_spot
+        ? terminal_codec::framework_error_code_t::spotCreateFailed
+        : terminal_codec::framework_error_code_t::actorCreateFailed,
+      std::nullopt, std::nullopt, std::nullopt);
+}
+
+std::optional<creation_failed_terminal_t>
+decode_creation_failed_terminal (const std::vector<std::byte> &envelope)
+{
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve (envelope.size ());
+    for (const auto byte : envelope)
+        bytes.push_back (std::to_integer<std::uint8_t> (byte));
+    const terminal_codec::codec_context_t context{1024 * 1024, 1024 * 1024};
+    terminal_codec::reader_t reader{bytes};
+    terminal_codec::creation_operation_terminal_v1_t decoded;
+    if (terminal_codec::decode_value_creation_operation_terminal_v1 (reader, decoded, context)
+          != terminal_codec::error_code::ok
+        || !reader.empty ()
+        || decoded.terminalResult != terminal_codec::request_terminal_result_t::internalError
+        || decoded.creation)
+        return std::nullopt;
+    return creation_failed_terminal_t{static_cast<std::uint32_t> (decoded.terminalResult),
+                                      static_cast<std::uint32_t> (decoded.failureCode)};
+}
+
 } // namespace zlink::framework::runtime::mesh_node_host_service_detail

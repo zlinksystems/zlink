@@ -25,6 +25,7 @@ namespace zlink::framework::runtime
 {
 
 using mesh_node_host_service_detail::actor_terminal_envelope;
+using mesh_node_host_service_detail::creation_failed_envelope;
 
 namespace
 {
@@ -71,10 +72,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
                                               fence.authority_owner_generation)));
     const auto created = std::move (*factory_result);
     if (!created) {
-        const auto failed_envelope =
-          actor_terminal_envelope (terminal_codec::request_terminal_result_t::internalError,
-                                   terminal_codec::framework_error_code_t::actorCreateFailed,
-                                   std::nullopt, std::nullopt, std::nullopt);
+        const auto failed_envelope = creation_failed_envelope (placement_object_kind_t::actor);
         const creation_terminal_publication_t failed_publication{operation, failed_envelope,
                                                                  operation_deadline};
         (void) co_await await_result (_location_store->complete_creation (

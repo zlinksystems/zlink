@@ -92,12 +92,12 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
                    std::optional<actor_ref_t> actor,
                    const std::optional<protocol::application_payload_t> &application_reply,
                    std::function<void (bool)> done) {
-              const auto envelope = actor_terminal_envelope (
-                creation_result ? terminal_codec::request_terminal_result_t::ok
-                                : terminal_codec::request_terminal_result_t::internalError,
-                creation_result ? terminal_codec::framework_error_code_t::none
-                                : terminal_codec::framework_error_code_t::actorCreateFailed,
-                creation_result, actor, application_reply);
+              const auto envelope =
+                creation_result
+                  ? actor_terminal_envelope (terminal_codec::request_terminal_result_t::ok,
+                                             terminal_codec::framework_error_code_t::none,
+                                             creation_result, actor, application_reply)
+                  : creation_failed_envelope (placement_object_kind_t::actor);
               const auto deadline = std::chrono::system_clock::time_point (
                 std::chrono::milliseconds (request.deadline_unix_ms));
               const creation_operation_identity_t operation{
