@@ -68,6 +68,31 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
         return tests.stream();
     }
 
+    @Test
+    void instanceActivationRecoveryUsesPinnedDurableEnvelope() throws Exception {
+        var fixture = fixture("instance-activation-recovery-v2.json");
+        var codec = new ZLinkInstanceActivationRecoveryCodec();
+        for (var row : fixture.required("canonical")) {
+            byte[] wire = hex(row, "hex");
+            assertArrayEquals(wire, codec.encode(codec.decode(wire)));
+            var value = ServiceWireV1.InstanceActivationRecoveryV2.parser().parseFrom(
+                    wire, ServiceWireValidator.DURABLE_BODY_OFFSET,
+                    wire.length - ServiceWireValidator.DURABLE_OVERHEAD);
+            var withoutMetadata = value.toBuilder().clearMetadata().build();
+            byte[] body = withoutMetadata.toByteArray();
+            byte[] absent = new byte[body.length + ServiceWireValidator.DURABLE_OVERHEAD];
+            assertNull(ServiceWireValidator.sealDurable(
+                    ServiceWireValidator.DURABLE.InstanceActivationRecoveryV2,
+                    body, 0, body.length, absent, 0));
+            assertEquals(0, codec.decode(absent).metadataFrame().length);
+            assertArrayEquals(absent, codec.encode(codec.decode(absent)));
+        }
+        for (var row : fixture.required("reject")) {
+            assertThrows(IllegalArgumentException.class, () -> codec.decode(hex(row, "hex")),
+                    row.required("name").asText());
+        }
+    }
+
     private static void addMetadataAndUtf8Tests(List<DynamicTest> tests) throws IOException {
         final String name = "protobuf-validator-boundaries-v2.json";
         var fixture = JSON.readTree(ZLinkWireFiles.golden(name).toFile());
