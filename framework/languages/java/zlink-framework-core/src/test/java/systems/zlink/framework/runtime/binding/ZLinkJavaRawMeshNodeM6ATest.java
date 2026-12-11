@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkControlWireTestDecoder;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
 import zlink.framework.service.v1.ServiceWireV1;
 
@@ -871,7 +872,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         ZLinkJavaRawMeshNodeTesting.observedCommand(response.frames().getFirst()));
                 assertEquals(
                         ZLinkServiceNodeDescriptor.ObjectRole.CLIENT,
-                        codec.decodeAdmission(
+                        ZLinkControlWireTestDecoder.decodeAdmission(codec,
                                         response.frames().getFirst(),
                                         ServiceWireConstants.COMMAND_ADMIT,
                                         targetRid)
@@ -1612,7 +1613,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         byte[] seal = canonicalCommand(fixture, ServiceWireConstants.COMMAND_SESSION_RELOCATION_SEAL);
         byte[] sealed = canonicalCommand(fixture, ServiceWireConstants.COMMAND_SESSION_RELOCATION_SEALED);
         var codec = new ZLinkServiceM6BWireCodec();
-        var sessionOwner = codec.decodeSessionRelocationSeal(seal).session().nodeRid();
+        var sessionOwner = ZLinkControlWireTestDecoder.decodeSessionRelocationSeal(codec, seal).session().nodeRid();
         RoutingId localRid = RoutingId.from("seal-requester");
         String endpoint = "inproc://golden-session-seal-" + System.nanoTime();
         try (var context = Zlink.createContext();
@@ -1638,7 +1639,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 assertEquals(1, node.status().admittedPeerCount());
 
                 var completion = node.sealSessionRelocation(
-                                sessionOwner, codec.decodeSessionRelocationSeal(seal), Duration.ofSeconds(2))
+                                sessionOwner, ZLinkControlWireTestDecoder.decodeSessionRelocationSeal(codec, seal), Duration.ofSeconds(2))
                         .toCompletableFuture();
                 AtomicInteger completions = new AtomicInteger();
                 var observed = completion.whenComplete((result, failure) -> completions.incrementAndGet());
@@ -1754,6 +1755,8 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         String endpoint = "inproc://jvm-m6c-relocation-" + System.nanoTime();
         RoutingId sourceRid = RoutingId.from("jvm-m6c-relocation-source");
         RoutingId targetRid = RoutingId.from("jvm-m6c-relocation-target");
+        var prepare = ZLinkJavaRawMeshNodeTesting.record(canonicalRelocationCommand(40)).getRelocationPrepare();
+        var ready = ZLinkJavaRawMeshNodeTesting.record(canonicalRelocationCommand(30));
         try (var context = Zlink.createContext();
                 var source = meshNode(context);
                 var target = meshNode(context)) {
@@ -1767,24 +1770,24 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         applicationDispatches.incrementAndGet();
                         record.close();
                     });
-            target.setRelocationControlHandler(
-                    (actualSource, command) -> {
+            target.setCanonicalRelocationControlHandler(
+                    ZLinkJavaRawMeshNodeTesting.prepareHandler((actualSource, sequence, command) -> {
                         assertEquals(sourceRid, actualSource);
-                        assertArrayEquals(new byte[] {1, 2, 3}, command);
-                        return CompletableFuture.completedFuture(new byte[] {9, 8, 7});
-                    });
+                        assertEquals(prepare, command);
+                        return CompletableFuture.completedFuture(ready);
+                    }));
             source.start();
             target.start();
             source.connectPeer(endpoint, targetRid);
             awaitAdmitted(source);
 
-            byte[] reply =
-                    source.requestRelocationControl(
-                                    targetRid, new byte[] {1, 2, 3}, Duration.ofSeconds(2))
+            var reply =
+                    source.requestCanonicalRelocationPrepare(
+                                    targetRid, prepare, Duration.ofSeconds(2), null, target.lifecycleGeneration())
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
 
-            assertArrayEquals(new byte[] {9, 8, 7}, reply);
+            assertEquals(ready, reply);
             assertEquals(0, applicationDispatches.get());
         }
     }
@@ -2435,7 +2438,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         return awaitState(node, MeshPeerState.ADMITTED);
     }
 
-    private static byte[] canonicalRelocationCommand(int command) throws Exception {
+    static byte[] canonicalRelocationCommand(int command) throws Exception {
         return canonicalCommand("relocation-control-v2.json", command);
     }
 

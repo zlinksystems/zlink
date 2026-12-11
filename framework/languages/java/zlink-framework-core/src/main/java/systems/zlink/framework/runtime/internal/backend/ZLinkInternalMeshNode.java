@@ -529,24 +529,6 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         return CompletableFuture.completedFuture(null);
     }
 
-    /**
-     * Installs the infrastructure-only relocation command endpoint. Commands use the admitted
-     * RouteMesh peer and never enter an application mailbox.
-     */
-    default void setRelocationControlHandler(RelocationControlHandler handler) {
-        // Alternate backends may not yet support remote relocation control.
-    }
-
-    /**
-     * Sends one relocation command to the exact target node. The transport performs one submission
-     * only; a stale or failed route is not resolved and retried inside the same operation.
-     */
-    default CompletionStage<byte[]> requestRelocationControl(
-            RoutingId targetNodeRid, byte[] command, Duration timeout) {
-        return CompletableFuture.failedFuture(
-                new UnsupportedOperationException("Remote relocation control is unavailable"));
-    }
-
     /** Installs the canonical service-wire command 30-35/40-41 endpoint. */
     default void setCanonicalRelocationControlHandler(CanonicalRelocationControlHandler handler) {
         // Alternate backends may not yet support canonical relocation control.
@@ -933,11 +915,6 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 throw new IllegalArgumentException("ownerId must be non-blank");
             }
         }
-    }
-
-    @FunctionalInterface
-    interface RelocationControlHandler {
-        CompletionStage<byte[]> handle(RoutingId sourceNodeRid, byte[] command);
     }
 
     interface CanonicalRelocationControlHandler {

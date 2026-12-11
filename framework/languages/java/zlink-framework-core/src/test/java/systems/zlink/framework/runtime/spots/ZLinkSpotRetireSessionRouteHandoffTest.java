@@ -373,52 +373,12 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 ignored -> CompletableFuture.completedFuture(null));
                 var targetPreparation =
                         new AtomicReference<ZLinkAggregateRelocationCoordinator.Prepared>();
-                var controlTarget =
-                        ZLinkSpotRetireControl.install(
-                                peer,
-                                new ZLinkSpotRetireControl.TargetEndpoint() {
-                                    @Override
-                                    public CompletionStage<Void> stage(
-                                            ZLinkSpotRetireControl.StageRequest stage) {
-                                        return endpoint.stage(
-                                                stage,
-                                                new ZLinkAggregateRelocationCoordinator
-                                                        .TargetIngressAuthority(
-                                                        targetPreparation::get, () -> null));
-                                    }
-
-                                    @Override
-                                    public ZLinkTargetRelocationReplies prepareCompletions(
-                                            ZLinkSpotRetireControl.StageRequest stage,
-                                            List<WireRecord> verifiedBatch,
-                                            Consumer<Runnable> resubmit) {
-                                        return endpoint.prepareCompletions(
-                                                stage, verifiedBatch, resubmit);
-                                    }
-
-                                    @Override
-                                    public CompletionStage<Void> publish(
-                                            ZLinkSpotRetireControl.StageRequest stage,
-                                            ZLinkTargetRelocationReplies completions) {
-                                        return endpoint.publish(stage, completions);
-                                    }
-
-                                    @Override
-                                    public CompletionStage<Void> abort(
-                                            ZLinkSpotRetireControl.StageRequest stage) {
-                                        return endpoint.abort(stage);
-                                    }
-                                },
-                                Runnable::run);
-                byte[] ready =
-                        controlTarget
-                                .handle(
-                                        request.sourceNodeRid(),
-                                        ZLinkSpotRetireControl.encodeStage(request))
-                                .toCompletableFuture()
-                                .get(10, TimeUnit.SECONDS);
-                assertNotNull(ready, "target stage must return READY");
-                assertTrue(ready.length > 0);
+                endpoint.stage(
+                                request,
+                                new ZLinkAggregateRelocationCoordinator.TargetIngressAuthority(
+                                        targetPreparation::get, () -> null))
+                        .toCompletableFuture()
+                        .get(10, TimeUnit.SECONDS);
 
                 prepared.relayCapturedIngress(noOpTransitionClient(), Duration.ofSeconds(3))
                         .toCompletableFuture()
@@ -437,15 +397,10 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                         .get(10, TimeUnit.SECONDS);
                 targetCommitted.set(true);
 
-                byte[] committed =
-                        controlTarget
-                                .handle(
-                                        request.sourceNodeRid(),
-                                        ZLinkSpotRetireControl.encodeFence(2, request.fence()))
-                                .toCompletableFuture()
-                                .get(10, TimeUnit.SECONDS);
-                assertNotNull(committed, "target commit must complete");
-                assertTrue(committed.length > 0);
+                endpoint.publish(request,
+                                endpoint.prepareCompletions(request, List.of(), Runnable::run))
+                        .toCompletableFuture()
+                        .get(10, TimeUnit.SECONDS);
                 assertEquals(2, routes.size());
                 assertEquals(
                         Set.of(FIRST_ACTOR_ID, SECOND_ACTOR_ID),
@@ -757,9 +712,6 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                                                             route));
                                 }
                                 return CompletableFuture.completedFuture(null);
-                            }
-                            if (method.getName().equals("setRelocationControlHandler")) {
-                                return null;
                             }
                             if (method.getDeclaringClass() == Object.class) {
                                 return switch (method.getName()) {

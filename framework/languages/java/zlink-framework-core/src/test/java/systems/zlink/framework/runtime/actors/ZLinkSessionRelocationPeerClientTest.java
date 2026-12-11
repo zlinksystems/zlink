@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.actors;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkControlWireTestDecoder;
 import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -129,7 +130,7 @@ final class ZLinkSessionRelocationPeerClientTest {
     void bindingAbsentCommand43CompletesTheSealWithoutRetransmission() throws Exception {
         var codec = new ZLinkServiceM6BWireCodec();
         var seal = seal();
-        var generated = codec.decodeSessionRelocationSeal(codec.encodeSessionRelocationSeal(seal));
+        var generated = ZLinkControlWireTestDecoder.decodeSessionRelocationSeal(codec, codec.encodeSessionRelocationSeal(seal));
         byte[] absent =
                 codec.encodeSessionRelocationSealed(
                         new ZLinkServiceM6BWireCodec.SessionRelocationSealed(
@@ -144,7 +145,7 @@ final class ZLinkSessionRelocationPeerClientTest {
                         (method, arguments) -> {
                             requests.incrementAndGet();
                             return CompletableFuture.completedFuture(
-                                    codec.decodeSessionRelocationSealed(absent));
+                                    ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(codec, absent));
                         });
 
         var reply =

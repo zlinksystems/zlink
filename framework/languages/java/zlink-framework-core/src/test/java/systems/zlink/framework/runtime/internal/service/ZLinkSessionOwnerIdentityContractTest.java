@@ -123,8 +123,8 @@ class ZLinkSessionOwnerIdentityContractTest {
             String hex, boolean replaced) {
         byte[] frame = HEX.parseHex(hex);
         var fence = replaced
-                ? codec.decodeBoundSessionReplaced(frame).retiredSession()
-                : codec.decodeBoundSessionClose(frame).session();
+                ? ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, frame).retiredSession()
+                : ZLinkControlWireTestDecoder.decodeBoundSessionClose(codec, frame).session();
         return local.identifies(
                 fence.sessionOwnerNodeRid(),
                 fence.sessionOwnerNodeGeneration(),

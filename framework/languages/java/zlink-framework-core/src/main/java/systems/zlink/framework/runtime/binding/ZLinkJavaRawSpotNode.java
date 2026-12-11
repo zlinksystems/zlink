@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import com.google.protobuf.ByteString;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -3733,7 +3734,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 .whenComplete(
                         (rejection, admissionFailure) -> {
                             if (admissionFailure != null || rejection != null) {
-                                closeRemoteInstancePayload(parts);
+                                ZLinkFrameworkMultipartView.closeAll(parts);
                                 failure.accept(
                                         admissionFailure == null ? rejection : admissionFailure);
                                 return;
@@ -3755,7 +3756,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                                                 source.orElseThrow())) {
                                                     return;
                                                 }
-                                                closeRemoteInstancePayload(parts);
+                                                ZLinkFrameworkMultipartView.closeAll(parts);
                                                 failure.accept(
                                                         readFailure != null
                                                                 ? readFailure
@@ -3909,7 +3910,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                     });
             return true;
         } catch (RuntimeException dispatchFailure) {
-            closeRemoteInstancePayload(parts);
+            ZLinkFrameworkMultipartView.closeAll(parts);
             failure.accept(dispatchFailure);
             return true;
         }
@@ -3939,10 +3940,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                                                                                 failedFuture(
                                                                                                         handlerFailure))))
                 .thenCompose(Function.identity());
-    }
-
-    private static void closeRemoteInstancePayload(List<Message> parts) {
-        parts.forEach(Message::close);
     }
 
     private CompletionStage<Void> dispatchLocalOrdinaryActor(

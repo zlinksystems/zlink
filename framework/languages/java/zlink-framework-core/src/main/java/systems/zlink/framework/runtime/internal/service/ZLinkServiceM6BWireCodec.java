@@ -53,16 +53,6 @@ public final class ZLinkServiceM6BWireCodec {
                 value.getExpectedOwnerLeaseGeneration());
     }
 
-    private static ServiceWireV1.ServiceRecord requireControlRecord(
-            byte[] frame, ServiceWireV1.ServiceRecord.CommandCase expected) {
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frame));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
-        if (record.getCommandCase() != expected) {
-            throw protocol("unexpected service command");
-        }
-        return record;
-    }
-
     public byte[] encodeBoundSessionBindHeader(BoundSessionBind binding) {
         var transition = ServiceWireV1.BoundSessionBindingTransition.newBuilder();
         if (binding.active()) {
@@ -136,11 +126,6 @@ public final class ZLinkServiceM6BWireCodec {
                 : ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_STREAM_UNBIND_VALUE;
     }
 
-    public BoundSessionBind decodeBoundSessionBindHeader(byte[] frame) {
-        return projectBoundSessionBind(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.BOUND_SESSION_BIND).getBoundSessionBind());
-    }
-
     public BoundSessionBind projectBoundSessionBind(ServiceWireV1.BoundSessionBind value) {
         var transition = value.getBinding();
         boolean active = transition.hasCase1();
@@ -172,11 +157,6 @@ public final class ZLinkServiceM6BWireCodec {
                 .build());
     }
 
-    public BoundSessionClose decodeBoundSessionClose(byte[] frame) {
-        return projectBoundSessionClose(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.BOUND_SESSION_CLOSE).getBoundSessionClose());
-    }
-
     public BoundSessionClose projectBoundSessionClose(ServiceWireV1.BoundSessionClose close) {
         return new BoundSessionClose(close.getCorrelation(), close.getActorId(),
                 close.getActorObjectGeneration(), projectRetiredSession(close.getSession()));
@@ -193,12 +173,6 @@ public final class ZLinkServiceM6BWireCodec {
     public BoundSessionReplaced projectBoundSessionReplaced(ServiceWireV1.BoundSessionReplaced value) {
         return new BoundSessionReplaced(projectActorRoute(value.getActorAuthority()),
                 projectRetiredSession(value.getRetiredSession()));
-    }
-
-    public BoundSessionReplaced decodeBoundSessionReplaced(byte[] frame) {
-        return projectBoundSessionReplaced(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.BOUND_SESSION_REPLACED)
-                .getBoundSessionReplaced());
     }
 
     private static ServiceWireV1.RetiredBoundSessionRouteFence protobufRetiredSession(
@@ -234,11 +208,6 @@ public final class ZLinkServiceM6BWireCodec {
                 .build());
     }
 
-    public UserSpotCreate decodeUserSpotCreateHeader(byte[] frame) {
-        return projectUserSpotCreate(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.USER_SPOT_CREATE).getUserSpotCreate());
-    }
-
     public UserSpotCreate projectUserSpotCreate(ServiceWireV1.UserSpotCreate value) {
         return new UserSpotCreate(value.getCorrelation(), value.getOperation().getHigh(),
                 value.getOperation().getLow(), RoutingId.from(value.getSourceNodeRid().toByteArray()),
@@ -258,11 +227,6 @@ public final class ZLinkServiceM6BWireCodec {
                         .setReservation(protobufReservation(message.reservation()))
                         .setDeadlineUnixMs(message.deadlineUnixMs()))
                 .build());
-    }
-
-    public ActorCreate decodeActorCreateHeader(byte[] frame) {
-        return projectActorCreate(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.ACTOR_CREATE).getActorCreate());
     }
 
     public ActorCreate projectActorCreate(ServiceWireV1.ActorCreate value) {
@@ -288,11 +252,6 @@ public final class ZLinkServiceM6BWireCodec {
                                 .setExpectedStoreVersion(target.storeVersion()))
                         .setDeadlineUnixMs(message.deadlineUnixMs()))
                 .build());
-    }
-
-    public UserSpotClose decodeUserSpotCloseHeader(byte[] frame) {
-        return projectUserSpotClose(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.USER_SPOT_CLOSE).getUserSpotClose());
     }
 
     public UserSpotClose projectUserSpotClose(ServiceWireV1.UserSpotClose value) {
@@ -538,11 +497,6 @@ public final class ZLinkServiceM6BWireCodec {
                 .build());
     }
 
-    public SessionRelocationRoute decodeSessionRelocationRoute(byte[] frame) {
-        return projectSessionRelocationRoute(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.SESSION_RELOCATION_ROUTE).getSessionRelocationRoute());
-    }
-
     public SessionRelocationRoute projectSessionRelocationRoute(ServiceWireV1.SessionRelocationRoute value) {
         var route = value.getRoute();
         var commit = route.getCase1();
@@ -596,11 +550,6 @@ public final class ZLinkServiceM6BWireCodec {
                 .build());
     }
 
-    public SessionRelocationSeal decodeSessionRelocationSeal(byte[] frame) {
-        return projectSessionRelocationSeal(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.SESSION_RELOCATION_SEAL).getSessionRelocationSeal());
-    }
-
     public SessionRelocationSeal projectSessionRelocationSeal(ServiceWireV1.SessionRelocationSeal value) {
         return new SessionRelocationSeal(projectRelocationId(value.getRelocation()),
                 projectCoordinator(value.getCoordinator()), RelocationRole.fromWire(value.getSenderRole()),
@@ -626,11 +575,6 @@ public final class ZLinkServiceM6BWireCodec {
                         .setBindingGeneration(session.bindingGeneration())
                         .setSealResult(sealed.result()))
                 .build());
-    }
-
-    public SessionRelocationSealed decodeSessionRelocationSealed(byte[] frame) {
-        return projectSessionRelocationSealed(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.SESSION_RELOCATION_SEALED).getSessionRelocationSealed());
     }
 
     public SessionRelocationSealed projectSessionRelocationSealed(ServiceWireV1.SessionRelocationSealed value) {
@@ -663,21 +607,8 @@ public final class ZLinkServiceM6BWireCodec {
     }
 
     public enum SessionRelocationRouteAction {
-        COMMIT(1),
-        ABORT(2);
-        private final int wireValue;
-
-        SessionRelocationRouteAction(int wireValue) {
-            this.wireValue = wireValue;
-        }
-
-        private static SessionRelocationRouteAction fromWire(int value) {
-            return switch (value) {
-                case 1 -> COMMIT;
-                case 2 -> ABORT;
-                default -> throw protocol("unknown Session relocation route action");
-            };
-        }
+        COMMIT,
+        ABORT
     }
 
     public record RelocationIdentity(long high, long low) {

@@ -227,16 +227,6 @@ public final class ZLinkServiceM6AWireCodec {
         return encodeRecord(record.build());
     }
 
-    public ZLinkServiceNodeDescriptor decodeAdmission(
-            byte[] frame, int expectedCommand, RoutingId sourceRoutingId) {
-        var record = parseRecord(ByteBuffer.wrap(frame));
-        validateRecord(record, 1, -1);
-        if (record.getCommandCase().getNumber() != expectedCommand) {
-            throw protocol("unexpected admission command");
-        }
-        return projectAdmission(record, sourceRoutingId);
-    }
-
     public ZLinkServiceNodeDescriptor projectAdmission(
             ServiceWireV1.ServiceRecord record, RoutingId sourceRoutingId) {
         var admission = switch (record.getCommandCase()) {
@@ -508,16 +498,31 @@ public final class ZLinkServiceM6AWireCodec {
 
     static ZLinkFrameworkMultipartView decodeApplicationPayloadView(
             ServiceWireV1.PayloadDescriptor descriptor, ByteBuffer payload) {
+        return decodeApplicationPayloadView(descriptor, payload, null);
+    }
+
+    static ZLinkFrameworkMultipartView decodeOwnedApplicationPayloadView(
+            ServiceWireV1.PayloadDescriptor descriptor, Message payload) {
+        try {
+            return decodeApplicationPayloadView(descriptor, payload.dataBuffer(), payload);
+        } catch (RuntimeException | Error failure) {
+            payload.close();
+            throw failure;
+        }
+    }
+
+    private static ZLinkFrameworkMultipartView decodeApplicationPayloadView(
+            ServiceWireV1.PayloadDescriptor descriptor, ByteBuffer payload, Message owner) {
         String packet = descriptor.getPacketName();
         String content = descriptor.getContentType();
         if (MULTIPART_DESCRIPTOR.getPacketName().equals(packet)
                 && MULTIPART_DESCRIPTOR.getContentType().equals(content)) {
-            return decodeMultipartView(packet, content, Reader.view(payload), null);
+            return decodeMultipartView(packet, content, Reader.view(payload), owner);
         }
         return new ZLinkFrameworkMultipartView(new Object[] {
                 packet.getBytes(java.nio.charset.StandardCharsets.UTF_8),
                 payload.asReadOnlyBuffer(),
-                systems.zlink.framework.runtime.channels.ZLinkChannelContentTypeFrame.encode(content)}, null);
+                systems.zlink.framework.runtime.channels.ZLinkChannelContentTypeFrame.encode(content)}, owner);
     }
 
     public byte[] encodeApplicationPayload(ApplicationPayload payload) {

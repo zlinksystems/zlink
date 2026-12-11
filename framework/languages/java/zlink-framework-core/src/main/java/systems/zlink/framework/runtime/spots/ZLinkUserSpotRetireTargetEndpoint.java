@@ -209,20 +209,6 @@ final class ZLinkUserSpotRetireTargetEndpoint
     }
 
     @Override
-    public CompletionStage<ZLinkSpotRelocationReplyRoutes.Ack> relayReply(
-            RoutingId transportSource, ZLinkSpotRelocationReplyRoutes.Relay relay) {
-        if (sourceReplies == null) {
-            return CompletableFuture.failedFuture(
-                    new IllegalStateException("relocation reply runtime is unavailable"));
-        }
-        try {
-            return sourceReplies.relayRelocationReply(relay, transportSource);
-        } catch (RuntimeException failure) {
-            return CompletableFuture.failedFuture(failure);
-        }
-    }
-
-    @Override
     public ZLinkActorJoinCanonicalAdapter actorJoin() {
         return actorJoin;
     }

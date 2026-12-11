@@ -117,7 +117,7 @@ final class ZLinkServiceM6AWireCodecTest {
                         ServiceWireConstants.COMMAND_UPDATE)) {
             assertEquals(
                     descriptor,
-                    codec.decodeAdmission(
+                    ZLinkControlWireTestDecoder.decodeAdmission(codec,
                             codec.encodeAdmission(command, descriptor), command, source));
         }
         var reject = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(codec.encodeReject(ServiceWireV1.RejectReason.REJECT_REASON_RESOURCE_LIMIT)));
@@ -150,6 +150,28 @@ final class ZLinkServiceM6AWireCodecTest {
             assertThrows(ZLinkServiceWireException.class,
                     () -> ZLinkServiceM6AWireCodec.validateRecord(
                             ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), invalid), 2, 1));
+        }
+    }
+
+    @Test
+    void retainedMultipartPartsOutliveTheReceivedMessage() {
+        byte[] expected = new byte[512];
+        Arrays.fill(expected, (byte) 0x5a);
+        try (var payload = Message.from(expected);
+                var received = ZLinkServiceM6AWireCodec.encodeMultipartPayload(List.of(payload));
+                var retained = received.copy()) {
+            try (var parts = ZLinkRouteMeshApplicationWire.ownedParts(
+                    ZLinkServiceM6AWireCodec.multipartDescriptor(), retained)) {
+                received.close();
+                assertArrayEquals(expected, parts.getFirst().toByteArray());
+                assertEquals(1, retained.refCount());
+            }
+            assertEquals(0, retained.refCount());
+        }
+        try (var malformed = Message.from(new byte[] {0})) {
+            assertThrows(ZLinkServiceWireException.class, () -> ZLinkRouteMeshApplicationWire.ownedParts(
+                    ZLinkServiceM6AWireCodec.multipartDescriptor(), malformed));
+            assertEquals(0, malformed.refCount());
         }
     }
 
@@ -455,7 +477,7 @@ final class ZLinkServiceM6AWireCodecTest {
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
-                        codec.decodeAdmission(
+                        ZLinkControlWireTestDecoder.decodeAdmission(codec,
                                 truncated(admission),
                                 ServiceWireConstants.COMMAND_HELLO,
                                 RoutingId.from("node-a")));
@@ -539,7 +561,7 @@ final class ZLinkServiceM6AWireCodecTest {
         var source = RoutingId.from("node-a");
         assertEquals(
                 ZLinkServiceNodeDescriptor.State.DRAINING,
-                codec.decodeAdmission(
+                ZLinkControlWireTestDecoder.decodeAdmission(codec,
                                 codec.encodeAdmission(
                                         ServiceWireConstants.COMMAND_HELLO,
                                         descriptor(
@@ -586,7 +608,7 @@ final class ZLinkServiceM6AWireCodecTest {
                             2);
             assertEquals(
                     descriptor,
-                    codec.decodeAdmission(
+                    ZLinkControlWireTestDecoder.decodeAdmission(codec,
                             codec.encodeAdmission(ServiceWireConstants.COMMAND_HELLO, descriptor),
                             ServiceWireConstants.COMMAND_HELLO,
                             source),

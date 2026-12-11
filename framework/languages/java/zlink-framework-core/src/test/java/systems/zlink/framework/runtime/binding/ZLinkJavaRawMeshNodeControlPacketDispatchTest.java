@@ -30,7 +30,7 @@ final class ZLinkJavaRawMeshNodeControlPacketDispatchTest {
     private static final byte[] APPLICATION_BODY = new byte[] {1, 2, 3};
 
     @Test
-    void onlyExactRelocationControlPacketUsesTheRelocationHandler() throws Exception {
+    void onlyCanonicalRelocationUsesTheRelocationHandler() throws Exception {
         RoutingId sourceRid = RoutingId.from("control-dispatch-source");
         RoutingId targetRid = RoutingId.from("control-dispatch-target");
         AtomicInteger applicationDispatches = new AtomicInteger();
@@ -53,11 +53,17 @@ final class ZLinkJavaRawMeshNodeControlPacketDispatchTest {
                             record.reply(List.of(replyPacket, replyBody));
                         }
                     });
-            target.setRelocationControlHandler(
-                    (sender, command) -> {
+            var prepare = ZLinkJavaRawMeshNodeTesting.record(
+                    ZLinkJavaRawMeshNodeM6ATest.canonicalRelocationCommand(40)).getRelocationPrepare();
+            var ready = ZLinkJavaRawMeshNodeTesting.record(
+                    ZLinkJavaRawMeshNodeM6ATest.canonicalRelocationCommand(30));
+            target.setCanonicalRelocationControlHandler(
+                    ZLinkJavaRawMeshNodeTesting.prepareHandler((sender, sequence, command) -> {
+                        assertEquals(sourceRid, sender);
+                        assertEquals(prepare, command);
                         controlDispatches.incrementAndGet();
-                        return CompletableFuture.completedFuture(command);
-                    });
+                        return CompletableFuture.completedFuture(ready);
+                    }));
 
             source.start();
             target.start();
@@ -79,27 +85,28 @@ final class ZLinkJavaRawMeshNodeControlPacketDispatchTest {
                 admitted.get(10, TimeUnit.SECONDS);
             }
 
-            byte[] command = new byte[] {7, 8, 9};
-            assertArrayEquals(
-                    command,
-                    source.requestRelocationControl(targetRid, command, Duration.ofSeconds(5))
-                            .toCompletableFuture()
-                            .get(10, TimeUnit.SECONDS));
+            assertEquals(ready, source.requestCanonicalRelocationPrepare(
+                            targetRid, prepare, Duration.ofSeconds(5), null, target.lifecycleGeneration())
+                    .toCompletableFuture().get(10, TimeUnit.SECONDS));
             assertEquals(1, controlDispatches.get());
             assertEquals(0, applicationDispatches.get());
+
+            assertApplicationDispatch(source, targetRid, CONTROL_PACKET);
+            assertEquals(1, applicationDispatches.get());
+            assertEquals(1, controlDispatches.get());
 
             byte[] nearMiss = CONTROL_PACKET.clone();
             nearMiss[nearMiss.length - 1] = '2';
             assertEquals(CONTROL_PACKET.length, nearMiss.length);
             assertApplicationDispatch(source, targetRid, nearMiss);
-            assertEquals(1, applicationDispatches.get());
+            assertEquals(2, applicationDispatches.get());
             assertEquals(1, controlDispatches.get());
 
             byte[] invalidUtf8 = CONTROL_PACKET.clone();
             invalidUtf8[0] = (byte) 0xff;
             assertEquals(CONTROL_PACKET.length, invalidUtf8.length);
             assertApplicationDispatch(source, targetRid, invalidUtf8);
-            assertEquals(2, applicationDispatches.get());
+            assertEquals(3, applicationDispatches.get());
             assertEquals(1, controlDispatches.get());
 
             byte[] envelopePacket;
@@ -116,7 +123,7 @@ final class ZLinkJavaRawMeshNodeControlPacketDispatchTest {
                 envelopePacket = envelope.toByteArray();
             }
             assertApplicationDispatch(source, targetRid, envelopePacket);
-            assertEquals(3, applicationDispatches.get());
+            assertEquals(4, applicationDispatches.get());
             assertEquals(1, controlDispatches.get());
         }
     }
