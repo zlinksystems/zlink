@@ -1,10 +1,17 @@
 const assert = require('node:assert/strict');
 const {
   ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus,
-  encodeServiceUserSpotAuthorityPayload
+  ZLinkLocationWriteStatus
 } = require('../../../packages/framework/dist/internal');
-const { aggregateDescriptor } = require('./location-aggregate-fixture');
+const {
+  encodeCreationOperationTerminal
+} = require('../../../packages/framework/dist/runtime/foundation/creation-operation-terminal-codec');
+const { RequestResult } = require('../../../packages/framework/dist/runtime/backend/runtime-values');
+const {
+  aggregateDescriptor,
+  actorAuthorityPayload,
+  userSpotAuthorityPayload
+} = require('./location-aggregate-fixture');
 let nextActorCreationOperation = 1n;
 
 async function registerAggregateActorNode(repository, node, ownerId, stableType, ttl = 60_000) {
@@ -28,19 +35,16 @@ async function registerAggregateActorNode(repository, node, ownerId, stableType,
 }
 
 function readyUserSpotPayload(spotId, target) {
-  return encodeServiceUserSpotAuthorityPayload({
-    state: 'ready',
-    stableType: 'lobby',
-    spotId,
-    ownerId: target.owner.ownerId,
-    ownerLeaseGeneration: target.owner.leaseGeneration,
-    ownerMeshName: target.meshName,
-    ownerNodeRid: target.nodeRid,
-    ownerNodeGeneration: target.nodeLifecycleGeneration
-  });
+  return userSpotAuthorityPayload(spotId, target, 'ready');
 }
 
-async function createReadyActor(repository, actorId, stableType, target, readyPayload) {
+async function createReadyActor(
+  repository,
+  actorId,
+  stableType,
+  target,
+  readyPayload = actorAuthorityPayload(actorId, target, 'ready', stableType)
+) {
   const key = { kind: 'actor', globalId: actorId };
   const reserved = await repository.reserve({
     key,
@@ -51,7 +55,7 @@ async function createReadyActor(repository, actorId, stableType, target, readyPa
       requestEncodedSize: 1n
     },
     target,
-    creatingPayload: Buffer.from('creating'),
+    creatingPayload: actorAuthorityPayload(actorId, target, 'creating', stableType),
     capacity: { actors: 1, spots: 0 }
   });
   assert.equal(reserved.kind, 'reserved');
@@ -69,7 +73,14 @@ async function createReadyActor(repository, actorId, stableType, target, readyPa
           sourceNodeGeneration: target.nodeLifecycleGeneration,
           operationId: { high: nextActorCreationOperation++, low: reserved.creating.objectGeneration }
         },
-        terminalEnvelope: Buffer.from('created'),
+        terminalEnvelope: encodeCreationOperationTerminal({
+          terminalResult: RequestResult.Ok,
+          failureCode: 0,
+          creation: {
+            createResult: 'created',
+            actor: { actorId, objectGeneration: reserved.creating.objectGeneration }
+          }
+        }),
         operationDeadline: new Date(Date.now() + 60_000)
       }
     }

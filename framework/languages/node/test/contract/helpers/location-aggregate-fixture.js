@@ -9,6 +9,9 @@ const {
 const {
   encodeServiceUserSpotAuthorityPayload
 } = require('../../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
+const {
+  encodeActorAuthorityPayload
+} = require('../../../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
 
 function aggregateDescriptor(target, limit) {
   return {
@@ -57,7 +60,7 @@ async function createReadyUserSpot(
   repository,
   spotId,
   target,
-  readyPayload = Buffer.from(`ready-${spotId}`)
+  readyPayload = userSpotAuthorityPayload(spotId, target, 'ready')
 ) {
   const reserved = await repository.reserve(userSpotReserveRequest(spotId, target));
   assert.equal(reserved.kind, 'reserved');
@@ -84,9 +87,38 @@ function userSpotReserveRequest(spotId, target) {
       requestEncodedSize: 16n
     },
     target,
-    creatingPayload: Buffer.from(`creating-${spotId}`),
+    creatingPayload: userSpotAuthorityPayload(spotId, target, 'creating'),
     capacity: userSpotCapacity(1)
   };
+}
+
+function userSpotAuthorityPayload(spotId, target, state) {
+  return encodeServiceUserSpotAuthorityPayload({
+    state,
+    stableType: 'lobby',
+    spotId,
+    ownerId: target.owner.ownerId,
+    ownerLeaseGeneration: target.owner.leaseGeneration,
+    ownerMeshName: target.meshName,
+    ownerNodeRid: target.nodeRid,
+    ownerNodeGeneration: target.nodeLifecycleGeneration
+  });
+}
+
+function actorAuthorityPayload(actorId, target, state, stableType = 'player') {
+  return encodeActorAuthorityPayload({
+    state,
+    stableType,
+    actorId,
+    currentSpotId: 'entry',
+    currentSpotGeneration: 1n,
+    currentSpotKind: framework.ZLinkSpotKind.Entry,
+    ownerId: target.owner.ownerId,
+    ownerLeaseGeneration: target.owner.leaseGeneration,
+    meshName: target.meshName,
+    nodeRid: target.nodeRid,
+    nodeGeneration: target.nodeLifecycleGeneration
+  });
 }
 
 function aggregateRequest(
@@ -147,6 +179,8 @@ function userSpotCapacity(count) {
 
 module.exports = {
   aggregateDescriptor,
+  actorAuthorityPayload,
+  userSpotAuthorityPayload,
   userSpotReserveRequest,
   aggregateRequest,
   createReadyUserSpot,

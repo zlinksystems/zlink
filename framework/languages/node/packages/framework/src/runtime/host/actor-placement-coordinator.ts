@@ -41,16 +41,10 @@ import {
   encodeLocationCreationContent
 } from './user-spot-creation-coordinator';
 import {
-  decodeCreationOperationTerminalV1,
-  encodeCreationOperationTerminalV1,
-  enumWireFrameworkErrorCode,
-  enumWireRequestTerminalResult
-} from '../protocol/service_wire_codec.generated';
-
-const CREATION_TERMINAL_CODEC_CONTEXT = {
-  effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: 1024 * 1024,
-  effectiveCompleteMessageBytes: 1024 * 1024
-} as const;
+  decodeCreationOperationTerminal,
+  encodeCreationOperationTerminal
+} from '../foundation/creation-operation-terminal-codec';
+import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants.generated';
 
 export interface ZLinkActorPlacementTarget {
   readonly meshName: string;
@@ -720,64 +714,40 @@ type ActorTerminal =
 
 function encodeActorTerminal(terminal: ActorTerminal): Buffer {
   if (terminal.result === 'failed') {
-    return Buffer.from(
-      encodeCreationOperationTerminalV1(
-        {
-          terminalResult: 'internalError',
-          failureCode: 'actorCreateFailed',
-          hasCreation: 'false',
-          hasApplicationPayload: 'false'
-        },
-        CREATION_TERMINAL_CODEC_CONTEXT
-      )
-    );
+    return encodeCreationOperationTerminal({
+      terminalResult: RequestResult.InternalError,
+      failureCode: ServiceWireFrameworkErrorCode.actorCreateFailed
+    });
   }
-  return Buffer.from(
-    encodeCreationOperationTerminalV1(
-      {
-        terminalResult: 'ok',
-        failureCode: 'none',
-        hasCreation: 'true',
-        creation:
-          terminal.result === 'rejected'
-            ? { createResult: 'rejected' }
-            : {
-                createResult: 'created',
-                actor: {
-                  actorId: terminal.actor.actorId,
-                  objectGeneration: terminal.actor.objectGeneration
-                }
-              },
-        hasApplicationPayload: terminal.reply === undefined ? 'false' : 'true',
-        ...(terminal.reply === undefined
-          ? {}
-          : {
-              applicationPayload: {
-                packetName: 'ZLinkFrameworkActorCreateReply',
-                contentType: 'application/octet-stream',
-                payload: Buffer.from(terminal.reply)
-              }
-            })
-      },
-      CREATION_TERMINAL_CODEC_CONTEXT
-    )
-  );
+  return encodeCreationOperationTerminal({
+    terminalResult: RequestResult.Ok,
+    failureCode: ServiceWireFrameworkErrorCode.none,
+    creation: terminal.result === 'rejected'
+      ? { createResult: 'rejected' }
+      : {
+          createResult: 'created',
+          actor: {
+            actorId: terminal.actor.actorId,
+            objectGeneration: terminal.actor.objectGeneration
+          }
+        },
+    ...(terminal.reply === undefined ? {} : {
+      applicationPayload: {
+        packetName: 'ZLinkFrameworkActorCreateReply',
+        contentType: 'application/octet-stream',
+        payload: terminal.reply
+      }
+    })
+  });
 }
 
 function remoteActorCreateResult(
   terminalEnvelope: Uint8Array,
   target: ZLinkActorPlacementTarget
 ): ServiceUserSpotOperationResult {
-  const terminal = decodeCreationOperationTerminalV1(
-    terminalEnvelope,
-    CREATION_TERMINAL_CODEC_CONTEXT
-  );
-  const terminalResult = enumWireRequestTerminalResult(terminal.terminalResult);
-  const failureCode = enumWireFrameworkErrorCode(terminal.failureCode);
-  if (terminal.hasCreation === 'false' || terminal.creation === undefined) {
-    return { terminalResult, failureCode };
-  }
-  const creation = terminal.creation;
+  const { terminalResult, failureCode, creation, applicationPayload } =
+    decodeCreationOperationTerminal(terminalEnvelope);
+  if (creation === undefined) return { terminalResult, failureCode };
   return {
     terminalResult,
     failureCode,
@@ -794,15 +764,7 @@ function remoteActorCreateResult(
             }
           })
     },
-    ...(terminal.applicationPayload === undefined
-      ? {}
-      : {
-          payload: {
-            packetName: terminal.applicationPayload.packetName,
-            contentType: terminal.applicationPayload.contentType,
-            payload: Buffer.from(terminal.applicationPayload.payload)
-          }
-        })
+    ...(applicationPayload === undefined ? {} : { payload: applicationPayload })
   };
 }
 

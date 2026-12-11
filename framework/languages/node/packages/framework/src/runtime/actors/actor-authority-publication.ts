@@ -14,7 +14,9 @@ import {
   type ZLinkActorAuthorityState
 } from './actor-authority-payload-codec';
 import { serviceRelocationAuthorityApplicationPayload } from '../foundation/service-relocation-runtime';
-import { encodeCreationOperationTerminalV1 } from '../protocol/service_wire_codec.generated';
+import { encodeCreationOperationTerminal } from '../foundation/creation-operation-terminal-codec';
+import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants.generated';
+import { RequestResult } from '../backend/runtime-values';
 
 const CREATION_OPERATION_TIMEOUT_MS = 30_000;
 
@@ -74,24 +76,17 @@ export async function publishInitialActorAuthority(
   }
 
   try {
-    const terminalEnvelope = Buffer.from(
-      encodeCreationOperationTerminalV1(
-        {
-          terminalResult: 'ok',
-          failureCode: 'none',
-          hasCreation: 'true',
-          creation: {
-            createResult: 'created',
-            actor: {
-              actorId: identity.actor.actorId,
-              objectGeneration: identity.actor.objectGeneration
-            }
-          },
-          hasApplicationPayload: 'false'
-        },
-        {}
-      )
-    );
+    const terminalEnvelope = encodeCreationOperationTerminal({
+      terminalResult: RequestResult.Ok,
+      failureCode: ServiceWireFrameworkErrorCode.none,
+      creation: {
+        createResult: 'created',
+        actor: {
+          actorId: identity.actor.actorId,
+          objectGeneration: identity.actor.objectGeneration
+        }
+      }
+    });
     const operationId = randomOperationId();
     const completed = await store.completeCreation(
       {
