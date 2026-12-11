@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/spot_authority_fixture.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "../support/location_reclaim_clock.hpp"
@@ -91,7 +92,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
     request.intent.stable_type = "room";
     request.target = {descriptor.mesh_name, node_rid_t::from_string (descriptor.rid.to_string ()),
                       1, owner};
-    request.creating_payload = bytes ("creating");
+    request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
     request.capacity_bundle = {
       0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
     const auto reserved =
@@ -322,6 +323,7 @@ void CreationTerminalTest::prepare_user_spot ()
       repository.abort ({reserve_request.key, fence}).result ().value ()));
     const auto kind = placement_object_kind_t::user_spot;
     reserve_request.key.kind = kind;
+    reserve_request.creating_payload = zlink::framework::test::spot_authority_fixture (reserve_request, true);
     reserve_request.capacity_bundle = {0, 1, spot_type_capacity_delta_t{kind, "player", 1}};
     const auto reserved = repository.reserve (reserve_request).result ().value ();
     ASSERT_TRUE (std::holds_alternative<object_reserved_t> (reserved));
@@ -355,14 +357,20 @@ void CreationTerminalTest::verify_creation_conditions (bool user_spot)
                 .value ()));
         } else {
             reserve_request.key.global_id = "abort-actor";
+            if (user_spot)
+                reserve_request.creating_payload =
+                  zlink::framework::test::spot_authority_fixture (reserve_request, true);
             fence =
               std::get<object_reserved_t> (repository.reserve (reserve_request).result ().value ())
                 .fence;
             provider.creation_writes.clear ();
             ASSERT_TRUE (std::holds_alternative<object_committed_t> (
               repository
-                .commit ({reserve_request.key, fence, bytes ("ready")}, {},
-                         publication.operation_deadline)
+                .commit ({reserve_request.key, fence,
+                          user_spot ? zlink::framework::test::spot_authority_fixture (
+                                        reserve_request, false)
+                                    : bytes ("ready")},
+                         {}, publication.operation_deadline)
                 .result ()
                 .value ()));
         }

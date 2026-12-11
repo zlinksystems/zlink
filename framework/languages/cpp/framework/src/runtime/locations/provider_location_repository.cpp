@@ -67,6 +67,58 @@ std::uint64_t decode_authority_generation (const nlohmann::json &record, const c
     return generation;
 }
 
+void require_spot_authority_payload (const authority_snapshot_t &snapshot,
+                                     const authority_key_codec_detail::decoded_authority_key_t &key)
+{
+    if (key.kind != authority_key_codec_detail::spot_kind)
+        return;
+
+    const auto &allocation = snapshot.allocation;
+    const bool reserved = allocation.state == placement_allocation_state_t::reserved;
+    const auto matches = [&] (const auto &spot) {
+        return spot.spot_id == key.object_id && spot.stable_type == allocation.stable_type
+               && spot.owner_id == snapshot.owner.owner_id
+               && spot.owner_lease_generation
+                    == static_cast<std::uint64_t> (snapshot.owner.lease_generation)
+               && spot.mesh_name == allocation.target.mesh_name
+               && spot.node_rid.value () == allocation.target.node_rid.value ()
+               && spot.node_generation == allocation.target.node_lifecycle_generation;
+    };
+    const auto matches_payload = [&] (std::span<const std::byte> bytes) {
+        if (allocation.object_kind == placement_object_kind_t::user_spot) {
+            const auto spot = decode_direct_user_spot_authority_payload (bytes);
+            return spot && matches (*spot)
+                   && reserved == (spot->state == user_spot_authority_state_t::creating);
+        }
+        if (allocation.object_kind == placement_object_kind_t::instance_spot) {
+            const auto spot = decode_instance_spot_authority_payload (bytes);
+            return spot && matches (*spot)
+                   && reserved == (spot->state == instance_spot_authority_state_t::cold_activating);
+        }
+        return false;
+    };
+    if (matches_payload (snapshot.payload))
+        return;
+
+    // Older authority records can wrap the current application payload in
+    // relocation state. Validate the projection while keeping the stored row intact.
+    if (const auto reference =
+          stateful::authority_relocation_payload_codec_t::decode_legacy_reference (snapshot);
+        reference && reference->target.key == key.object_id
+        && reference->target.object_generation == snapshot.object_generation
+        && matches_payload (reference->application_payload))
+        return;
+    if (allocation.object_kind == placement_object_kind_t::instance_spot && !reserved) {
+        if (const auto closing = decode_instance_closing_state (snapshot.payload);
+            closing && closing->spot_id == key.object_id
+            && closing->stable_type == allocation.stable_type
+            && closing->object_generation == snapshot.object_generation
+            && closing->authority_owner_generation == snapshot.authority_owner_generation)
+            return;
+    }
+    throw std::invalid_argument ("Spot authority payload is unreadable or disagrees with the row");
+}
+
 constexpr std::string_view capacity_domain = "zlink:v12:capacity";
 
 constexpr std::array<std::pair<placement_object_kind_t, const char *>, 3> object_kind_names{{
@@ -2929,11 +2981,11 @@ std::pair<provider_location_repository_t::json_t, authority_snapshot_t>
 provider_location_repository_t::decode_authority_row (const store_key_t &key,
                                                       const store_found_t &row)
 {
+    const auto authority = authority_from_store_key (key);
+    const auto identity =
+      authority ? authority_key_codec_detail::decode_authority_key (authority->value)
+                : std::nullopt;
     const auto report_data_loss = [&] (const char *reason) {
-        const auto authority = authority_from_store_key (key);
-        const auto identity =
-          authority ? authority_key_codec_detail::decode_authority_key (authority->value)
-                    : std::nullopt;
         std::osyncstream (std::clog)
           << "Unreadable authority record kind="
           << (identity ? authority_kind_name (identity->kind) : "unknown")
@@ -2945,6 +2997,8 @@ provider_location_repository_t::decode_authority_row (const store_key_t &key,
     try {
         auto record = parse_canonical_record (row.value.bytes, location_record_fields::authority);
         auto snapshot = decode_authority (record, row.value.version.value, row.value.store_now);
+        if (identity)
+            require_spot_authority_payload (snapshot, *identity);
         return {std::move (record), std::move (snapshot)};
     }
     catch (const framework_exception_t &error) {

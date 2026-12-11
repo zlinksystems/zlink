@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/spot_authority_fixture.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
@@ -119,6 +120,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, DescriptorCapacityUsesCurrentStoreCoun
     spot.key = {placement_object_kind_t::user_spot, "capacity-spot"};
     spot.intent.stable_type = "room";
     spot.target = actor.target;
+    spot.creating_payload = zlink::framework::test::spot_authority_fixture (spot, true);
     spot.capacity_bundle = {
       0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
     const auto actor_reserved =
@@ -454,7 +456,7 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
     spot_request.key = {placement_object_kind_t::user_spot, "spot-1"};
     spot_request.intent.stable_type = "room";
     spot_request.target = target;
-    spot_request.creating_payload = bytes ("spot-creating");
+    spot_request.creating_payload = zlink::framework::test::spot_authority_fixture (spot_request, true);
     spot_request.capacity_bundle.spot_slots = 1;
     spot_request.capacity_bundle.spot_type =
       spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1};
@@ -462,7 +464,8 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
     const auto *spot_reservation = std::get_if<object_reserved_t> (&spot_reserved);
     ASSERT_NE (spot_reservation, nullptr);
     const auto spot_committed =
-      reopened.commit ({spot_request.key, spot_reservation->fence, bytes ("spot-ready")})
+      reopened.commit ({spot_request.key, spot_reservation->fence,
+                        zlink::framework::test::spot_authority_fixture (spot_request, false)})
         .result ()
         .value ();
     const auto *spot_ready = std::get_if<object_committed_t> (&spot_committed);
@@ -479,7 +482,7 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
                               {spot_key,
                                spot_ready->ready.store_version,
                                authority_generation_transition_t::new_owner,
-                               bytes ("spot-aggregate"),
+                               zlink::framework::test::spot_authority_fixture (spot_request, false),
                                {}}};
     aggregate.target_descriptor = {"play", descriptor.rid};
     aggregate.target_descriptor_lifecycle_generation = 1;
