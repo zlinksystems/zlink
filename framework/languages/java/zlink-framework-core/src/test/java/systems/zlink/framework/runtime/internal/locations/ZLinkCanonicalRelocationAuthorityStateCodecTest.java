@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -391,7 +393,7 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
                 generation,
                 generation + 1,
                 participants,
-                root,
+                ZLinkRelocationStreamFixture.receive(root),
                 new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-b")),
                 4,
                 new ZLinkPlacementCapacityBundle(0, 0, Optional.empty()),

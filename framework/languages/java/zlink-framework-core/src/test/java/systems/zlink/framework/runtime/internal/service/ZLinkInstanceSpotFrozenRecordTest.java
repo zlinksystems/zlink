@@ -61,7 +61,7 @@ final class ZLinkInstanceSpotFrozenRecordTest {
         var writer = writer();
         writer.writeApplicationState(1, false, new byte[0]);
         writer.writeSavedWork(1, 1, frozen);
-        var restored = ZLinkServiceRelocationEnvelopeCodec.decode(writer.finish());
+        var restored = ZLinkRelocationStreamFixture.decode(writer.finish());
         var record = restored.savedWork().getFirst().frozenRecord();
         assertEquals(frozen, record);
         assertEquals(frozen.hashCode(), record.hashCode());

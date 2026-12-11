@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,7 +39,6 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
@@ -281,7 +282,25 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                 var prepared = preparation.get(15, TimeUnit.SECONDS);
                 source.set(prepared);
 
-                var request = prepared.stageRequest();
+                var outbound = prepared.stageRequest();
+                var request = new ZLinkSpotRetireControl.StageRequest(
+                        outbound.fence(),
+                        outbound.sourceNodeRid(),
+                        outbound.sourceNodeGeneration(),
+                        outbound.sourceOwnerId(),
+                        outbound.sourceOwnerLeaseGeneration(),
+                        outbound.targetNodeRid(),
+                        outbound.targetNodeGeneration(),
+                        outbound.targetOwnerId(),
+                        outbound.targetOwnerLeaseGeneration(),
+                        outbound.meshName(),
+                        outbound.spotId(),
+                        outbound.stableType(),
+                        outbound.instanceSpot(),
+                        outbound.restoreSpotSnapshot(),
+                        ZLinkRelocationStreamFixture.receive(outbound.relocationPayload()),
+                        outbound.participants(),
+                        outbound.sessionRoutes());
                 assertEquals(2, request.sessionRoutes().size());
                 assertEquals(
                         Set.of(FIRST_ACTOR_ID, SECOND_ACTOR_ID),
@@ -352,9 +371,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 new ZLinkAggregateFence(
                                         request.fence().aggregateId(),
                                         request.fence().aggregateGeneration()),
-                                ZLinkServiceRelocationEnvelopeCodec.decode(
-                                                request.relocationPayload())
-                                        .applicationVersion(),
+                                outbound.payload().applicationVersion(),
                                 NEVER)
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS);
@@ -569,7 +586,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                 request.fence().aggregateGeneration(),
                 1,
                 participants,
-                request.relocationPayload(),
+                request.payload(),
                 new ZLinkMeshNodeDescriptorKey(MESH, TARGET_RID),
                 targetDescriptor.lifecycleGeneration(),
                 new ZLinkPlacementCapacityBundle(

@@ -18,6 +18,7 @@ import zlink.framework.service.v1.ServiceWireV1;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Objects;
 
 public final class ZLinkActorSpotRoutePackets {
     public static final String ADMISSION_PHASE = "admission";
@@ -75,7 +76,7 @@ public final class ZLinkActorSpotRoutePackets {
                     Long.parseUnsignedLong(fields[19]),
                     Long.parseUnsignedLong(fields[20]),
                     !fields[21].isBlank()
-                            ? new ZLinkDirectJoinRelocation.Manifest(
+                            ? new RelocationManifest(
                                     Base64.getDecoder().decode(fields[21]),
                                     Long.parseUnsignedLong(fields[22]),
                                     Long.parseUnsignedLong(fields[24]),
@@ -259,6 +260,41 @@ public final class ZLinkActorSpotRoutePackets {
                 RoutingId.from(fields[0]), fields[1], Long.parseUnsignedLong(fields[2]));
     }
 
+    record RelocationManifest(
+            byte[] root,
+            long checksumCrc32c,
+            long operationIdHigh,
+            long operationIdLow,
+            long aggregateIdHigh,
+            long aggregateIdLow,
+            long aggregateGeneration,
+            byte[] rawReply) {
+        RelocationManifest {
+            root = Objects.requireNonNull(root, "root").clone();
+            if (root.length == 0) {
+                throw new IllegalArgumentException("invalid direct Actor Join relocation manifest");
+            }
+            rawReply = Objects.requireNonNull(rawReply, "rawReply").clone();
+            if (operationIdHigh == 0 && operationIdLow == 0) {
+                throw new IllegalArgumentException(
+                        "direct Actor Join operation identity is missing");
+            }
+            if ((aggregateIdHigh == 0 && aggregateIdLow == 0) || aggregateGeneration <= 0) {
+                throw new IllegalArgumentException("direct Join aggregate fence is missing");
+            }
+        }
+
+        @Override
+        public byte[] root() {
+            return root.clone();
+        }
+
+        @Override
+        public byte[] rawReply() {
+            return rawReply.clone();
+        }
+    }
+
     public record TransferRequest(
             String phase,
             String transferId,
@@ -281,7 +317,7 @@ public final class ZLinkActorSpotRoutePackets {
             long coreFinalSequence,
             long coreReserveMessageCount,
             long coreReserveByteCount,
-            ZLinkDirectJoinRelocation.Manifest relocationManifest,
+            RelocationManifest relocationManifest,
             byte[] sessionRouteCommand44,
             long actorNodeGeneration,
             long authorityOwnerGeneration,
@@ -308,7 +344,7 @@ public final class ZLinkActorSpotRoutePackets {
                 long coreFinalSequence,
                 long coreReserveMessageCount,
                 long coreReserveByteCount,
-                ZLinkDirectJoinRelocation.Manifest relocationManifest,
+                RelocationManifest relocationManifest,
                 byte[] sessionRouteCommand44) {
             this(
                     phase,
@@ -361,7 +397,7 @@ public final class ZLinkActorSpotRoutePackets {
                 long coreFinalSequence,
                 long coreReserveMessageCount,
                 long coreReserveByteCount,
-                ZLinkDirectJoinRelocation.Manifest relocationManifest) {
+                RelocationManifest relocationManifest) {
             this(
                     phase,
                     transferId,

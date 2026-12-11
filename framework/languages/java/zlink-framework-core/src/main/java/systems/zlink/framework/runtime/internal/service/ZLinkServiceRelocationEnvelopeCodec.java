@@ -12,7 +12,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.zip.CRC32C;
 
 /** Maps the generated relocation logical stream to the runtime relocation model. */
 public final class ZLinkServiceRelocationEnvelopeCodec {
@@ -21,28 +20,27 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
 
     private ZLinkServiceRelocationEnvelopeCodec() {}
 
-    public static Envelope decode(byte[] encoded) {
-        var checksum = new CRC32C();
-        checksum.update(encoded);
-        var decoder = new StreamReader(encoded.length, checksum.getValue());
-        decoder.push(encoded);
-        return decoder.finish().envelope();
-    }
-
-    /** Exact wire bytes and, for a received stream, its verified record projection. */
+    /** Canonical wire bytes and the typed root from the writer or stream reader. */
     public static final class StreamPayload {
         private final List<ByteString> chunks;
         private final int size;
+        private final ServiceWireV1.RelocationStreamRoot root;
         private final Envelope received;
 
-        private StreamPayload(List<ByteString> chunks, int size, Envelope received) {
+        private StreamPayload(
+                List<ByteString> chunks, int size, ServiceWireV1.RelocationStreamRoot root, Envelope received) {
             this.chunks = chunks;
             this.size = size;
+            this.root = root;
             this.received = received;
         }
 
-        public static StreamPayload encoded(byte[] bytes) {
-            return new StreamPayload(List.of(ByteString.copyFrom(bytes)), bytes.length, null);
+        public long applicationVersion() {
+            return root.getApplicationVersion();
+        }
+
+        public ObjectIdentity object() {
+            return projectObject(root.getObject());
         }
 
         public int size() {
@@ -53,18 +51,9 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
             return ByteString.copyFrom(chunks).toByteArray();
         }
 
-        public long checksumCrc32c() {
-            var checksum = new CRC32C();
-            for (ByteString chunk : chunks) checksum.update(chunk.asReadOnlyByteBuffer());
-            return checksum.getValue();
-        }
-
         public Envelope envelope() {
-            if (received != null) return received;
-            var decoder = new StreamReader(size(), checksumCrc32c());
-            ByteString encoded = chunks.getFirst();
-            decoder.push(encoded.toByteArray(), encoded);
-            return decoder.finish().envelope();
+            if (received == null) throw new IllegalStateException("Relocation stream has not been received");
+            return received;
         }
 
         @Override
@@ -107,29 +96,26 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
             chunks.add(ByteString.copyFrom(chunk));
         }
 
-        private void push(byte[] chunk, ByteString ownedBytes) {
-            check(validator.push(chunk, 0, chunk.length));
-            chunks.add(ownedBytes);
-        }
-
         public StreamPayload finish() {
             check(validator.finish());
             var verifiedChunks = List.copyOf(chunks);
-            return new StreamPayload(verifiedChunks, (int) declaredBytes, records.envelope(verifiedChunks));
+            return new StreamPayload(
+                    verifiedChunks, (int) declaredBytes, records.root, records.envelope(verifiedChunks));
         }
     }
 
     /** Writes each generated record in the source's relocation stream order. */
     public static final class Writer {
         private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        private final ServiceWireV1.RelocationStreamRoot root;
         private final CodedOutputStream output = CodedOutputStream.newInstance(bytes);
 
         public Writer(ServiceWireV1.RelocationId relocation,
                 ServiceWireV1.RelocationObjectIdentity object, long applicationVersion) throws IOException {
-            write(ServiceWireV1.RelocationRecordHeader.newBuilder()
-                    .setRoot(ServiceWireV1.RelocationStreamRoot.newBuilder()
-                            .setRelocation(relocation).setObject(object)
-                            .setApplicationVersion(applicationVersion)), null);
+            root = ServiceWireV1.RelocationStreamRoot.newBuilder()
+                    .setRelocation(relocation).setObject(object)
+                    .setApplicationVersion(applicationVersion).build();
+            write(ServiceWireV1.RelocationRecordHeader.newBuilder().setRoot(root), null);
         }
 
         public void writeApplicationState(long participant, boolean hasState, byte[] payload)
@@ -174,6 +160,11 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
             if (payloadLength != 0) output.writeRawBytes(payload);
         }
 
+        public StreamPayload finishPayload() throws IOException {
+            byte[] encoded = finish();
+            return new StreamPayload(List.of(ByteString.copyFrom(encoded)), encoded.length, root, null);
+        }
+
         public byte[] finish() throws IOException {
             output.flush();
             return bytes.toByteArray();
@@ -185,12 +176,13 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
     }
 
     private static ObjectIdentity projectObject(ServiceWireV1.RelocationObjectIdentity value) {
-        return switch (value.getSelectedCaseCase()) {
-            case CASE_1 -> new ObjectIdentity(1, value.getCase1().getActorId(),
+        var selected = value.getSelectedCaseCase();
+        return switch (selected) {
+            case CASE_1 -> new ObjectIdentity(selected.getNumber(), value.getCase1().getActorId(),
                     value.getCase1().getActorObjectGeneration(), value.getCase1().getExpectedAuthorityOwnerGeneration());
-            case CASE_2 -> new ObjectIdentity(2, value.getCase2().getSpotId(),
+            case CASE_2 -> new ObjectIdentity(selected.getNumber(), value.getCase2().getSpotId(),
                     value.getCase2().getSpotObjectGeneration(), value.getCase2().getExpectedAuthorityOwnerGeneration());
-            case CASE_3 -> new ObjectIdentity(3, value.getCase3().getSpotId(),
+            case CASE_3 -> new ObjectIdentity(selected.getNumber(), value.getCase3().getSpotId(),
                     value.getCase3().getObjectGeneration(), 0, value.getCase3().getInstanceType());
             default -> throw invalid("object identity");
         };
@@ -339,9 +331,5 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
 
     private static IllegalArgumentException invalid(String label) {
         return new IllegalArgumentException("Invalid canonical relocation " + label);
-    }
-
-    private static IllegalArgumentException invalid(String label, Throwable failure) {
-        return new IllegalArgumentException("Invalid canonical relocation " + label, failure);
     }
 }

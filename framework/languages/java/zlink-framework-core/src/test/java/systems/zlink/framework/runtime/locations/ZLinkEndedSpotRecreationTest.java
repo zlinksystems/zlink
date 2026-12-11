@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.locations;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateCommitTestFixture.withPreparedAttempt;
@@ -1501,7 +1503,7 @@ final class ZLinkEndedSpotRecreationTest {
                                                 ZLinkAuthorityGenerationTransition.PRESERVE,
                                                 before.payload(),
                                                 new byte[0])),
-                                relocationRoot(),
+                                ZLinkRelocationStreamFixture.receive(relocationRoot()),
                                 new ZLinkMeshNodeDescriptorKey("mesh", fixture.oldDescriptor.rid()),
                                 1,
                                 ZLinkPlacementCapacityBundle.actor(0),
@@ -2006,7 +2008,7 @@ final class ZLinkEndedSpotRecreationTest {
                                         ZLinkAuthorityGenerationTransition.PRESERVE,
                                         before.payload(),
                                         new byte[0])),
-                        root,
+                        ZLinkRelocationStreamFixture.receive(root),
                         new ZLinkMeshNodeDescriptorKey("mesh", fixture.oldDescriptor.rid()),
                         1,
                         ZLinkPlacementCapacityBundle.actor(0),

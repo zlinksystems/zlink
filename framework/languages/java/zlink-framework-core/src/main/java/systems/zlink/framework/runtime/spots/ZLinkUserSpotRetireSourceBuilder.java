@@ -23,6 +23,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
@@ -533,9 +534,9 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                             bindings.add(route.binding(index + 1L));
                                                     }
                                                 }
-                                                byte[] root =
+                                                var root =
                                                         ZLinkCanonicalUserSpotRelocationEnvelope
-                                                                .encode(
+                                                                .encodePayload(
                                                                         exact.staging(),
                                                                         aggregateId,
                                                                         exact.inventory()
@@ -1286,7 +1287,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
     private ZLinkSpotRetireControl.StageRequest stageRequest(
             Captured captured,
             ZLinkAggregateFence fence,
-            byte[] relocationPayload,
+            StreamPayload relocationPayload,
             ZLinkMeshNodeDescriptor target) {
         ZLinkAuthoritySnapshot source = captured.inventory().spot().snapshot();
         var inventory = participantFences(captured);

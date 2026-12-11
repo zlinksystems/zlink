@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -776,7 +778,7 @@ final class ZLinkAggregateRelocationAttemptTest {
                             FENCE.aggregateGeneration(),
                             number,
                             participants,
-                            ZLinkProviderAuthorityRepositoryTest.goldenRoot(),
+                            ZLinkRelocationStreamFixture.receive(ZLinkProviderAuthorityRepositoryTest.goldenRoot()),
                             new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                             descriptor.lifecycleGeneration(),
                             actorOnly

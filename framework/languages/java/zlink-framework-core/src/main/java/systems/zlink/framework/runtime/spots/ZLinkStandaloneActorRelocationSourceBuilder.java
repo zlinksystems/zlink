@@ -27,6 +27,7 @@ import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapte
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
@@ -505,7 +506,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                         admission,
                                                                                         fence,
                                                                                         ZLinkCanonicalActorRelocationEnvelope
-                                                                                                .encode(
+                                                                                                .encodePayload(
                                                                                                         relocationId,
                                                                                                         admission
                                                                                                                 .owned()
@@ -921,7 +922,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
     private ZLinkSpotRetireControl.StageRequest stageRequest(
             Admission admission,
             ZLinkAggregateFence fence,
-            byte[] relocationPayload,
+            StreamPayload relocationPayload,
             Optional<ZLinkSpotRetireControl.SessionRouteFence> sessionRoute,
             String targetSpotId,
             long advertisedReceiveChunkLimitBytes) {

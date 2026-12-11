@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -25,7 +27,6 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
@@ -136,7 +137,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
             assertTrue(runtime.actorSessions().localActor("actor-a").isPresent());
             var decoded =
                     ZLinkCanonicalActorRelocationEnvelope.decode(
-                            prepared.stageRequest().relocationPayload(),
+                            ZLinkRelocationStreamFixture.decode(prepared.stageRequest().relocationPayload()),
                             prepared.targetRequest().relocationId(),
                             "actor-a",
                             true);
@@ -144,7 +145,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
             assertEquals(prepared.targetRequest().objectGeneration(), decoded.objectGeneration());
             assertEquals(
                     17,
-                    ZLinkServiceRelocationEnvelopeCodec.decode(
+                    ZLinkRelocationStreamFixture.decode(
                                     prepared.stageRequest().relocationPayload())
                             .applicationVersion());
             assertEquals(1, prepared.stageRequest().fence().aggregateGeneration());

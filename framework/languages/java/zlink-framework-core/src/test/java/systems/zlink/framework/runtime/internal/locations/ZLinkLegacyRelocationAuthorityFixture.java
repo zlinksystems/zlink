@@ -3,7 +3,6 @@ package systems.zlink.framework.runtime.internal.locations;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.locations.ZLinkCanonicalRelocationAuthorityStateCodec.Published;
 import systems.zlink.framework.runtime.internal.locations.ZLinkCanonicalRelocationAuthorityStateCodec.State;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 
@@ -19,6 +18,12 @@ import java.util.zip.CRC32C;
 final class ZLinkLegacyRelocationAuthorityFixture {
     private ZLinkLegacyRelocationAuthorityFixture() {}
 
+    private static long crc32c(byte[] sent) {
+        var checksum = new CRC32C();
+        checksum.update(sent);
+        return checksum.getValue();
+    }
+
     static byte[] publish(
             byte[] payload,
             ZLinkAggregateRelocationCoordinator.Request request,
@@ -27,7 +32,7 @@ final class ZLinkLegacyRelocationAuthorityFixture {
         byte[] application =
                 ZLinkCanonicalRelocationAuthorityStateCodec.applicationPayloadOrOriginal(payload);
         if (previous == null && !Arrays.equals(payload, application)) throw invalid();
-        var root = ZLinkServiceRelocationEnvelopeCodec.decode(request.root());
+        var root = request.rootPayload().envelope();
         if (root.relocationHigh() != request.aggregateId().getMostSignificantBits()
                 || root.relocationLow() != request.aggregateId().getLeastSignificantBits())
             throw invalid();
@@ -56,7 +61,7 @@ final class ZLinkLegacyRelocationAuthorityFixture {
                                 request.aggregateGeneration(),
                                 request.targetAttemptGeneration(),
                                 request.relocationReference(),
-                                request.relocationChecksumCrc32c(),
+                                crc32c(request.root()),
                                 source.nodeRid(),
                                 source.nodeGeneration(),
                                 source.ownerId(),

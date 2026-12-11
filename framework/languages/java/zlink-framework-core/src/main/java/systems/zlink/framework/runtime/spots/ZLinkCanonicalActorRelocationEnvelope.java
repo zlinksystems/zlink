@@ -94,7 +94,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             List<ZLinkSerialExecutionQueue.QueuedRecord> journal,
             byte[] timerEnvelope,
             ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery) {
-        return encode(
+        return encodePayload(
                 relocationId,
                 actorId,
                 objectGeneration,
@@ -105,10 +105,10 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
                 journal,
                 timerEnvelope,
                 actorJoinRecovery,
-                List.of());
+                List.of()).bytes();
     }
 
-    static byte[] encode(
+    static ZLinkServiceRelocationEnvelopeCodec.StreamPayload encodePayload(
             UUID relocationId,
             String actorId,
             long objectGeneration,
@@ -175,15 +175,10 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             for (var binding : bindings) {
                 writer.writeSessionBinding(binding);
             }
-            return writer.finish();
+            return writer.finishPayload();
         } catch (IOException failure) {
             throw new IllegalArgumentException("canonical Actor relocation envelope", failure);
         }
-    }
-
-    static Decoded decode(
-            byte[] encoded, UUID relocationId, String actorId, boolean restoreSnapshot) {
-        return decode(ZLinkServiceRelocationEnvelopeCodec.decode(encoded), relocationId, actorId, restoreSnapshot);
     }
 
     static Decoded decode(

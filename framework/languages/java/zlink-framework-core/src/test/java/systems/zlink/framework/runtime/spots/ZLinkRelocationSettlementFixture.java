@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -358,7 +360,7 @@ final class ZLinkRelocationSettlementFixture {
                             "actor-type",
                             false,
                             true,
-                            root,
+                            ZLinkRelocationStreamFixture.receive(root),
                             List.of(
                                     new ZLinkSpotRetireControl.ParticipantFence(
                                             authorityKey,

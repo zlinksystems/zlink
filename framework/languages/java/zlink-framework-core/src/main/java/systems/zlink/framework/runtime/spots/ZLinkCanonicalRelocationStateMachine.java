@@ -2362,8 +2362,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                                                 .FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
                                                 Map.of()));
                             }
-                            byte[] payload = request.relocationPayload();
-                            var envelope = ZLinkServiceRelocationEnvelopeCodec.decode(payload);
+                            var payload = request.payload();
                             var aggregateFence =
                                     ZLinkAggregateFence.markerlessRelocation(
                                             request.fence().aggregateId());
@@ -2380,9 +2379,9 @@ final class ZLinkCanonicalRelocationStateMachine
                                             .toList(),
                                     primary.authorityKey(),
                                     aggregateFence,
-                                    envelope.applicationVersion(),
+                                    payload.applicationVersion(),
                                     OPEN).thenApply(captured ->
-                                            sourceAttempt(request, deadline, primary, payload, envelope, captured));
+                                            sourceAttempt(request, deadline, primary, payload, captured));
                         });
     }
 
@@ -2390,8 +2389,7 @@ final class ZLinkCanonicalRelocationStateMachine
             ZLinkSpotRetireControl.StageRequest request,
             Instant deadline,
             ZLinkSpotRetireControl.ParticipantFence primary,
-            byte[] payload,
-            ZLinkServiceRelocationEnvelopeCodec.Envelope envelope,
+            StreamPayload payload,
             ZLinkAuthorityReadResult captured) {
         if (!(captured instanceof ZLinkAuthoritySnapshot capturedSnapshot)
                 || capturedSnapshot.objectGeneration() != primary.objectGeneration()
@@ -2404,6 +2402,7 @@ final class ZLinkCanonicalRelocationStateMachine
                     "source relocation authority fence is stale");
         }
         long targetAttemptGeneration = request.fence().aggregateGeneration();
+        var object = payload.object();
         var prepare =
                 new ZLinkCanonicalRelocationProtocol.Prepare(
                         request.fence().aggregateId(),
@@ -2424,18 +2423,17 @@ final class ZLinkCanonicalRelocationStateMachine
                         new ZLinkCanonicalRelocationProtocol.ObjectFence(
                                 primary.objectKind(),
                                 primary.objectId(),
-                                envelope.object().stableType(),
+                                object.stableType(),
                                 primary.objectGeneration(),
-                                envelope.object()
-                                        .expectedAuthorityOwnerGeneration()),
+                                object.expectedAuthorityOwnerGeneration()),
                         request.sourceNodeRid(),
                         request.sourceNodeGeneration(),
                         ZLinkRelocationPayloadTransfer.manifest(
-                                payload,
+                                payload.bytes(),
                                 budget.effectiveChunkBytes(
                                         request
                                                 .advertisedReceiveChunkLimitBytes())),
-                        envelope.applicationVersion(),
+                        payload.applicationVersion(),
                         deadline.toEpochMilli());
         return new SourceAttempt(request, prepare, capturedSnapshot);
     }

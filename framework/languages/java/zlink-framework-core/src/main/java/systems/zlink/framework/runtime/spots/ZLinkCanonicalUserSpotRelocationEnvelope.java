@@ -29,16 +29,16 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
             long expectedAuthorityOwnerGeneration,
             long applicationVersion,
             List<ZLinkSpotRetireControl.ParticipantFence> participants) {
-        return encode(
+        return encodePayload(
                 request,
                 relocationId,
                 expectedAuthorityOwnerGeneration,
                 applicationVersion,
                 participants,
-                List.of());
+                List.of()).bytes();
     }
 
-    static byte[] encode(
+    static ZLinkServiceRelocationEnvelopeCodec.StreamPayload encodePayload(
             ZLinkUserSpotAggregateStagingOwner.Request request,
             UUID relocationId,
             long expectedAuthorityOwnerGeneration,
@@ -123,7 +123,7 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
             for (var binding : bindings) {
                 writer.writeSessionBinding(binding);
             }
-            return writer.finish();
+            return writer.finishPayload();
         } catch (IOException failure) {
             throw invalid("canonical User Spot relocation envelope: " + failure.getMessage());
         }

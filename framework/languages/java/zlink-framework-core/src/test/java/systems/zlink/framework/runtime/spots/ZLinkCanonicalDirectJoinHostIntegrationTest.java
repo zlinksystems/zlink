@@ -1,9 +1,11 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.*;
-import static systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.decode;
+import static systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture.decode;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -1041,7 +1043,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             ACTOR_TYPE,
                             false,
                             true,
-                            missingRecoveryRoot,
+                            ZLinkRelocationStreamFixture.receive(missingRecoveryRoot),
                             List.of(
                                     new ZLinkSpotRetireControl.ParticipantFence(
                                             ZLinkAuthorityKeyCodec.actor(ACTOR_ID),
@@ -1079,7 +1081,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                     missingRecoveryRequest.stableType(),
                                     missingRecoveryRequest.instanceSpot(),
                                     missingRecoveryRequest.restoreSpotSnapshot(),
-                                    missingRecoveryRequest.relocationPayload(),
+                                    ZLinkRelocationStreamFixture.receive(missingRecoveryRequest.relocationPayload()),
                                     missingRecoveryRequest.participants(),
                                     missingRecoveryRequest.sessionRoutes())),
                     "ordinary relocation without a command-28 admission must stay generic");
@@ -1386,7 +1388,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 assertEquals(1, EVENTS.stream().filter("command42"::equals).count());
                 assertBoundSessionOwnerSealed();
                 assertTrue(
-                        ZLinkServiceRelocationEnvelopeCodec.decode(
+                        ZLinkRelocationStreamFixture.decode(
                                         link.targetRequest.get().relocationPayload())
                                 .sessionBindings()
                                 .isEmpty(),
@@ -1510,7 +1512,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     link.lastLeft.currentAuthorityOwnerGeneration(),
                     "command 29 must preserve the Store-issued owner generation");
             var savedWork =
-                    ZLinkServiceRelocationEnvelopeCodec.decode(
+                    ZLinkRelocationStreamFixture.decode(
                                     link.targetRequest.get().relocationPayload())
                             .savedWork();
             assertEquals(
@@ -1523,7 +1525,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             assertEquals(
                     List.of(3L),
                     ZLinkCanonicalActorRelocationEnvelope.decode(
-                                    link.targetRequest.get().relocationPayload(),
+                                    ZLinkRelocationStreamFixture.decode(link.targetRequest.get().relocationPayload()),
                                     relocationId,
                                     ACTOR_ID,
                                     true)
@@ -1534,7 +1536,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     "envelope decode must return the unshifted journal sequence");
             var recovery =
                     ZLinkActorJoinRecoveryCodec.decodeFromEnvelope(
-                                    link.targetRequest.get().relocationPayload())
+                                    ZLinkRelocationStreamFixture.decode(link.targetRequest.get().relocationPayload()))
                             .orElseThrow();
             assertEquals(relocationId, recovery.relocationId());
             assertEquals(
@@ -2340,12 +2342,12 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             byte[] prepareBytes = canonicalPrepare.get();
             var prepare = ZLinkCanonicalRelocationProtocolTest.decodePrepare(prepareBytes);
             var binding =
-                    ZLinkServiceRelocationEnvelopeCodec.decode(original.relocationPayload())
+                    ZLinkRelocationStreamFixture.decode(original.relocationPayload())
                             .sessionBindings()
                             .getFirst();
             var changedBinding = binding.toBuilder()
                     .setBindingGeneration(binding.getBindingGeneration() + 1).build();
-            var originalEnvelope = ZLinkServiceRelocationEnvelopeCodec.decode(original.relocationPayload());
+            var originalEnvelope = ZLinkRelocationStreamFixture.decode(original.relocationPayload());
             byte[] changedPayload = org.junit.jupiter.api.Assertions.assertDoesNotThrow(
                     () -> rewriteSessionBinding(originalEnvelope, changedBinding));
             var checksum = new java.util.zip.CRC32C();
