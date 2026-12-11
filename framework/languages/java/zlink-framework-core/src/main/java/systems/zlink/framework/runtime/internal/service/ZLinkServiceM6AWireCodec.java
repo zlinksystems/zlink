@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.InvalidProtocolBufferException;
@@ -444,7 +446,7 @@ public final class ZLinkServiceM6AWireCodec {
             int payloadSize, int operationKind) {
         var reply = ServiceWireV1.Reply.newBuilder().setCorrelation(correlation)
                 .setTerminalResult(protobufTerminal(terminal)).setTail(tail);
-        if (failure != 0) reply.setFailureCode(protobufFailure(failure));
+        if (failure != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) reply.setFailureCode(protobufFailure(failure));
         if (descriptor != null) reply.setPayloadDescriptor(descriptor);
         var record = ServiceWireV1.ServiceRecord.newBuilder().setReply(reply).build();
         validateRecord(record, payloadSize < 0 ? 1 : 2, payloadSize, operationKind);
@@ -471,7 +473,7 @@ public final class ZLinkServiceM6AWireCodec {
 
     public static Reply replyStatus(ServiceWireV1.Reply reply) {
         return new Reply(reply.getCorrelation(), terminalResult(reply.getTerminalResult()),
-                reply.hasFailureCode() ? failureCode(reply.getFailureCode()) : 0);
+                reply.hasFailureCode() ? failureCode(reply.getFailureCode()) : FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
     }
 
     public static List<Message> decodeBorrowedReplyPayload(

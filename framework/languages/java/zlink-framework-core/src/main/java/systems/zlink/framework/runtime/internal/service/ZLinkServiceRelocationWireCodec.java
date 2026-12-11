@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -26,7 +28,7 @@ public final class ZLinkServiceRelocationWireCodec {
                                 .setParticipantId(value.participantId())
                                 .setSequence(value.sequence())))
                 .setTerminalResult(ZLinkServiceM6AWireCodec.protobufTerminal(value.terminalResult()));
-        if (value.failureCode() != 0) {
+        if (value.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
             relay.setFailureCode(ZLinkServiceM6AWireCodec.protobufFailure(value.failureCode()));
         }
         if (reply.payloadDescriptor() != null) relay.setPayloadDescriptor(reply.payloadDescriptor());
@@ -52,7 +54,7 @@ public final class ZLinkServiceRelocationWireCodec {
                 projectRelocation(context.getRelocation()), context.getTargetAttemptGeneration(),
                 projectCoordinator(context.getCoordinator()), context.getParticipantId(), context.getSequence(),
                 ZLinkServiceM6AWireCodec.terminalResult(value.getTerminalResult()),
-                value.hasFailureCode() ? ZLinkServiceM6AWireCodec.failureCode(value.getFailureCode()) : 0);
+                value.hasFailureCode() ? ZLinkServiceM6AWireCodec.failureCode(value.getFailureCode()) : FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
         return new StoredReply(relay,
                 value.hasPayloadDescriptor() ? value.getPayloadDescriptor() : null, payload);
     }
