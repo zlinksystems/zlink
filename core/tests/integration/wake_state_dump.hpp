@@ -36,4 +36,9 @@ struct wake_dump_input_t
 //  Each stage dumps at most once per process.
 void wake_state_dump (const wake_dump_input_t &input_);
 
+//  Test-process stall watcher: start once at test start, stop (join) at the
+//  end. Fires once when an I/O slot stays in phase 6 or 7 for over 500 ms.
+void wake_stall_watch_start ();
+void wake_stall_watch_stop ();
+
 #endif

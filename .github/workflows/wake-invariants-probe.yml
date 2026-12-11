@@ -5,6 +5,8 @@
 # Round 3 adds outside observers: lo0 tcpdump (probe-logs/lo0.pcap) and 0.25 s
 # netstat / lsof snapshots (netstat.log, lsof.log), marks in marks.txt.
 # Round 6 (phase slots) runs level=min only, 8 runners.
+# Round 7 adds a stall watcher (WAKE_STALL, wake-stack-<pid>-stall.txt), the
+# running handler function per slot, and the test binary in the artifact.
 # Round 5 adds the I/O loop / Asio scheduler / kevent timeline (see
 # ZLINK_TEST_WAKE_LOOP_LEVEL) and a level axis: full (all loop events, outside
 # observers on) and min (only run_for and kevent enter/return, no tcpdump and
@@ -166,7 +168,20 @@ jobs:
             "${{ matrix.sample }}" "$level" "$rc" "$outcome" \
             "$(ls probe-logs/wake-dump-*.txt 2>/dev/null | wc -l | tr -d ' ')" | tee probe-logs/result.txt
           grep -F ":${case_name}:" probe-logs/run-1-first-process.log || true
-          grep -hE '^WAKE_(DUMP|DRAIN_PROFILE|RESAMPLE|STACK|LOOP_GAP)' probe-logs/run-1-first-process.log | cut -c1-600 || true
+          grep -hE '^WAKE_(DUMP|DRAIN_PROFILE|RESAMPLE|STACK|LOOP_GAP|STALL)' probe-logs/run-1-first-process.log | cut -c1-600 || true
+          # Symbol-count check on the test binary (always) and the binary itself
+          # on failure, so atos / nm can be run on the artifact afterwards.
+          bin="$(find build -type f -name test_wake_invariants -perm -u+x | head -1)"
+          printf 'test_binary=%s\n' "$bin" | tee -a probe-logs/symbols.txt
+          if [ -n "$bin" ]; then
+            for sym in 'kqueue_reactor::run' 'scheduler::do_run_one' 'scheduler::do_wait_one' 'scheduler::do_poll_one'; do
+              printf '%s: ' "$sym" | tee -a probe-logs/symbols.txt
+              nm -C "$bin" 2>/dev/null | grep -c "$sym" | tee -a probe-logs/symbols.txt || true
+            done
+            if [ "$rc" -ne 0 ] || [ "$outcome" != PASS ]; then
+              cp "$bin" probe-logs/test_wake_invariants.bin || true
+            fi
+          fi
           [ "$rc" -eq 0 ] && [ "$outcome" = PASS ]
       - uses: actions/upload-artifact@v4
         if: always()

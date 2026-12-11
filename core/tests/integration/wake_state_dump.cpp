@@ -40,6 +40,11 @@
 
 #ifndef _WIN32
 #include <arpa/inet.h>
+#include <cxxabi.h>
+#include <dlfcn.h>
+#if defined __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <netinet/in.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -445,11 +450,14 @@ void reap_child (long pid_, int timeout_ms_)
 
 //  Process thread stacks. macOS: sample(1). Linux: gdb when installed.
 //  Returns the child pid (or -1). The child's output goes to the dump folder.
-long collect_stacks (int index_)
+long collect_stacks (int index_, const char *tag_ = NULL)
 {
     const int pid = (int) getpid ();
     char name[96];
-    snprintf (name, sizeof (name), "wake-stack-%d-%d.txt", pid, index_);
+    if (tag_)
+        snprintf (name, sizeof (name), "wake-stack-%d-%s.txt", pid, tag_);
+    else
+        snprintf (name, sizeof (name), "wake-stack-%d-%d.txt", pid, index_);
     char file[1024];
     dump_dir_path (file, sizeof (file), name);
     std::string line;
@@ -516,7 +524,7 @@ void dump_phase_slots (int snap_)
         append (&out,
                 "WAKE_PHASE snap=%d poller=%p thread=%x phase=%u "
                 "in_phase_ms=%.3f kevent_timeout_ns=%lld in_kevent_ms=%.3f "
-                "loop_turns=%llu last_ring_seq=%llu\n",
+                "loop_turns=%llu last_ring_seq=%llu handler_fn=%p\n",
                 snap_, s.poller.load (std::memory_order_relaxed),
                 s.thread.load (std::memory_order_relaxed), phase,
                 (double) (int64_t) (now - phase_ns) / 1e6,
@@ -525,7 +533,8 @@ void dump_phase_slots (int snap_)
                 (unsigned long long) s.loop_turns.load (
                   std::memory_order_relaxed),
                 (unsigned long long) s.last_ring_seq.load (
-                  std::memory_order_relaxed));
+                  std::memory_order_relaxed),
+                s.handler_fn.load (std::memory_order_relaxed));
     }
     out.append ("WAKE_PHASE_END\n");
     emit_text (out);
@@ -927,6 +936,121 @@ void dump_wake_ring (const std::vector<const access_t::conn_view_t *> &conns_)
     out.append ("WAKE_RING_END\n");
     emit_text (out);
 }
+}
+
+#ifndef _WIN32
+namespace
+{
+//  Stall watcher: one thread per test process. Every 20 ms it reads the phase
+//  slots; the first I/O slot found in phase 6 or 7 for more than 500 ms
+//  triggers (once) a stack collection and a dump of all slots with the
+//  handler function resolved through dladdr.
+std::atomic<bool> stall_stop (false);
+std::atomic<bool> stall_fired (false);
+std::thread *stall_thread = NULL;
+
+std::string demangle (const char *name_)
+{
+    int status = 0;
+    char *d = abi::__cxa_demangle (name_, NULL, NULL, &status);
+    std::string r (status == 0 && d ? d : name_);
+    free (d);
+    return r;
+}
+
+void stall_dump_slots (uint64_t now_)
+{
+    using namespace zlink::wake_trace;
+    unsigned long long load_addr = 0;
+#if defined __APPLE__
+    load_addr = (unsigned long long) (uintptr_t) _dyld_get_image_header (0);
+#endif
+    const uint32_t used = g_phase_next.load (std::memory_order_relaxed);
+    const size_t n = used < phase_slots ? used : phase_slots;
+    std::string out;
+    append (&out, "WAKE_STALL_BEGIN pid=%d pollers=%u load_address=0x%llx\n",
+            (int) getpid (), used, load_addr);
+    for (size_t i = 0; i < n; ++i) {
+        const phase_slot_t &s = g_phase[i];
+        if (!s.used.load (std::memory_order_acquire))
+            continue;
+        const void *fn = s.handler_fn.load (std::memory_order_relaxed);
+        std::string sym ("?");
+        long long off = -1;
+        Dl_info info;
+        memset (&info, 0, sizeof (info));
+        if (fn && dladdr (fn, &info)) {
+            off = (long long) ((const char *) fn - (const char *) info.dli_fbase);
+            if (info.dli_sname)
+                sym = demangle (info.dli_sname);
+        }
+        append (&out,
+                "WAKE_STALL poller=%p thread=%x phase=%u in_phase_ms=%.3f "
+                "handler_fn=%p handler_sym=%s offset=0x%llx\n",
+                s.poller.load (std::memory_order_relaxed),
+                s.thread.load (std::memory_order_relaxed),
+                s.phase.load (std::memory_order_relaxed),
+                (double) (int64_t) (now_ - s.phase_ns.load (
+                                              std::memory_order_relaxed))
+                  / 1e6,
+                fn, sym.c_str (), off < 0 ? 0ULL : (unsigned long long) off);
+    }
+    out.append ("WAKE_STALL_END\n");
+    emit_text (out);
+}
+
+void stall_watch_loop ()
+{
+    using namespace zlink::wake_trace;
+    while (!stall_stop.load (std::memory_order_relaxed)) {
+        std::this_thread::sleep_for (std::chrono::milliseconds (20));
+        if (stall_fired.load (std::memory_order_relaxed))
+            continue;
+        const uint64_t now = now_ns ();
+        const uint32_t used = g_phase_next.load (std::memory_order_relaxed);
+        const size_t n = used < phase_slots ? used : phase_slots;
+        bool hit = false;
+        for (size_t i = 0; i < n && !hit; ++i) {
+            const phase_slot_t &s = g_phase[i];
+            if (!s.used.load (std::memory_order_acquire))
+                continue;
+            const uint32_t phase = s.phase.load (std::memory_order_relaxed);
+            if (phase != 6 && phase != 7)
+                continue;
+            const int64_t d =
+              (int64_t) (now - s.phase_ns.load (std::memory_order_relaxed));
+            if (d > 500LL * 1000 * 1000)
+                hit = true;
+        }
+        if (!hit)
+            continue;
+        stall_fired.store (true, std::memory_order_relaxed);
+        const long child = collect_stacks (0, "stall");
+        stall_dump_slots (now_ns ());
+        reap_child (child, 8000);
+    }
+}
+}
+#endif
+
+void wake_stall_watch_start ()
+{
+#ifndef _WIN32
+    if (!stall_thread)
+        stall_thread = new std::thread (stall_watch_loop);
+#endif
+}
+
+void wake_stall_watch_stop ()
+{
+#ifndef _WIN32
+    if (!stall_thread)
+        return;
+    stall_stop.store (true, std::memory_order_relaxed);
+    stall_thread->join ();
+    delete stall_thread;
+    stall_thread = NULL;
+#endif
 }
 
 void wake_state_dump (const wake_dump_input_t &in_)

@@ -1701,6 +1701,7 @@ void test_level_triggered_wake_stress_across_socket_transport_matrix ()
 int main ()
 {
     setup_test_environment (180);
+    wake_stall_watch_start ();
     UNITY_BEGIN ();
     RUN_TEST (test_monitor_close_first_message_wakes_public_waiters);
     RUN_TEST (
@@ -1709,5 +1710,6 @@ int main ()
       test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout);
     RUN_TEST (
       test_level_triggered_wake_stress_across_socket_transport_matrix);
+    wake_stall_watch_stop ();
     return UNITY_END ();
 }

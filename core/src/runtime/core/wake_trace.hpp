@@ -190,6 +190,8 @@ struct alignas (64) phase_slot_t
     std::atomic<uint64_t> kevent_enter_ns;
     std::atomic<uint64_t> last_ring_seq;
     std::atomic<uint64_t> loop_turns;
+    //  complete function of the op run in phase 6 (scheduler_operation::func_)
+    std::atomic<const void *> handler_fn;
 };
 
 inline phase_slot_t g_phase[phase_slots];
@@ -231,6 +233,7 @@ inline void phase_register (const void *poller_)
     s.kevent_enter_ns.store (0, std::memory_order_relaxed);
     s.last_ring_seq.store (0, std::memory_order_relaxed);
     s.loop_turns.store (0, std::memory_order_relaxed);
+    s.handler_fn.store (NULL, std::memory_order_relaxed);
     s.used.store (1, std::memory_order_release);
     this_phase_slot () = &s;
 }
@@ -241,6 +244,20 @@ inline uint32_t phase_set (uint32_t phase_)
     phase_slot_t *s = this_phase_slot ();
     if (!s)
         return 0;
+    const uint32_t old = s->phase.load (std::memory_order_relaxed);
+    s->phase.store (phase_, std::memory_order_relaxed);
+    s->phase_ns.store (now_ns (), std::memory_order_relaxed);
+    return old;
+}
+
+//  Phase 6 entry: also records the op's complete function. Returns the
+//  previous phase.
+inline uint32_t phase_set_handler (uint32_t phase_, const void *fn_)
+{
+    phase_slot_t *s = this_phase_slot ();
+    if (!s)
+        return 0;
+    s->handler_fn.store (fn_, std::memory_order_relaxed);
     const uint32_t old = s->phase.load (std::memory_order_relaxed);
     s->phase.store (phase_, std::memory_order_relaxed);
     s->phase_ns.store (now_ns (), std::memory_order_relaxed);

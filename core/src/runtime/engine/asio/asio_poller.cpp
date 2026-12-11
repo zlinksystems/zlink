@@ -68,6 +68,11 @@ extern "C" unsigned zlink_wake_phase (unsigned phase_,
     }
     return zlink::wake_trace::phase_set (phase_);
 }
+
+extern "C" unsigned zlink_wake_phase_handler (unsigned phase_, const void *fn_)
+{
+    return zlink::wake_trace::phase_set_handler (phase_, fn_);
+}
 #endif
 
 zlink::asio_poller_t::poll_entry_t::poll_entry_t (socket_type_t type_, void *socket_) :
