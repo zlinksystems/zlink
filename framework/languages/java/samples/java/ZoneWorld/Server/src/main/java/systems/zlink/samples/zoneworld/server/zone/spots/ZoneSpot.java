@@ -134,10 +134,10 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
     @Override
     public CompletionStage<Void> onLeaveActor(PlayerActor actor) {
         String markerFile = topology.testD1SourceLeaveFile();
-        // Keep the NE resident through the announcement while allowing the Spot turn to finish.
+        // NW and NE share an owner in this lane. Retain the NW resident through the announcement.
         if (markerFile != null && !markerFile.isBlank()
-                && context.spotId().equals("zone-ne")
-                && actor.actorId().startsWith(ZoneWorldNames.d1ScenarioPlayerIdPrefix("zone-se") + "-")) {
+                && context.spotId().equals("zone-nw")
+                && actor.actorId().startsWith(ZoneWorldNames.d1ScenarioPlayerIdPrefix("zone-ne") + "-")) {
             testD1LeavingPlayer = actor;
             try {
                 Files.writeString(Path.of(markerFile), actor.actorId());

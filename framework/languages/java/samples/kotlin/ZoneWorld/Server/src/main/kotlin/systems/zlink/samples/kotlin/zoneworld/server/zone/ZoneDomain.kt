@@ -467,11 +467,11 @@ class ZoneSpot(
 
     override suspend fun onLeaveActorSuspending(actor: PlayerActor) {
         val markerFile = topology.testD1SourceLeaveFile
-        // Keep the NE resident through the announcement while allowing the Spot turn to finish.
+        // NW and NE share an owner in this lane. Retain the NW resident through the announcement.
         if (
             !markerFile.isNullOrBlank() &&
-                context.spotId() == "zone-ne" &&
-                actor.actorId.startsWith(ZoneWorldNames.d1ScenarioPlayerIdPrefix("zone-se") + "-")
+                context.spotId() == "zone-nw" &&
+                actor.actorId.startsWith(ZoneWorldNames.d1ScenarioPlayerIdPrefix("zone-ne") + "-")
         ) {
             testD1LeavingPlayer = actor
             try {
