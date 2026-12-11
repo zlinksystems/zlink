@@ -267,7 +267,11 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
             }
           };
         } catch (error) {
-          await this.options.local.abortUserSpotPublication(target.meshName, spotId);
+          await this.options.local.abortUserSpotPublication(
+            target.meshName,
+            spotId,
+            deadlineSignal
+          );
           throw error;
         }
       },

@@ -155,7 +155,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     if ((detachedTaskRunner as unknown) === undefined) {
       throw new Error('Actor manager requires a detached task runner.');
     }
-    this.creation = new ZLinkActorCreationCoordinator(options);
+    this.creation = new ZLinkActorCreationCoordinator(options, detachedTaskRunner);
     this.transferredActorRollback = new ZLinkTransferredActorRollbackCoordinator(
       this.states,
       options,
@@ -758,7 +758,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     actorType: string,
     createRequest: unknown,
     signal?: AbortSignal,
-    nativeActorRef?: ZLinkBackendActorRef
+    nativeActorRef?: ZLinkBackendActorRef | (() => ZLinkBackendActorRef)
   ): Promise<ZLinkActorLocalCreateResult> {
     this.rememberActorMeshFromType(actorId, actorType);
     const result = await this.createOrGet(
@@ -837,7 +837,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     signal?: AbortSignal,
     claimLocation = true,
     timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
-    nativeActorRef?: ZLinkBackendActorRef
+    nativeActorRef?: ZLinkBackendActorRef | (() => ZLinkBackendActorRef)
   ): Promise<ZLinkActorLocalCreateResult<ActorRef | undefined>> {
     const deadline = performance.now() + timeoutMs;
     const requestedMeshName = this.actorMeshNames.get(actorId);
@@ -871,9 +871,6 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         );
       }
       const state = existingState ?? this.getOrCreateState(actorId);
-      if (nativeActorRef !== undefined) {
-        state.setNativeActorRef(nativeActorRef);
-      }
       const createRequest = this.createRequestMessage(request);
       if (request !== undefined && createRequest.nativeRequest !== undefined) {
         state.setCreateRequestPayload(createRequest.nativeRequest.data());
@@ -885,6 +882,11 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
             ? undefined
             : await this.options.activationAdmission?.acquire(meshName, signal);
         try {
+          if (nativeActorRef !== undefined) {
+            state.setNativeActorRef(
+              typeof nativeActorRef === 'function' ? nativeActorRef() : nativeActorRef
+            );
+          }
           return await this.creation.createActor(
             actorId,
             actorType,
@@ -927,7 +929,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         }
       } catch (error) {
         if (operation.created) {
-          if (error instanceof ZLinkFrameworkException) {
+          if (!claimLocation || error instanceof ZLinkFrameworkException) {
             throw error;
           }
           throw createInternalFrameworkException(

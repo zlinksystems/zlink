@@ -889,3 +889,307 @@ test('Actor callback cancellation releases capacity while the callback is still 
     callback.resolve({ result: 'failed', error: reason });
   }
 });
+
+test('User Spot replays Created from Ready authority on a fresh target coordinator', async () => {
+  const store = new ZLinkInMemoryLocationStore();
+  const target = await creationTarget(store);
+  const request = userSpotReserveRequest('ready-replay-spot', target);
+  const reserved = await store.reserve(request);
+  assert.equal(reserved.kind, 'reserved');
+  const publication = terminalPublication();
+  const command = creationCommand(request, reserved, publication);
+  const { ZLinkSpotCreateState } = require('../../packages/framework/dist');
+  const first = await new ZLinkUserSpotCreationCoordinator({ store }).handleRemoteCreate(
+    command,
+    async () => ({ state: ZLinkSpotCreateState.Created, reply: 'original reply' })
+  );
+  assert.equal(first.result.state, ZLinkSpotCreateState.Created);
+  assert.equal((await store.readCreationTerminal(publication.operation)).kind, 'missing');
+  assert.equal(await store.readCreationRequest(reserved.reservationId), undefined);
+
+  const restarted = new ZLinkUserSpotCreationCoordinator({ store });
+  const materialize = async () => assert.fail('Ready replay must skip the factory');
+  const replay = await restarted.handleRemoteCreate(command, materialize);
+  assert.equal(replay.result.state, ZLinkSpotCreateState.Created);
+  assert.deepEqual(replay.spot, first.spot);
+  assert.equal(replay.result.reply, undefined);
+  await assert.rejects(
+    restarted.handleRemoteCreate(
+      {
+        ...command,
+        reservation: {
+          ...command.reservation,
+          objectGeneration: command.reservation.objectGeneration + 1n
+        }
+      },
+      materialize
+    ),
+    (error) => internalFrameworkErrorKind(error) === 'spotMoving'
+  );
+});
+
+function creationTaskRunner() {
+  const {
+    ZLinkRuntimeTaskErrorSink,
+    ZLinkRuntimeTaskRunner
+  } = require('../../packages/framework/dist/runtime/execution');
+  return new ZLinkRuntimeTaskRunner(new ZLinkRuntimeTaskErrorSink(), new AbortController().signal);
+}
+
+test(
+  'Actor factory preparation failure keeps its framework wire error after exact abort',
+  { timeout: 5_000 },
+  async () => {
+    const store = new ZLinkInMemoryLocationStore();
+    const target = await creationTarget(store);
+    const request = actorRequest(target, Buffer.from('request'));
+    const reserved = await store.reserve(request);
+    assert.equal(reserved.kind, 'reserved');
+    const publication = terminalPublication();
+    const command = { kind: 'actorCreate', ...creationCommand(request, reserved, publication) };
+    const preparationError = new Error('provider cannot prepare the Actor factory');
+    const manager = new frameworkInternal.DefaultZLinkActorManager(
+      {
+        actorFactories: new Map([
+          [
+            'player',
+            class Factory {
+              create() {
+                assert.fail('The factory must not run');
+              }
+            }
+          ]
+        ]),
+        actorMeshNameProvider: () => 'main',
+        providerResolver: {
+          create() {
+            throw preparationError;
+          }
+        }
+      },
+      creationTaskRunner()
+    );
+    const coordinator = new ZLinkActorPlacementCoordinator({ store });
+    const {
+      ServiceStatefulRuntime
+    } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
+    const {
+      M6bServiceWireCommand,
+      decodeStatefulReply,
+      encodeActorCreateHeader
+    } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+    const reply = Promise.withResolvers();
+    let ingress;
+    const runtime = new ServiceStatefulRuntime(
+      {
+        setServiceIngress(handler) {
+          ingress = handler;
+        },
+        replyService(_record, parts) {
+          reply.resolve(parts);
+        }
+      },
+      target.nodeRid,
+      target.nodeLifecycleGeneration
+    );
+    try {
+      runtime.registerUserSpotOperationHandler({
+        createActor: (record, signal) =>
+          coordinator.handleRemoteCreate(
+            record,
+            (_request, _authority, createSignal) =>
+              manager.createReservedActorResult(
+                command.actorId,
+                command.stableType,
+                undefined,
+                createSignal
+              ),
+            signal
+          )
+      });
+      await ingress({
+        command: M6bServiceWireCommand.actorCreate,
+        flags: 0,
+        sourceRoutingId: command.sourceNodeRid,
+        sourceNodeGeneration: command.sourceNodeGeneration,
+        requestSequence: 1n,
+        parts: [encodeActorCreateHeader(command)]
+      });
+      const response = decodeStatefulReply(
+        (await reply.promise)[0],
+        command.correlation,
+        'actorCreate'
+      );
+      assert.equal(
+        (await store.readAuthority(encodeAuthorityKey('actor', command.actorId))).kind,
+        'missing'
+      );
+      assert.equal(await store.readCreationRequest(reserved.reservationId), undefined);
+      assert.equal((await store.readCreationTerminal(publication.operation)).kind, 'missing');
+      const expected = internalFrameworkWireReply('requestFailed');
+      assert.equal(response.terminalResult, expected.terminalResult);
+      assert.equal(response.failureCode, expected.failureCode);
+    } finally {
+      runtime.close();
+    }
+  }
+);
+
+for (const kind of ['actor', 'user_spot']) {
+  test(
+    `${kind} discards a late Accept after the creation deadline`,
+    { timeout: 5_000 },
+    async (t) => {
+      const store = new ZLinkInMemoryLocationStore();
+      const target = await creationTarget(store);
+      const request =
+        kind === 'actor'
+          ? actorRequest(target, Buffer.from('request'))
+          : userSpotReserveRequest('late-accept-spot', target);
+      const reserved = await store.reserve(request);
+      assert.equal(reserved.kind, 'reserved');
+      const publication = terminalPublication();
+      const command = creationCommand(request, reserved, publication);
+      const {
+        createObjectOperationDeadline
+      } = require('../../packages/framework/dist/runtime/host/object-operation-deadline');
+      const {
+        resolveLifecycleHandler
+      } = require('../../packages/framework/dist/runtime/handlers/handler-instance-scope');
+      const taskRunner = creationTaskRunner();
+      const entered = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const materialized = Promise.withResolvers();
+      let disposals = 0;
+      class Handler {
+        dispose() {
+          disposals++;
+        }
+      }
+      const accept = async (owner) => {
+        await resolveLifecycleHandler(owner, Handler);
+        entered.resolve();
+        await release.promise;
+        return { accepted: true };
+      };
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const deadline = createObjectOperationDeadline(
+        1_000,
+        kind === 'actor' ? 'Actor creation' : 'User Spot creation'
+      );
+      let creation;
+      let assertNoLocalActivation;
+      if (kind === 'actor') {
+        const actorRef = {
+          actorId: command.actorId,
+          nodeRid: target.nodeRid,
+          generation: reserved.creating.objectGeneration
+        };
+        const destroyed = [];
+        const manager = new frameworkInternal.DefaultZLinkActorManager(
+          {
+            actorFactories: new Map([['player', { create: (context) => ({ context }) }]]),
+            actorMeshNameProvider: () => 'main',
+            nativeActorNode: {
+              async destroyActor(ref) {
+                destroyed.push(ref);
+              }
+            },
+            actorCreatedNotifier: (_node, actor) => accept(actor)
+          },
+          taskRunner
+        );
+        creation = new ZLinkActorPlacementCoordinator({ store }).handleRemoteCreate(
+          command,
+          async (_request, _authority, signal) => {
+            try {
+              const result = await manager.createReservedActorResult(
+                command.actorId,
+                command.stableType,
+                undefined,
+                signal,
+                actorRef
+              );
+              if (result.status !== 'created')
+                assert.fail(`Unexpected Actor create status ${result.status}`);
+              return { result: 'created', actor: result.actorRef };
+            } finally {
+              materialized.resolve();
+            }
+          },
+          deadline.signal
+        );
+        assertNoLocalActivation = () => {
+          assert.equal(manager.getState(command.actorId), undefined);
+          assert.deepEqual(destroyed, [actorRef]);
+        };
+      } else {
+        class Spot {
+          onCreate() {
+            return accept(this);
+          }
+        }
+        let localSpotCount = 0;
+        const manager = new frameworkInternal.DefaultZLinkSpotManager({
+          detachedTaskRunner: taskRunner,
+          spotFactories: [Spot],
+          metrics: {
+            recordSpotCount(_mesh, _kind, delta) {
+              localSpotCount += delta;
+            }
+          }
+        });
+        manager.beginUserSpotPublication(target.meshName, command.spotId);
+        creation = new ZLinkUserSpotCreationCoordinator({ store }).handleRemoteCreate(
+          command,
+          async (_request, authority, signal) => {
+            try {
+              return await manager.getOrCreateWithAuthority(
+                target.meshName,
+                Spot,
+                command.spotId,
+                undefined,
+                {
+                  stableType: command.stableType,
+                  objectGeneration: authority.objectGeneration,
+                  authorityOwnerGeneration: authority.authorityOwnerGeneration
+                },
+                signal
+              );
+            } finally {
+              await manager.abortUserSpotPublication(target.meshName, command.spotId, signal);
+              materialized.resolve();
+            }
+          },
+          (signal) => manager.close(target.meshName, command.spotId, signal),
+          deadline.signal
+        );
+        assertNoLocalActivation = async () => {
+          assert.equal(await manager.find(target.meshName, command.spotId), null);
+          assert.equal(localSpotCount, 0);
+        };
+      }
+      try {
+        await entered.promise;
+        t.mock.timers.tick(1_000);
+        await assert.rejects(
+          creation,
+          (error) => internalFrameworkErrorKind(error) === 'deadlineExceeded'
+        );
+      } finally {
+        release.resolve();
+        deadline.close();
+      }
+      await materialized.promise;
+      await new Promise(setImmediate);
+      await assertNoLocalActivation();
+      assert.equal(
+        (await store.readAuthority(encodeAuthorityKey(kind, request.key.globalId))).kind,
+        'missing'
+      );
+      assert.equal(await store.readCreationRequest(reserved.reservationId), undefined);
+      assert.equal((await store.readCreationTerminal(publication.operation)).kind, 'missing');
+      assert.equal(disposals, 1);
+    }
+  );
+}

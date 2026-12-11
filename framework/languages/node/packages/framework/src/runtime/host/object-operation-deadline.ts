@@ -6,6 +6,8 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 
+export const DEFAULT_CREATION_CLEANUP_TIMEOUT_MS = 1_000;
+
 export function createObjectOperationDeadline(
   timeoutMs: number,
   operation: 'Actor creation' | 'Actor destroy' | 'User Spot creation',
@@ -41,7 +43,7 @@ export async function readCreationAuthority(
   } catch (error) {
     if (signal?.aborted !== true) throw error;
   }
-  const cleanup = createObjectOperationDeadline(1_000, operation);
+  const cleanup = createObjectOperationDeadline(DEFAULT_CREATION_CLEANUP_TIMEOUT_MS, operation);
   try {
     return await store.readAuthority(key, cleanup.signal);
   } finally {

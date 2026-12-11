@@ -1658,14 +1658,28 @@ export class DefaultZLinkSpotManager {
     await published?.serialExecutor.finishPreparation();
   }
 
-  async abortUserSpotPublication(meshName: string, spotId: RoutingId): Promise<void> {
+  async abortUserSpotPublication(
+    meshName: string,
+    spotId: RoutingId,
+    signal?: AbortSignal
+  ): Promise<void> {
     this.activations.abandonStage(meshName, spotId);
     const activation = this.activations.activationForClose(meshName, spotId);
-    if (activation?.serialExecutor.isPreparing === true) {
+    if (activation?.serialExecutor.isPreparing !== true) return;
+
+    const discard = async () => {
       await this.activationLifecycle.cleanupFailedIncarnation(activation);
-      this.activations.finishClose(meshName, spotId);
+      if (this.activations.activationForClose(meshName, spotId) === activation) {
+        this.activations.finishClose(meshName, spotId);
+      }
       await activation.serialExecutor.close();
+    };
+    if (signal?.aborted === true) {
+      // A running lifecycle callback can hold the execution gate past the operation deadline.
+      this.options.detachedTaskRunner.runDetached('Discard cancelled User Spot creation', discard);
+      return;
     }
+    await discard();
   }
 
   resolveLocalSpotRoute(spotId: RoutingId): ZLinkSpotRouteTarget | undefined {

@@ -1,5 +1,9 @@
 import { awaitWithAbort } from '../abort';
-import { createObjectOperationDeadline, readCreationAuthority } from './object-operation-deadline';
+import {
+  DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+  createObjectOperationDeadline,
+  readCreationAuthority
+} from './object-operation-deadline';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
 import { waitForAuthorityChange } from '../locations/authority-observation';
 import { sameAuthorityIncarnation } from '../locations/lifecycle-runtime';
@@ -500,7 +504,10 @@ export class ZLinkActorPlacementCoordinator {
         );
       }
     } catch (error) {
-      const cleanup = createObjectOperationDeadline(1_000, 'Actor creation');
+      const cleanup = createObjectOperationDeadline(
+        DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+        'Actor creation'
+      );
       try {
         await this.options.store.abort(
           {

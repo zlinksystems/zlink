@@ -5094,7 +5094,11 @@ export class ServiceStatefulRuntime {
         this.releaseExpiredUserSpotOperations();
       }
       if (this.admittedUserSpotOperations.size >= USER_SPOT_OPERATION_CAPACITY) {
-        this.replyWire(ingress, record.correlation, RequestResult.Busy, 0);
+        const busy =
+          record.kind === 'userSpotClose'
+            ? { terminalResult: RequestResult.Busy, failureCode: 0 }
+            : internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.WorkerQueueFull);
+        this.replyWire(ingress, record.correlation, busy.terminalResult, busy.failureCode);
         return 'infrastructure';
       }
       const replayExpiresAtMs =
@@ -5104,10 +5108,9 @@ export class ServiceStatefulRuntime {
       const handler = this.userSpotOperationHandler;
       const result =
         handler === undefined
-          ? Promise.resolve<ServiceUserSpotOperationResult>({
-              terminalResult: RequestResult.InvalidState,
-              failureCode: 0
-            })
+          ? Promise.resolve(
+              internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.InvalidOperation)
+            )
           : this.executeUserSpotOperation(handler, record);
       admitted = {
         request: encodedRequest,
@@ -5163,17 +5166,13 @@ export class ServiceStatefulRuntime {
         ? deadline.signal
         : AbortSignal.any([deadline.signal, this.creationShutdown.signal]);
     try {
-      const result =
+      const result: ServiceUserSpotOperationResult =
         record.kind === 'userSpotCreate'
           ? await handler.create(record, creationSignal)
           : record.kind === 'userSpotClose'
             ? await handler.close(record, deadline.signal)
-            : handler.createActor === undefined
-              ? {
-                  terminalResult: RequestResult.InvalidState,
-                  failureCode: 0
-                }
-              : await handler.createActor(record, creationSignal);
+            : ((await handler.createActor?.(record, creationSignal)) ??
+              internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.InvalidOperation));
       if (
         result.terminalResult === RequestResult.Ok &&
         (result.tail === undefined || result.tail.kind !== record.kind)

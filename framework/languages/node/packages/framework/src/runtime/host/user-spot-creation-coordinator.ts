@@ -1,6 +1,10 @@
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
 import { scheduleDeadline } from '../execution/deadline-timer';
-import { createObjectOperationDeadline, readCreationAuthority } from './object-operation-deadline';
+import {
+  DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+  createObjectOperationDeadline,
+  readCreationAuthority
+} from './object-operation-deadline';
 import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import { readCreationRequest } from '../locations/creation-request-record';
 import { randomOperationId } from '../locations/creation-operation-id';
@@ -51,7 +55,6 @@ import type {
 } from '../locations/internal-store-contracts';
 import { isCreationPreparationError } from '../creation-preparation-error';
 import type { ZLinkLocalSpotCreateResult } from '../spots/spot-manager-internal-contracts';
-const DEFAULT_USER_SPOT_CLEANUP_TIMEOUT_MS = 1_000;
 const DEFAULT_USER_SPOT_POLL_INTERVAL_MS = 10;
 const CREATION_TERMINAL_CODEC_CONTEXT = {
   effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: CREATION_TERMINAL_ENVELOPE_MAX_BYTES,
@@ -475,6 +478,20 @@ export class ZLinkUserSpotCreationCoordinator {
       if (retained.kind === 'found') {
         return this.replayCreation(record, retained.terminalEnvelope);
       }
+      // Ready is the durable success record, including after a target restart.
+      if (
+        current.kind === 'snapshot' &&
+        current.allocation.state === 'active' &&
+        current.objectGeneration === record.reservation.objectGeneration
+      ) {
+        const spot: SpotRef = {
+          spotId: record.spotId as RoutingId,
+          objectGeneration: record.reservation.objectGeneration,
+          meshName: record.meshName,
+          nodeRid: record.reservation.targetNodeRid as RoutingId
+        };
+        return { result: { spot, state: ZLinkSpotCreateState.Created }, spot };
+      }
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.SpotMoving,
         'Remote User Spot reservation fence is stale.'
@@ -625,7 +642,7 @@ export class ZLinkUserSpotCreationCoordinator {
         Promise.resolve().then(() => local?.publication?.abort())
       ]);
       const cleanupDeadline = createObjectOperationDeadline(
-        this.options.cleanupTimeoutMs ?? DEFAULT_USER_SPOT_CLEANUP_TIMEOUT_MS,
+        this.options.cleanupTimeoutMs ?? DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
         'User Spot creation'
       );
       const cleanupSignal = cleanupDeadline.signal;

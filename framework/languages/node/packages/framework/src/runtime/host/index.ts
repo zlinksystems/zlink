@@ -2849,7 +2849,11 @@ export class ZLinkFrameworkRuntimeHost
                     }
                   };
                 } catch (error) {
-                  local.abortUserSpotPublication(meshName, record.spotId as never);
+                  await local.abortUserSpotPublication(
+                    meshName,
+                    record.spotId as never,
+                    createSignal
+                  );
                   throw error;
                 }
               },
@@ -2945,26 +2949,28 @@ export class ZLinkFrameworkRuntimeHost
                   );
                 }
                 const entrySpot = node.entrySpot().status();
-                const nativeActorRef = node.restoreActorAuthority?.(
-                  record.actorId,
-                  record.stableType,
-                  authority.objectGeneration,
-                  authority.authorityOwnerGeneration,
-                  String(entrySpot.routingId),
-                  entrySpot.lifecycleGeneration,
-                  1n
-                );
-                if (nativeActorRef === undefined) {
-                  throw new ZLinkConfigurationException(
-                    'Remote Actor creation requires native authority restoration support.'
-                  );
-                }
                 const local = await actors.createReservedActorResult(
                   record.actorId,
                   record.stableType,
                   request,
                   createSignal,
-                  nativeActorRef
+                  () => {
+                    const nativeActorRef = node.restoreActorAuthority?.(
+                      record.actorId,
+                      record.stableType,
+                      authority.objectGeneration,
+                      authority.authorityOwnerGeneration,
+                      String(entrySpot.routingId),
+                      entrySpot.lifecycleGeneration,
+                      1n
+                    );
+                    if (nativeActorRef === undefined) {
+                      throw new ZLinkConfigurationException(
+                        'Remote Actor creation requires native authority restoration support.'
+                      );
+                    }
+                    return nativeActorRef;
+                  }
                 );
                 if (local.status === 'failed') {
                   return {
