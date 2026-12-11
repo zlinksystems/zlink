@@ -261,12 +261,24 @@ Fanout은 이벤트 하나가 아니라 **일치한 구독 handler마다** dispa
 
 ### 3.1 등록
 
-Framework는 Protobuf 생성 메시지 타입에 내장 Protobuf codec을 사용한다. 등록된 serializer에
-맞지 않는 다른 payload 타입에는 JSON을 사용한다. MessagePack과 사용자 serializer는 host의
-구성에서 등록한다.
+Framework는 Protobuf 생성 메시지 타입에 내장 Protobuf codec을 사용한다.
+MessagePack과 사용자 serializer는 host의 구성에서 등록한다.
 
-payload는 codec이 직렬화할 수 있는 DTO여야 한다. root나 요소 타입이 abstract·interface면
-명시 codec 없이는 설정 오류가 난다.
+=== "C#/.NET"
+
+    Protobuf codec은 `Google.Protobuf.IMessage`를 구현한 생성 타입에 적용한다.
+
+=== "C++"
+
+    Protobuf codec은 `google::protobuf::MessageLite`를 상속한 생성 타입에 적용한다.
+    `application/x-protobuf`에 serializer를 등록하면 내장 Protobuf codec을 교체한다.
+    payload 타입 하나의 serializer만 바꾸려면 다른 content type으로 등록한다.
+
+=== "Node/TypeScript"
+
+    Protobuf codec은 protobufjs가 생성한 message class에 적용한다.
+
+선택된 serializer가 인코딩하고 디코딩할 수 있는 DTO를 사용한다.
 
 ### 3.2 다른 포맷의 serializer 등록
 
@@ -277,10 +289,9 @@ payload는 codec이 직렬화할 수 있는 DTO여야 한다. root나 요소 타
 선언한 payload 타입에 맞는 serializer가 여러 개면 가장 나중에 등록한 serializer를 선택한다.
 일치하는 serializer가 없으면 JSON을 사용한다.
 
-### 3.3 명시 등록을 고르는 기준
+### 3.3 Protobuf 생성 타입 사용
 
-내장 Protobuf codec을 사용하려면 `.proto`로 DTO를 정의한다. JSON과 Protobuf 이외의 포맷이
-필요하면 해당 serializer를 등록한다.
+`.proto`로 DTO를 생성하고 typed messaging API에 생성 타입을 사용한다.
 
 ## 4. Spot과 Actor의 handler 종류
 

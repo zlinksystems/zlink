@@ -175,17 +175,25 @@ Fanout은 이벤트 하나가 아니라 **일치한 구독 handler마다** dispa
 
 ### 3.1 등록
 
-Framework는 protobufjs가 생성한 message class에 내장 Protobuf codec을 사용한다. 다른 포맷을
-사용하려면 Framework 구성에 serializer를 등록한다.
+Framework는 Protobuf 생성 메시지 타입에 내장 Protobuf codec을 사용한다.
+MessagePack과 사용자 serializer는 host의 구성에서 등록한다.
+
+Protobuf codec은 protobufjs가 생성한 message class에 적용한다.
+
+선택된 serializer가 인코딩하고 디코딩할 수 있는 DTO를 사용한다.
 
 ### 3.2 다른 포맷의 serializer 등록
 
-다른 포맷(Avro·Thrift 등)이 필요하면 메시지 serializer를 구현해 content type으로
+기본 codec 외의 포맷(Avro·Thrift 등)이 필요하면 메시지 serializer를 구현해 content type으로
 등록한다. serializer의 책임은 업무 객체와 바이트 사이의 변환뿐이며, packet 이름 결정과 codec
 선택은 Framework가 한다.
 
 선언한 payload 타입에 맞는 serializer가 여러 개면 가장 나중에 등록한 serializer를 선택한다.
 일치하는 serializer가 없으면 JSON을 사용한다.
+
+### 3.3 Protobuf 생성 타입 사용
+
+`.proto`로 DTO를 생성하고 typed messaging API에 생성 타입을 사용한다.
 
 ## 4. Spot과 Actor의 handler 종류
 

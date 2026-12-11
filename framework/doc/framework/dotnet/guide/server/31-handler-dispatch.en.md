@@ -188,11 +188,12 @@ grow.
 
 ### 3.1 Registration
 
-The Framework uses its built-in Protobuf codec for generated `Google.Protobuf.IMessage`
-types. Register MessagePack and custom serializers in the host configuration.
+The Framework uses its built-in Protobuf codec for generated Protobuf message types.
+Register MessagePack and custom serializers in the host configuration.
 
-A payload has to be a DTO the codec can serialize. When the root or an element type is abstract
-or an interface, it is a configuration error unless a codec is named explicitly.
+The Protobuf codec matches generated types that implement `Google.Protobuf.IMessage`.
+
+Use DTOs that the selected serializer can encode and decode.
 
 ### 3.2 When You Need Another Format
 
@@ -201,15 +202,12 @@ serializer and register it under a content type. A serializer is responsible onl
 between business objects and bytes; deciding the packet name and selecting the codec stay with
 the Framework.
 
-The built-in Protobuf codec matches generated `Google.Protobuf.IMessage` types. Additional
-codec registrations are evaluated after the built-ins; when more than one codec matches the declared
-payload type, the last registered match wins. A payload type with no matching codec uses JSON.
+When multiple serializers match the declared payload type, the last registered match wins.
+A payload type with no matching serializer uses JSON.
 
-### 3.3 When to Name One Explicitly
+### 3.3 Using Generated Protobuf Types
 
-Generated `Google.Protobuf.IMessage` DTOs defined in `.proto` use the built-in Protobuf codec
-without registration. Other payload types use JSON unless you register another codec, such as
-MessagePack, for them.
+Generate DTOs from `.proto` and use the generated types in typed messaging APIs.
 
 ## 4. The Handler Kinds of Spots and Actors
 
