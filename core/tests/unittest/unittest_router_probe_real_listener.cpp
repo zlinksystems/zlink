@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +22,8 @@ namespace
 const int progress_timeout_ms = 3000;
 const int close_timeout_ms = 5000;
 const int repetitions = 30;
+// Core DEALER default peer weight (lb.hpp:27, dealer.cpp:92).
+const uint32_t default_peer_weight = 100;
 const char dealer_rid[] = "zmp-ws-dealer";
 const char router_rid[] = "zmp-ws-router";
 
@@ -57,6 +60,7 @@ struct round_t
     bool hello_seen = false;
     bool ready_released = false;
     bool release_hello = false;
+    bool closing = false;
     bool finished = false;
 };
 
@@ -89,13 +93,18 @@ void start_round (bool before_ready_, int iteration_)
     current.hello_seen = false;
     current.ready_released = false;
     current.release_hello = false;
+    current.closing = false;
     current.finished = false;
-    const auto deadline = std::chrono::steady_clock::now ()
-                          + std::chrono::milliseconds (close_timeout_ms);
-    current.watchdog = std::thread ([deadline, before_ready_, iteration_] {
+    // Like close_and_term in unittest_router_probe_progress.cpp, the close
+    // budget covers socket close and ctx term only; progress waits fail
+    // through their own assertions before finish_round starts closing.
+    current.watchdog = std::thread ([before_ready_, iteration_] {
         std::unique_lock<std::mutex> lock (current.mutex);
+        current.changed.wait (lock, [] { return current.closing; });
+        const auto deadline = std::chrono::steady_clock::now ()
+                              + std::chrono::milliseconds (close_timeout_ms);
         if (!current.changed.wait_until (lock, deadline, [] { return current.finished; })) {
-            fprintf (stderr, "Round %d (%s READY) exceeded %d ms including ctx term\n",
+            fprintf (stderr, "Round %d (%s READY) close and ctx term exceeded %d ms\n",
                      iteration_, before_ready_ ? "before" : "after", close_timeout_ms);
             std::abort ();
         }
@@ -109,6 +118,7 @@ void finish_round ()
     {
         std::lock_guard<std::mutex> lock (current.mutex);
         current.release_hello = true;
+        current.closing = true;
     }
     current.changed.notify_all ();
     zlink::test_set_accepted_progress_hook (NULL);
@@ -315,7 +325,7 @@ void run_listener (scenario_t scenario_, bool before_ready_)
             }
             if (dealer_binds) {
                 zlink::dealer_t *const dealer = static_cast<zlink::dealer_t *> (core);
-                TEST_ASSERT_EQUAL_UINT (1, dealer->test_peer_weight_count (100));
+                TEST_ASSERT_EQUAL_UINT (1, dealer->test_peer_weight_count (default_peer_weight));
                 const int weight = 7;
                 TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_router_option (
                   peer, ZLINK_ROUTER_OPT_WEIGHT, &weight, sizeof (weight)));
