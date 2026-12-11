@@ -1,5 +1,6 @@
 using System.Globalization;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.Runtime.Actors;
 
@@ -12,8 +13,6 @@ internal sealed class ZLinkActorOperationTarget(
     ZLinkCodecRegistryBuilder codecs
 ) : IActorCreateOperationTarget, IActorDestroyOperationTarget
 {
-    private static readonly TimeSpan TerminalRetention = TimeSpan.FromMinutes(5);
-
     public async ValueTask<ActorCreateOperationTerminal> CreateAsync(
         ActorCreateOperation operation,
         CancellationToken cancellationToken
@@ -372,7 +371,7 @@ internal sealed class ZLinkActorOperationTarget(
             envelope,
             DateTimeOffset
                 .FromUnixTimeMilliseconds(checked((long)operation.DeadlineUnixMs))
-                .Add(TerminalRetention)
+                .Add(ZLinkServiceRuntimeRules.ActorCreationTerminalRetention)
         );
         ZLinkObjectCreationCompletion completion =
             readyPayload is { } ready
