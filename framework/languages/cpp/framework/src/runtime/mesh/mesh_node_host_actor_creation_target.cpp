@@ -8,6 +8,8 @@
 
 #include <service_wire_codec.hpp>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -177,8 +179,10 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
 
     auto joining = std::make_shared<task_completion_source_t<detail::actor_join_reply_t>> ();
     host::pending_operation_t join_operation;
-    const auto timeout =
-      std::chrono::ceil<std::chrono::milliseconds> (deadline - std::chrono::system_clock::now ());
+    // Never negative: the deadline can pass between the check above and this line.
+    const auto timeout = std::max (
+      std::chrono::milliseconds::zero (),
+      std::chrono::ceil<std::chrono::milliseconds> (deadline - std::chrono::system_clock::now ()));
     const auto submitted = co_await await_result (node->submit_application_actor_entry_spot_join (
       *actor, fence.target.node_rid, zlink::message_t::from (*creation_bytes), timeout,
       join_operation, [joining] (result_t<detail::actor_join_reply_t> result) {
@@ -272,15 +276,22 @@ void execute_actor_create_operation_target (
   const protocol::actor_create_header_t &request,
   host::actor_create_operation_target_completion_t completion)
 {
+    // One reply per operation: a failure after the coroutine answered (for example while it
+    // settles the Actor) must not answer a second time.
+    auto answered = std::make_shared<std::atomic<bool>> (false);
+    host::actor_create_operation_target_completion_t once =
+      [answered,
+       completion = std::move (completion)] (host::actor_create_operation_result_t result) {
+          if (!answered->exchange (true))
+              completion (std::move (result));
+      };
     auto target = run_actor_create_target (std::move (node), std::move (store),
-                                           std::move (registration), request, completion);
-    detail::observe_task_completion (
-      target, [completion = std::move (completion),
-               correlation = request.correlation] (const result_t<void> &result) {
-          if (!result)
-              completion (
-                actor_create_failure (correlation, terminal::internalError, code::requestFailed));
-      });
+                                           std::move (registration), request, once);
+    detail::observe_task_completion (target, [once, correlation = request.correlation] (
+                                               const result_t<void> &result) {
+        if (!result)
+            once (actor_create_failure (correlation, terminal::internalError, code::requestFailed));
+    });
 }
 } // namespace mesh_node_host_service_detail
 } // namespace zlink::framework::runtime

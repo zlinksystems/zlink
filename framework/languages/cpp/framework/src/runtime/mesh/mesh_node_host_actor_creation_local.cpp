@@ -123,8 +123,10 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
     auto joining =
       std::make_shared<task_completion_source_t<zlink::framework::detail::actor_join_reply_t>> ();
     host::pending_operation_t join_operation;
-    const auto remaining = std::chrono::ceil<std::chrono::milliseconds> (
-      operation_deadline - std::chrono::system_clock::now ());
+    // Never negative: the deadline can pass between the check above and this line.
+    const auto remaining = std::max (std::chrono::milliseconds::zero (),
+                                     std::chrono::ceil<std::chrono::milliseconds> (
+                                       operation_deadline - std::chrono::system_clock::now ()));
     auto submitted = co_await await_result (node->submit_application_actor_entry_spot_join (
       created.value (), node_rid_t::from_string (target.rid.to_string ()),
       zlink::message_t::from (*request), std::min (timeout, remaining), join_operation,
