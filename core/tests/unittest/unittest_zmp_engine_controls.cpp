@@ -340,7 +340,7 @@ void test_pending_error_closes_when_output_is_aborted ()
         const zlink::i_asio_transport::completion_handler_t completion =
           application.state->writes.front ().first;
         application.state->writes.pop_front ();
-        boost::asio::post (application.io.get_io_context (),
+        boost::asio::post (application.io->get_io_context (),
                            [completion] { completion (boost::asio::error::operation_aborted, 0); });
         application.pump ();
         TEST_ASSERT_FALSE (application.state->opened);

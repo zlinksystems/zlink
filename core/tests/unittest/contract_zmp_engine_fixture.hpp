@@ -4,6 +4,7 @@
 
 #include "contract_socket_pair_fixture.hpp"
 #include "testutil_zmp_wire.hpp"
+#include "core/ctx.hpp"
 #include "core/io_thread.hpp"
 #include "utils/ip.hpp"
 #include "core/session_base.hpp"
@@ -12,9 +13,49 @@
 #include <boost/asio/post.hpp>
 #include <cstdlib>
 #include <deque>
+#include <memory>
+#include <stdexcept>
 
 namespace zlink
 {
+class ctx_termination_test_access_t
+{
+  public:
+    struct fixture_io_deleter_t
+    {
+        void operator() (io_thread_t *io_) const
+        {
+            ctx_t *ctx = io_->get_ctx ();
+            {
+                scoped_lock_t lock (ctx->_slot_sync);
+                ctx->_socket_registry.release_unused_socket_slot (io_->get_tid ());
+            }
+            delete io_;
+        }
+    };
+
+    using fixture_io_t = std::unique_ptr<io_thread_t, fixture_io_deleter_t>;
+
+    static fixture_io_t make_fixture_io (ctx_t *ctx_)
+    {
+        scoped_lock_t lock (ctx_->_slot_sync);
+        ctx_socket_registry_t &registry = ctx_->_socket_registry;
+        if (!registry.has_available_socket_slot ())
+            throw std::runtime_error ("No context slot available for the ZMP fixture I/O thread");
+        const uint32_t tid = registry.claim_socket_slot ();
+        try {
+            std::unique_ptr<io_thread_t> io (new io_thread_t (ctx_, tid));
+            if (!io->get_mailbox ()->valid ())
+                throw std::runtime_error ("Could not create the ZMP fixture I/O mailbox");
+            registry.bind_mailbox (tid, io->get_mailbox ());
+            return fixture_io_t (io.release ());
+        } catch (...) {
+            registry.release_unused_socket_slot (tid);
+            throw;
+        }
+    }
+};
+
 class session_termination_test_access_t
 {
   public:
@@ -332,6 +373,8 @@ class contract_zmp_session_t : public zlink::session_base_t
     std::deque<zlink::msg_t> test_output;
 };
 
+// The caller keeps the socket and context alive until the fixture has drained
+// the session and returned its mailbox slot.
 struct contract_zmp_engine_t
 {
     contract_zmp_engine_t (void *socket_,
@@ -340,7 +383,7 @@ struct contract_zmp_engine_t
                            size_t out_batch_size_ = 0,
                            bool hold_initial_writes_ = false) :
         core (as_socket_handle (socket_).socket),
-        io (core->get_ctx (), core->get_tid ()),
+        io (zlink::ctx_termination_test_access_t::make_fixture_io (core->get_ctx ())),
         state (new contract_zmp_transport_state_t (messages_, encrypted_)),
         alive (false),
         engine (NULL),
@@ -354,7 +397,7 @@ struct contract_zmp_engine_t
         options.handshake_ivl = 0;
         options.linger.store (0);
         options.transport_pair_initiator = false;
-        session = new contract_zmp_session_t (&io, core, options, &alive);
+        session = new contract_zmp_session_t (io.get (), core, options, &alive);
         //  The socket owns its sessions in production; do the same so that a
         //  termination request is routed through the owner (own_t::terminate ->
         //  term_req -> process_term_req), which drops a repeated request.
@@ -375,8 +418,7 @@ struct contract_zmp_engine_t
     {
         if (alive)
             session->stop ();
-        //  The stop and termination commands are applied by the socket's
-        //  command executor, so observe their completion before judging.
+        //  The owner routes termination to the fixture I/O mailbox.
         wait_applied ([&] { return !alive; });
         TEST_ASSERT_FALSE (alive);
         close (descriptor);
@@ -385,14 +427,14 @@ struct contract_zmp_engine_t
     {
         size_t work;
         do {
-            io.get_io_context ().restart ();
-            work = io.get_io_context ().poll ();
-            work += contract_socket_pair_t::pump_owner (core);
+            work = contract_socket_pair_t::pump_owner (core);
+            //  This I/O thread is never started. Poll its mailbox and
+            //  transport callbacks here, outside the socket command turn.
+            io->get_io_context ().restart ();
+            work += io->get_io_context ().poll ();
         } while (work != 0);
     }
-    //  Commands for an accepted pair are applied by the socket command
-    //  executor, not inside the call that queued them.  Pump the engine and
-    //  poll the caller's accessor until the expected state is observed.
+    //  Pump both mailboxes until the caller observes the expected state.
     //  Same progress budget as unittest_monitor_queue_accounting.cpp:44.
     static constexpr int applied_timeout_ms = 3000;
     template <typename Predicate> bool wait_applied (Predicate applied_)
@@ -445,7 +487,7 @@ struct contract_zmp_engine_t
         feed (test_zmp_wire::control_frame (ready));
     }
     zlink::socket_base_t *core;
-    zlink::io_thread_t io;
+    zlink::ctx_termination_test_access_t::fixture_io_t io;
     std::shared_ptr<contract_zmp_transport_state_t> state;
     bool alive;
     zlink::asio_zmp_engine_t *engine;
