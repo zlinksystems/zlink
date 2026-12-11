@@ -728,7 +728,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 new ZLinkMessageFlowEvent(
                         ZLinkTraceEventId.MESSAGE_FLOW,
                         ZLinkMessageFlowOutcome.DROPPED,
-                        ZLinkMessageFlowResult.DROPPED,
+                        failure.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE
+                                ? ZLinkMessageFlowResult.FAILED
+                                : ZLinkMessageFlowResult.DROPPED,
                         ZLinkDispatchErrorSurface.STREAM_SESSION,
                         ZLinkDispatchMessageKind.SEND,
                         packetName,

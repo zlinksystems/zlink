@@ -3216,8 +3216,21 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {3}),
                             List.of(payload), null, null, rejected::complete));
                 }
-                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE,
-                        assertInstanceOf(ZLinkFrameworkException.class, rejected.getNow(null)).kind());
+                var unavailable =
+                        assertInstanceOf(ZLinkFrameworkException.class, rejected.getNow(null));
+                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, unavailable.kind());
+                int[] terminal = ZLinkJavaRawMeshNode.relayedFailurePair(unavailable);
+                var reply = zlink.framework.service.v1.ServiceWireV1.ServiceRecord.parseFrom(
+                        ZLinkServiceM6AWireCodec.encodeGenericReply(1, terminal[0], terminal[1]))
+                        .getReply();
+                assertEquals(
+                        zlink.framework.service.v1.ServiceWireV1.RequestTerminalResult
+                                .REQUEST_TERMINAL_RESULT_CONFLICT,
+                        reply.getTerminalResult());
+                assertEquals(
+                        zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
+                                .FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE,
+                        reply.getFailureCode());
             }
             assertEquals(1, deliveries.get());
         }
