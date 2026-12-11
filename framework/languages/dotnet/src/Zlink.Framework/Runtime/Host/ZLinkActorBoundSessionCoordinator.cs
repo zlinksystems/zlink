@@ -895,13 +895,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                         "A native Actor bound-session send does not support unreliable delivery.",
                         ZLinkRetryAdvice.DoNotRetry
                     );
-                var nativeActorRef =
-                    state.NativeActorRef
-                    ?? throw Error(
-                        ZLinkFrameworkErrorKind.NotFound,
-                        $"Actor '{actorId}' does not have a native Actor ref.",
-                        ZLinkRetryAdvice.DoNotRetry
-                    );
+                var nativeActorRef = RequireNativeActorRef(state);
                 return await SendNativeBoundSessionAsync(
                         node,
                         nativeActorRef,
@@ -918,6 +912,16 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         cancellationToken.ThrowIfCancellationRequested();
         return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.RouteNotConnected);
     }
+
+    private static ZLinkBackendActorRef RequireNativeActorRef(ZLinkActorRuntimeState state) =>
+        state.NativeActorRef
+        ?? throw Error(
+            state.RetiredLocalActorRef is null
+                ? ZLinkFrameworkErrorKind.NotFound
+                : ZLinkFrameworkErrorKind.Unavailable,
+            $"Actor '{state.ActorId}' does not have a native Actor ref.",
+            ZLinkRetryAdvice.DoNotRetry
+        );
 
     private static async ValueTask<ZLinkOneWaySubmitResult> SendNativeBoundSessionAsync(
         IZLinkBackendSpotNode node,
