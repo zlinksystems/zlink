@@ -6,7 +6,7 @@
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Zlink.Stream.Connector" Version="0.36.0" />
+    <PackageReference Include="Zlink.Stream.Connector" Version="0.36.1" />
     <Compile Remove="Validation/**/*.cs" />
   </ItemGroup>
 </Project>
