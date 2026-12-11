@@ -213,8 +213,10 @@ test('preserved unknown protobuf fields own their wire bytes across protobufjs i
       message Nested { uint32 id = 1; }
       message Probe { Nested nested = 1; }
     `).root.lookupType('Probe');
-    const input = Buffer.alloc(6);
-    input.set([0x0a, 0x04, 0x08, 0x01, 0x10, 0x07]);
+    const wire = [0x0a, 0x04, 0x08, 0x01, 0x10, 0x07];
+    const receiveStorage = Buffer.alloc(32, 0xff);
+    const input = receiveStorage.subarray(4, 4 + wire.length);
+    input.set(wire);
     const message = ZLinkBufferMessage.fromOwned(input);
     const discardUnknown = library.Reader.discardUnknown;
     let decoded;
@@ -225,11 +227,14 @@ test('preserved unknown protobuf fields own their wire bytes across protobufjs i
       library.Reader.discardUnknown = discardUnknown;
       message.close();
     }
-    input.fill(0);
     const unknown = decoded.nested.$unknowns[0];
-    assert.deepEqual([...unknown], [0x10, 0x07]);
-    assert.equal(unknown.buffer.byteLength, 2);
-    assert.equal(unknown.byteOffset, 0);
+    assert.notEqual(unknown.buffer, receiveStorage.buffer);
+    assert.deepEqual([...new Uint8Array(unknown.buffer)], wire);
+    assert.equal(unknown.byteOffset, 4);
+    unknown[1] = 0x09;
+    assert.deepEqual([...input], wire);
+    input.fill(0);
+    assert.deepEqual([...unknown], [0x10, 0x09]);
   }
 });
 
@@ -242,7 +247,7 @@ function createPbjsFixture(t) {
     package zlink.codec.generated;
     message Probe { string text = 1; uint32 number = 2; }
     message GetStatusRequest {}
-    message BytesProbe { bytes data = 1; }
+    message BytesProbe { bytes data = 1; bytes extra = 2; }
   `);
   return (filename, options = []) => {
     const output = path.join(directory, filename);
@@ -381,14 +386,23 @@ test('a bundled and minified pbjs static-module class uses the built-in codec', 
   assert.equal(empty.contentType, 'application/x-protobuf');
   assert.deepEqual([...empty.message.data()], []);
 
-  const input = Buffer.from([0x0a, 0x02, 0x08, 0x09]);
+  const wire = [0x0a, 0x02, 0x08, 0x09, 0x12, 0x01, 0x0a];
+  const receiveStorage = Buffer.alloc(32, 0xff);
+  const input = receiveStorage.subarray(4, 4 + wire.length);
+  input.set(wire);
   const incoming = ZLinkBufferMessage.fromOwned(input);
   const withBytes = payloadCodec.decodeFrameworkPayloadMessage(incoming, registry, BytesProbe, encoded.contentType);
+  assert.notEqual(withBytes.data.buffer, receiveStorage.buffer);
+  assert.equal(withBytes.data.buffer, withBytes.extra.buffer);
+  assert.deepEqual([...new Uint8Array(withBytes.data.buffer)], wire);
+  assert.equal(withBytes.data.byteOffset, 2);
+  assert.equal(withBytes.extra.byteOffset, 6);
+  withBytes.data[0] = 11;
+  assert.deepEqual([...input], wire);
   incoming.close();
   input.fill(0);
-  assert.deepEqual([...withBytes.data], [8, 9]);
-  assert.equal(withBytes.data.buffer.byteLength, 2);
-  assert.equal(withBytes.data.byteOffset, 0);
+  assert.deepEqual([...withBytes.data], [11, 9]);
+  assert.deepEqual([...withBytes.extra], [10]);
 });
 
 test('ordinary classes with static encode and decode stay on the JSON fallback', () => {

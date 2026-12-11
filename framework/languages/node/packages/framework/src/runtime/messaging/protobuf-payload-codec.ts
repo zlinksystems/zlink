@@ -56,19 +56,18 @@ export const frameworkProtobufMessageSerializer: ZLinkMessageSerializer = {
       throw new TypeError('The declared payload type is not a protobufjs generated message class.');
     }
     const bytes = payload.view();
-    const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const cached = protobufTypes.get(protobufType);
     if (
       cached === true ||
       Reader.discardUnknown === false ||
       (cached === undefined && !(protobufType.$type instanceof ProtobufReflectionType))
     ) {
-      // Static modules have no field schema and another protobufjs installation
-      // controls its own unknown-field policy. Retained unknown fields also have
-      // no schema path. BufferReader takes all of these ranges through subarray.
-      input.subarray = copyWireSlice;
-      return protobufType.decode(input) as T;
+      // Static modules have no field schema, and another protobufjs installation
+      // controls its own unknown-field policy. An owned input also covers retained
+      // unknown fields, which have no schema path.
+      return protobufType.decode(copyBytes(bytes)) as T;
     }
+    const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const decoded = protobufType.decode(input);
     const fields = typeof cached === 'object' ? cached : planByteFields(protobufType.$type!);
     if (fields.length !== 0) ownDecodedBytes(decoded as Record<string, unknown>, fields, input.buffer);
@@ -163,10 +162,6 @@ function ownByteField(
   } else if (value instanceof Uint8Array && value.buffer === input) {
     fields[key] = copyBytes(value);
   }
-}
-
-function copyWireSlice(this: Buffer, start?: number, end?: number): Buffer {
-  return copyBytes(Buffer.prototype.subarray.call(this, start, end));
 }
 
 function copyBytes(value: Uint8Array): Buffer {
