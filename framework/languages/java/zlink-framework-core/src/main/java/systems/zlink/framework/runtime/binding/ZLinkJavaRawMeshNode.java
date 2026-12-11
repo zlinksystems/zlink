@@ -5627,7 +5627,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     .thenAccept(
                             accepted -> {
                                 if (!accepted) {
-                                    throw new ZlinkSubmitException(SubmitResult.NOT_FOUND);
+                                    // Submit §4: a local target that refuses at its queue is NOT_ADMITTED.
+                                    throw new ZlinkSubmitException(SubmitResult.NOT_ADMITTED);
                                 }
                             });
         }

@@ -2960,6 +2960,21 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         .toCompletableFuture()
                         .join();
                 assertEquals(1, deliveries.get());
+
+                // The local Session owner refusing the binding is an admission failure.
+                node.setBoundSessionSendHandler(
+                        (source, sourceGeneration, command, payload) ->
+                                CompletableFuture.completedFuture(false));
+                var refused =
+                        assertThrows(
+                                java.util.concurrent.CompletionException.class,
+                                () ->
+                                        target.sendRemoteActorBoundSession(actor, List.of(push))
+                                                .toCompletableFuture()
+                                                .join());
+                assertEquals(
+                        SubmitResult.NOT_ADMITTED,
+                        ((ZlinkSubmitException) refused.getCause()).getResult());
             }
         }
     }
