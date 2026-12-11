@@ -1,7 +1,10 @@
+using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -35,7 +38,8 @@ public sealed class ServiceWireInstanceReadyCodecTests
             string.Empty,
             new MeshOperationId(12, 13),
             request: true,
-            hasMetadata: false
+            metadata: default,
+            payloadBytes: 8
         );
 
         Assert.True(
@@ -51,9 +55,10 @@ public sealed class ServiceWireInstanceReadyCodecTests
         Assert.Equal(snapshot.AuthorityOwnerGeneration, decoded.AuthorityOwnerGeneration);
         Assert.Equal(snapshot.OwnerLeaseGeneration, decoded.OwnerLeaseGeneration);
 
-        var routeLength = (head[6] << 8) | head[7];
-        head[8 + routeLength - 1] = 2;
-        Assert.False(ZLinkServiceWireCodec.TryDecodeInstanceSpotReady(head, out _, out _));
+        var wire = Pb.ServiceRecord.Parser.ParseFrom(head);
+        Assert.Equal(instanceIntent, wire.InstanceSpot.Route.Case1.InstanceIntent);
+        wire.InstanceSpot.Route.Case1.ClearInstanceIntent();
+        Assert.False(ZLinkServiceWireCodec.TryDecodeInstanceSpotReady(wire.ToByteArray(), out _, out _));
     }
 
     [Fact]
@@ -82,12 +87,17 @@ public sealed class ServiceWireInstanceReadyCodecTests
             string.Empty,
             default,
             request: false,
-            hasMetadata: false
+            metadata: default,
+            payloadBytes: 8
         );
 
         Assert.True(ZLinkServiceWireCodec.TryDecodeInstanceSpotReady(head, out var decoded, out _));
         Assert.True(decoded.InstanceIntent);
         Assert.Equal(default, decoded.OperationId);
         Assert.Equal((ulong)0, decoded.Correlation);
+        var wire = Pb.ServiceRecord.Parser.ParseFrom(head);
+        Assert.Null(wire.InstanceSpot.Metadata);
+        Assert.Null(wire.InstanceSpot.Operation);
+        Assert.Null(wire.InstanceSpot.ReplyRoute);
     }
 }

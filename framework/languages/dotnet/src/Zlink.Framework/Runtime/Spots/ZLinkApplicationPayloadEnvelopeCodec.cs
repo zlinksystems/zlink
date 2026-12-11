@@ -147,6 +147,18 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         return result;
     }
 
+    internal static byte[] EncodeMultipartPayload(IReadOnlyList<Message> parts)
+    {
+        var length = GetMultipartPayloadLength(parts);
+        EnsureRepresentableEncodedLength(length);
+        var result = new byte[checked((int)length)];
+        WriteMultipartPayload(result, 0, parts);
+        return result;
+    }
+
+    internal static bool TryDecodeMultipartView(Message frame, out ZLinkMultipartPayloadView parts) =>
+        TryDecodeMultipartView(frame, frame.AsReadOnlySpan(), 0, out parts);
+
     internal static byte[] EncodeFrameworkMultipart(IReadOnlyList<Message> parts)
     {
         ArgumentNullException.ThrowIfNull(parts);
