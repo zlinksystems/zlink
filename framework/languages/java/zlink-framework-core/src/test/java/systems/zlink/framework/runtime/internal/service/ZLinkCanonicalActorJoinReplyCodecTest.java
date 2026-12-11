@@ -51,7 +51,7 @@ final class ZLinkCanonicalActorJoinReplyCodecTest {
                 if (join.getCase2().hasSpot()) {
                     assertEquals(spot.path("spotId").asText(), join.getCase2().getSpot().getSpotId(), name);
                     assertEquals(Long.parseUnsignedLong(spot.path("generation").asText()),
-                            join.getCase2().getSpot().getObjectGeneration(), name);
+                            join.getCase2().getSpot().getSpotObjectGeneration(), name);
                 }
             }
             var encoded = ZLinkServiceM6AWireCodec.encodeReplyParts(correlation, reply.getTail(), JOIN, null);
