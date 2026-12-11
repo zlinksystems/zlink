@@ -15,6 +15,7 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/actor-join-recovery-codec');
 const {
   aggregateDescriptor,
+  actorAuthorityPayload,
   userSpotReserveRequest
 } = require('./helpers/location-aggregate-fixture');
 
@@ -57,7 +58,7 @@ for (const [backend, createStore] of [
               requestEncodedSize: 1n
             },
             target,
-            creatingPayload: Buffer.from(globalId),
+            creatingPayload: actorAuthorityPayload(globalId, target, 'creating', 'worker'),
             capacity: { actors: 1, spots: 0 }
           }
         : userSpotReserveRequest(globalId, target);

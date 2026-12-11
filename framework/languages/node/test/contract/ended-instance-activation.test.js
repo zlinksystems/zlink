@@ -160,6 +160,15 @@ async function fixture(
     owner: oldOwner
   };
   const key = encodeAuthorityKey('instance_spot', 'ended-room');
+  const identity = {
+    stableType: 'room',
+    spotId: 'ended-room',
+    ownerId: oldOwner.ownerId,
+    ownerLeaseGeneration: oldOwner.leaseGeneration,
+    ownerMeshName: oldTarget.meshName,
+    ownerNodeRid: oldTarget.nodeRid,
+    ownerNodeGeneration: oldTarget.nodeLifecycleGeneration
+  };
   const request = {
     key: { kind: 'instance_spot', globalId: 'ended-room' },
     intent: {
@@ -169,7 +178,10 @@ async function fixture(
       requestEncodedSize: 1n
     },
     target: oldTarget,
-    creatingPayload: Buffer.from('creating'),
+    creatingPayload: internal.encodeServiceInstanceAuthorityPayload({
+      ...identity,
+      state: 'coldActivating'
+    }),
     capacity: {
       actors: 0,
       spots: 1,
@@ -184,14 +196,8 @@ async function fixture(
     reservationId: reserved.reservationId,
     expectedStoreVersion: reserved.creating.storeVersion.value,
     readyPayload: internal.encodeServiceInstanceAuthorityPayload({
-      state: 'ready',
-      stableType: 'room',
-      spotId: 'ended-room',
-      ownerId: oldOwner.ownerId,
-      ownerLeaseGeneration: oldOwner.leaseGeneration,
-      ownerMeshName: 'mesh',
-      ownerNodeRid: 'node-a',
-      ownerNodeGeneration: 1n
+      ...identity,
+      state: 'ready'
     })
   });
   assert.equal(committed.kind, 'committed');

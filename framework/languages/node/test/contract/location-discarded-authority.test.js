@@ -475,6 +475,18 @@ async function cleanupFixture(
       nodeLifecycleGeneration: 1n,
       owner: originalOwner
     };
+    const authorityPayload = (state) => (kind === 'user_spot'
+        ? encodeServiceUserSpotAuthorityPayload
+        : encodeServiceInstanceAuthorityPayload)({
+        state,
+        stableType: 'game',
+        spotId: id,
+        ownerId: originalOwner.ownerId,
+        ownerLeaseGeneration: originalOwner.leaseGeneration,
+        ownerMeshName: 'play',
+        ownerNodeRid: String(rid),
+        ownerNodeGeneration: 1n
+      });
     const reserved = await store.reserve({
       key: { kind, globalId: id },
       intent: {
@@ -485,7 +497,7 @@ async function cleanupFixture(
       },
       target,
       capacity: { actors: 0, spots: 1 },
-      creatingPayload: Buffer.from([1])
+      creatingPayload: authorityPayload(kind === 'user_spot' ? 'creating' : 'coldActivating')
     });
     assert.equal(reserved.kind, 'reserved');
     const committed = await store.commit({
@@ -493,18 +505,7 @@ async function cleanupFixture(
       reservationId: reserved.reservationId,
       expectedStoreVersion: reserved.creating.storeVersion.value,
       target,
-      readyPayload: (kind === 'user_spot'
-        ? encodeServiceUserSpotAuthorityPayload
-        : encodeServiceInstanceAuthorityPayload)({
-        state: 'ready',
-        stableType: 'game',
-        spotId: id,
-        ownerId: originalOwner.ownerId,
-        ownerLeaseGeneration: originalOwner.leaseGeneration,
-        ownerMeshName: 'play',
-        ownerNodeRid: String(rid),
-        ownerNodeGeneration: 1n
-      })
+      readyPayload: authorityPayload('ready')
     });
     assert.equal(committed.kind, 'committed');
     authority = committed.ready;
@@ -851,6 +852,16 @@ for (const pendingKind of ['local', 'target-admission'])
       owner: s.originalOwner
     };
     const key = encodeAuthorityKey('user_spot', String(created.spotId));
+    const authorityPayload = (state) => encodeServiceUserSpotAuthorityPayload({
+        state,
+        stableType: 'room',
+        spotId: String(created.spotId),
+        ownerId: s.originalOwner.ownerId,
+        ownerLeaseGeneration: s.originalOwner.leaseGeneration,
+        ownerMeshName: 'play',
+        ownerNodeRid: 'recovery-node',
+        ownerNodeGeneration: 1n
+      });
     const reserved = await s.store.reserve({
       key: { kind: 'user_spot', globalId: String(created.spotId) },
       intent: {
@@ -861,7 +872,7 @@ for (const pendingKind of ['local', 'target-admission'])
       },
       target,
       capacity: { actors: 0, spots: 1 },
-      creatingPayload: Buffer.from([1])
+      creatingPayload: authorityPayload('creating')
     });
     assert.equal(reserved.kind, 'reserved');
     const committed = await s.store.commit({
@@ -869,16 +880,7 @@ for (const pendingKind of ['local', 'target-admission'])
       reservationId: reserved.reservationId,
       expectedStoreVersion: reserved.creating.storeVersion.value,
       target,
-      readyPayload: encodeServiceUserSpotAuthorityPayload({
-        state: 'ready',
-        stableType: 'room',
-        spotId: String(created.spotId),
-        ownerId: s.originalOwner.ownerId,
-        ownerLeaseGeneration: s.originalOwner.leaseGeneration,
-        ownerMeshName: 'play',
-        ownerNodeRid: 'recovery-node',
-        ownerNodeGeneration: 1n
-      })
+      readyPayload: authorityPayload('ready')
     });
     assert.equal(committed.kind, 'committed');
     s.lifecycle.confirmAuthority(key, committed.ready);
@@ -1099,6 +1101,16 @@ for (const pendingPhase of ['local', 'store'])
       nodeLifecycleGeneration: 1n,
       owner: s.originalOwner
     };
+    const authorityPayload = (state) => encodeServiceUserSpotAuthorityPayload({
+        state,
+        stableType: 'game',
+        spotId: otherId,
+        ownerId: s.originalOwner.ownerId,
+        ownerLeaseGeneration: s.originalOwner.leaseGeneration,
+        ownerMeshName: 'play',
+        ownerNodeRid: 'recovery-node',
+        ownerNodeGeneration: 1n
+      });
     const reserved = await s.store.reserve({
       key: { kind: 'user_spot', globalId: otherId },
       intent: {
@@ -1109,7 +1121,7 @@ for (const pendingPhase of ['local', 'store'])
       },
       target,
       capacity: { actors: 0, spots: 1 },
-      creatingPayload: Buffer.from([1])
+      creatingPayload: authorityPayload('creating')
     });
     assert.equal(reserved.kind, 'reserved');
     const committed = await s.store.commit({
@@ -1117,16 +1129,7 @@ for (const pendingPhase of ['local', 'store'])
       reservationId: reserved.reservationId,
       expectedStoreVersion: reserved.creating.storeVersion.value,
       target,
-      readyPayload: encodeServiceUserSpotAuthorityPayload({
-        state: 'ready',
-        stableType: 'game',
-        spotId: otherId,
-        ownerId: s.originalOwner.ownerId,
-        ownerLeaseGeneration: s.originalOwner.leaseGeneration,
-        ownerMeshName: 'play',
-        ownerNodeRid: 'recovery-node',
-        ownerNodeGeneration: 1n
-      })
+      readyPayload: authorityPayload('ready')
     });
     assert.equal(committed.kind, 'committed');
     const otherKey = encodeAuthorityKey('user_spot', otherId),
