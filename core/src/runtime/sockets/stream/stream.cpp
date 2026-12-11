@@ -403,7 +403,7 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
     const size_t payload_size = raw_->size ();
     size_t offset = start_offset_;
     *next_offset_out_ = start_offset_;
-#ifdef ZLINK_HAVE_UDP
+#if defined(ZLINK_HAVE_UDP) || defined(ZLINK_WITH_QUIC_SERVER)
     const auto udp_info = raw_->stream_udp_message_info ();
     if (udp_info.unreliable && (state.stage != pipe_t::stream_packet_state_t::prefix_stage
                                 || state.prefix_used != 0)) {
@@ -535,7 +535,7 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
                             return fail_packet (saved_errno);
                         }
 
-#ifdef ZLINK_HAVE_UDP
+#if defined(ZLINK_HAVE_UDP) || defined(ZLINK_WITH_QUIC_SERVER)
                         if (udp_info.unreliable)
                             header_out.set_stream_udp_message_info (udp_info);
 #endif

@@ -113,10 +113,10 @@ struct command_t
             zlink::pipe_t *pipe;
         } bind;
 
-        //  Sent by pipe writer to inform dormant pipe reader that there
-        //  are messages in the pipe.
+        // The writer signals new input in the pipe or in the STREAM outbox.
         struct
         {
+            bool outbox_wake;
         } activate_read;
 
         //  Sent by pipe reader to return cumulative byte and message credit.

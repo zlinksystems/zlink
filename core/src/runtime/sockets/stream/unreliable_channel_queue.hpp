@@ -34,6 +34,7 @@ inline uint64_t ChannelClockMilliseconds() {
 
 struct ChannelMetrics {
     uint64_t replaced = 0;
+    uint64_t discarded = 0;
     uint64_t expired = 0;
     uint64_t invalid_frame = 0;
     uint64_t stale_sequence = 0;
@@ -54,6 +55,7 @@ public:
     using Sender = std::function<void(const std::vector<uint8_t> &)>;
     static constexpr uint64_t QueueLifetimeMs = 100;
     static constexpr size_t PrefixBytes = 10;
+    static constexpr size_t ChannelCount = size_t (UINT8_MAX) + 1;
 
     // Without a clock a queued frame never expires: it lives until it is replaced, sent or cleared
     // with its connection (the UDP client C ABI).
@@ -81,7 +83,12 @@ public:
 
     // Drops queued frames without sending them. Used when the transport is gone: "latest only,
     // 100 ms lifetime" means a frame that missed its connection is never replayed on a later one.
-    void ClearPending() { pending_.clear(); }
+    void ClearPending() {
+        RecordDiscarded(pending_.size());
+        pending_.clear();
+    }
+
+    void RecordDiscarded(size_t count = 1) { metrics_.discarded += count; }
 
     size_t SendPending(const Sender &send, const std::function<bool()> &can_send = {}) {
         size_t sent = 0;

@@ -50,6 +50,10 @@ function(zlink_add_msquic)
   set(QUIC_LINUX_IOURING_ENABLED OFF)
   set(QUIC_USE_EXTERNAL_OPENSSL ON)
   add_subdirectory(third_party/msquic EXCLUDE_FROM_ALL)
+  target_sources(msquic_core PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/transports/udp/msquic_datagram_limit.c")
+  target_include_directories(msquic_core PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/msquic/src/core")
   # Embedded msquic selects its OpenSSL interface before the external path
   # options. Point that interface at the archives used by the embedding link.
   set_property(TARGET OpenSSLQuic PROPERTY INTERFACE_LINK_LIBRARIES
@@ -69,7 +73,8 @@ function(zlink_add_msquic)
     COMMAND "${CMAKE_LINKER}" -r -d -o "${msquic_object}"
       $<TARGET_OBJECTS:msquic_core> $<TARGET_OBJECTS:msquic_platform>
       $<TARGET_FILE:ZlinkQuicOpenSSL::SSL> $<TARGET_FILE:ZlinkQuicOpenSSL::CRYPTO>
-    COMMAND "${CMAKE_OBJCOPY}" -G MsQuicOpenVersion -G MsQuicClose "${msquic_object}"
+    COMMAND "${CMAKE_OBJCOPY}" -G MsQuicOpenVersion -G MsQuicClose
+      -G zlink_msquic_datagram_max_send_length "${msquic_object}"
     DEPENDS msquic_core msquic_platform
       $<TARGET_OBJECTS:msquic_core> $<TARGET_OBJECTS:msquic_platform>
       "${ZLINK_QUIC_OPENSSL_SSL}" "${ZLINK_QUIC_OPENSSL_CRYPTO}"

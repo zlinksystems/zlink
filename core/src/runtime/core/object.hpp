@@ -78,7 +78,7 @@ class object_t
     void send_attach (zlink::session_base_t *destination_,
                       zlink::i_engine *engine_,
                       bool inc_seqnum_ = true);
-    void send_activate_read (zlink::pipe_t *destination_);
+    void send_activate_read (zlink::pipe_t *destination_, bool outbox_wake_ = false);
     void send_activate_write (zlink::pipe_t *destination_,
                               uint64_t generation_,
                               uint64_t msgs_read_,
@@ -126,7 +126,7 @@ class object_t
     virtual void process_own (zlink::own_t *object_);
     virtual pipe_t *process_attach (zlink::i_engine *engine_);
     virtual void process_bind (zlink::pipe_t *pipe_);
-    virtual void process_activate_read ();
+    virtual void process_activate_read (bool outbox_wake_);
     virtual void process_activate_write (uint64_t generation_,
                                          uint64_t msgs_read_,
                                          uint64_t bytes_read_);

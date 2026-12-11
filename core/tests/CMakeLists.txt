@@ -1369,7 +1369,7 @@ if(WITH_UDP)
 endif()
 
 if(ZLINK_WITH_QUIC_SERVER)
-  foreach(quic_test test_stream_quic_lifetime test_stream_quic_packet)
+  foreach(quic_test test_stream_quic_lifetime test_stream_quic_packet test_stream_quic_datagram)
     add_executable(${quic_test} integration/${quic_test}.cpp)
     target_include_directories(${quic_test} PRIVATE "${ZLINK_CORE_SOURCE_DIR}/src/runtime")
     target_include_directories(${quic_test} SYSTEM PRIVATE

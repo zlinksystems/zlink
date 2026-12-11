@@ -18,7 +18,7 @@ namespace zlink
 //  Per-connection latest-per-channel queue behind zlink_stream_send_unreliable
 //  (#6860). The API thread submits under the socket public API turn; the
 //  connection's io thread takes. A UDP connection drains it as unreliable
-//  datagrams (udp_stream_peer_t). A STREAM-route raw engine (tcp, tls, ws, wss,
+//  datagrams. A STREAM-route raw engine (tcp, tls, ws, wss,
 //  ipc) drains it with take(), which turns one slot into one ordinary STREAM
 //  PACKET: the 10-byte ChannelLayer prefix never reaches a byte-stream wire.
 class stream_unreliable_outbox_t
@@ -45,7 +45,7 @@ class stream_unreliable_outbox_t
             errno = ENOTCONN;
             return -1;
         }
-        if (size_ > max_body) {
+        if (size_ > _max_body) {
             errno = EMSGSIZE;
             return -1;
         }
@@ -80,13 +80,72 @@ class stream_unreliable_outbox_t
     template <typename InitSize>
     bool take_with (msg_t *msg_, bool park_if_empty_, InitSize init_size_)
     {
+        packet_builder_t<InitSize> builder = {this, msg_, &init_size_};
+        return take_pending (builder, park_if_empty_);
+    }
+
+    void set_datagram_limit (size_t wire_limit_)
+    {
+        std::lock_guard<std::mutex> guard (_mutex);
+        const size_t prefix = unreliable::ChannelLayer::PrefixBytes;
+        _max_body = wire_limit_ > prefix ? std::min (max_body, wire_limit_ - prefix) : 0;
+    }
+
+    // A consumed slot with an empty result exceeded the current path limit.
+    bool take_datagram (std::vector<uint8_t> &wire_)
+    {
+        return take_pending ([&] (const auto &next_) -> size_t {
+            if (!next_ (wire_))
+                return 0;
+            if (wire_.size () - unreliable::ChannelLayer::PrefixBytes > _max_body) {
+                _outgoing.RecordDiscarded ();
+                wire_.clear ();
+            }
+            return 1;
+        }, true);
+    }
+
+    void record_discard ()
+    {
+        std::lock_guard<std::mutex> guard (_mutex);
+        _outgoing.RecordDiscarded ();
+    }
+
+    static int init_unreliable_packet (msg_t *msg_, const unreliable::UnreliableFrame &frame_)
+    {
+        if (init_packet (msg_, frame_.body.data (), frame_.body.size (), frame_.header_length,
+                         [] (msg_t *m_, size_t size_) { return m_->init_size (size_); }) != 0)
+            return -1;
+        const zlink_stream_udp_message_info_t info = {
+          0, frame_.sequence, frame_.binding_generation, frame_.channel, 1};
+        msg_->set_stream_udp_message_info (info);
+        return 0;
+    }
+
+  private:
+    template <typename InitSize>
+    static int init_packet (msg_t *msg_, const uint8_t *body_, size_t size_,
+                            uint16_t header_length_, InitSize init_size_)
+    {
+        if (init_size_ (msg_, packet_prefix_bytes + size_) != 0)
+            return -1;
+        auto *data = static_cast<unsigned char *> (msg_->data ());
+        put_uint16 (data, header_length_);
+        put_uint32 (data + 2, static_cast<uint32_t> (size_ - header_length_));
+        if (size_)
+            memcpy (data + packet_prefix_bytes, body_, size_);
+        return 0;
+    }
+
+    template <typename Builder>
+    bool take_pending (Builder builder_, bool park_if_empty_)
+    {
         //  Hot path: a reliable pull asks on every alternate turn. An empty
         //  queue answers without the lock unless the engine is about to park.
         if (!park_if_empty_ && _pending.load (std::memory_order_acquire) == 0)
             return false;
         std::lock_guard<std::mutex> guard (_mutex);
-        packet_builder_t<InitSize> builder = {this, msg_, &init_size_};
-        const size_t taken = _outgoing.SendFromPending (builder);
+        const size_t taken = _outgoing.SendFromPending (builder_);
         _pending.store (_outgoing.PendingCount (), std::memory_order_release);
         if (taken == 1) {
             _engine_parked = false;
@@ -97,6 +156,7 @@ class stream_unreliable_outbox_t
         return false;
     }
 
+  public:
     //  The connection is gone: drop queued slots (never replayed on a later
     //  connection) and fail later submits with ENOTCONN.
     void close ()
@@ -126,20 +186,13 @@ class stream_unreliable_outbox_t
             if (!next_ (wire))
                 return 0;
             const size_t prefix = zlink::unreliable::ChannelLayer::PrefixBytes;
-            const size_t body = wire.size () - prefix;
-            const uint16_t header_length =
-              static_cast<uint16_t> ((static_cast<uint16_t> (wire[8]) << 8) | wire[9]);
-            if ((*init_size) (msg, packet_prefix_bytes + body) != 0)
-                return 0;
-            unsigned char *const data = static_cast<unsigned char *> (msg->data ());
-            put_uint16 (data, header_length);
-            put_uint32 (data + 2, static_cast<uint32_t> (body - header_length));
-            memcpy (data + packet_prefix_bytes, &wire[prefix], body);
-            return 1;
+            return init_packet (msg, wire.data () + prefix, wire.size () - prefix,
+                                get_uint16 (wire.data () + 8), *init_size) == 0;
         }
     };
 
   protected:
+    size_t _max_body = max_body;
     std::mutex _mutex;
     bool _connected = true;
     bool _engine_parked = false;
