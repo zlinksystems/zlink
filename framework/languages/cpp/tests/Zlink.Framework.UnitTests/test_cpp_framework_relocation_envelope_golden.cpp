@@ -84,8 +84,10 @@ int main ()
       {{3, 2, "heartbeat", 5, 6, 1760000000000ULL, 1}},
       {{1, {'s'}, 3, "session-owner", 4, {'c'}, 2}}};
 
-    require (protocol::encode_relocation_envelope (expected) == stream,
+    std::uint32_t encoded_crc = 0;
+    require (protocol::encode_relocation_envelope (expected, &encoded_crc) == stream,
              "v2 encoder must match every golden header and payload byte");
+    require (encoded_crc == crc, "v2 stream encoder must accumulate the golden checksum");
     const auto envelope = protocol::decode_relocation_envelope (stream);
     require (envelope == expected, "v2 decoder must preserve every golden field");
     for (std::size_t split = 0; split <= stream.size (); ++split) {

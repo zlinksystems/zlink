@@ -3,6 +3,7 @@
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
+#include "service-wire-v1.pb.h"
 
 #include "runtime/execution/task_result.hpp"
 #include "runtime/dispatch/owned_task.hpp"
@@ -28,7 +29,6 @@ using mesh_node_host_service_detail::target_actor_authority_payload;
 
 namespace
 {
-namespace terminal_codec = zlink::framework::runtime::protocol::generated::detail;
 
 /* The reservation's immutable creation intent is an Application payload
  * envelope (packet name + content type + serialized body), not the bare
@@ -369,8 +369,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
     }
     if (!joined) {
         const auto failed_envelope =
-          actor_terminal_envelope (terminal_codec::request_terminal_result_t::internalError,
-                                   terminal_codec::framework_error_code_t::actorCreateFailed,
+          actor_terminal_envelope (service::v1::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                   service::v1::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED,
                                    std::nullopt, std::nullopt, std::nullopt);
         const creation_terminal_publication_t failed_publication{operation, failed_envelope,
                                                                  operation_deadline};
@@ -388,9 +388,9 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
         terminal_reply = protocol::application_payload_t{stable_type, "application/octet-stream",
                                                          joined.value ().reply.to_bytes ()};
     const auto envelope = actor_terminal_envelope (
-      terminal_codec::request_terminal_result_t::ok, terminal_codec::framework_error_code_t::none,
-      accepted ? terminal_codec::actor_create_result_t::created
-               : terminal_codec::actor_create_result_t::rejected,
+      service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
+      accepted ? protocol::actor_create_result_t::created
+               : protocol::actor_create_result_t::rejected,
       accepted ? std::make_optional (created) : std::nullopt, terminal_reply);
     const creation_terminal_publication_t publication{operation, envelope, operation_deadline};
     object_creation_completion_t completion;

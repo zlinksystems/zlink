@@ -176,10 +176,15 @@ std::uint64_t make_lifecycle_generation ()
     return value == 0 ? 1 : value;
 }
 
-struct raw_client_server_server_t::control_record_t
+namespace
 {
-    ServiceRecord record;
-};
+bool is_client_server_application (std::size_t frame_count) noexcept
+{
+    // ClientServer admission and liveness controls are header-only.
+    // Application records carry ChannelHeader followed by the body.
+    return frame_count == 2;
+}
+}
 
 raw_client_server_server_t::raw_client_server_server_t (
   raw_client_server_server_options_t options,
@@ -473,7 +478,7 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
     }
     std::optional<result_t<messaging::envelope_header_t>> application_header;
     std::optional<messaging::envelope_header_t> rejection_context;
-    if (received->parts ().size () == 2) {
+    if (is_client_server_application (received->parts ().size ())) {
         application_header.emplace (messaging::envelope_codec_t{}.decode_header (
           received->parts ().front (),
           dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing (),
@@ -492,11 +497,8 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
     }
     if (application_records && !application_records->empty ())
         (void) co_await enqueue_application_records (*application_records, dispatch_options);
-    control_record_t control;
-    const auto &parts = received->parts ();
-    if (parts.empty ()
-        || !protocol::parse_service_record_head (protocol::message_bytes (parts.front ()), control.record)) {
-        if (application_header && !*application_header) {
+    if (application_header) {
+        if (!*application_header) {
             auto rejected = mesh::service_mailbox_record_t::from_received (
               channel_name, mesh::service_mailbox_domain_t::application, std::move (*received));
             const bool admitted = co_await _lane.run_task ([this, &rejected, now] {
@@ -521,35 +523,29 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
         }
         co_return client_server_pump_result_t::protocol_error;
     }
-    co_return co_await _lane.run_task ([this, &received, &control, now] {
-        return process_control_received (*received, control, now);
+    co_return co_await _lane.run_task ([this, &received, now] {
+        return process_control_received (*received, now);
     });
 }
 
 std::optional<client_server_pump_result_t>
 raw_client_server_server_t::consume_control (const zlink::received_t &received)
 {
-    const auto &parts = received.parts ();
-    if (parts.empty ())
-        return client_server_pump_result_t::protocol_error;
-    control_record_t control;
-    if (!protocol::parse_service_record_head (protocol::message_bytes (parts.front ()), control.record)) {
-        if (parts.size () == 1)
-            return client_server_pump_result_t::protocol_error;
+    if (is_client_server_application (received.parts ().size ()))
         return std::nullopt;
-    }
-    if (parts.size () == 2 && messaging::envelope_codec_t{}.decode_header (parts.front ()))
-        return std::nullopt;
-    return process_control_received (received, control,
+    return process_control_received (received,
                                      mesh::service_liveness_registry_t::clock_t::now ());
 }
 
 client_server_pump_result_t raw_client_server_server_t::process_control_received (
   const detail::backend::raw_received_t &received,
-  const control_record_t &parsed,
   mesh::service_liveness_registry_t::clock_t::time_point now)
 {
-    const auto &control = parsed.record;
+    ServiceRecord control;
+    const auto &parts = received.parts ();
+    if (parts.size () != 1
+        || !protocol::parse_service_record_head (protocol::message_bytes (parts.front ()), control))
+        return client_server_pump_result_t::protocol_error;
     const auto source =
       received.routing_id () ? received.routing_id ()->to_bytes () : std::vector<std::uint8_t>{};
     try {

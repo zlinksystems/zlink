@@ -1105,12 +1105,15 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
             && !state->context.augment_frozen (state->seal_attempt.seal.participants)) {
             failed.emplace (relocation_terminal_t::blocked, relocation_reason_t::restore_failed);
         } else {
+            std::uint32_t checksum = 0;
             state->payload =
               encode_envelope (state->seal_attempt.seal.participants, state->context.relocation,
-                               state->context.application_version, state->context.session_bindings);
+                               state->context.application_version, state->context.session_bindings,
+                               &checksum);
             if (!state->payload.empty () && state->payload.size () <= state->encoded_upper_bound)
                 state->manifest =
-                  plan_relocation_payload (state->payload, state->effective_chunk_limit);
+                  plan_relocation_payload (state->payload.size (), state->effective_chunk_limit,
+                                           checksum);
         }
     }
     catch (...) {
@@ -1119,8 +1122,7 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
     }
     if (!failed
         && (state->payload.empty () || state->payload.size () > state->encoded_upper_bound
-            || state->manifest.chunk_count > protocol::relocationChunkCount
-            || state->manifest.total_length > protocol::relocationLogicalBytes))
+            || state->manifest.chunk_count > protocol::service_wire::BOUNDS.relocationChunkCount))
         failed.emplace (relocation_terminal_t::blocked,
                         relocation_reason_t::payload_bound_exceeded);
     if (!failed) {
@@ -1546,7 +1548,8 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
   const std::vector<frozen_object_state_t> &participants,
   const protocol::relocation_id_t &relocation,
   std::uint64_t application_version,
-  const std::vector<relocation_session_binding_t> &session_bindings)
+  const std::vector<relocation_session_binding_t> &session_bindings,
+  std::uint32_t *checksum)
 {
     if (participants.empty () || (relocation.high == 0 && relocation.low == 0))
         return {};
@@ -1555,8 +1558,6 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
         const auto &frozen = *ordered[index];
         if (frozen.owner.key.empty () || frozen.stable_type.empty ()
             || frozen.owner.object_generation == 0 || frozen.owner.authority_owner_generation == 0
-            || frozen.application_state.size ()
-                 > protocol::service_wire::BOUNDS.relocationParticipantStateBytes
             || frozen.pending_application.size () > max_pending_records
             || frozen.timers.size () > max_logical_timers)
             return {};
@@ -1685,7 +1686,7 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
                 }
             }
         }
-        return protocol::encode_relocation_envelope (envelope);
+        return protocol::encode_relocation_envelope (envelope, checksum);
     }
     catch (...) {
         return {};

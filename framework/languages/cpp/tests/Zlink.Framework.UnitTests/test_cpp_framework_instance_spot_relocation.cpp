@@ -23,11 +23,11 @@
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/stateful/relocation_transfer.hpp"
 
-#include <service_wire_pilot_codec.hpp>
-
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -61,46 +61,52 @@ struct test_context_t
     }
 };
 
-// The Ready route, metadata and application bytes from ZLinkInstanceSpotFrozenRecordTest.
-std::vector<std::uint8_t> instance_saved_turn (bool request,
-                                               std::string_view source_rid = "source",
-                                               std::uint64_t generation = 17)
+// The Java Ready route fixture encoded independently with the v2 schema's field tags.
+constexpr std::array<std::string_view, 2> saved_turn_hex{
+  "c201080322bd01080110011ab6010a30122e0a06736f757263651107000000000000001a0c736f757263"
+  "652d6f776e6572200b2a0b736f757263652d726f6f6d12080a060a016b120176327872760a400a3e0a06"
+  "746172676574110d000000000000001a04726f6f6d22230811120c7461726765742d6f776e6572181320"
+  "172a0d73746f72652d76657273696f6e2801110700000000000000180222270a0b726f6f6d2d7061636b"
+  "657412186170706c69636174696f6e2f6f637465742d73747265616d030508",
+  "d701080322d201080110011acb010a30122e0a06736f757263651107000000000000001a0c736f757263"
+  "652d6f776e6572200b2a0b736f757263652d726f6f6d12080a060a016b1201761a0b0900000000000000"
+  "801025200d2a042a020829327872760a400a3e0a06746172676574110d000000000000001a04726f6f6d"
+  "22230811120c7461726765742d6f776e6572181320172a0d73746f72652d76657273696f6e2801110700"
+  "000000000000180322270a0b726f6f6d2d7061636b657412186170706c69636174696f6e2f6f63746574"
+  "2d73747265616d030508"};
+
+constexpr std::array<std::string_view, 2> relay_head_hex{
+  "fa0190020a1209010000000000000011020000000000000010011a2b0a0c736f757263652d6f776e6572"
+  "100b1a01732107000000000000002a0d73746f72652d76657273696f6e20022a101a0e0a04526f6f6d12"
+  "04726f6f6d181132b6010a30122e0a06736f757263651107000000000000001a0c736f757263652d6f77"
+  "6e6572200b2a0b736f757263652d726f6f6d12080a060a016b120176327872760a400a3e0a0674617267"
+  "6574110d000000000000001a04726f6f6d22230811120c7461726765742d6f776e6572181320172a0d73"
+  "746f72652d76657273696f6e2801110700000000000000180222270a0b726f6f6d2d7061636b65741218"
+  "6170706c69636174696f6e2f6f637465742d73747265616d",
+  "fa01a5020a1209010000000000000011020000000000000010011a2b0a0c736f757263652d6f776e6572"
+  "100b1a01732107000000000000002a0d73746f72652d76657273696f6e20022a101a0e0a04526f6f6d12"
+  "04726f6f6d181132cb010a30122e0a06736f757263651107000000000000001a0c736f757263652d6f77"
+  "6e6572200b2a0b736f757263652d726f6f6d12080a060a016b1201761a0b090000000000000080102520"
+  "0d2a042a020829327872760a400a3e0a06746172676574110d000000000000001a04726f6f6d22230811"
+  "120c7461726765742d6f776e6572181320172a0d73746f72652d76657273696f6e280111070000000000"
+  "0000180322270a0b726f6f6d2d7061636b657412186170706c69636174696f6e2f6f637465742d737472"
+  "65616d"};
+
+constexpr std::array<std::uint8_t, 3> instance_payload{3, 5, 8};
+
+std::vector<std::uint8_t> bytes_from_hex (std::string_view value)
 {
-    namespace pb = fw::tests::frozen_pb;
-    pb::FrozenRecord record;
-    auto &source = *record.mutable_source ()->mutable_case_2 ();
-    source.set_source_node_rid (source_rid.data (), source_rid.size ());
-    source.set_source_node_generation (7);
-    source.set_source_owner_id ("source-owner");
-    source.set_source_owner_lease_generation (11);
-    source.set_source_spot_id ("source-room");
-    auto &metadata = *record.mutable_metadata ()->add_items ();
-    metadata.set_key ("k");
-    metadata.set_value ("v");
-    if (request) {
-        record.mutable_operation_id ()->set_high (0x8000000000000000ULL);
-        record.mutable_operation_id ()->set_low (37);
-        record.set_operation_kind (pb::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST);
-        record.mutable_reply_route ()->mutable_case_5 ()->set_reply_route_id (41);
-    }
-    auto &body = *record.mutable_body ()->mutable_case_14 ();
-    auto &ready = *body.mutable_route ()->mutable_case_1 ();
-    ready.set_target_node_rid ("target");
-    ready.set_target_node_generation (13);
-    ready.set_target_spot_id ("room");
-    ready.set_instance_intent (true);
-    auto &authority = *ready.mutable_authority ();
-    authority.set_object_generation (generation);
-    authority.set_owner_id ("target-owner");
-    authority.set_authority_owner_generation (19);
-    authority.set_lease_generation (23);
-    authority.set_store_version ("store-version");
-    body.set_source_node_generation (7);
-    body.set_operation_kind (request ? pb::INSTANCE_OPERATION_KIND_REQUEST
-                                     : pb::INSTANCE_OPERATION_KIND_SEND);
-    body.mutable_payload_descriptor ()->set_packet_name ("room-packet");
-    body.mutable_payload_descriptor ()->set_content_type ("application/octet-stream");
-    return fw::tests::frame_saved_turn (record, std::array<std::uint8_t, 3>{3, 5, 8});
+    const auto bytes = fw::tests::from_hex (value);
+    std::vector<std::uint8_t> result;
+    result.reserve (bytes.size ());
+    for (auto byte : bytes)
+        result.push_back (std::to_integer<std::uint8_t> (byte));
+    return result;
+}
+
+std::vector<std::uint8_t> instance_saved_turn (bool request)
+{
+    return bytes_from_hex (saved_turn_hex[request]);
 }
 
 void check_codec (test_context_t &test, bool request)
@@ -216,6 +222,11 @@ void check_codec (test_context_t &test, bool request)
     require_rejected (fw::tests::frame_saved_turn (invalid, payload),
                       "kind 14 decoder must reject empty authority StoreVersion");
     invalid = header;
+    invalid.mutable_body ()->mutable_case_14 ()->mutable_route ()->mutable_case_1 ()
+      ->clear_instance_intent ();
+    require_rejected (fw::tests::frame_saved_turn (invalid, payload),
+                      "kind 14 decoder must reject a missing Instance intent");
+    invalid = header;
     invalid.mutable_body ()->clear_selected_case ();
     invalid.mutable_body ()->GetReflection ()->MutableUnknownFields (invalid.mutable_body ())
       ->AddLengthDelimited (16, "");
@@ -260,6 +271,7 @@ void check_boundary_values (test_context_t &test)
     boundary_record.record = wire::decode_frozen_record (instance_saved_turn (false));
     stateful::relocation_boundary_checksum_t boundary_checksum;
     boundary_checksum.add (boundary_record);
+    // CRC-32C of the FrozenRecord protobuf in saved_turn_hex[0], excluding framing and payload.
     test.require (boundary_checksum.value () == 0xf90bea10,
                   "cutover checksum must cover only the frozen record bytes");
     test.require (stateful::first_target_attempt_generation == 1,
@@ -340,50 +352,59 @@ void test_instance_spot_relocation (test_context_t &test)
     auto data =
       wire::relocation_data_t{relocation, 1, fence, wire::relocation_role_t::source, object, send};
     const auto send_frames = wire::encode_relocation_service_frames (data);
-    test.require (send_frames.size () == 2 && send_frames[1] == send.application->payload_bytes (),
-                  "Command 31 must write a separate raw payload frame for a zero-ID send");
+    const std::vector<std::uint8_t> expected_payload (instance_payload.begin (),
+                                                       instance_payload.end ());
+    test.require (send_frames == std::vector{bytes_from_hex (relay_head_hex[0]), expected_payload},
+                  "Command 31 send must match the v2 fixture and separate raw payload");
     test.require (receive (data) == replay_result::applied,
                   "Command 31 must accept the zero-ID Instance Spot send");
     data.record = request;
     const auto request_frames = wire::encode_relocation_service_frames (data);
-    test.require (request_frames.size () == 2
-                    && request_frames[1] == request.application->payload_bytes ()
-                    && request_frames[0] != send_frames[0],
-                  "Command 31 must preserve the distinct request identity and raw payload");
+    test.require (request_frames
+                    == std::vector{bytes_from_hex (relay_head_hex[1]), expected_payload},
+                  "Command 31 request must match the v2 fixture and separate raw payload");
     test.require (receive (data) == replay_result::applied,
                   "Command 31 must accept the nonzero Instance Spot request");
     test.require (receive (data, 8) == replay_result::stale_fence,
                   "Command 31 must reject a different sender incarnation");
-    data.sender_role = wire::relocation_role_t::target;
+    fw::tests::frozen_pb::ServiceRecord target_sender;
+    const auto request_head = bytes_from_hex (relay_head_hex[1]);
+    test.require (target_sender.ParseFromArray (request_head.data (),
+                                                 static_cast<int> (request_head.size ())),
+                  "Command 31 sender-role fixture must parse");
+    target_sender.mutable_relocation_data ()->set_sender_role (
+      fw::tests::frozen_pb::RELOCATION_ROLE_TARGET);
+    bool rejected_target_sender = false;
     try {
-        test.require (receive (data) == replay_result::invalid,
-                      "Command 31 must reject the target sender role");
+        wire::validate_service_record (target_sender, 2, expected_payload.size ());
     }
-    catch (const wire::service_wire_error_t &) {
+    catch (const wire::service_wire_validation_error_t &error) {
+        rejected_target_sender = error.rule == "relocation-source-sender";
     }
-    data.sender_role = wire::relocation_role_t::source;
+    test.require (rejected_target_sender, "Command 31 must reject the target sender role");
     ++data.target_attempt_generation;
     test.require (receive (data) == replay_result::not_registered,
                   "Command 31 must reject a different target attempt");
     --data.target_attempt_generation;
-    const auto other_generation = instance_saved_turn (true, "source", 18);
-    data.record = wire::decode_frozen_record (other_generation);
+    auto other_generation = fw::tests::saved_turn_header (instance_saved_turn (true));
+    other_generation.mutable_body ()->mutable_case_14 ()->mutable_route ()->mutable_case_1 ()
+      ->mutable_authority ()->set_object_generation (18);
+    data.record = wire::decode_frozen_record (
+      fw::tests::frame_saved_turn (other_generation, instance_payload));
     test.require (data.record.target && data.record.target->object_generation == 18,
                   "the mismatched record must target a different Spot generation");
     test.require (receive (data) == replay_result::stale_fence,
                   "Command 31 must reject a different Spot incarnation");
-    auto expected_send = send;
-    auto expected_request = request;
-    expected_send.canonical_bytes.clear ();
-    expected_request.canonical_bytes.clear ();
-    test.require (staged == std::vector{expected_send, expected_request},
+    test.require (staged.size () == 2
+                    && wire::encode_frozen_record (staged[0]) == instance_saved_turn (false)
+                    && wire::encode_frozen_record (staged[1]) == instance_saved_turn (true),
                   "only the ordered pair of matching records may enter the boundary batch");
 
     unsigned replies = 0;
     const wire::application_payload_t reply{"room-reply", "application/octet-stream", {9}};
     for (const auto &record : {send, request}) {
         test.require (await_task (dispatch.stage_relocated (
-                        target, {0, wire::encode_frozen_record (record)},
+                        target, {.frozen_record = record},
                         [&] (const auto &response) {
                             if (response) {
                                 ++replies;
@@ -418,7 +439,9 @@ void test_instance_spot_relocation (test_context_t &test)
 
 void test_handoff_native_reply (test_context_t &test)
 {
-    const auto canonical = instance_saved_turn (true, "client");
+    auto saved_header = fw::tests::saved_turn_header (instance_saved_turn (true));
+    saved_header.mutable_source ()->mutable_case_2 ()->set_source_node_rid ("client");
+    const auto canonical = fw::tests::frame_saved_turn (saved_header, instance_payload);
     stateful::turn_record_t turn;
     turn.frozen_record = wire::decode_frozen_record (canonical);
     auto record = std::make_shared<fw::runtime::serial_application_record_t> ();
@@ -767,18 +790,45 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     };
     const auto send = frozen_record (false, send_source);
     const auto request = frozen_record (true, request_source);
-    auto payload =
-      wire::encode_relocation_envelope ({relocation, object, 1, {{1, false, {}}}, {}, {}, {}, {}});
+    wire::relocation_envelope_t envelope{relocation, object, 1, {{1, false, {}}}, {}, {}, {}, {}};
+    if (!use_spot_ingress)
+        envelope.saved_work.push_back ({1, 1, send});
+    std::uint32_t checksum = 0;
+    const auto payload = wire::encode_relocation_envelope (envelope, &checksum);
     if (!use_spot_ingress) {
-        payload = wire::encode_relocation_envelope (
-          {relocation, object, 1, {{1, false, {}}}, {{1, 1, send}}, {}, {}, {}});
-        auto expected = send;
-        expected.canonical_bytes.clear ();
-        test.require (wire::decode_relocation_envelope (payload).saved_work
-                        == std::vector<wire::relocation_envelope_saved_work_t>{{1, 1, expected}},
-                      "saved-work stream must preserve the kind 14 route and application bytes");
+        fw::tests::frozen_pb::RelocationRecordHeader header;
+        auto &root = *header.mutable_root ();
+        root.mutable_relocation ()->set_high (relocation.high);
+        root.mutable_relocation ()->set_low (relocation.low);
+        auto &identity = *root.mutable_object ()->mutable_case_3 ();
+        identity.set_instance_type (object.stable_type);
+        identity.set_spot_id (object.object_id);
+        identity.set_object_generation (object.object_generation);
+        root.set_application_version (1);
+        auto expected = fw::tests::frame_relocation_record (header);
+
+        header.Clear ();
+        header.mutable_application_state ()->set_participant_id (1);
+        const auto participant = fw::tests::frame_relocation_record (header);
+        expected.insert (expected.end (), participant.begin (), participant.end ());
+        auto turn = fw::tests::saved_turn_header (instance_saved_turn (false));
+        auto &sender = *turn.mutable_source ()->mutable_case_2 ();
+        sender.set_source_node_rid (send_source.node_routing_id.data (),
+                                    send_source.node_routing_id.size ());
+        sender.set_source_node_generation (send_source.node_generation);
+        sender.set_source_owner_id (send_source.owner_id);
+        sender.set_source_owner_lease_generation (send_source.lease_generation);
+        auto &authority = *turn.mutable_body ()->mutable_case_14 ()->mutable_route ()
+                             ->mutable_case_1 ()->mutable_authority ();
+        authority.set_object_generation (source_spot.object_generation);
+        authority.set_authority_owner_generation (source_spot.authority_owner_generation);
+        authority.set_lease_generation (target_lease.lease_generation);
+        authority.set_store_version (original.ready.store_version);
+        const auto saved = fw::tests::frame_saved_turn (turn, instance_payload);
+        expected.insert (expected.end (), saved.begin (), saved.end ());
+        test.require (payload == expected, "saved-work stream must match independently framed bytes");
     }
-    const auto manifest = stateful::plan_relocation_payload (payload, 1024);
+    const auto manifest = stateful::plan_relocation_payload (payload.size (), 1024, checksum);
     const wire::relocation_prepare_t prepare{
       relocation,
       stateful::first_target_attempt_generation,

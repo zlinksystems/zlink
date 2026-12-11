@@ -721,8 +721,8 @@ void verify_absent_session_seal ()
     const auto [admitted, result] = submit (seal);
     assert (admitted && result);
     const auto encoded = protocol::encode_session_relocation_sealed (result->sealed);
-    assert (protocol::decode_session_relocation_sealed_43 (encoded).seal_result
-            == protocol::service_wire_pilot_session_seal_result::binding_absent);
+    assert (protocol::decode_session_relocation_sealed (encoded).seal_result
+            == protocol::session_relocation_seal_result_t::binding_absent);
     assert (!local->sessions ().remote_route_sealed (object.key));
     const auto connection = original_connection;
     const auto [error, binding] =
@@ -745,10 +745,10 @@ void verify_absent_session_seal ()
     assert (local->sessions ().unbind (binding).first == stateful::stateful_error_t::none);
     const auto absent_again = host::public_host_runtime_test_access_t::admit_seal (*local, seal);
     assert (absent_again.first && absent_again.second);
-    assert (protocol::decode_session_relocation_sealed_43 (
+    assert (protocol::decode_session_relocation_sealed (
               protocol::encode_session_relocation_sealed (*absent_again.second))
               .seal_result
-            == protocol::service_wire_pilot_session_seal_result::binding_absent);
+            == protocol::session_relocation_seal_result_t::binding_absent);
     const protocol::session_relocation_route_t late_route{
       seal.relocation,
       seal.coordinator,
@@ -778,10 +778,10 @@ void verify_absent_session_seal ()
     assert (!host::public_host_runtime_test_access_t::admit_seal (*local, stale_owner).first);
     const auto sealed = host::public_host_runtime_test_access_t::admit_seal (*local, next_seal);
     assert (sealed.first && sealed.second);
-    assert (protocol::decode_session_relocation_sealed_43 (
+    assert (protocol::decode_session_relocation_sealed (
               protocol::encode_session_relocation_sealed (*sealed.second))
               .seal_result
-            == protocol::service_wire_pilot_session_seal_result::sealed);
+            == protocol::session_relocation_seal_result_t::sealed);
     auto committed = late_route;
     committed.relocation = next_seal.relocation;
     committed.binding_generation = next_binding.binding_generation;
@@ -833,10 +833,10 @@ void verify_absent_session_seal ()
     assert (local->sessions ().unbind (replacement).first == stateful::stateful_error_t::none);
     const auto removed = host::public_host_runtime_test_access_t::admit_seal (*local, next_seal);
     assert (removed.first && removed.second);
-    assert (protocol::decode_session_relocation_sealed_43 (
+    assert (protocol::decode_session_relocation_sealed (
               protocol::encode_session_relocation_sealed (*removed.second))
               .seal_result
-            == protocol::service_wire_pilot_session_seal_result::binding_absent);
+            == protocol::session_relocation_seal_result_t::binding_absent);
     local->close ();
 }
 

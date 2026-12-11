@@ -285,14 +285,10 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                                             fence.source_node_generation, &participant == &primary))
                     co_return std::optional<std::string>{};
                 if (!standalone_actor) {
-                    authority_snapshot_t sealed;
-                    sealed.payload = snapshot->payload;
-                    if (participant.kind == object_kind_t::instance_spot)
-                        authority_relocation_payload_codec_t::project_application_payload (sealed);
                     inventory.push_back ({key,
                                           snapshot->store_version,
                                           authority_generation_transition_t::new_owner,
-                                          std::move (sealed.payload),
+                                          snapshot->payload,
                                           {}});
                 }
                 if (&participant == &primary)
@@ -475,8 +471,6 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                 return false;
             completed = stored->snapshot;
         }
-        if (target.kind == object_kind_t::user_spot)
-            authority_relocation_payload_codec_t::project_application_payload (completed);
         const auto result =
           infrastructure_result ([&] {
               return preserve_source (key, completed,
@@ -637,7 +631,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
         if (!snapshot || kind != object_kind_t::user_spot)
             return std::nullopt;
-        const auto ready = authority_relocation_payload_codec_t::decode_ready_user_spot (*snapshot);
+        const auto ready = runtime::decode_ready_user_spot_authority_payload (snapshot->payload);
         if (!ready || ready->spot_id != key)
             return std::nullopt;
         const auto current = current_owner (*snapshot, kind, key);
@@ -707,9 +701,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             return runtime::encode_user_spot_authority_payload (*payload);
         }
         if (kind == object_kind_t::instance_spot) {
-            auto application = source;
-            authority_relocation_payload_codec_t::project_application_payload (application);
-            auto payload = runtime::decode_instance_spot_authority_payload (application.payload);
+            auto payload = runtime::decode_instance_spot_authority_payload (source.payload);
             if (!payload || payload->state != runtime::instance_spot_authority_state_t::ready
                 || payload->activation_recovery)
                 return std::nullopt;
@@ -1051,8 +1043,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         if (!snapshot)
             return std::nullopt;
         if (!snapshot->aggregate || !snapshot->aggregate->relocation) {
-            if (auto legacy = authority_relocation_payload_codec_t::decode (*snapshot))
-                return legacy;
+            if (auto actor = authority_relocation_payload_codec_t::decode (*snapshot))
+                return actor;
             if (snapshot->allocation.object_kind == placement_object_kind_t::user_spot) {
                 const auto ready =
                   runtime::decode_direct_user_spot_authority_payload (snapshot->payload);

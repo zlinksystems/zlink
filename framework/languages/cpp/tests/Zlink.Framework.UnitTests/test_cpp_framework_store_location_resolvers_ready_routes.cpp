@@ -779,9 +779,15 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ClosingRoutePreservesOwnerFencesWith
                .node_rid = authority.allocation.target.node_rid,
                .node_generation = authority.allocation.target.node_lifecycle_generation});
         else
-            authority.payload = encode_instance_closing_state (
-              {authority.allocation.stable_type, spot_id, authority.object_generation,
-               authority.authority_owner_generation});
+            authority.payload = encode_instance_spot_authority_payload (
+              {.state = instance_spot_authority_state_t::closing,
+               .stable_type = authority.allocation.stable_type,
+               .spot_id = spot_id,
+               .owner_id = owner.owner_id,
+               .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+               .mesh_name = authority.allocation.target.mesh_name,
+               .node_rid = authority.allocation.target.node_rid,
+               .node_generation = authority.allocation.target.node_lifecycle_generation});
         store.set_authority (key.value, authority);
         location_options_t options;
         options.route_cache_max_age = std::chrono::seconds (1);
