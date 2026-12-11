@@ -1035,30 +1035,6 @@ void client_server_location_runtime_t::stop_servers (std::chrono::steady_clock::
             raw->mailbox ().bind_application_dispatch ({}, {});
         if (server->published_descriptor) {
             failures.capture ([&] {
-                const auto raw = server->owner.lock ();
-                if (!raw
-                    || server->published_descriptor->state == framework_runtime_state_t::draining)
-                    return;
-                const auto admission =
-                  raw->revise_descriptor_task (mesh::service_node_state_t::draining, 0)
-                    .result ()
-                    .value ();
-                auto draining =
-                  to_descriptor (admission, {server->published_descriptor->owner_id,
-                                             server->published_descriptor->lease_generation});
-                const auto written =
-                  infrastructure_result ([this, draining, deadline] {
-                      return _locations->descriptor_write_confirmed (
-                        [store = _store, draining] {
-                            return store->update_client_server (draining,
-                                                                location_write_intent_t::renew);
-                        },
-                        std::chrono::steady_clock::now, std::stop_token{}, deadline);
-                  }).value ();
-                if (written)
-                    server->published_descriptor = std::move (draining);
-            });
-            failures.capture ([&] {
                 (void) infrastructure_result ([this, descriptor = *server->published_descriptor,
                                                deadline] {
                     return _locations->descriptor_write_confirmed (
