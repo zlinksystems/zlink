@@ -483,8 +483,8 @@ The control commands this section and §8.2 use are as follows.
 | 36 | `boundSessionSend` | Actor owner → Session owner: Actor→session push | send |
 | 51 | `boundSessionReplaced` | Actor owner → previous Session owner: binding-replacement notification | one-way, at most once |
 | 54 | `boundSessionClose` | Actor owner → Session owner: physical connection close request for the current binding | request/reply, one terminal |
-| 42 | `sessionRelocationSeal` | Relocation coordinator → Session owner: request to install a seal on the relocation-target binding | request |
-| 43 | `sessionRelocationSealed` | Session owner → Relocation coordinator: seal-installation result or exact-binding absence (`sealResult`, §8.3) | reply |
+| 42 | `sessionRelocationSeal` | Relocation coordinator → Session owner: request to install a seal on the relocation-target binding | one-way (send). Record 43 plays the reply role, matched by the relocation participant key (no wire correlation; [wire protocol](../02-channel-transport/06-wire-protocol.en.md) row 42) |
+| 43 | `sessionRelocationSealed` | Session owner → Relocation coordinator: seal-installation result or exact-binding absence (`sealResult`, §8.3) | one-way (send). The coordinator matches it to the pending 42 by participant key and applies only the first one |
 | 44 | `sessionRelocationRoute` | Target runtime or relocation coordinator → Session owner: route apply or abort | one-way (send), no response |
 | 45 | (reserved) | Reserved | Neither sent nor accepted |
 

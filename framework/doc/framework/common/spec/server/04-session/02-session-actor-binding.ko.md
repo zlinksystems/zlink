@@ -404,8 +404,8 @@ Close reply는 transport close terminal을 전달하며, 이 close가 일으킨 
 | 36 | `boundSessionSend` | Actor owner → Session owner: Actor→session push | send |
 | 51 | `boundSessionReplaced` | Actor owner → 이전 Session owner: binding 교체 통지 | one-way, 최대 1회 |
 | 54 | `boundSessionClose` | Actor owner → Session owner: current binding의 physical connection close 요청 | request/reply, terminal 1회 |
-| 42 | `sessionRelocationSeal` | Relocation coordinator → Session owner: 이동 대상 binding에 seal 설치 요청 | request |
-| 43 | `sessionRelocationSealed` | Session owner → Relocation coordinator: seal 설치 결과 또는 exact binding 부재(`sealResult`, §8.3) | reply |
+| 42 | `sessionRelocationSeal` | Relocation coordinator → Session owner: 이동 대상 binding에 seal 설치 요청 | one-way(send). 응답 역할은 43이 relocation participant 키로 맡는다(wire correlation 없음, [wire protocol](../02-channel-transport/06-wire-protocol.ko.md) 42행) |
+| 43 | `sessionRelocationSealed` | Session owner → Relocation coordinator: seal 설치 결과 또는 exact binding 부재(`sealResult`, §8.3) | one-way(send). coordinator는 participant 키로 대기 중인 42에 짝짓고 처음 한 번만 반영한다 |
 | 44 | `sessionRelocationRoute` | Target runtime 또는 relocation coordinator → Session owner: route 적용 또는 abort | one-way(send), 응답 없음 |
 | 45 | (reserved) | Reserved | 보내지도 수락하지도 않는다 |
 
