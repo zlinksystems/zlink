@@ -25,9 +25,15 @@ internal sealed class ZLinkUserSpotOperationTarget(
             ServiceWireCodec.DecodeContext.Empty
         );
 
-    public async ValueTask<UserSpotOperationTerminal> CreateAsync(
+    public ValueTask<UserSpotOperationTerminal> CreateAsync(
         UserSpotCreateOperation operation,
         CancellationToken cancellationToken
+    ) => CreateAsync(operation, cancellationToken, preserveApplicationException: false);
+
+    internal async ValueTask<UserSpotOperationTerminal> CreateAsync(
+        UserSpotCreateOperation operation,
+        CancellationToken cancellationToken,
+        bool preserveApplicationException
     )
     {
         var operationId = new ZLinkCreationOperationId(
@@ -154,8 +160,22 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 && !cancellationToken.IsCancellationRequested
             )
         {
-            return await FailAsync(operation, operationId, reservation, CancellationToken.None)
+            var terminal = await FailAsync(
+                    operation,
+                    operationId,
+                    reservation,
+                    CancellationToken.None
+                )
                 .ConfigureAwait(false);
+            if (
+                preserveApplicationException
+                && terminal.Result == RequestResult.InternalError
+                && terminal.FailureCode == ServiceWireConstants.FrameworkErrorCode.SpotCreateFailed
+            )
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(
+                    ZLinkCreationApplicationException.UnwrapPrimary(exception)
+                );
+            return terminal;
         }
         catch
         {

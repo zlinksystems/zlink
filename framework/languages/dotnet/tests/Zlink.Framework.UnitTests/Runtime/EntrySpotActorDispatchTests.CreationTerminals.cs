@@ -20,6 +20,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("pre-cancel")]
     [InlineData("fence")]
     [InlineData("invalid-envelope")]
+    [InlineData("callback-exception")]
     public async Task UserSpotCreationUsesFencedTerminalOrAbort(string exit)
     {
         var node = new CapturingSpotNode();
@@ -28,10 +29,13 @@ public sealed partial class EntrySpotActorDispatchTests
         var acceptedLate = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var callbackException = new InvalidOperationException("User Spot callback failed.");
         var probe = new BlockingSpotCreateProbe
         {
             Create = async token =>
             {
+                if (exit == "callback-exception")
+                    throw callbackException;
                 if (exit == "cancel")
                     await Task.Delay(Timeout.InfiniteTimeSpan, token);
                 if (exit == "late-accept")
@@ -325,6 +329,36 @@ public sealed partial class EntrySpotActorDispatchTests
                     Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
                         await store.ReadCreationTerminalAsync(operationId)
                     );
+                    break;
+                case "callback-exception":
+                    var localTarget = Assert.IsType<ZLinkUserSpotOperationTarget>(target);
+                    var localFailure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                        localTarget
+                            .CreateAsync(
+                                operation,
+                                cancellation.Token,
+                                preserveApplicationException: true
+                            )
+                            .AsTask()
+                    );
+                    Assert.Same(callbackException, localFailure);
+                    Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
+                        await store.ReadCreationTerminalAsync(operationId)
+                    );
+                    var failedReplay = await target.CreateAsync(
+                        operation with
+                        {
+                            Correlation = 2,
+                        },
+                        cancellation.Token
+                    );
+                    Assert.Equal(RequestResult.InternalError, failedReplay.Result);
+                    Assert.Equal(
+                        ServiceWireConstants.FrameworkErrorCode.SpotCreateFailed,
+                        failedReplay.FailureCode
+                    );
+                    Assert.Null(failedReplay.Completion);
+                    Assert.Equal(1, Assert.Single(node.CreatedSpots).DisposeCount);
                     break;
             }
 
