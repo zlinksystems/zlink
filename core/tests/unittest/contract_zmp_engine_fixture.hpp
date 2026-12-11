@@ -42,12 +42,14 @@ class session_termination_test_access_t
         return count;
     }
     static own_t *owner_of (own_t *child_) { return child_->_owner; }
-    //  True while a session is already terminating (waiting for its pipe
-    //  acknowledgement or past process_term); a second stop would be a
-    //  duplicate termination request.
-    static bool termination_underway (session_base_t *session_)
+    //  Make a socket the owner of a fixture session the way production does
+    //  (own_t::launch_child = set_owner + send_own, minus the plug the fixture
+    //  never needs): the owner is set synchronously before any command exists
+    //  for the session, and ownership is published through the socket mailbox.
+    static void adopt_child (own_t *owner_, own_t *child_)
     {
-        return session_->_pending || session_->is_terminating ();
+        child_->set_owner (owner_);
+        owner_->send_own (owner_, child_);
     }
     static void finish_plug (own_t *object_) { object_->process_seqnum (); }
     static void terminate (own_t *object_) { object_->terminate (); }
@@ -353,6 +355,10 @@ struct contract_zmp_engine_t
         options.linger.store (0);
         options.transport_pair_initiator = false;
         session = new contract_zmp_session_t (&io, core, options, &alive);
+        //  The socket owns its sessions in production; do the same so that a
+        //  termination request is routed through the owner (own_t::terminate ->
+        //  term_req -> process_term_req), which drops a repeated request.
+        zlink::session_termination_test_access_t::adopt_child (core, session);
         std::unique_ptr<zlink::i_asio_transport> transport (new contract_zmp_transport_t (state));
         engine = new zlink::asio_zmp_engine_t (
           descriptor, options, zlink::make_unconnected_bind_endpoint_pair ("unit://memory"),
@@ -367,7 +373,7 @@ struct contract_zmp_engine_t
     }
     ~contract_zmp_engine_t ()
     {
-        if (alive && !zlink::session_termination_test_access_t::termination_underway (session))
+        if (alive)
             session->stop ();
         //  The stop and termination commands are applied by the socket's
         //  command executor, so observe their completion before judging.
