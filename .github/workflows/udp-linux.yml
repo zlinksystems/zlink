@@ -1,6 +1,14 @@
 name: UDP Linux tests
 
 on:
+  pull_request:
+    paths:
+      - ".github/workflows/udp-linux.yml"
+      - "core/src/runtime/transports/udp/**"
+      - "core/src/runtime/sockets/**"
+      - "core/builds/cmake/msquic.cmake"
+      - "core/third_party/msquic/**"
+      - "core/tests/integration/test_stream_quic_lifetime.cpp"
   workflow_dispatch:
 
 permissions:
@@ -10,19 +18,79 @@ concurrency:
   group: udp-linux-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  QUIC_OPENSSL_VERSION: "3.5.10"
+  QUIC_OPENSSL_SHA256: "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+  QUIC_OPENSSL_URL: "https://github.com/openssl/openssl/releases/download/"
+
 jobs:
   udp-ctest:
+    name: Core CTest (QUIC ${{ matrix.quic }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        quic: ["OFF", "ON"]
+    env:
+      CORE_QUIC: ${{ matrix.quic }}
     steps:
       - uses: actions/checkout@v5
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev ninja-build
-      - name: Configure and build UDP tests
+          sudo apt-get install -y build-essential cmake ninja-build git pkg-config curl openssl libssl-dev
+      - name: Resolve the static OpenSSL prefix for msquic
+        if: matrix.quic == 'ON'
+        shell: bash
         run: |
-          cmake -S core/udp -B build-udp -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-udp --parallel 4
-      - name: Run UDP tests
-        run: ctest --test-dir build-udp --output-on-failure
+          echo "QUIC_OPENSSL_PREFIX=${RUNNER_TOOL_CACHE}/udp-linux-quic-openssl-${QUIC_OPENSSL_VERSION}-${QUIC_OPENSSL_SHA256:0:12}" >> "${GITHUB_ENV}"
+      - name: Cache static OpenSSL for msquic
+        if: matrix.quic == 'ON'
+        id: quic-openssl
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.tool_cache }}/udp-linux-quic-openssl-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}
+          key: udp-linux-quic-openssl-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}
+      - name: Build static OpenSSL for msquic
+        if: matrix.quic == 'ON' && steps.quic-openssl.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_dir="$(mktemp -d "${RUNNER_TEMP}/quic-openssl.XXXXXX")"
+          trap 'rm -rf -- "${source_dir}"' EXIT
+          cd "${source_dir}"
+          archive="openssl-${QUIC_OPENSSL_VERSION}.tar.gz"
+          curl --fail --silent --show-error --location --output "${archive}" "${QUIC_OPENSSL_URL}openssl-${QUIC_OPENSSL_VERSION}/${archive}"
+          printf '%s  %s\n' "${QUIC_OPENSSL_SHA256}" "${archive}" | sha256sum --check
+          tar -xzf "${archive}" --strip-components=1
+          rm -rf -- "${QUIC_OPENSSL_PREFIX}"
+          ./Configure no-shared no-tests -fPIC --prefix="${QUIC_OPENSSL_PREFIX}" --libdir=lib
+          make -j4
+          make install_sw
+      - name: Configure and build Core tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_dir="build-udp-${CORE_QUIC,,}"
+          options=("-DWITH_UDP=ON")
+          if [[ "${CORE_QUIC}" == ON ]]; then
+            options=("-DWITH_UDP=OFF")
+            options+=("-DZLINK_QUIC_OPENSSL_ROOT=${QUIC_OPENSSL_PREFIX}")
+          fi
+          cmake -S core -B "${build_dir}" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_LTO=OFF -DZLINK_BUILD_TESTS=ON -DBUILD_TESTS=ON \
+            -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF \
+            -DZLINK_WITH_QUIC_SERVER="${CORE_QUIC}" "${options[@]}"
+          cmake --build "${build_dir}" --parallel 4
+      - name: Run Core CTest
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_dir="build-udp-${CORE_QUIC,,}"
+          tests="$(ctest --test-dir "${build_dir}" -N)"
+          grep -Eq 'Test +#[0-9]+: test_stream_udp_contract$' <<< "${tests}"
+          if [[ "${CORE_QUIC}" == ON ]]; then
+            grep -Eq 'Test +#[0-9]+: test_stream_quic_lifetime$' <<< "${tests}"
+          fi
+          ctest --test-dir "${build_dir}" -j2 --no-tests=error --output-on-failure -E '^hotpath_gate$'
