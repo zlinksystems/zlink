@@ -1197,3 +1197,83 @@ void wake_state_dump (const wake_dump_input_t &in_)
     if (strcmp (in_.stage, "drain_eagain") == 0)
         wake_followup (in_);
 }
+
+//  --- Syscall timing report (#110 probe 8) ---
+//  Printed once at process exit, for failing and passing runs alike. The slow
+//  ring and the counters live in wake_trace.hpp (inline, trivially
+//  destructible), so they are still valid in this static destructor.
+namespace
+{
+const char *const syscall_names[zlink::wake_trace::sys_kinds] = {
+  "recvmsg", "recv", "recvfrom", "sendmsg", "send", "sendto", "kevent",
+  "epoll_wait"};
+
+struct syscall_report_t
+{
+    ~syscall_report_t ()
+    {
+        using namespace zlink::wake_trace;
+        std::string out;
+        char buf[512];
+
+        //  Totals: one line.
+        snprintf (buf, sizeof (buf), "WAKE_SYSCALL_TOTALS pid=%d threshold_ms=%llu",
+                  (int) getpid (),
+                  (unsigned long long) (g_slow_threshold_ns / 1000000ull));
+        out += buf;
+        for (int k = 0; k < sys_kinds; ++k) {
+            unsigned long long calls = 0, total = 0, over = 0, mx = 0;
+            for (size_t i = 0; i < syscall_stripes; ++i) {
+                calls += g_syscall_stripe[i].calls[k].load ();
+                total += g_syscall_stripe[i].total_ns[k].load ();
+                over += g_syscall_stripe[i].over[k].load ();
+                mx = std::max<unsigned long long> (
+                  mx, g_syscall_stripe[i].max_ns[k].load ());
+            }
+            if (calls == 0)
+                continue;
+            snprintf (buf, sizeof (buf),
+                      " %s=calls:%llu,total_ms:%.3f,max_ms:%.3f,over:%llu",
+                      syscall_names[k], calls, total / 1e6, mx / 1e6, over);
+            out += buf;
+        }
+        out += "\n";
+
+        //  Slow calls, oldest first (the ring keeps the last 4096).
+        const uint64_t next = g_syscall_slow_next.load ();
+        const uint64_t first =
+          next > syscall_ring_size ? next - syscall_ring_size : 0;
+        snprintf (buf, sizeof (buf),
+                  "WAKE_SLOW_SYSCALL_BEGIN pid=%d slow_total=%llu printed_from=%llu\n",
+                  (int) getpid (), (unsigned long long) next,
+                  (unsigned long long) first);
+        out += buf;
+        for (uint64_t n = first; n < next; ++n) {
+            const syscall_slot_t &s = g_syscall_ring[n & (syscall_ring_size - 1)];
+            if (s.seq.load (std::memory_order_acquire) != n + 1)
+                continue;
+            snprintf (buf, sizeof (buf),
+                      "WAKE_SLOW_SYSCALL n=%llu kind=%s fd=%d bytes=%u "
+                      "result=%lld errno=%d start_ns=%llu dur_ms=%.3f "
+                      "timeout_ms=%.3f thread=%x\n",
+                      (unsigned long long) n, syscall_names[s.kind], s.fd,
+                      s.bytes, (long long) s.result, s.err,
+                      (unsigned long long) s.start_ns, s.dur_ns / 1e6,
+                      s.aux < 0 ? -1.0 : s.aux / 1e6, s.thread);
+            out += buf;
+        }
+        out += "WAKE_SLOW_SYSCALL_END\n";
+
+        fputs (out.c_str (), stdout);
+        fflush (stdout);
+        const char *dir = getenv ("ZLINK_WAKE_DUMP_DIR");
+        snprintf (buf, sizeof (buf), "%s/wake-syscall-%d.txt",
+                  dir && *dir ? dir : ".", (int) getpid ());
+        if (FILE *f = fopen (buf, "a")) {
+            fputs (out.c_str (), f);
+            fclose (f);
+        }
+    }
+};
+syscall_report_t g_syscall_report;
+}

@@ -5,6 +5,8 @@
 # Round 3 adds outside observers: lo0 tcpdump (probe-logs/lo0.pcap) and 0.25 s
 # netstat / lsof snapshots (netstat.log, lsof.log), marks in marks.txt.
 # Round 6 (phase slots) runs level=min only, 8 runners.
+# Round 8 runs a ZLink-free loopback baseline first (loopback_baseline.cpp) and
+# adds per-syscall timing (WAKE_SYSCALL_TOTALS, WAKE_SLOW_SYSCALL, > 100 ms).
 # Round 7 adds a stall watcher (WAKE_STALL, wake-stack-<pid>-stall.txt), the
 # running handler function per slot, and the test binary in the artifact.
 # Round 5 adds the I/O loop / Asio scheduler / kevent timeline (see
@@ -29,6 +31,16 @@ jobs:
         sample: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v5
+      - name: Loopback baseline (no ZLink, before the test)
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          mkdir -p probe-logs
+          clang++ -O2 -std=c++17 -pthread core/tests/integration/loopback_baseline.cpp -o /tmp/loopback_baseline
+          { uname -m; sysctl -n kern.boottime; } > probe-logs/loopback-baseline.txt 2>&1
+          /tmp/loopback_baseline >> probe-logs/loopback-baseline.txt 2>&1
+          printf 'loopback_rc=%s\n' "$?" | tee -a probe-logs/loopback-baseline.txt
+          grep -E '^LOOPBACK_' probe-logs/loopback-baseline.txt | cut -c1-400
       - name: Build Core tests
         run: |
           set -euo pipefail
@@ -168,7 +180,7 @@ jobs:
             "${{ matrix.sample }}" "$level" "$rc" "$outcome" \
             "$(ls probe-logs/wake-dump-*.txt 2>/dev/null | wc -l | tr -d ' ')" | tee probe-logs/result.txt
           grep -F ":${case_name}:" probe-logs/run-1-first-process.log || true
-          grep -hE '^WAKE_(DUMP|DRAIN_PROFILE|RESAMPLE|STACK|LOOP_GAP|STALL)' probe-logs/run-1-first-process.log | cut -c1-600 || true
+          grep -hE '^WAKE_(DUMP|DRAIN_PROFILE|RESAMPLE|STACK|LOOP_GAP|STALL|SYSCALL_TOTALS|SLOW_SYSCALL)' probe-logs/run-1-first-process.log | cut -c1-600 || true
           # Symbol-count check on the test binary (always) and the binary itself
           # on failure, so atos / nm can be run on the artifact afterwards.
           bin="$(find build -type f -name test_wake_invariants -perm -u+x | head -1)"

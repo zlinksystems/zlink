@@ -25,6 +25,7 @@
 #include <new>
 #include <boost/asio/detail/assert.hpp>
 #include <boost/asio/detail/socket_ops.hpp>
+#include <boost/asio/detail/zlink_wake_probe.hpp>
 #include <boost/asio/error.hpp>
 
 #if defined(BOOST_ASIO_WINDOWS_RUNTIME)
@@ -836,7 +837,9 @@ signed_size_type recv(socket_type s, buf* bufs, size_t count,
   msghdr msg = msghdr();
   msg.msg_iov = bufs;
   msg.msg_iovlen = static_cast<int>(count);
+  ZLINK_ASIO_SYS_BEGIN(zlink_t0);
   signed_size_type result = ::recvmsg(s, &msg, flags);
+  ZLINK_ASIO_SYS_END(zlink_t0, ZLINK_ASIO_SYS_RECVMSG, s, 0, result, 0);
   get_last_error(ec, result < 0);
   return result;
 #endif // defined(BOOST_ASIO_WINDOWS) || defined(__CYGWIN__)
@@ -866,7 +869,9 @@ signed_size_type recv1(socket_type s, void* data, size_t size,
   boost::asio::error::clear(ec);
   return bytes_transferred;
 #else // defined(BOOST_ASIO_WINDOWS) || defined(__CYGWIN__)
+  ZLINK_ASIO_SYS_BEGIN(zlink_t0);
   signed_size_type result = ::recv(s, static_cast<char*>(data), size, flags);
+  ZLINK_ASIO_SYS_END(zlink_t0, ZLINK_ASIO_SYS_RECV, s, size, result, 0);
   get_last_error(ec, result < 0);
   return result;
 #endif // defined(BOOST_ASIO_WINDOWS) || defined(__CYGWIN__)
@@ -1103,7 +1108,9 @@ signed_size_type recvfrom(socket_type s, buf* bufs, size_t count,
   msg.msg_namelen = static_cast<int>(*addrlen);
   msg.msg_iov = bufs;
   msg.msg_iovlen = static_cast<int>(count);
+  ZLINK_ASIO_SYS_BEGIN(zlink_t0);
   signed_size_type result = ::recvmsg(s, &msg, flags);
+  ZLINK_ASIO_SYS_END(zlink_t0, ZLINK_ASIO_SYS_RECVMSG, s, 0, result, 0);
   get_last_error(ec, result < 0);
   *addrlen = msg.msg_namelen;
   return result;
@@ -1115,8 +1122,10 @@ inline signed_size_type call_recvfrom(SockLenType msghdr::*, socket_type s,
     void* data, size_t size, int flags, void* addr, std::size_t* addrlen)
 {
   SockLenType tmp_addrlen = addrlen ? (SockLenType)*addrlen : 0;
+  ZLINK_ASIO_SYS_BEGIN(zlink_t0);
   signed_size_type result = ::recvfrom(s, static_cast<char*>(data), size,
       flags, static_cast<socket_addr_type*>(addr), addrlen ? &tmp_addrlen : 0);
+  ZLINK_ASIO_SYS_END(zlink_t0, ZLINK_ASIO_SYS_RECVFROM, s, size, result, 0);
   if (addrlen)
     *addrlen = (std::size_t)tmp_addrlen;
   return result;
@@ -1321,7 +1330,9 @@ signed_size_type recvmsg(socket_type s, buf* bufs, size_t count,
   msghdr msg = msghdr();
   msg.msg_iov = bufs;
   msg.msg_iovlen = static_cast<int>(count);
+  ZLINK_ASIO_SYS_BEGIN(zlink_t0);
   signed_size_type result = ::recvmsg(s, &msg, in_flags);
+  ZLINK_ASIO_SYS_END(zlink_t0, ZLINK_ASIO_SYS_RECVMSG, s, 0, result, 0);
   get_last_error(ec, result < 0);
   if (result >= 0)
     out_flags = msg.msg_flags;
@@ -1450,7 +1461,9 @@ signed_size_type send(socket_type s, const buf* bufs, size_t count,
 #if defined(BOOST_ASIO_HAS_MSG_NOSIGNAL)
   flags |= MSG_NOSIGNAL;
 #endif // defined(BOOST_ASIO_HAS_MSG_NOSIGNAL)
+  ZLINK_ASIO_SYS_BEGIN(zlink_t0);
   signed_size_type result = ::sendmsg(s, &msg, flags);
+  ZLINK_ASIO_SYS_END(zlink_t0, ZLINK_ASIO_SYS_SENDMSG, s, 0, result, 0);
   get_last_error(ec, result < 0);
   return result;
 #endif // defined(BOOST_ASIO_WINDOWS) || defined(__CYGWIN__)
@@ -1481,8 +1494,10 @@ signed_size_type send1(socket_type s, const void* data, size_t size,
 #if defined(BOOST_ASIO_HAS_MSG_NOSIGNAL)
   flags |= MSG_NOSIGNAL;
 #endif // defined(BOOST_ASIO_HAS_MSG_NOSIGNAL)
+  ZLINK_ASIO_SYS_BEGIN(zlink_t0);
   signed_size_type result = ::send(s,
       static_cast<const char*>(data), size, flags);
+  ZLINK_ASIO_SYS_END(zlink_t0, ZLINK_ASIO_SYS_SEND, s, size, result, 0);
   get_last_error(ec, result < 0);
   return result;
 #endif // defined(BOOST_ASIO_WINDOWS) || defined(__CYGWIN__)
@@ -1680,7 +1695,9 @@ signed_size_type sendto(socket_type s, const buf* bufs,
 #if defined(BOOST_ASIO_HAS_MSG_NOSIGNAL)
   flags |= MSG_NOSIGNAL;
 #endif // defined(BOOST_ASIO_HAS_MSG_NOSIGNAL)
+  ZLINK_ASIO_SYS_BEGIN(zlink_t0);
   signed_size_type result = ::sendmsg(s, &msg, flags);
+  ZLINK_ASIO_SYS_END(zlink_t0, ZLINK_ASIO_SYS_SENDMSG, s, 0, result, 0);
   get_last_error(ec, result < 0);
   return result;
 #endif // defined(BOOST_ASIO_WINDOWS) || defined(__CYGWIN__)
@@ -1691,8 +1708,12 @@ inline signed_size_type call_sendto(SockLenType msghdr::*,
     socket_type s, const void* data, size_t size, int flags,
     const void* addr, std::size_t addrlen)
 {
-  return ::sendto(s, static_cast<char*>(const_cast<void*>(data)), size, flags,
+  ZLINK_ASIO_SYS_BEGIN(zlink_t0);
+  const signed_size_type result = ::sendto(s,
+      static_cast<char*>(const_cast<void*>(data)), size, flags,
       static_cast<const socket_addr_type*>(addr), (SockLenType)addrlen);
+  ZLINK_ASIO_SYS_END(zlink_t0, ZLINK_ASIO_SYS_SENDTO, s, size, result, 0);
+  return result;
 }
 
 signed_size_type sendto1(socket_type s, const void* data,

@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <sys/epoll.h>
 #include <boost/asio/detail/epoll_reactor.hpp>
+#include <boost/asio/detail/zlink_wake_probe.hpp>
 #include <boost/asio/detail/scheduler.hpp>
 #include <boost/asio/detail/throw_error.hpp>
 #include <boost/asio/error.hpp>
@@ -507,7 +508,10 @@ void epoll_reactor::run(long usec, op_queue<operation>& ops)
 
   // Block on the epoll descriptor.
   epoll_event events[128];
+  ZLINK_ASIO_SYS_BEGIN(zlink_t0);
   int num_events = epoll_wait(epoll_fd_, events, 128, timeout);
+  ZLINK_ASIO_SYS_END(zlink_t0, ZLINK_ASIO_SYS_EPOLL_WAIT, epoll_fd_, 0, num_events,
+      timeout < 0 ? -1LL : static_cast<long long>(timeout) * 1000000LL);
 
 #if defined(BOOST_ASIO_ENABLE_HANDLER_TRACKING)
   // Trace the waiting events.

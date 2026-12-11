@@ -69,6 +69,23 @@ extern "C" unsigned zlink_wake_phase (unsigned phase_,
     return zlink::wake_trace::phase_set (phase_);
 }
 
+extern "C" unsigned long long zlink_wake_syscall_begin ()
+{
+    return zlink::wake_trace::now_ns ();
+}
+
+extern "C" void zlink_wake_syscall_end (unsigned kind_, int fd_,
+                                        unsigned long long bytes_,
+                                        long long result_, int err_,
+                                        unsigned long long start_ns_,
+                                        long long aux_)
+{
+    if (kind_ >= zlink::wake_trace::sys_kinds)
+        return;
+    zlink::wake_trace::syscall_record (kind_, fd_, bytes_, result_, err_,
+                                       start_ns_, aux_);
+}
+
 extern "C" unsigned zlink_wake_phase_handler (unsigned phase_, const void *fn_)
 {
     return zlink::wake_trace::phase_set_handler (phase_, fn_);

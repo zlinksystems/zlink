@@ -304,6 +304,93 @@ inline bool loop_event_kept (uint32_t event_)
            || event_ == ev_kevent_enter || event_ == ev_kevent_return;
 }
 
+//  --- Syscall timing (#110 probe 8) ---
+//  Separate lock-free ring for calls over the threshold (default 100 ms,
+//  ZLINK_TEST_WAKE_SLOW_MS overrides for local runs) and striped counters for
+//  every call. Written by I/O threads; read once at process end.
+enum syscall_kind_t
+{
+    sys_recvmsg = 0,
+    sys_recv = 1,
+    sys_recvfrom = 2,
+    sys_sendmsg = 3,
+    sys_send = 4,
+    sys_sendto = 5,
+    sys_kevent = 6,
+    sys_epoll_wait = 7,
+    sys_kinds = 8
+};
+
+struct alignas (64) syscall_slot_t
+{
+    std::atomic<uint64_t> seq;  //  1-based, written last
+    uint64_t start_ns;
+    uint64_t dur_ns;
+    int64_t result;
+    int64_t aux;  //  kevent/epoll timeout ns, -1 infinite, 0 n/a
+    uint32_t bytes;
+    int32_t fd;
+    int32_t err;
+    uint32_t kind;
+    uint32_t thread;
+};
+
+const size_t syscall_ring_size = 1u << 12;
+inline syscall_slot_t g_syscall_ring[syscall_ring_size];
+inline std::atomic<uint64_t> g_syscall_slow_next (0);
+
+const size_t syscall_stripes = 16;
+struct alignas (64) syscall_stripe_t
+{
+    std::atomic<uint64_t> calls[sys_kinds];
+    std::atomic<uint64_t> total_ns[sys_kinds];
+    std::atomic<uint64_t> over[sys_kinds];
+    std::atomic<uint64_t> max_ns[sys_kinds];
+};
+inline syscall_stripe_t g_syscall_stripe[syscall_stripes];
+
+inline uint64_t read_slow_threshold_ns ()
+{
+    const char *v = std::getenv ("ZLINK_TEST_WAKE_SLOW_MS");
+    const long ms = (v && *v) ? std::atol (v) : 100;
+    return static_cast<uint64_t> (ms > 0 ? ms : 100) * 1000000ull;
+}
+inline const uint64_t g_slow_threshold_ns = read_slow_threshold_ns ();
+
+inline void syscall_record (uint32_t kind_, int fd_, uint64_t bytes_,
+                            int64_t result_, int err_, uint64_t start_ns_,
+                            int64_t aux_)
+{
+    const uint64_t dur = now_ns () - start_ns_;
+    const uint32_t tag = this_thread_tag ();
+    syscall_stripe_t &st = g_syscall_stripe[tag & (syscall_stripes - 1)];
+    st.calls[kind_].fetch_add (1, std::memory_order_relaxed);
+    st.total_ns[kind_].fetch_add (dur, std::memory_order_relaxed);
+    uint64_t prev = st.max_ns[kind_].load (std::memory_order_relaxed);
+    while (dur > prev
+           && !st.max_ns[kind_].compare_exchange_weak (
+                prev, dur, std::memory_order_relaxed)) {
+    }
+    const uint64_t allowance = aux_ > 0 ? static_cast<uint64_t> (aux_) : 0;
+    if (dur <= g_slow_threshold_ns + allowance)
+        return;
+    st.over[kind_].fetch_add (1, std::memory_order_relaxed);
+    const uint64_t n =
+      g_syscall_slow_next.fetch_add (1, std::memory_order_relaxed);
+    syscall_slot_t &s = g_syscall_ring[n & (syscall_ring_size - 1)];
+    s.seq.store (0, std::memory_order_relaxed);
+    s.start_ns = start_ns_;
+    s.dur_ns = dur;
+    s.result = result_;
+    s.aux = aux_;
+    s.bytes = static_cast<uint32_t> (bytes_);
+    s.fd = fd_;
+    s.err = err_;
+    s.kind = kind_;
+    s.thread = tag;
+    s.seq.store (n + 1, std::memory_order_release);
+}
+
 inline void record (event_t event_, const void *obj_, uint64_t gen_,
                     uint64_t a_, uint64_t b_, uint64_t c_)
 {
