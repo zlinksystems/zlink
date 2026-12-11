@@ -12,8 +12,7 @@ namespace zlink::framework::runtime::stateful
 // remain with the turn; reading a dispatch view does not rebuild its metadata.
 template <typename Consumer>
 auto with_accepted_application (const turn_record_t &turn,
-                                Consumer &&consumer,
-                                bool capture_flow = true)
+                                Consumer &&consumer)
 {
     if (turn.application_record) {
         const auto &record = *turn.application_record;
@@ -30,7 +29,7 @@ auto with_accepted_application (const turn_record_t &turn,
             throw protocol::service_wire_error_t ("accepted turn has no application payload");
         return std::forward<Consumer> (consumer) (record.kind, *record.application);
     }
-    const auto record = protocol::decode_frozen_record (turn.payload, capture_flow);
+    const auto record = protocol::decode_frozen_record (turn.payload);
     if (!record.application)
         throw protocol::service_wire_error_t ("accepted turn has no application payload");
     return std::forward<Consumer> (consumer) (record.kind, *record.application);

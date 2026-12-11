@@ -69,7 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
 
 namespace
 {
@@ -103,7 +102,7 @@ task_t<std::optional<result_t<void>>> spot_node_runtime_t::validate_actor_join_r
         co_return std::nullopt;
     struct validation_projection_t
     {
-        std::shared_ptr<service::mesh_node_t> native_node;
+        std::shared_ptr<runtime::host::mesh_node_t> native_node;
         bool matches = false;
     };
     const auto projection = co_await state->lane.run_task ([&] {

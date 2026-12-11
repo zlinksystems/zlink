@@ -1140,14 +1140,7 @@ frozen_record_t encode_frozen_application_record (frozen_application_record_t re
 frozen_record_t summarize_frozen_application_record (frozen_application_record_t record);
 /* capture_flow=false (flow-correlation §4): embedded application payload
  * flow pairs are skipped structurally instead of validated/materialized. */
-frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes,
-                                      bool capture_flow = true);
-/* Frozen records are self-delimiting (28 §4.2): decodes exactly one record
- * from the front of `bytes`, reports the consumed byte count, and permits
- * trailing bytes. canonical_bytes retains exactly the consumed range. */
-frozen_record_t decode_frozen_record_prefix (std::span<const std::uint8_t> bytes,
-                                             std::size_t &consumed,
-                                             bool capture_flow = true);
+frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &record);
 user_spot_create_header_t decode_user_spot_create_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_actor_create_header (const actor_create_header_t &record);

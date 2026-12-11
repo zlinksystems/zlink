@@ -501,7 +501,7 @@ maintenance_runtime_t::build_boundary_records (
             for (const auto &turn : batch_participant.records) {
                 if (!turn.application_record)
                     return std::nullopt;
-                auto record = protocol::encode_frozen_application_record (*turn.application_record);
+                auto record = protocol::summarize_frozen_application_record (*turn.application_record);
                 records.push_back ({context.relocation, context.target_attempt_generation,
                                     context.coordinator, protocol::relocation_role_t::source,
                                     object, std::move (record)});
@@ -1616,14 +1616,12 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
                         canonical = *record.frozen_record;
                     else if (record.application_record)
                         canonical =
-                          protocol::encode_frozen_application_record (*record.application_record);
+                          protocol::summarize_frozen_application_record (*record.application_record);
                     else
                         canonical = protocol::decode_frozen_record (record.payload);
                 }
                 catch (const protocol::service_wire_error_t &) {
-                    /* Only canonical service-wire-v1 frozen records exist as
-                     * schema saved work. A non-canonical retained payload is
-                     * not encodable; its accepted boundary still counts. */
+                    // The accepted boundary includes retained turns without saved work.
                     continue;
                 }
                 envelope.saved_work.push_back (
@@ -1750,7 +1748,7 @@ try {
             application_payload_bytes =
               protocol::application_payload_hwm_bytes (*entry.record.application);
         participant.pending_application.push_back (
-          turn_record_t{entry.order, entry.record.canonical_bytes, application_payload_bytes,
+          turn_record_t{entry.order, {}, application_payload_bytes,
                         std::nullopt, entry.record});
     }
 

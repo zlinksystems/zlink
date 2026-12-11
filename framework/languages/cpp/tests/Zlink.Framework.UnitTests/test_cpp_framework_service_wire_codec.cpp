@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/frozen_record_fixture.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
@@ -97,105 +98,107 @@ void put_text16 (std::vector<std::uint8_t> &out, std::string_view value)
     out.insert (out.end (), value.begin (), value.end ());
 }
 
-void put_body16 (std::vector<std::uint8_t> &out, const std::vector<std::uint8_t> &body)
+namespace fixture = zlink::framework::tests;
+namespace frozen_pb = fixture::frozen_pb;
+
+constexpr std::array<std::uint8_t, 2> frozen_payload{1, 2};
+
+frozen_pb::PayloadDescriptor frozen_descriptor ()
 {
-    put_u16 (out, static_cast<std::uint16_t> (body.size ()));
-    out.insert (out.end (), body.begin (), body.end ());
+    frozen_pb::PayloadDescriptor value;
+    value.set_packet_name ("Packet");
+    value.set_content_type ("application/json");
+    return value;
 }
 
-std::vector<std::uint8_t> frozen_payload ()
+frozen_pb::FrozenRecord frozen_source (unsigned kind)
 {
-    std::vector<std::uint8_t> body;
-    put_text8 (body, "Packet");
-    put_text8 (body, "application/json");
-    put_u32 (body, 2);
-    body.push_back (1);
-    body.push_back (2);
-    std::vector<std::uint8_t> result{1};
-    put_u32 (result, static_cast<std::uint32_t> (body.size ()));
-    result.insert (result.end (), body.begin (), body.end ());
-    return result;
-}
-
-void put_actor_ref (std::vector<std::uint8_t> &out, std::string_view actor = "actor")
-{
-    put_text8 (out, actor);
-    put_u64 (out, 3);
-}
-
-void put_spot_ref (std::vector<std::uint8_t> &out, std::string_view spot = "spot")
-{
-    put_text8 (out, spot);
-    put_u64 (out, 4);
-}
-
-void put_actor_route (std::vector<std::uint8_t> &out)
-{
-    put_actor_ref (out);
-    put_text8 (out, "node-t");
-    put_u64 (out, 5);
-    put_u64 (out, 6);
-    put_u64 (out, 7);
-}
-
-void put_spot_route (std::vector<std::uint8_t> &out)
-{
-    put_spot_ref (out);
-    put_text8 (out, "node-t");
-    put_u64 (out, 5);
-    put_u64 (out, 6);
-    put_u64 (out, 7);
-}
-
-std::vector<std::uint8_t> frozen_source (std::uint8_t kind)
-{
-    std::vector<std::uint8_t> body;
-    put_text8 (body, "node-s");
-    put_u64 (body, 8);
-    put_text8 (body, "owner-s");
-    put_u64 (body, 9);
-    if (kind == 2)
-        put_text8 (body, "spot-s");
-    else if (kind == 3 || kind == 4) {
-        put_actor_ref (body, "actor-s");
-        if (kind == 4) {
-            put_text8 (body, "session-s");
-            put_u64 (body, 10);
-            put_u64 (body, 11);
-        }
+    frozen_pb::FrozenRecord record;
+    auto &source = *record.mutable_source ();
+    const auto fill = [] (auto &node) {
+        node.set_source_node_rid ("node-s");
+        node.set_source_node_generation (8);
+        node.set_source_owner_id ("owner-s");
+        node.set_source_owner_lease_generation (9);
+    };
+    switch (kind) {
+        case 1:
+            fill (*source.mutable_case_1 ());
+            break;
+        case 2:
+            fill (*source.mutable_case_2 ());
+            source.mutable_case_2 ()->set_source_spot_id ("spot-s");
+            break;
+        case 3:
+            fill (*source.mutable_case_3 ());
+            source.mutable_case_3 ()->set_source_actor_id ("actor-s");
+            source.mutable_case_3 ()->set_source_actor_object_generation (3);
+            break;
+        case 4:
+            fill (*source.mutable_case_4 ());
+            source.mutable_case_4 ()->set_source_actor_id ("actor-s");
+            source.mutable_case_4 ()->set_source_actor_object_generation (3);
+            source.mutable_case_4 ()->set_source_session_rid ("session-s");
+            source.mutable_case_4 ()->set_source_binding_generation (10);
+            source.mutable_case_4 ()->set_source_session_sequence (11);
+            break;
     }
-    std::vector<std::uint8_t> result{kind};
-    put_body16 (result, body);
-    return result;
+    return record;
 }
 
-std::vector<std::uint8_t> make_frozen_record (std::uint8_t kind,
-                                              std::uint8_t source_kind,
-                                              std::uint32_t operation_kind,
-                                              std::uint64_t operation_low,
-                                              std::optional<std::uint64_t> reply_route,
-                                              std::vector<std::uint8_t> body,
-                                              bool metadata = false)
+void set_frozen_operation (frozen_pb::FrozenRecord &record,
+                           frozen_pb::MeshOperationKind operation,
+                           std::uint64_t id)
 {
-    std::vector<std::uint8_t> result{kind};
-    const auto source = frozen_source (source_kind);
-    result.insert (result.end (), source.begin (), source.end ());
-    result.push_back (metadata ? 1 : 0);
-    if (metadata) {
-        result.push_back (1);
-        result.push_back (1);
-        put_text8 (result, "trace");
-        put_text16 (result, "abc");
+    if (operation != frozen_pb::MESH_OPERATION_KIND_UNSPECIFIED)
+        record.set_operation_kind (operation);
+    if (id != 0) {
+        record.mutable_operation_id ()->set_high (0);
+        record.mutable_operation_id ()->set_low (id);
     }
-    put_u64 (result, 0);
-    put_u64 (result, operation_low);
-    put_u32 (result, operation_kind);
-    std::vector<std::uint8_t> reply;
-    if (reply_route)
-        put_u64 (reply, *reply_route);
-    put_body16 (result, reply);
-    result.insert (result.end (), body.begin (), body.end ());
-    return result;
+}
+
+void add_frozen_metadata (frozen_pb::FrozenRecord &record)
+{
+    auto &item = *record.mutable_metadata ()->add_items ();
+    item.set_key ("trace");
+    item.set_value ("abc");
+}
+
+void fill_frozen_target (auto &target)
+{
+    target.set_target_node_rid ("node-t");
+    target.set_target_node_generation (5);
+    target.set_expected_authority_owner_generation (6);
+    target.set_expected_owner_lease_generation (7);
+}
+
+frozen_pb::SpotRouteFence frozen_spot ()
+{
+    frozen_pb::SpotRouteFence target;
+    fill_frozen_target (target);
+    target.set_spot_id ("spot");
+    target.set_spot_object_generation (4);
+    return target;
+}
+
+frozen_pb::ActorRouteFence frozen_actor ()
+{
+    frozen_pb::ActorRouteFence target;
+    fill_frozen_target (target);
+    target.set_actor_id ("actor");
+    target.set_actor_object_generation (3);
+    return target;
+}
+
+frozen_pb::ActorMembershipSnapshot frozen_membership ()
+{
+    frozen_pb::ActorMembershipSnapshot value;
+    value.set_actor_id ("actor");
+    value.set_actor_object_generation (3);
+    value.set_membership_spot_id ("spot");
+    value.set_membership_spot_object_generation (4);
+    return value;
 }
 
 nlohmann::json load_fixture (const char *path)
@@ -1919,16 +1922,41 @@ int main (int argc, char **argv)
         assert (rejected);
     }
 
+    auto data_record = frozen_source (1);
+    auto &data_source = *data_record.mutable_source ()->mutable_case_1 ();
+    data_source.set_source_node_rid ("n");
+    data_source.set_source_node_generation (1);
+    data_source.set_source_owner_id ("request-source");
+    data_source.set_source_owner_lease_generation (6);
+    set_frozen_operation (data_record, frozen_pb::MESH_OPERATION_KIND_SPOT_REQUEST, 42);
+    data_record.mutable_reply_route ()->mutable_case_3 ()->set_reply_route_id (99);
+    auto &data_body = *data_record.mutable_body ()->mutable_case_6 ();
+    auto &data_target = *data_body.mutable_target_spot ();
+    data_target.set_spot_id ("room");
+    data_target.set_spot_object_generation (1);
+    data_target.set_target_node_rid ("m");
+    data_target.set_target_node_generation (2);
+    data_target.set_expected_authority_owner_generation (7);
+    data_target.set_expected_owner_lease_generation (1);
+    data_body.mutable_payload_descriptor ()->set_packet_name ("ChatRequest");
+    data_body.mutable_payload_descriptor ()->set_content_type ("application/json");
+    const std::string_view data_payload = "{\"id\":1}";
+    const auto frozen_data = fixture::frame_saved_turn (
+      data_record, {reinterpret_cast<const std::uint8_t *> (data_payload.data ()),
+                    data_payload.size ()});
+    std::string relocation_data_hex =
+      "5a4d011f000000000000000004000000000000000500000000000000060b636f6f7264696e61746f720000000000"
+      "000007066e6f64652d61000000000000000b000773746f72652d33010200170673706f742d310000000000000009"
+      "000000000000000a";
+    for (const auto byte : frozen_data) {
+        relocation_data_hex.push_back ("0123456789abcdef"[byte >> 4]);
+        relocation_data_hex.push_back ("0123456789abcdef"[byte & 15]);
+    }
     const std::vector<std::string> relocation_control_golden{
       "5a4d011e000000000000000004000000000000000500000000000000060b636f6f7264696e61746f720000000000"
       "000007066e6f64652d61000000000000000b000773746f72652d33066e6f64652d62000000000000000c0c746172"
       "6765742d6f776e657200000000000000080200170673706f742d310000000000000009000000000000000a02",
-      "5a4d011f000000000000000004000000000000000500000000000000060b636f6f7264696e61746f720000000000"
-      "000007066e6f64652d61000000000000000b000773746f72652d33010200170673706f742d310000000000000009"
-      "000000000000000a06010021016e00000000000000010e726571756573742d736f75726365000000000000000600"
-      "0000000000000000000000000000002a000000030008000000000000006304726f6f6d0000000000000001016d00"
-      "000000000000020000000000000007000000000000000101000000290b4368617452657175657374106170706c69"
-      "636174696f6e2f6a736f6e000000087b226964223a317d",
+      relocation_data_hex,
       "5a4d0122000000000000000004000000000000000500000000000000060b636f6f7264696e61746f720000000000"
       "000007066e6f64652d61000000000000000b000773746f72652d33010200170673706f742d310000000000000009"
       "000000000000000a0000000000000003e3069283",
@@ -2065,97 +2093,112 @@ int main (int argc, char **argv)
     }
 
     std::vector<std::vector<std::uint8_t>> frozen_records;
-    frozen_records.push_back (
-      make_frozen_record (1, 1, 0, 0, std::nullopt, frozen_payload (), true));
-    frozen_records.push_back (make_frozen_record (2, 4, 1, 1, 12, frozen_payload (), true));
-    {
-        std::vector<std::uint8_t> body;
-        put_text8 (body, "channel");
-        const auto payload = frozen_payload ();
-        body.insert (body.end (), payload.begin (), payload.end ());
-        frozen_records.push_back (make_frozen_record (3, 2, 0, 0, std::nullopt, body, true));
-        frozen_records.push_back (make_frozen_record (4, 3, 2, 2, 13, body, true));
-    }
-    {
-        std::vector<std::uint8_t> body;
-        put_spot_route (body);
-        const auto payload = frozen_payload ();
-        body.insert (body.end (), payload.begin (), payload.end ());
-        frozen_records.push_back (make_frozen_record (5, 1, 0, 3, std::nullopt, body, true));
-        frozen_records.push_back (make_frozen_record (6, 4, 3, 4, 14, body, true));
-    }
-    {
-        std::vector<std::uint8_t> body;
-        put_text8 (body, "channel");
-        put_text8 (body, "topic");
-        const auto payload = frozen_payload ();
-        body.insert (body.end (), payload.begin (), payload.end ());
-        frozen_records.push_back (make_frozen_record (7, 2, 0, 0, std::nullopt, body, true));
-    }
-    {
-        std::vector<std::uint8_t> control_body;
-        std::vector<std::uint8_t> snapshot;
-        put_actor_ref (snapshot);
-        put_spot_ref (snapshot);
-        control_body.push_back (1);
-        put_body16 (control_body, snapshot);
-        frozen_records.push_back (make_frozen_record (8, 1, 7, 5, std::nullopt, control_body));
-    }
-    {
-        std::vector<std::uint8_t> body;
-        put_actor_route (body);
-        const auto payload = frozen_payload ();
-        body.insert (body.end (), payload.begin (), payload.end ());
-        frozen_records.push_back (make_frozen_record (9, 3, 0, 6, std::nullopt, body, true));
-        frozen_records.push_back (make_frozen_record (10, 4, 4, 7, 15, body, true));
-    }
-    {
-        std::vector<std::uint8_t> body;
-        put_u32 (body, 0);
-        put_u32 (body, 0);
-        body.push_back (1);
-        const auto payload = frozen_payload ();
-        body.insert (body.end (), payload.begin (), payload.end ());
-        frozen_records.push_back (make_frozen_record (11, 3, 4, 8, 16, body));
-    }
-    {
-        std::vector<std::uint8_t> body{1};
-        std::vector<std::uint8_t> destination;
-        put_text8 (destination, "node-t");
-        put_body16 (body, destination);
-        frozen_records.push_back (make_frozen_record (12, 1, 0, 0, std::nullopt, body));
-    }
-    {
-        std::vector<std::uint8_t> body{4, 1};
-        put_u64 (body, 4);
-        put_u64 (body, 5);
-        body.push_back (2);
-        std::vector<std::uint8_t> object;
-        put_text8 (object, "spot-1");
-        put_u64 (object, 9);
-        put_u64 (object, 10);
-        put_body16 (body, object);
-        put_u32 (body, 0);
-        put_u32 (body, 0);
-        frozen_records.push_back (make_frozen_record (13, 1, 0, 0, std::nullopt, body));
-    }
-    {
-        std::vector<std::uint8_t> body{2};
-        std::vector<std::uint8_t> route;
-        put_text8 (route, "node-t");
-        put_u64 (route, 5);
-        put_text8 (route, "spot-1");
-        put_text8 (route, "mesh");
-        put_text8 (route, "instance-type");
-        put_text8 (route, "descriptor-v1");
-        put_u64 (route, 1000);
-        put_body16 (body, route);
-        put_u64 (body, 8);
-        body.push_back (2);
-        const auto payload = frozen_payload ();
-        body.insert (body.end (), payload.begin (), payload.end ());
-        frozen_records.push_back (make_frozen_record (14, 2, 12, 9, 17, body, true));
-    }
+    auto add = [&] (frozen_pb::FrozenRecord record, bool application = true) {
+        if (application && !record.body ().has_case_11 ())
+            add_frozen_metadata (record);
+        frozen_records.push_back (fixture::frame_saved_turn (
+          record, application ? std::span<const std::uint8_t> (frozen_payload)
+                              : std::span<const std::uint8_t>{}));
+    };
+    auto saved_node_send = frozen_source (1);
+    *saved_node_send.mutable_body ()->mutable_case_1 ()->mutable_payload_descriptor () =
+      frozen_descriptor ();
+    add (saved_node_send);
+    auto saved_node_request = frozen_source (4);
+    set_frozen_operation (saved_node_request, frozen_pb::MESH_OPERATION_KIND_NODE_REQUEST, 1);
+    saved_node_request.mutable_reply_route ()->mutable_case_1 ()->set_reply_route_id (12);
+    *saved_node_request.mutable_body ()->mutable_case_2 ()->mutable_payload_descriptor () =
+      frozen_descriptor ();
+    add (saved_node_request);
+    auto saved_channel_send = frozen_source (2);
+    auto &channel_send_body = *saved_channel_send.mutable_body ()->mutable_case_3 ();
+    channel_send_body.set_channel_name ("channel");
+    *channel_send_body.mutable_payload_descriptor () = frozen_descriptor ();
+    add (saved_channel_send);
+    auto saved_channel_request = frozen_source (3);
+    set_frozen_operation (saved_channel_request, frozen_pb::MESH_OPERATION_KIND_CHANNEL_REQUEST, 2);
+    saved_channel_request.mutable_reply_route ()->mutable_case_2 ()->set_reply_route_id (13);
+    auto &channel_request_body = *saved_channel_request.mutable_body ()->mutable_case_4 ();
+    channel_request_body.set_channel_name ("channel");
+    *channel_request_body.mutable_payload_descriptor () = frozen_descriptor ();
+    add (saved_channel_request);
+    auto saved_spot_send = frozen_source (1);
+    set_frozen_operation (saved_spot_send, frozen_pb::MESH_OPERATION_KIND_UNSPECIFIED, 3);
+    auto &spot_send_body = *saved_spot_send.mutable_body ()->mutable_case_5 ();
+    *spot_send_body.mutable_target_spot () = frozen_spot ();
+    *spot_send_body.mutable_payload_descriptor () = frozen_descriptor ();
+    add (saved_spot_send);
+    auto saved_spot_request = frozen_source (4);
+    set_frozen_operation (saved_spot_request, frozen_pb::MESH_OPERATION_KIND_SPOT_REQUEST, 4);
+    saved_spot_request.mutable_reply_route ()->mutable_case_3 ()->set_reply_route_id (14);
+    auto &spot_request_body = *saved_spot_request.mutable_body ()->mutable_case_6 ();
+    *spot_request_body.mutable_target_spot () = frozen_spot ();
+    *spot_request_body.mutable_payload_descriptor () = frozen_descriptor ();
+    add (saved_spot_request);
+    auto saved_multicast = frozen_source (2);
+    auto &multicast_body = *saved_multicast.mutable_body ()->mutable_case_7 ();
+    multicast_body.set_channel_name ("channel");
+    multicast_body.set_topic ("topic");
+    *multicast_body.mutable_payload_descriptor () = frozen_descriptor ();
+    add (saved_multicast);
+    auto saved_spot_control = frozen_source (1);
+    set_frozen_operation (saved_spot_control, static_cast<frozen_pb::MeshOperationKind> (8), 5);
+    *saved_spot_control.mutable_body ()->mutable_case_8 ()->mutable_control ()
+       ->mutable_case_1 ()->mutable_current () = frozen_membership ();
+    add (saved_spot_control, false);
+    auto saved_actor_send = frozen_source (3);
+    set_frozen_operation (saved_actor_send, frozen_pb::MESH_OPERATION_KIND_UNSPECIFIED, 6);
+    auto &actor_send_body = *saved_actor_send.mutable_body ()->mutable_case_9 ();
+    *actor_send_body.mutable_target_actor () = frozen_actor ();
+    *actor_send_body.mutable_payload_descriptor () = frozen_descriptor ();
+    add (saved_actor_send);
+    auto saved_actor_request = frozen_source (4);
+    set_frozen_operation (saved_actor_request, frozen_pb::MESH_OPERATION_KIND_ACTOR_REQUEST, 7);
+    saved_actor_request.mutable_reply_route ()->mutable_case_4 ()->set_reply_route_id (15);
+    auto &actor_request_body = *saved_actor_request.mutable_body ()->mutable_case_10 ();
+    *actor_request_body.mutable_target_actor () = frozen_actor ();
+    *actor_request_body.mutable_payload_descriptor () = frozen_descriptor ();
+    add (saved_actor_request);
+    auto saved_completion = frozen_source (1);
+    set_frozen_operation (saved_completion, frozen_pb::MESH_OPERATION_KIND_ACTOR_REQUEST, 8);
+    saved_completion.mutable_reply_route ()->mutable_case_4 ()->set_reply_route_id (16);
+    auto &completion_body = *saved_completion.mutable_body ()->mutable_case_11 ();
+    completion_body.set_terminal_result (frozen_pb::REQUEST_TERMINAL_RESULT_OK);
+    *completion_body.mutable_payload_descriptor () = frozen_descriptor ();
+    add (saved_completion);
+    auto saved_send_ready = frozen_source (1);
+    saved_send_ready.mutable_body ()->mutable_case_12 ()->mutable_destination ()
+      ->mutable_case_1 ()->set_target_node_rid ("node-t");
+    add (saved_send_ready, false);
+    auto saved_relocation_control = frozen_source (1);
+    auto &control = *saved_relocation_control.mutable_body ()->mutable_case_13 ()->mutable_control ();
+    control.set_phase (frozen_pb::RELOCATION_PHASE_COMMITTED);
+    control.set_role (frozen_pb::RELOCATION_ROLE_SOURCE);
+    control.mutable_relocation ()->set_high (4);
+    control.mutable_relocation ()->set_low (5);
+    auto &object = *control.mutable_object ()->mutable_case_2 ();
+    object.set_spot_id ("spot-1");
+    object.set_spot_object_generation (9);
+    object.set_expected_authority_owner_generation (10);
+    control.set_terminal_result (frozen_pb::REQUEST_TERMINAL_RESULT_OK);
+    add (saved_relocation_control, false);
+    auto saved_instance_request = frozen_source (2);
+    set_frozen_operation (saved_instance_request, frozen_pb::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST,
+                          9);
+    saved_instance_request.mutable_reply_route ()->mutable_case_5 ()->set_reply_route_id (17);
+    auto &instance_body = *saved_instance_request.mutable_body ()->mutable_case_14 ();
+    auto &cold = *instance_body.mutable_route ()->mutable_case_2 ();
+    cold.set_target_node_rid ("node-t");
+    cold.set_target_node_generation (5);
+    cold.set_target_spot_id ("spot-1");
+    cold.set_target_mesh_name ("mesh");
+    cold.set_stable_type ("instance-type");
+    cold.set_target_descriptor_version ("descriptor-v1");
+    cold.set_deadline_unix_ms (1000);
+    instance_body.set_source_node_generation (8);
+    instance_body.set_operation_kind (frozen_pb::INSTANCE_OPERATION_KIND_REQUEST);
+    *instance_body.mutable_payload_descriptor () = frozen_descriptor ();
+    add (saved_instance_request);
     assert (frozen_records.size () == 14);
     for (std::size_t index = 0; index < frozen_records.size (); ++index) {
         const auto decoded = protocol::decode_frozen_record (frozen_records[index]);
@@ -2266,13 +2309,7 @@ int main (int argc, char **argv)
         }
         assert (rejected);
     }
-    {
-        auto invalid = frozen_records[10];
-        /* completion hasPayload byte follows terminal and failure fields */
-        const auto decoded = protocol::decode_frozen_record (invalid);
-        assert (decoded.kind == protocol::frozen_record_kind_t::completion);
-        invalid.resize (invalid.size () - frozen_payload ().size ());
-        invalid.back () = 2;
+    const auto require_frozen_rejection = [] (const auto &invalid) {
         bool rejected = false;
         try {
             static_cast<void> (protocol::decode_frozen_record (invalid));
@@ -2281,70 +2318,76 @@ int main (int argc, char **argv)
             rejected = true;
         }
         assert (rejected);
+    };
+    {
+        const auto decoded = protocol::decode_frozen_record (frozen_records[10]);
+        assert (decoded.kind == protocol::frozen_record_kind_t::completion);
+        auto invalid = saved_completion;
+        invalid.mutable_body ()->mutable_case_11 ()->clear_payload_descriptor ();
+        require_frozen_rejection (fixture::frame_saved_turn (invalid, frozen_payload));
     }
     {
-        std::vector<std::uint8_t> snapshot;
-        put_actor_ref (snapshot);
-        put_spot_ref (snapshot);
-        for (std::uint8_t lifecycle = 1; lifecycle <= 5; ++lifecycle) {
-            std::vector<std::uint8_t> body{lifecycle};
-            std::vector<std::uint8_t> lifecycle_body;
-            if (lifecycle == 2) {
-                lifecycle_body.push_back (0);
-                put_u16 (lifecycle_body, 0);
-                lifecycle_body.insert (lifecycle_body.end (), snapshot.begin (), snapshot.end ());
-            } else {
-                lifecycle_body.insert (lifecycle_body.end (), snapshot.begin (), snapshot.end ());
-                if (lifecycle == 3)
-                    lifecycle_body.insert (lifecycle_body.end (), snapshot.begin (),
-                                           snapshot.end ());
-            }
-            put_body16 (body, lifecycle_body);
-            const auto frozen = make_frozen_record (8, 1, 0, 0, std::nullopt, body);
-            assert (protocol::encode_frozen_record (protocol::decode_frozen_record (frozen))
-                    == frozen);
-        }
+        const auto snapshot = frozen_membership ();
+        const auto round_trip = [&] (const frozen_pb::ActorControlData &control_case) {
+            auto record = frozen_source (1);
+            *record.mutable_body ()->mutable_case_8 ()->mutable_control () = control_case;
+            const auto bytes = fixture::frame_saved_turn (record);
+            assert (protocol::encode_frozen_record (protocol::decode_frozen_record (bytes))
+                    == bytes);
+        };
+        frozen_pb::ActorControlData lifecycle;
+        *lifecycle.mutable_case_1 ()->mutable_current () = snapshot;
+        round_trip (lifecycle);
+        *lifecycle.mutable_case_2 ()->mutable_current () = snapshot;
+        round_trip (lifecycle);
+        *lifecycle.mutable_case_3 ()->mutable_previous () = snapshot;
+        *lifecycle.mutable_case_3 ()->mutable_current () = snapshot;
+        round_trip (lifecycle);
+        *lifecycle.mutable_case_4 ()->mutable_current () = snapshot;
+        round_trip (lifecycle);
+        *lifecycle.mutable_case_5 ()->mutable_previous () = snapshot;
+        round_trip (lifecycle);
     }
     {
-        for (std::uint8_t destination_kind = 1; destination_kind <= 5; ++destination_kind) {
-            std::vector<std::uint8_t> body{destination_kind};
-            std::vector<std::uint8_t> destination;
-            if (destination_kind == 1)
-                put_text8 (destination, "node-t");
-            else if (destination_kind == 2)
-                put_text8 (destination, "channel");
-            else if (destination_kind == 3)
-                put_spot_route (destination);
-            else {
-                put_actor_route (destination);
-                if (destination_kind == 5)
-                    put_u64 (destination, 12);
-            }
-            put_body16 (body, destination);
-            const auto frozen = make_frozen_record (12, 1, 0, 0, std::nullopt, body);
-            assert (protocol::encode_frozen_record (protocol::decode_frozen_record (frozen))
-                    == frozen);
-        }
+        const auto round_trip = [&] (const frozen_pb::SendReadyDestination &destination) {
+            auto record = frozen_source (1);
+            *record.mutable_body ()->mutable_case_12 ()->mutable_destination () = destination;
+            const auto bytes = fixture::frame_saved_turn (record);
+            assert (protocol::encode_frozen_record (protocol::decode_frozen_record (bytes))
+                    == bytes);
+        };
+        frozen_pb::SendReadyDestination destination;
+        destination.mutable_case_1 ()->set_target_node_rid ("node-t");
+        round_trip (destination);
+        destination.mutable_case_2 ()->set_channel_name ("channel");
+        round_trip (destination);
+        *destination.mutable_case_3 ()->mutable_target_spot () = frozen_spot ();
+        round_trip (destination);
+        *destination.mutable_case_4 ()->mutable_target_actor () = frozen_actor ();
+        round_trip (destination);
+        *destination.mutable_case_5 ()->mutable_target_actor () = frozen_actor ();
+        destination.mutable_case_5 ()->set_binding_generation (12);
+        round_trip (destination);
     }
     {
-        std::vector<std::uint8_t> body{1};
-        std::vector<std::uint8_t> route;
-        put_text8 (route, "node-t");
-        put_u64 (route, 5);
-        put_text8 (route, "spot-1");
-        put_u64 (route, 9);
-        put_text8 (route, "owner-t");
-        put_u64 (route, 10);
-        put_u64 (route, 11);
-        put_text16 (route, "store-1");
-        route.push_back (static_cast<std::uint8_t> (true)); // Ready의 필수 instanceIntent bool8.
-        put_body16 (body, route);
-        put_u64 (body, 8);
-        body.push_back (1);
-        const auto payload = frozen_payload ();
-        body.insert (body.end (), payload.begin (), payload.end ());
-        const auto frozen = make_frozen_record (14, 3, 0, 0, std::nullopt, body, true);
-        assert (protocol::encode_frozen_record (protocol::decode_frozen_record (frozen)) == frozen);
+        auto record = frozen_source (3);
+        add_frozen_metadata (record);
+        auto &body = *record.mutable_body ()->mutable_case_14 ();
+        auto &ready = *body.mutable_route ()->mutable_case_1 ();
+        ready.set_target_node_rid ("node-t");
+        ready.set_target_node_generation (5);
+        ready.set_target_spot_id ("spot-1");
+        ready.set_instance_intent (true);
+        ready.mutable_authority ()->set_object_generation (9);
+        ready.mutable_authority ()->set_owner_id ("owner-t");
+        ready.mutable_authority ()->set_authority_owner_generation (10);
+        ready.mutable_authority ()->set_lease_generation (11);
+        ready.mutable_authority ()->set_store_version ("store-1");
+        body.set_source_node_generation (8);
+        body.set_operation_kind (frozen_pb::INSTANCE_OPERATION_KIND_SEND);
+        *body.mutable_payload_descriptor () = frozen_descriptor ();
+        const auto bytes = fixture::frame_saved_turn (record, frozen_payload);
+        assert (protocol::encode_frozen_record (protocol::decode_frozen_record (bytes)) == bytes);
     }
     {
         auto data = std::get<protocol::relocation_data_t> (decoded_controls[1]);
@@ -2355,70 +2398,36 @@ int main (int argc, char **argv)
           std::get<protocol::relocation_data_t> (protocol::decode_relocation_control (encoded));
         assert (decoded.record == data.record);
     }
-    for (auto invalid : std::vector<std::vector<std::uint8_t>>{
-           [&] {
-               auto value = frozen_records[0];
-               value[0] = 15;
-               return value;
-           }(),
-           [&] {
-               auto value = frozen_records[0];
-               value[1] = 5;
-               return value;
-           }(),
-           make_frozen_record (1, 1, 0, 1, std::nullopt, frozen_payload (), true),
-           make_frozen_record (2, 1, 1, 1, std::nullopt, frozen_payload (), true),
-           [&] {
-               std::vector<std::uint8_t> body;
-               put_u32 (body, 101);
-               put_u32 (body, 0);
-               body.push_back (1);
-               const auto payload = frozen_payload ();
-               body.insert (body.end (), payload.begin (), payload.end ());
-               return make_frozen_record (11, 1, 1, 1, 12, body);
-           }(),
-           [&] {
-               auto value = frozen_records[7];
-               /* Metadata is forbidden for infrastructure records. */
-               const auto source_length = static_cast<std::size_t> ((value[2] << 8) | value[3]);
-               value[4 + source_length] = 1;
-               return value;
-           }()}) {
-        bool rejected = false;
-        try {
-            static_cast<void> (protocol::decode_frozen_record (invalid));
-        }
-        catch (const protocol::service_wire_error_t &) {
-            rejected = true;
-        }
-        assert (rejected);
-    }
     {
-        auto duplicate_metadata = frozen_records[0];
-        const auto source_length =
-          static_cast<std::size_t> ((duplicate_metadata[2] << 8) | duplicate_metadata[3]);
-        const auto metadata_count = 4 + source_length + 2;
-        assert (duplicate_metadata[metadata_count] == 1);
-        duplicate_metadata[metadata_count] = 2;
-        const auto entry_start = metadata_count + 1;
-        const auto key_length = duplicate_metadata[entry_start];
-        const auto value_length_offset = entry_start + 1 + key_length;
-        const auto value_length =
-          static_cast<std::size_t> ((duplicate_metadata[value_length_offset] << 8)
-                                    | duplicate_metadata[value_length_offset + 1]);
-        const auto entry_end = value_length_offset + 2 + value_length;
-        duplicate_metadata.insert (
-          duplicate_metadata.begin () + static_cast<std::ptrdiff_t> (entry_end),
-          duplicate_metadata.begin () + static_cast<std::ptrdiff_t> (entry_start),
-          duplicate_metadata.begin () + static_cast<std::ptrdiff_t> (entry_end));
-        bool rejected = false;
-        try {
-            static_cast<void> (protocol::decode_frozen_record (duplicate_metadata));
-        }
-        catch (const protocol::service_wire_error_t &) {
-            rejected = true;
-        }
-        assert (rejected);
+        auto invalid = saved_node_send;
+        auto *body = invalid.mutable_body ();
+        body->clear_selected_case ();
+        body->GetReflection ()->MutableUnknownFields (body)->AddLengthDelimited (16, "");
+        require_frozen_rejection (fixture::frame_saved_turn (invalid, frozen_payload));
+        invalid = saved_node_send;
+        auto *source = invalid.mutable_source ();
+        source->clear_selected_case ();
+        source->GetReflection ()->MutableUnknownFields (source)->AddLengthDelimited (5, "");
+        require_frozen_rejection (fixture::frame_saved_turn (invalid, frozen_payload));
+        invalid = saved_node_send;
+        set_frozen_operation (invalid, frozen_pb::MESH_OPERATION_KIND_UNSPECIFIED, 1);
+        require_frozen_rejection (fixture::frame_saved_turn (invalid, frozen_payload));
+        invalid = saved_node_request;
+        invalid.clear_reply_route ();
+        require_frozen_rejection (fixture::frame_saved_turn (invalid, frozen_payload));
+        invalid = saved_completion;
+        invalid.mutable_body ()->mutable_case_11 ()->set_terminal_result (
+          frozen_pb::REQUEST_TERMINAL_RESULT_TIMED_OUT);
+        require_frozen_rejection (fixture::frame_saved_turn (invalid, frozen_payload));
+        invalid = saved_spot_control;
+        add_frozen_metadata (invalid);
+        require_frozen_rejection (fixture::frame_saved_turn (invalid));
+        invalid = saved_node_send;
+        add_frozen_metadata (invalid);
+        assert (invalid.metadata ().items_size () == 1);
+        const auto duplicate = invalid.metadata ().items (0);
+        *invalid.mutable_metadata ()->add_items () = duplicate;
+        require_frozen_rejection (fixture::frame_saved_turn (invalid, frozen_payload));
     }
 
     constexpr std::uint64_t probe_id = 0x0102030405060708ULL;

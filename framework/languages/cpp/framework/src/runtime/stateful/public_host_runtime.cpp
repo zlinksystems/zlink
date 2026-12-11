@@ -1228,8 +1228,7 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                                                     std::move (original_header),
                                                     {parts.back ().copy (), {}});
                 });
-          },
-          capture_flow ());
+          });
         delivery->turn = {};
         delivery->turn.sequence = sequence;
         delivery->application_record.reset ();
