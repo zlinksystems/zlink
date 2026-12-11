@@ -44,6 +44,7 @@ import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
@@ -118,7 +119,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkStreamHeader.control(ZLinkSessionClosingControl.NAME);
     private static final String SESSION_CREATION_FAILED = "STREAM session creation failed";
 
-    private static final Duration BOUND_SESSION_REPLACEMENT_CLOSE_DELAY = Duration.ofMillis(100);
     private final ZLinkBackendContext context;
     private final boolean ownsContext;
     private final ZLinkFrameworkRegistration registration;
@@ -1259,7 +1259,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                     scheduleReplacementClose(
                                                             state,
                                                             identity,
-                                                            BOUND_SESSION_REPLACEMENT_CLOSE_DELAY);
+                                                            ZLinkServiceRuntimeRules.BOUND_SESSION_REPLACEMENT_CLOSE_DELAY);
                                                     return null;
                                                 });
                                     });
@@ -1267,11 +1267,11 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     (ignored, failure) -> {
                         if (failure != null) {
                             scheduleReplacementClose(
-                                    state, identity, BOUND_SESSION_REPLACEMENT_CLOSE_DELAY);
+                                    state, identity, ZLinkServiceRuntimeRules.BOUND_SESSION_REPLACEMENT_CLOSE_DELAY);
                         }
                     });
         } catch (RuntimeException rejected) {
-            scheduleReplacementClose(state, identity, BOUND_SESSION_REPLACEMENT_CLOSE_DELAY);
+            scheduleReplacementClose(state, identity, ZLinkServiceRuntimeRules.BOUND_SESSION_REPLACEMENT_CLOSE_DELAY);
         }
     }
 

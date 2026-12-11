@@ -20,6 +20,7 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
@@ -56,7 +57,6 @@ public final class ZLinkActorCreationCoordinator
                 ZLinkInternalMeshNode.ActorCreateOperationHandler {
     private static final long CONFLICT_RETRY_DELAY_MILLIS = 10;
     private static final ZLinkStoreCancellation OPEN = () -> false;
-    private static final Duration TERMINAL_RETENTION = Duration.ofMinutes(5);
 
     private final String meshName;
     private final ZLinkInternalMeshNode node;
@@ -853,7 +853,9 @@ public final class ZLinkActorCreationCoordinator
                 reservation,
                 state,
                 envelope,
-                Instant.ofEpochMilli(Math.addExact(deadlineUnixMs, TERMINAL_RETENTION.toMillis())));
+                Instant.ofEpochMilli(Math.addExact(
+                        deadlineUnixMs,
+                        ZLinkServiceRuntimeRules.ACTOR_CREATION_TERMINAL_RETENTION.toMillis())));
     }
 
     private CompletionStage<ZLinkActorCreateResult> completedResult(
