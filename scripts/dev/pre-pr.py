@@ -374,7 +374,13 @@ def dotnet(temp, selected, results):
             results["dotnet"] = "fail"
         return
     if "dotnet" in selected:
-        ok = job.run("Build native UDP issuer and test reader", *tests)
+        # Run both PostgreSQL steps with the caller's connection and the workflow's
+        # ZLINK_REQUIRE_PG setting, including when an earlier suite failed.
+        postgresql = [name for name in tests if name.startswith("Run PostgreSQL Location Store tests")]
+        ok = job.run("Build native UDP issuer and test reader",
+                     *(name for name in tests if name not in postgresql))
+        for name in postgresql:
+            ok = job.run(name) and ok
     else:
         ok = job.run(*contracts)
     if all(job.outcomes.get(name) is True for name in contracts):

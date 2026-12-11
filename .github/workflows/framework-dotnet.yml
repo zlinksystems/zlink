@@ -77,6 +77,7 @@ env:
   FRAMEWORK_CONTRACT_TESTS: framework/languages/dotnet/tests/Zlink.Framework.ContractTests/Zlink.Framework.ContractTests.csproj
   STREAM_CONNECTOR_TESTS: framework/languages/dotnet/tests/Systems.Zlink.Stream.Connector.Tests/Systems.Zlink.Stream.Connector.Tests.csproj
   REDIS_LOCATION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.Locations.Redis.Tests/Zlink.Framework.Locations.Redis.Tests.csproj
+  POSTGRESQL_LOCATION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.Locations.Postgresql.Tests/Zlink.Framework.Locations.Postgresql.Tests.csproj
   ETCD_LOCATION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/Zlink.Framework.Locations.Etcd.Tests.csproj
   HTTP_CLIENT_TESTS: framework/languages/dotnet/tests/Zlink.HttpClient.UnitTests/Zlink.HttpClient.UnitTests.csproj
   SCHEDULING_REGRESSION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.SchedulingRegressionTests/Zlink.Framework.SchedulingRegressionTests.csproj
@@ -141,6 +142,19 @@ jobs:
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
 
+    services:
+      postgresql:
+        image: ${{ startsWith(matrix.target.name, 'linux-') && 'postgres:18' || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -199,6 +213,14 @@ jobs:
 
       - name: Build framework solution (Release)
         run: bash scripts/ci/framework-dotnet-solution.sh Release
+
+      - name: Export the PostgreSQL test connection
+        if: ${{ startsWith(matrix.target.name, 'linux-') }}
+        shell: bash
+        env:
+          POSTGRESQL_PORT: ${{ job.services.postgresql.ports[5432] }}
+        run: |
+          echo "ZLINK_POSTGRESQL_CONNECTION_STRING=Host=127.0.0.1;Port=$POSTGRESQL_PORT;Username=postgres;Password=postgres;SSL Mode=Disable" >> "$GITHUB_ENV"
 
       # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
       - name: Start Redis for Redis-backed tests
@@ -290,6 +312,12 @@ jobs:
         if: ${{ startsWith(matrix.target.name, 'linux-') }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.REDIS_LOCATION_TESTS }} Debug net8.0
 
+      - name: Run PostgreSQL Location Store tests (Debug, net8.0)
+        if: ${{ startsWith(matrix.target.name, 'linux-') }}
+        env:
+          ZLINK_REQUIRE_PG: '1'
+        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Debug net8.0 'Category!=PostgresqlFailover'
+
       # etcd provider tests use an in-process fake gRPC server; the live-etcd test skips
       # without ZLINK_ETCD_ENDPOINTS (#4077).
       - name: Run etcd Location Store tests (Debug, net8.0)
@@ -311,6 +339,12 @@ jobs:
 
       - name: Run stream connector tests (Release, net10.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Release net10.0
+
+      - name: Run PostgreSQL Location Store tests (Release, net10.0)
+        if: ${{ startsWith(matrix.target.name, 'linux-') }}
+        env:
+          ZLINK_REQUIRE_PG: '1'
+        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover'
 
       - name: Run etcd Location Store tests (Release, net10.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Release net10.0
