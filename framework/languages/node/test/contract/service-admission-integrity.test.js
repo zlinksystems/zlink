@@ -70,35 +70,37 @@ for (const notRequired of [false, true]) {
   }
 }
 
-test('same revision compares the received descriptor bytes before accepting idempotence', () => {
+test('same revision compares parsed descriptor values before accepting idempotence', () => {
   const registry = new ServiceTopologyRegistry(descriptor('local', false));
   const peer = descriptor('peer', false);
-  const original = Buffer.from([1, 2]);
+  peer.channels = [{ name: 'service', weight: 50 }];
   assert.equal(
-    registry.admit(peer, 'route', undefined, undefined, wire.M6aServiceWireCommand.hello, original),
+    registry.admit(peer, 'route', undefined, undefined, wire.M6aServiceWireCommand.hello),
     'admitted'
   );
-  original.fill(0);
+  const { meshName, channels, ...extension } = peer;
+  const equivalent = {
+    ...extension,
+    channels: channels.map(({ name, weight }) => ({ weight, name })),
+    meshName,
+    maintenanceWave: undefined
+  };
+  channels[0].weight = 75;
+  assert.equal(
+    registry.admit(equivalent, 'route', undefined, undefined, wire.M6aServiceWireCommand.admit),
+    'admitted'
+  );
+  let livenessCalls = 0;
   assert.equal(
     registry.admit(
       peer,
       'route',
       undefined,
-      undefined,
-      wire.M6aServiceWireCommand.admit,
-      Buffer.from([1, 2])
-    ),
-    'admitted'
-  );
-  assert.equal(
-    registry.admit(
-      peer,
-      'route',
-      undefined,
-      undefined,
-      wire.M6aServiceWireCommand.hello,
-      Buffer.from([1, 3])
+      () => livenessCalls++,
+      wire.M6aServiceWireCommand.hello
     ),
     'staleDescriptor'
   );
+  assert.equal(registry.routeAdmission('peer').descriptor.channels[0].weight, 50);
+  assert.equal(livenessCalls, 0);
 });
