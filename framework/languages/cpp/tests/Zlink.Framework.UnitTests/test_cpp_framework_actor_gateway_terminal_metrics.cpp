@@ -28,12 +28,41 @@
 #include <future>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <typeindex>
 #include <utility>
 #include <vector>
+
+namespace
+{
+constexpr std::string_view queue_stop_conversion_failure =
+  "private_queue_stop_reply_conversion_failure";
+#ifdef ZLINK_TEST_WRAP_APPLICATION_PAYLOAD_FROM_PARTS
+using zlink::framework::runtime::protocol::application_payload_t;
+thread_local std::atomic_int *reply_conversion_failures = nullptr;
+#endif
+} // namespace
+
+#ifdef ZLINK_TEST_WRAP_APPLICATION_PAYLOAD_FROM_PARTS
+application_payload_t real_from_parts (const application_payload_t::multipart_t &) asm (
+  "__real__ZN5zlink9framework7runtime8protocol21application_payload_t10from_partsERKSt6vectorINS_"
+  "9message_tESaIS5_EE");
+application_payload_t wrap_from_parts (const application_payload_t::multipart_t &) asm (
+  "__wrap__ZN5zlink9framework7runtime8protocol21application_payload_t10from_partsERKSt6vectorINS_"
+  "9message_tESaIS5_EE");
+
+application_payload_t wrap_from_parts (const application_payload_t::multipart_t &parts)
+{
+    if (auto *failures = std::exchange (reply_conversion_failures, nullptr)) {
+        ++*failures;
+        throw std::bad_alloc ();
+    }
+    return real_from_parts (parts);
+}
+#endif
 
 namespace zlink::framework::test::actor_gateway
 {
@@ -78,7 +107,9 @@ int actor_native_terminal_cause (std::string_view cause,
     const bool stale = cause == "stale_target" || cause == "disconnect_stale_target"
                        || cause == "replay_stale_target" || cause == "replay_invalid_context";
     const bool application_failure = cause == "application_not_found";
-    const bool request = cause == "request_no_handler";
+    const bool fail_reply_conversion = cause == queue_stop_conversion_failure;
+    const bool queue_stop = cause == "private_queue_stop" || fail_reply_conversion;
+    const bool request = cause == "request_no_handler" || queue_stop;
     const std::string reason = stale ? "stale_target" : "no_handler";
     auto worker = std::make_shared<rt::offload_executor_t> (1, "terminal-cause");
     node->worker_executor = worker;
@@ -92,6 +123,8 @@ int actor_native_terminal_cause (std::string_view cause,
     context->spot_name = "terminal-spot";
     context->spot_instance = std::make_shared<int> (1);
     context->serial_executor = worker;
+    if (queue_stop)
+        context->execution_mode = user_spot_execution_mode_t::spot_wide;
     context->channel_runtime = test::runtime_failure_fixture<channel_runtime_state_t> ();
     context->channel_runtime->serializers = &serializers;
     node->spot_contexts_by_id.emplace (context->spot_id, spot_context_access_t::create (context));
@@ -109,10 +142,10 @@ int actor_native_terminal_cause (std::string_view cause,
     node->actor_generations.emplace (key, 1);
     node->actor_types_by_id.emplace ("terminal:actor:2799", "player");
     std::atomic_int handler_calls{0};
-    context->handlers.push_back (
-      spot_handler_descriptor_t{spot_handler_kind_t::actor_send, "KnownPacket", "",
-                                std::type_index (typeid (int)), std::type_index (typeid (void)),
-                                std::type_index (typeid (int)), std::type_index (typeid (void))});
+    context->handlers.push_back (spot_handler_descriptor_t{
+      queue_stop ? spot_handler_kind_t::actor_request : spot_handler_kind_t::actor_send,
+      "KnownPacket", "", std::type_index (typeid (int)), std::type_index (typeid (void)),
+      std::type_index (typeid (int)), std::type_index (typeid (void))});
     context->handler_invokers.push_back (
       [&] (void *, void *, service_provider_t &, serializer_registry_t &, const zlink::message_t &,
            const spot_inbound_message_t &) -> task_t<zlink::message_t> {
@@ -176,8 +209,8 @@ int actor_native_terminal_cause (std::string_view cause,
     msg::envelope_header_t header;
     header.kind = request ? msg::message_kind_t::request : msg::message_kind_t::command;
     header.message_name = disconnect ? rt::protocol::session_disconnected_packet_name
-                          : application_failure || stale ? "KnownPacket"
-                                                         : "UnknownPacket";
+                          : application_failure || stale || queue_stop ? "KnownPacket"
+                                                                       : "UnknownPacket";
     header.flow_id = "01890a5d-ac96-774b-bcce-b302099a8057";
     header.flow_origin = flow_origin_t::application;
     header.channel_name = "actor";
@@ -194,6 +227,7 @@ int actor_native_terminal_cause (std::string_view cause,
                      .to_string ()
                  : std::string ("payload");
     record.application_record = accepted_actor_fifo_record (fence, 1, header, payload);
+    const auto accepted_identity = std::weak_ptr (record.application_record);
     record.retain_mailbox_reservation = [&] {
         ++retained;
         // Host invokes this only after the Actor queue has taken this record.
@@ -213,6 +247,34 @@ int actor_native_terminal_cause (std::string_view cause,
     std::atomic_int takes{0};
     record.before_application_handler = [] {};
     spot_node_runtime_t spots (node);
+    std::shared_ptr<rt::serial_execution_queue_t> actor_queue;
+    std::atomic_int shutdown_replies{0}, failed_replies{0}, conversion_failures{0};
+    if (queue_stop) {
+        actor_queue = spots.actor_application_queue (actor.actor_id ().value ()).result ().value ();
+        assert (actor_queue);
+        record.reply_token.host = runtime->native_node ().weak_from_this ();
+        // Exercise a returned claim in the fault case, when dispatch settlement
+        // leaves the reply terminal with the Actor queue.
+        if (!fail_reply_conversion)
+            record.application_record->transferred = [] {};
+        record.application_record->native_reply =
+          [&] (std::optional<rt::protocol::application_payload_t> reply) {
+              const auto count = ++terminals;
+              if (reply) {
+                  const auto decoded = decode_actor_reply (
+                    msg::message_parts_t (rt::protocol::decode_application_parts (*reply)));
+                  if (!decoded && decoded.error_kind () == framework_error_kind_t::shutting_down)
+                      ++shutdown_replies;
+              } else
+                  ++failed_replies;
+              if (count == 1)
+                  terminal.set_value ();
+              return true;
+          };
+        record.complete_stateful_dispatch = [accepted = record.application_record] {
+            accepted->settle_native_dispatch ();
+        };
+    }
     if (forwarded) {
         auto target_fence = fence;
         target_fence.target_node_routing_id = zlink::routing_id_t::from ("next-owner").to_bytes ();
@@ -275,6 +337,15 @@ int actor_native_terminal_cause (std::string_view cause,
                                                  ++takes;
                                                  dispatch (owner, record,
                                                            std::move (encoded).take_items (), {});
+                                                 // Close after intake builds the cancellation
+                                                 // callback and before the FIFO admits the item.
+                                                 if (queue_stop)
+                                                     actor_queue->cancel_pending ();
+#ifdef ZLINK_TEST_WRAP_APPLICATION_PAYLOAD_FROM_PARTS
+                                                 if (fail_reply_conversion)
+                                                     reply_conversion_failures =
+                                                       &conversion_failures;
+#endif
                                                  return true;
                                              })
                      .result ()
@@ -295,7 +366,8 @@ int actor_native_terminal_cause (std::string_view cause,
         assert (completed.wait_for (5s) == std::future_status::ready);
         auto backlog = spots.take_actor_handoff_backlog (actor);
         assert (backlog.size () == 1);
-        assert (backlog.front ().application_record == record.application_record);
+        assert (backlog.front ().application_record
+                && backlog.front ().application_record == accepted_identity.lock ());
         assert (backlog.front ().packet_name == header.message_name);
         assert (!backlog.front ().is_request);
         {
@@ -321,6 +393,20 @@ int actor_native_terminal_cause (std::string_view cause,
     location.stop ();
     worker->drain ();
     node->worker_executor.reset ();
+    if (queue_stop) {
+        std::cout << "cause=" << cause << " accepted=" << accepted << " terminal_ready=" << ready
+                  << " drained=" << drained << " takes=" << takes << " terminals=" << terminals
+                  << " shutting_down_replies=" << shutdown_replies
+                  << " failed_replies=" << failed_replies
+                  << " conversion_failures=" << conversion_failures << " handler=" << handler_calls
+                  << std::endl;
+        return accepted && ready && drained && actor_queue->closed () && takes == 1
+                   && terminals == 1 && shutdown_replies == !fail_reply_conversion
+                   && failed_replies == fail_reply_conversion
+                   && conversion_failures == fail_reply_conversion && handler_calls == 0
+                 ? 0
+                 : 2;
+    }
     unsigned reported = 0;
     unsigned opposite_cause = 0;
     for (const auto &event : errors) {
@@ -390,3 +476,11 @@ int actor_native_terminal_cause (std::string_view cause,
              : 1;
 }
 } // namespace zlink::framework::test::actor_gateway
+
+#ifdef ZLINK_TEST_WRAP_APPLICATION_PAYLOAD_FROM_PARTS
+int main ()
+{
+    return zlink::framework::test::actor_gateway::actor_native_terminal_cause (
+      queue_stop_conversion_failure, zlink::framework::message_flow_log_mode_t::normal, true);
+}
+#endif

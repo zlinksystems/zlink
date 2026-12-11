@@ -75,7 +75,6 @@ import {
   type ReadyRecord,
   type ReceiveRecord
 } from '../foundation/service-runtime-contracts';
-import { zlinkMetadataByteLength, zlinkSerialWorkOptions } from '../execution/serial-work-size';
 import { ZLinkConfigurationException } from '../configuration';
 import { releaseApplicationJobPermitBeforeHandler } from '../application-jobs/application-job-queue-scope';
 import {
@@ -1989,10 +1988,6 @@ export class DefaultZLinkSpotManager {
           }
         : {}),
       metadata: envelope.header.metadata,
-      workOptions: zlinkSerialWorkOptions(
-        envelope.payload.byteLength,
-        record.applicationMetadata?.byteLength ?? zlinkMetadataByteLength(envelope.header.metadata)
-      )
     };
     flowIfEnabled(tracer, ZLinkMessageFlowOutcome.Received, undefined, inboundFlow?.flowId)?.trace({
       outcome: ZLinkMessageFlowOutcome.Received,
@@ -2156,11 +2151,6 @@ export class DefaultZLinkSpotManager {
                       error
                     )
                 : undefined,
-            workOptions: zlinkSerialWorkOptions(
-              envelope.payload.byteLength,
-              record.applicationMetadata?.byteLength ??
-                zlinkMetadataByteLength(envelope.header.metadata)
-            )
           };
           // Spot messaging §7 step 3: an Instance intent request that reaches an
           // incarnation whose Close ended admission is refused before admission

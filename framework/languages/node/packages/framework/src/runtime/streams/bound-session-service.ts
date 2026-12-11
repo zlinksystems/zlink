@@ -4,7 +4,12 @@ import {
 } from '../framework-errors-internal';
 import { ZLinkBufferMessage as ZLinkBindingMessage } from '../backend/runtime-message';
 import type { ActorRef } from '../../contracts';
-import { ZLinkSubmitStatus, type ZLinkSubmitResult } from '../messaging/submission-result';
+import {
+  ZLinkSubmitStatus,
+  classifySubmitResult,
+  type ZLinkSubmitResult
+} from '../messaging/submission-result';
+import { SubmitResult } from '../backend/runtime-values';
 import type { Message } from '../../contracts/Common/Message';
 import { throwIfAborted } from '../abort';
 import type { ZLinkBackendActorRef, ZLinkBackendActorSessionNode } from '../backend/contracts';
@@ -154,7 +159,7 @@ export class ZLinkBoundSessionService {
             unreliableChannel,
             generation
           )(frame);
-        })) ?? { status: ZLinkSubmitStatus.TargetNotFound }
+        })) ?? classifySubmitResult(SubmitResult.NotConnected, 'Actor bound-session send')
       );
     } finally {
       frame.close();

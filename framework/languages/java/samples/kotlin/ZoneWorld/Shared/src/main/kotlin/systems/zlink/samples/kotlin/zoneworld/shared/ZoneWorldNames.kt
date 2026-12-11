@@ -1,6 +1,8 @@
 package systems.zlink.samples.kotlin.zoneworld.shared
 
 object ZoneWorldNames {
+    fun d1ScenarioPlayerIdPrefix(zoneId: String) = "d1-$zoneId"
+
     const val MESH = "zoneworld.mesh"
     const val ZONE_CHANNEL = "zoneworld.zones"
     const val BROADCAST_CHANNEL = "zoneworld.broadcast"
