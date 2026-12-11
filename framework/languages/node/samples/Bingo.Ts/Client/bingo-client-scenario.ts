@@ -7,22 +7,23 @@ import {
 } from '../Shared/Contracts/messages';
 import {
   AuthenticateReq,
-  MatchBingoReq,
-  ObserveBingoEventsReq,
-  StopObservingBingoEventsReq,
-  SubmitBingoCardReq
-} from '../Shared/Contracts/bingo-messages.generated';
-import type {
   AuthenticateRes,
+  BingoGameEndedNotify,
+  BingoGameStartedNotify,
+  BingoNumberDrawnNotify,
   BingoRewardAnnouncedNotify,
+  MatchBingoReq,
   MatchBingoRes,
-  NumberDrawnNotify,
+  ObserveBingoEventsReq,
   ObserveBingoEventsRes,
   PlayerJoinedNotify,
-  StateEnvelope,
+  StopObservingBingoEventsReq,
   StopObservingBingoEventsRes,
+  SubmitBingoCardReq,
   SubmitBingoCardRes
-} from '../Shared/Contracts/messages';
+} from '../Shared/Contracts/bingo-messages.generated';
+import type { NumberDrawnNotify, StateEnvelope } from '../Shared/Contracts/messages';
+import { fromProto, type ProtobufType } from '@zlink-systems/framework-codec-protobuf';
 import { zlinkStreamAssert } from '@zlink-systems/stream-connector';
 import type { ZlinkStreamConnector, ZlinkStreamMessage } from '@zlink-systems/stream-connector';
 
@@ -57,15 +58,15 @@ class BingoClientScenario {
     const client1Auth = await client1
       .request(new AuthenticateReq({ accessToken: BingoSamplePlayers.player1 }))
       .packetName(PacketNames.authenticateReq)
-      .submit<AuthenticateRes>(signal);
+      .submit(AuthenticateRes, signal);
     const client2Auth = await client2
       .request(new AuthenticateReq({ accessToken: BingoSamplePlayers.player2 }))
       .packetName(PacketNames.authenticateReq)
-      .submit<AuthenticateRes>(signal);
+      .submit(AuthenticateRes, signal);
     const observerAuth = await observer
       .request(new AuthenticateReq({ accessToken: BingoSamplePlayers.observer }))
       .packetName(PacketNames.authenticateReq)
-      .submit<AuthenticateRes>(signal);
+      .submit(AuthenticateRes, signal);
 
     zlinkStreamAssert.ensure(
       client1Auth.actorId === BingoSamplePlayers.player1,
@@ -85,7 +86,7 @@ class BingoClientScenario {
       client1
         .request(new MatchBingoReq({ mode: 'two-player' }))
         .packetName(PacketNames.matchBingoReq)
-        .submit<MatchBingoRes>(signal),
+        .submit(MatchBingoRes, signal),
       client1.expectNone<PlayerJoinedNotify>(PacketNames.playerJoinedNotify).within(250).run(signal)
     ]);
 
@@ -110,31 +111,27 @@ class BingoClientScenario {
     const observed = await observer
       .request(new ObserveBingoEventsReq({ roomId: client1MatchRes.roomId }))
       .packetName(PacketNames.observeBingoEventsReq)
-      .submit<ObserveBingoEventsRes>(signal);
+      .submit(ObserveBingoEventsRes, signal);
     zlinkStreamAssert.ensure(observed.subscribed, 'Sample scenario assertion failed.');
-    const observerRewardTask = observer
-      .waitFor<BingoRewardAnnouncedNotify>(PacketNames.rewardAnnouncedNotify)
-      .where((message) => message.payload.roomId === client1MatchRes.roomId)
-      .submit(signal);
+    const observerRewardTask = waitForNotification(
+      observer, BingoRewardAnnouncedNotify, signal,
+      (message) => message.roomId === client1MatchRes.roomId
+    );
 
     // 4-6. player-2 joins the same room; player-1 observes join and both clients observe start.
-    const client1SawClient2Join = client1
-      .waitFor<PlayerJoinedNotify>(PacketNames.playerJoinedNotify)
-      .where((message) => message.payload.actorId === client2Auth.actorId)
-      .submit(signal);
+    const client1SawClient2Join = waitForNotification(
+      client1, PlayerJoinedNotify, signal,
+      (message) => message.actorId === client2Auth.actorId
+    );
     // --8<-- [start:doc-e2e-multi-wait]
-    const client1StartedTask = client1
-      .waitFor<StateEnvelope>(PacketNames.gameStartedNotify)
-      .submit(signal);
-    const client2StartedTask = client2
-      .waitFor<StateEnvelope>(PacketNames.gameStartedNotify)
-      .submit(signal);
+    const client1StartedTask = waitForNotification(client1, BingoGameStartedNotify, signal);
+    const client2StartedTask = waitForNotification(client2, BingoGameStartedNotify, signal);
     // --8<-- [end:doc-e2e-multi-wait]
     const [client2MatchRes] = await Promise.all([
       client2
         .request(new MatchBingoReq({ mode: 'two-player' }))
         .packetName(PacketNames.matchBingoReq)
-        .submit<MatchBingoRes>(signal),
+        .submit(MatchBingoRes, signal),
       client2.expectNone<PlayerJoinedNotify>(PacketNames.playerJoinedNotify).within(250).run(signal)
     ]);
 
@@ -213,7 +210,7 @@ class BingoClientScenario {
         })
       )
       .packetName(PacketNames.submitBingoCardReq)
-      .submit<SubmitBingoCardRes>(signal);
+      .submit(SubmitBingoCardRes, signal);
 
     zlinkStreamAssert.ensure(
       stateOf(client2Card).status === BingoRoomStatus.Running,
@@ -236,12 +233,8 @@ class BingoClientScenario {
         client2: waitForDraw(client2, drawSeq, drawWaitController.signal)
       };
     });
-    const client1EndedTask = client1
-      .waitFor<StateEnvelope>(PacketNames.gameEndedNotify)
-      .submit(signal);
-    const client2EndedTask = client2
-      .waitFor<StateEnvelope>(PacketNames.gameEndedNotify)
-      .submit(signal);
+    const client1EndedTask = waitForNotification(client1, BingoGameEndedNotify, signal);
+    const client2EndedTask = waitForNotification(client2, BingoGameEndedNotify, signal);
 
     const client1Card = await client1
       .request(
@@ -251,7 +244,7 @@ class BingoClientScenario {
         })
       )
       .packetName(PacketNames.submitBingoCardReq)
-      .submit<SubmitBingoCardRes>(signal);
+      .submit(SubmitBingoCardRes, signal);
 
     zlinkStreamAssert.ensure(
       stateOf(client1Card).status === BingoRoomStatus.Running,
@@ -378,7 +371,7 @@ class BingoClientScenario {
     const stopped = await observer
       .request(new StopObservingBingoEventsReq({ roomId: client1MatchRes.roomId }))
       .packetName(PacketNames.stopObservingBingoEventsReq)
-      .submit<StopObservingBingoEventsRes>(signal);
+      .submit(StopObservingBingoEventsRes, signal);
     zlinkStreamAssert.ensure(stopped.stopped, 'Sample scenario assertion failed.');
   }
 }
@@ -421,10 +414,24 @@ function waitForDraw(
   drawSeq: number,
   signal?: AbortSignal
 ): Promise<ZlinkStreamMessage<NumberDrawnNotify>> {
-  return client
-    .waitFor<NumberDrawnNotify>(PacketNames.numberDrawnNotify)
-    .where((message) => message.payload.drawSeq === drawSeq)
-    .submit(signal);
+  return waitForNotification(
+    client, BingoNumberDrawnNotify, signal,
+    (message) => message.drawSeq === drawSeq
+  );
+}
+
+async function waitForNotification<T>(
+  client: ZlinkStreamConnector,
+  type: Function & ProtobufType<T>,
+  signal?: AbortSignal,
+  matches?: (payload: T) => boolean
+): Promise<ZlinkStreamMessage<T>> {
+  const wait = client.waitFor(type);
+  if (matches !== undefined) {
+    wait.where((message) => matches(fromProto(message.payload, type)));
+  }
+  const message = await wait.submit(signal);
+  return { ...message, payload: fromProto(message.payload, type) };
 }
 
 export { BingoClientScenario };

@@ -290,7 +290,10 @@ test('generated Bingo browser codec is deterministic and round-trips without fil
     const browser = await import(`${pathToFileURL(output).href}?v=${Date.now()}`);
     const authenticate = new browser.AuthenticateReq({ accessToken: 'player-1' });
     const encoded = browser.bingoProtobuf.encode(authenticate, browser.AuthenticateReq);
-    const decoded = browser.bingoProtobuf.decode(encoded);
+    assert.equal(encoded.codec, connector.ZlinkStreamCodec.Protobuf);
+    assert.deepEqual([...encoded.payload], [10, 8, 112, 108, 97, 121, 101, 114, 45, 49]);
+    assert.equal(browser.bingoProtobuf.decode(encoded), encoded);
+    const decoded = browser.bingoProtobuf.decode(encoded, browser.AuthenticateReq);
     assert.equal(decoded.constructor, browser.AuthenticateReq);
     assert.equal(decoded.accessToken, 'player-1');
 
@@ -301,7 +304,7 @@ test('generated Bingo browser codec is deterministic and round-trips without fil
       reason: null
     });
     const playerEncoded = browser.bingoProtobuf.encode(player, browser.AuthenticatePlayerRes);
-    const playerDecoded = browser.bingoProtobuf.decode(playerEncoded);
+    const playerDecoded = browser.bingoProtobuf.decode(playerEncoded, browser.AuthenticatePlayerRes);
     assert.equal(playerDecoded.constructor, browser.AuthenticatePlayerRes);
     assert.equal(playerDecoded.actorId, 'player-1');
     assert.equal(playerDecoded.displayName, 'Player One');
