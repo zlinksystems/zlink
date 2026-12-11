@@ -164,18 +164,44 @@ for (const vector of golden.canonical) {
   });
 }
 
-test('record 36 without a route rejects at submission', async t => {
+test('record 36 without a connection to the Session owner completes with Unavailable like the reliable path', async t => {
   const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+  const submitSend = t.mock.fn(() => ({ result: SubmitResult.Ok }));
   const { runtime } = rawMeshFixture({
     descriptor: serviceNodeDescriptor(actor.nodeRid, { lifecycleGeneration: 2n })
-  });
+  }, { submitSend });
   t.after(() => runtime.close());
-  const errors = [];
-  const completion = sender(t, runtime).send({ value: 'push' }).packetName('Push').unreliable(0).submit();
-  void completion.catch(error => errors.push(error));
-  await Promise.resolve();
-  assert.equal(errors.length, 1, 'submit returned a pending Promise');
-  assert.equal(errors[0].kind, ZLinkFrameworkErrorKind.InvalidOperation);
+  t.mock.method(runtime, 'isPeerRouteReady', () => false);
+  const session = sender(t, runtime);
+  await assert.rejects(
+    session.send({ value: 'push' }).packetName('Push').unreliable(0).submit(),
+    { kind: ZLinkFrameworkErrorKind.Unavailable }
+  );
+  await assert.rejects(
+    session.send({ value: 'push' }).packetName('Push').submit(),
+    { kind: ZLinkFrameworkErrorKind.Unavailable }
+  );
+  assert.equal(submitSend.mock.callCount(), 0);
+});
+
+test('record 36 without an Actor route fence rejects like the reliable path with InvalidOperation and sends nothing', async t => {
+  const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+  const submitSend = t.mock.fn(() => ({ result: SubmitResult.Ok }));
+  const { runtime } = rawMeshFixture({
+    descriptor: serviceNodeDescriptor('relay', { lifecycleGeneration: 2n })
+  }, { submitSend });
+  t.after(() => runtime.close());
+  t.mock.method(runtime, 'isPeerRouteReady', () => true);
+  const session = sender(t, runtime);
+  await assert.rejects(
+    session.send({ value: 'push' }).packetName('Push').unreliable(0).submit(),
+    { kind: ZLinkFrameworkErrorKind.InvalidOperation }
+  );
+  await assert.rejects(
+    session.send({ value: 'push' }).packetName('Push').submit(),
+    { kind: ZLinkFrameworkErrorKind.InvalidOperation }
+  );
+  assert.equal(submitSend.mock.callCount(), 0);
 });
 
 test('record 36 losing an accepted route before Core admission completes with Unavailable', async t => {

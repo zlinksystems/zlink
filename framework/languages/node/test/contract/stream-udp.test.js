@@ -549,25 +549,34 @@ test('bound session without a route rejects at submission without using the regu
   assert.equal(relayed[0][2].bindingToken, 'current');
 });
 
-test('bound session on an already closed STREAM rejects at submission', async (t) => {
-  const runtime = new framework.ZLinkStreamBindingRuntime();
-  const actor = { actorId: 'actor', ref: { actorId: 'actor' } };
-  const sendUnreliable = t.mock.fn(() => {
-    throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
+for (const forced of [false, true]) {
+  test(`bound session on a closed STREAM ends with the Core kind, Unavailable or ShuttingDown when forced (forced shutdown: ${forced})`, async (t) => {
+    const expected = forced ? ZLinkFrameworkErrorKind.ShuttingDown : ZLinkFrameworkErrorKind.Unavailable;
+    const runtime = new framework.ZLinkStreamBindingRuntime();
+    const actor = { actorId: 'actor', ref: { actorId: 'actor' } };
+    const sendUnreliable = t.mock.fn(() => {
+      throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
+    });
+    const reliable = [];
+    const stream = new ZLinkManagedStream({
+      sendUnreliable,
+      send(...args) { reliable.push(args); return true; },
+      async submit(...args) { reliable.push(args); }
+    }, 'session');
+    stream.updateAddresses('udp://127.0.0.1:1', 'peer');
+    await runtime.routes.bind({
+      bindLocal() {},
+      stream,
+      udpBindingGenerationForSlot: () => 0
+    }, actor, 'binding');
+    stream.markTransportClosed();
+    if (forced) stream.shutdownSignal = AbortSignal.abort();
+    const call = new DefaultZLinkBoundSessionSendCall(runtime, actor.actorId, { position: 1 });
+    await assert.rejects(call.packetName('Snapshot').unreliable(0).submit(), { kind: expected });
+    assert.equal(sendUnreliable.mock.callCount(), forced ? 0 : 1);
+    assert.equal(reliable.length, 0, 'nothing is sent reliably');
   });
-  const stream = new ZLinkManagedStream({ sendUnreliable }, 'session');
-  stream.updateAddresses('udp://127.0.0.1:1', 'peer');
-  await runtime.routes.bind({
-    bindLocal() {},
-    stream,
-    udpBindingGenerationForSlot: () => 0
-  }, actor, 'binding');
-  stream.markTransportClosed();
-  const call = new DefaultZLinkBoundSessionSendCall(runtime, actor.actorId, { position: 1 });
-  await assertRejectedAtSubmission(call.packetName('Snapshot').unreliable(0).submit(),
-    ZLinkFrameworkErrorKind.InvalidOperation);
-  assert.equal(sendUnreliable.mock.callCount(), 0);
-});
+}
 
 test('bound session losing its route before the registry submission turn completes with Unavailable', async (t) => {
   const runtime = new framework.ZLinkStreamBindingRuntime();

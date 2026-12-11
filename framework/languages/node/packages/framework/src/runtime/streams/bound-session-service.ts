@@ -141,13 +141,7 @@ export class ZLinkBoundSessionService {
       return this.submitLocalReliableBoundSession(actorId, message, packetName, metadata, signal);
     }
     const route = this.routes.currentRoute(actorId);
-    const stream = route?.context.stream;
-    if (
-      route === undefined ||
-      (stream?.shutdownTransportClosed === true && stream.isShutdownForced?.() !== true)
-    ) {
-      throw noUnreliableBoundSessionRoute(actorId);
-    }
+    if (route === undefined) throw noUnreliableBoundSessionRoute(actorId);
     const frame = this.frameMessages.createJsonSendFrame(
       resolvePacketName(message, packetName),
       metadata,

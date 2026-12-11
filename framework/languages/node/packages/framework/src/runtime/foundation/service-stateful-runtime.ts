@@ -2524,22 +2524,14 @@ export class ServiceStatefulRuntime {
       );
     }
     const actorFence = this.tryActorFence(actor);
-    if (actorFence === undefined) {
-      if (unreliableChannel !== undefined) throw noUnreliableBoundSessionRoute(actor.actorId);
-      return Promise.resolve(SubmitResult.InvalidState);
-    }
+    if (actorFence === undefined) return Promise.resolve(SubmitResult.InvalidState);
     const parts = encodeBoundSessionSendRecord(
       actorFence,
       expectedBindingGeneration,
       payload,
       unreliableChannel
     );
-    return this.submitRemoteOneWay(
-      binding.sessionOwnerNodeRid,
-      parts,
-      undefined,
-      unreliableChannel === undefined ? undefined : actor.actorId
-    );
+    return this.submitRemoteOneWay(binding.sessionOwnerNodeRid, parts, undefined);
   }
 
   expireOperations(nowMs: number, turnDeadlineMs: number): number {
@@ -5418,14 +5410,10 @@ export class ServiceStatefulRuntime {
   private submitRemoteOneWay(
     targetNodeRid: string,
     wireParts: readonly Uint8Array[],
-    targetNodeGeneration?: bigint,
-    unreliableBoundActorId?: string
+    targetNodeGeneration?: bigint
   ): Promise<number> {
     this.requireOpen();
     const admission = this.raw.sendApplication(targetNodeRid, wireParts, targetNodeGeneration);
-    if (admission === false && unreliableBoundActorId !== undefined) {
-      throw noUnreliableBoundSessionRoute(unreliableBoundActorId);
-    }
     return Promise.resolve(admission).then((accepted) =>
       accepted ? SubmitResult.Ok : SubmitResult.NotConnected
     );
