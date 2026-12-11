@@ -9,19 +9,18 @@ const require = createRequire(import.meta.url);
 const workspace = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const relativeOutput = 'runtime/protocol/generated';
 const framework = join(workspace, 'packages/framework');
-const staging = join(framework, 'src', relativeOutput);
+const staging = join(workspace, '.cache', 'service-wire');
+const sourceTypes = join(framework, 'src', relativeOutput);
 const validator = 'service_wire_validator.generated';
-const outputs = [
-  'service-wire-v1.js',
-  'service-wire-v1.d.ts',
-  validator + '.js',
-  validator + '.d.ts'
-];
+const protobufModule = 'service-wire-v1.js';
+const protobufTypes = 'service-wire-v1.d.ts';
+const declarations = [protobufTypes, validator + '.d.ts'];
+const outputs = [protobufModule, validator + '.js', ...declarations];
 const args = process.argv.slice(2);
 
-function copyOutputs(source, destination) {
+function copyOutputs(source, destination, names = outputs) {
   mkdirSync(destination, { recursive: true });
-  for (const name of outputs) {
+  for (const name of names) {
     copyFileSync(join(source, name), join(destination, name));
   }
 }
@@ -55,11 +54,11 @@ if (args.length === 0) {
       ...flags,
       '--no-comments',
       '-o',
-      join(directory, outputs[0]),
+      join(directory, protobufModule),
       schema
     );
     run('protobufjs-cli/bin/pbjs', ...flags, '-o', documentedModule, schema);
-    run('protobufjs-cli/bin/pbts', '-o', join(directory, outputs[1]), documentedModule);
+    run('protobufjs-cli/bin/pbts', '-o', join(directory, protobufTypes), documentedModule);
     run(
       'typescript/bin/tsc',
       generatedPath('validators/ts/' + validator + '.ts'),
@@ -75,6 +74,7 @@ if (args.length === 0) {
       directory
     );
     copyOutputs(directory, staging);
+    copyOutputs(staging, sourceTypes, declarations);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
