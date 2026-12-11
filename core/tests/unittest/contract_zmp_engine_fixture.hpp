@@ -42,6 +42,13 @@ class session_termination_test_access_t
         return count;
     }
     static own_t *owner_of (own_t *child_) { return child_->_owner; }
+    //  True while a session is already terminating (waiting for its pipe
+    //  acknowledgement or past process_term); a second stop would be a
+    //  duplicate termination request.
+    static bool termination_underway (session_base_t *session_)
+    {
+        return session_->_pending || session_->is_terminating ();
+    }
     static void finish_plug (own_t *object_) { object_->process_seqnum (); }
     static void terminate (own_t *object_) { object_->terminate (); }
     static bool attached_pipe_connection_ids_are_live (socket_base_t *socket_, size_t expected_)
@@ -360,7 +367,7 @@ struct contract_zmp_engine_t
     }
     ~contract_zmp_engine_t ()
     {
-        if (alive)
+        if (alive && !zlink::session_termination_test_access_t::termination_underway (session))
             session->stop ();
         //  The stop and termination commands are applied by the socket's
         //  command executor, so observe their completion before judging.

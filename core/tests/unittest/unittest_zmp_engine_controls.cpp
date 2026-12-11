@@ -70,6 +70,10 @@ zlink::pipe_t *application_pipe (contract_zmp_engine_t &engine_, bool ready_)
     const uint64_t generation = engine_.session->transport_pair_generation ();
     TEST_ASSERT_TRUE (pair != 0);
     TEST_ASSERT_TRUE (generation != 0);
+    //  READY is applied by the socket command executor, not inside the call
+    //  that queued it; observe the applied state before judging it.
+    if (ready_)
+        engine_.wait_applied ([&] { return engine_.core->test_pair_is_ready (pair, generation); });
     TEST_ASSERT_EQUAL_INT (ready_, engine_.core->test_pair_is_ready (pair, generation));
     zlink::pipe_t *pipe = engine_.core->test_pair_pipe (pair, generation, false);
     TEST_ASSERT_NOT_NULL (pipe);
