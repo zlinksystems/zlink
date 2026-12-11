@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -129,7 +129,7 @@ internal static partial class ZLinkRelocationTreeStore
                         (int)Math.Min(ChunkBytes, input.Length - input.Position)
                     );
                     var encodedLength = checked(
-                        FrameHeaderBytes + ChunkBodyPrefixBytes + dataLength + FrameChecksumBytes
+                        ServiceWireValidator.DURABLE_OVERHEAD + ChunkBodyOverheadBytes + dataLength
                     );
                     if (
                         pending.Count == MaxConcurrentComponentIo
@@ -142,9 +142,7 @@ internal static partial class ZLinkRelocationTreeStore
                     var dataChecksum = ZLinkCrc32C.Compute(data);
                     ZLinkCrc32C.Append(ref componentCrcState, data);
                     ZLinkCrc32C.Append(ref logicalCrcState, data);
-                    var encoded = ServiceWirePilotCodec.EncodeRelocationDataChunkV1(
-                        new(checked((uint)globalOrder), data)
-                    );
+                    var encoded = EncodeChunk(checked((uint)globalOrder), data);
                     pending.Add(
                         new ParticipantEncodedChunk(
                             source.Order,

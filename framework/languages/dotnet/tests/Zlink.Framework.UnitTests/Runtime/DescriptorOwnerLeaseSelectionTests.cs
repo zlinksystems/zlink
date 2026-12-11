@@ -745,8 +745,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         RequestResult.Ok,
                         ServiceWireConstants.FrameworkErrorCode.None,
                         new ActorCreateCompletion(ActorCreateResult.Created, actor)
-                    ),
-                    runtime.Registration.Codecs
+                    )
                 );
                 var reservation = new ZLinkObjectReservation(
                     ZLinkActorAuthorityPayloadCodec.AuthorityKey(submittedActorId),

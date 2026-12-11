@@ -613,7 +613,7 @@ public sealed partial class EntrySpotActorDispatchTests
             InstanceSpotActivationTerminal? terminal = null;
             if (recovered)
             {
-                var root = ZLinkServiceWireCodec.EncodeInstanceSpotActivationRecovery(
+                var root = ZLinkInstanceActivationRecoveryCodec.Encode(
                     operation,
                     null,
                     payload

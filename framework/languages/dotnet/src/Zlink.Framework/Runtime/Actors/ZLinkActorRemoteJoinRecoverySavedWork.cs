@@ -1,11 +1,12 @@
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 
 namespace Zlink.Framework.Runtime.Actors;
 
 /// <summary>Canonical saved-work representation for a pending routed Actor join.</summary>
 internal static class ZLinkActorRemoteJoinRecoverySavedWork
 {
-    internal const string PacketName = "__zlink.actor.routed_join.recovery";
+    internal const string PacketName = ServiceWireValidator.CONSTANTS.joinRecoveryPacketName;
 
     internal static ZLinkRelocationQueuedJob Create(
         ulong order,

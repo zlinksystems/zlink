@@ -3812,19 +3812,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             error is JsonException or InvalidDataException or EndOfStreamException or OverflowException
         )
         {
-            var authority = DecodeAuthorityKey(key);
-            var isActor = ZLinkAuthorityKeyCodec.TryDecodeActor(authority, out var id);
-            if (!isActor)
-                id = ZLinkAuthorityKeyCodec.DecodeSpot(authority);
-            var kind = isActor ? "Actor" : "Spot";
-            var message = $"Unreadable {kind} authority '{id}' at Location Store key "
-                + $"'{key.Value.Replace("\0", @"\0", StringComparison.Ordinal)}'.";
-            Trace.TraceError("{0} {1}", message, error.Message);
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.DataLost,
-                message,
-                innerException: error
-            );
+            throw ZLinkLocationStoreFailure.UnreadableAuthority(DecodeAuthorityKey(key), key, error);
         }
     }
 

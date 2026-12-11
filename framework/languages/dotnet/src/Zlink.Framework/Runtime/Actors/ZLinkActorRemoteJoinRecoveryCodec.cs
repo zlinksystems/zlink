@@ -1,12 +1,12 @@
 using System.Text;
 using System.Text.Json;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 
 namespace Zlink.Framework.Runtime.Actors;
 
 internal static class ZLinkActorRemoteJoinRecoveryCodec
 {
-    private const int MaximumMetadataBytes = 256 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     internal static byte[] Encode(ZLinkActorRelocationRecoveryRecord value)
@@ -15,7 +15,7 @@ internal static class ZLinkActorRemoteJoinRecoveryCodec
         Validate(value);
 
         var metadata = SerializeMetadata(value);
-        if (metadata.Length > MaximumMetadataBytes)
+        if (metadata.Length > ServiceWireValidator.BOUNDS.joinRelocationMetadataBytes)
             throw new ArgumentOutOfRangeException(nameof(value));
         var request = value.Request;
         return ServiceWirePilotCodec.EncodeZljrRecordV1(
@@ -214,16 +214,9 @@ internal static class ZLinkActorRemoteJoinRecoveryCodec
             || request.RelocationCoordinatorNodeRid is not { Length: > 0 }
             || request.RelocationCoordinatorNodeGeneration == 0
             || string.IsNullOrWhiteSpace(request.RelocationCoordinatorExpectedAuthorityStoreVersion)
-            || (
-                value.OperationIdHigh == 0
-                && value.OperationIdLow == 0
-                && (!string.IsNullOrEmpty(value.ReplyContentType) || value.Reply.Length != 0)
-            )
-            || (
-                (value.OperationIdHigh != 0 || value.OperationIdLow != 0)
-                && value.ReplyContentType is not null
-                && string.IsNullOrWhiteSpace(value.ReplyContentType)
-            )
+            || (value.OperationIdHigh | value.OperationIdLow) == 0
+            || (!value.CompletionRequested && (value.ReplyContentType is not null || value.Reply.Length != 0))
+            || (value.ReplyContentType is not null && string.IsNullOrWhiteSpace(value.ReplyContentType))
         )
             throw new InvalidDataException("Canonical Actor Join recovery identity is invalid.");
 

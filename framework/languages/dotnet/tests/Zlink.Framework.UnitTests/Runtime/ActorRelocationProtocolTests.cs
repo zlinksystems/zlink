@@ -722,7 +722,8 @@ public sealed class ActorRelocationProtocolTests
             19,
             41,
             ZLinkEnvelopeCodec.DefaultContentType,
-            replyPayload
+            replyPayload,
+            CompletionRequested: true
         );
     }
 
@@ -771,10 +772,11 @@ public sealed class ActorRelocationProtocolTests
             11,
             5,
             4,
-            0,
+            1,
             0,
             null,
-            []
+            [],
+            CompletionRequested: false
         );
         var sourceRid = RoutingId.From("source-node");
         var source = new ZLinkAuthoritySnapshot(
@@ -860,8 +862,10 @@ public sealed class ActorRelocationProtocolTests
         Assert.False(error.RetryAdvice != ZLinkRetryAdvice.DoNotRetry);
     }
 
-    [Fact]
-    public void Handoff_completion_envelope_preserves_the_current_flow()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Handoff_completion_envelope_preserves_the_current_flow(bool deferred)
     {
         using var flow = ZLinkFlowContext.Enter(null, null, true, ZLinkFlowOrigin.Lifecycle);
         var expected = Assert.IsType<ZLinkFlowValue>(ZLinkFlowContext.Current);
@@ -879,7 +883,7 @@ public sealed class ActorRelocationProtocolTests
             "source-spot",
             RoutingId.From("source-node"),
             "target-spot",
-            new ZLinkActorJoinOperationId(11, 29),
+            deferred ? new ZLinkActorJoinOperationId(11, 29) : null,
             new ZLinkRemoteActorAdmissionReply(
                 true,
                 ZLinkEnvelopeCodec.DefaultContentType,
@@ -895,9 +899,19 @@ public sealed class ActorRelocationProtocolTests
             Assert.Equal(expected.FlowId, decoded.FlowId);
             Assert.Equal(expected.Origin, decoded.FlowOrigin);
             var completion = ZLinkRemoteActorJoinPackets.DecodeHandoffCompletionRequest(parts);
-            Assert.Equal((ulong)11, completion.OperationIdHigh);
-            Assert.Equal((ulong)29, completion.OperationIdLow);
-            Assert.Equal([1, 2, 3], completion.Reply);
+            Assert.True((completion.OperationIdHigh | completion.OperationIdLow) != 0);
+            Assert.Equal(deferred, completion.CompletionRequested);
+            if (deferred)
+            {
+                Assert.Equal((ulong)11, completion.OperationIdHigh);
+                Assert.Equal((ulong)29, completion.OperationIdLow);
+                Assert.Equal([1, 2, 3], completion.Reply);
+            }
+            else
+            {
+                Assert.Null(completion.ReplyContentType);
+                Assert.Null(completion.Reply);
+            }
         }
         finally
         {

@@ -7171,7 +7171,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ulong sourceGeneration,
         ReplyToken? replyToken,
         IReadOnlyList<Message> parts,
-        byte[] head,
+        ReadOnlySpan<byte> head,
         Func<ReplyOperation> captureNativeReply,
         Func<SendOperation> captureSourceSend
     )
@@ -7182,7 +7182,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 return false;
             try
             {
-                _ = ServiceWireCodec.DecodeReject3(head, ServiceWireCodec.DecodeContext.Empty);
+                _ = ServiceWireCodec.DecodeReject3(head.ToArray(), ServiceWireCodec.DecodeContext.Empty);
             }
             catch (Exception error)
                 when (error is System.IO.InvalidDataException or System.IO.EndOfStreamException)
@@ -7217,7 +7217,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             try
             {
                 left = ServiceWireCodec.DecodeActorLeft29Header(
-                    head,
+                    head.ToArray(),
                     ServiceWireCodec.DecodeContext.Empty
                 );
             }
@@ -7242,7 +7242,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             try
             {
                 request = ServiceWireCodec.DecodeBoundSessionBind38(
-                    head,
+                    head.ToArray(),
                     ServiceWireCodec.DecodeContext.Empty
                 );
             }
@@ -7261,7 +7261,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             try
             {
                 request = ServiceWireCodec.DecodeBoundSessionClose54(
-                    head,
+                    head.ToArray(),
                     ServiceWireCodec.DecodeContext.Empty
                 );
             }
@@ -7583,7 +7583,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     sourceGeneration,
                     received.ReplyToken,
                     received.Parts,
-                    head.ToArray(),
+                    head,
                     received.Reply,
                     received.Send
                 );

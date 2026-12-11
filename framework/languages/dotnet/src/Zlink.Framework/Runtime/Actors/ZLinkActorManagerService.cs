@@ -65,19 +65,17 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         )
                 )
                 : null;
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var read = await store
             .ReadAuthorityAsync(
-                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId),
+                key,
                 cancellationToken
             )
             .ConfigureAwait(false);
         if (
             read is not ZLinkAuthorityReadResult.Found found
             || found.Snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
-            || !ZLinkActorAuthorityPayloadCodec.TryDecode(
-                found.Snapshot.Payload.Span,
-                out var authority
-            )
+            || !ZLinkActorAuthorityPayloadCodec.TryReadSteady(key, found.Snapshot.Payload.Span, out var authority)
             || authority.State != ZLinkActorAuthorityState.Ready
             || !await HasLiveOwnerAsync(found.Snapshot, cancellationToken).ConfigureAwait(false)
         )
@@ -112,19 +110,17 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 return null;
             return await runtime.FindAsync(spotId, cancellationToken).ConfigureAwait(false);
         }
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var read = await store
             .ReadAuthorityAsync(
-                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId),
+                key,
                 cancellationToken
             )
             .ConfigureAwait(false);
         if (
             read is not ZLinkAuthorityReadResult.Found found
             || found.Snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
-            || !ZLinkActorAuthorityPayloadCodec.TryDecode(
-                found.Snapshot.Payload.Span,
-                out var authority
-            )
+            || !ZLinkActorAuthorityPayloadCodec.TryReadSteady(key, found.Snapshot.Payload.Span, out var authority)
             || authority.State != ZLinkActorAuthorityState.Ready
             || !await HasLiveOwnerAsync(found.Snapshot, cancellationToken).ConfigureAwait(false)
         )
@@ -189,7 +185,9 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         if (
             snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
             || snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.Actor
-            || !ZLinkActorAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority)
+            || !ZLinkActorAuthorityPayloadCodec.TryReadSteady(
+                authorityKey, snapshot.Payload.Span, out var authority
+            )
             || authority.State
                 is not (ZLinkActorAuthorityState.Ready or ZLinkActorAuthorityState.Closing)
         )

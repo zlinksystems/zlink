@@ -763,32 +763,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             authorityCommitted = true;
             admission?.Release();
             var reply = ZLinkRemoteActorJoinPackets.CreateJoinReply(true, actorRef);
-            var recovery = durable.Recovery;
-            var completionRequest = new ZLinkRemoteActorHandoffCompletionRequest(
-                request.ActorId,
-                request.HandoffId,
-                request.SourceSpotId,
-                request.SourceNodeRid,
-                spotId,
-                [],
-                recovery.OperationIdHigh,
-                recovery.OperationIdLow,
-                recovery.ReplyContentType,
-                recovery.Reply,
-                request.BoundSessionNodeRid,
-                request.BoundSessionRid,
-                request.BoundSessionBindingToken,
-                request.BoundSessionBindingGeneration,
-                request.BoundSessionObjectGeneration,
-                request.BoundSessionAuthorityOwnerGeneration,
-                request.BoundSessionMeshName,
-                request.BoundSessionTargetNodeGeneration,
-                request.BoundSessionOwnerLeaseGeneration,
-                request.BoundSessionOwnerNodeGeneration,
-                request.BoundSessionAcceptedHighWater,
-                request.BoundSessionSessionOwnerId,
-                request.BoundSessionSessionOwnerLeaseGeneration
-            );
+            var completionRequest = CreateCanonicalRoutedActorCompletion(request, spotId, durable.Recovery);
             try
             {
                 await CompleteTransferredActorTargetLifecycleAsync(
@@ -1093,7 +1068,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                     },
                     async () =>
                     {
-                        if (recovery.OperationIdHigh != 0 || recovery.OperationIdLow != 0)
+                        if (recovery.CompletionRequested)
                         {
                             var actor =
                                 actorState.Actor
@@ -1301,7 +1276,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             request.BoundSessionOwnerNodeGeneration,
             request.BoundSessionAcceptedHighWater,
             request.BoundSessionSessionOwnerId,
-            request.BoundSessionSessionOwnerLeaseGeneration
+            request.BoundSessionSessionOwnerLeaseGeneration,
+            CompletionRequested: recovery.CompletionRequested
         );
 
     internal async ValueTask CompleteRoutedActorHandoffAsync(
@@ -1545,7 +1521,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                     },
                     async () =>
                     {
-                        if (request.OperationIdHigh != 0 || request.OperationIdLow != 0)
+                        if (request.CompletionRequested)
                         {
                             var actor =
                                 actorState.Actor
@@ -2835,7 +2811,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                     Exception: failure
                 )
             );
-        if (request.OperationIdHigh == 0 && request.OperationIdLow == 0)
+        if (!request.CompletionRequested)
             return;
 
         var actor =

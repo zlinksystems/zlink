@@ -366,7 +366,7 @@ internal sealed class ZLinkActorOperationTarget(
         CancellationToken cancellationToken
     )
     {
-        var envelope = ZLinkActorCreationTerminalCodec.Encode(terminal, codecs);
+        var envelope = ZLinkActorCreationTerminalCodec.Encode(terminal);
         var publication = new ZLinkCreationTerminalPublication(
             operationId,
             envelope,

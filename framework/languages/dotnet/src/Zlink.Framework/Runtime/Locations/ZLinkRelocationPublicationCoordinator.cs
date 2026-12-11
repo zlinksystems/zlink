@@ -51,7 +51,8 @@ internal sealed record ZLinkRelocationManifestReference(
     ReadOnlyMemory<byte> InventoryDigest
 );
 
-internal sealed class ZLinkRelocationDataLostException(string message) : IOException(message);
+internal sealed class ZLinkRelocationDataLostException(string message, Exception? innerException = null)
+    : IOException(message, innerException);
 
 internal sealed class ZLinkRelocationPublicationConflictException(ZLinkAuthorityReadResult current)
     : InvalidOperationException("The relocation authority publication conflicted.")

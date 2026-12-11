@@ -61,9 +61,9 @@ public sealed class InstanceSpotActivationJournalTests
             _ => throw new ArgumentOutOfRangeException(nameof(field)),
         };
         var relocations = new InMemoryRelocationStore();
-        var root = ZLinkServiceWireCodec.EncodeInstanceSpotActivationRecovery(
+        var root = ZLinkInstanceActivationRecoveryCodec.Encode(
             stored,
-            field is "metadata" or "metadataBytes" ? new byte[] { 1, 0 } : null,
+            field is "metadata" or "metadataBytes" ? new byte[] { 1, 1, 1, 107, 0, 1, 97 } : null,
             [new byte[] { 1 }]
         );
         relocations.Payloads["activation-root"] = root;
@@ -202,31 +202,20 @@ public sealed class InstanceSpotActivationJournalTests
     public void ColdActivationRootUsesCanonicalCodecAndIndependentReplyRoute()
     {
         var operation = Operation(new MeshOperationId(101, 103));
-        var bytes = ZLinkServiceWireCodec.EncodeInstanceSpotActivationRecovery(
+        var bytes = ZLinkInstanceActivationRecoveryCodec.Encode(
             operation,
             null,
             [new byte[] { 1, 2, 3 }]
         );
-        var context = new ServiceWireCodec.DecodeContext(
-            null,
-            null,
-            null,
-            bytes.Length,
-            bytes.Length
-        );
-        var root = ServiceWireCodec.DecodeDurableInstanceActivationRecoveryV1(bytes, context);
-        Assert.Equal(operation.Target.TargetSpotId, root.TargetSpotId.Value);
-        Assert.Equal(operation.OperationId.Low, root.Operation.Low.Value);
-        Assert.Equal(
-            operation.ReplyRouteId,
-            Assert
-                .IsType<ServiceWireCodec.InstanceReplyRouteCase1>(root.ReplyRoute)
-                .ReplyRouteId.Value
-        );
-        Assert.Equal(
-            bytes,
-            ServiceWireCodec.EncodeDurableInstanceActivationRecoveryV1(root, context)
-        );
+        var root = ZLinkInstanceActivationRecoveryCodec.Decode(bytes);
+        Assert.Equal(operation.Target.TargetSpotId, root.TargetSpotId);
+        Assert.Equal(operation.OperationId.Low, root.Operation.Low);
+        Assert.Equal(operation.ReplyRouteId, root.ReplyRoute.ReplyRouteId);
+        Assert.Equal(bytes, ZLinkInstanceActivationRecoveryCodec.Encode(root));
+        Assert.Null(root.Metadata);
+        Assert.Equal(bytes, ZLinkInstanceActivationRecoveryCodec.Encode(
+            operation, new byte[] { 1, 0 }, [new byte[] { 1, 2, 3 }]
+        ));
     }
 
     [Fact]
@@ -632,7 +621,7 @@ public sealed class InstanceSpotActivationJournalTests
             (await store.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim)).Status
         );
         var operation = Operation(new MeshOperationId(101, 103));
-        var envelope = ZLinkServiceWireCodec.EncodeInstanceSpotActivationRecovery(
+        var envelope = ZLinkInstanceActivationRecoveryCodec.Encode(
             operation,
             null,
             [new byte[] { 1 }]

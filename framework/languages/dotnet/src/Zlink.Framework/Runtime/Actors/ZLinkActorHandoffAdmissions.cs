@@ -1084,6 +1084,7 @@ internal sealed class ZLinkActorHandoffAdmissions(
                 || Completion is not null
                     && Completion.OperationIdHigh == candidate.OperationIdHigh
                     && Completion.OperationIdLow == candidate.OperationIdLow
+                    && Completion.CompletionRequested == candidate.CompletionRequested
                     && string.Equals(
                         Completion.ReplyContentType,
                         candidate.ReplyContentType,

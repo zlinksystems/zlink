@@ -7204,7 +7204,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
-    public async Task CreationTerminalReadsNodeHandCodecBytesFromCanonicalKey()
+    public async Task CreationTerminalReadsProtobufBytesFromCanonicalKey()
     {
         var provider = new ZLinkInMemoryProviderLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
@@ -7217,9 +7217,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             "creation-terminal\0" + "00ff10\0" + "7\0" + "00000000000000010000000000abcdef",
             key
         );
+        using var golden = System.Text.Json.JsonDocument.Parse(File.ReadAllText(
+            Common.FrameworkTestEnvironment.GetWirePath("golden/creation-operation-terminal-v2.json")
+        ));
         var nodeEnvelope = Convert.FromHexString(
-            "01000000250000000000000000010200180f6163746f722d63616e6f6e6963616c"
-                + "000000000000000100"
+            golden.RootElement.GetProperty("canonical")[0]
+                .GetProperty("framesHex")[0].GetString()!
         );
 
         Assert.IsType<ZLinkStoreWriteResult.Applied>(
@@ -7251,7 +7254,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
         Assert.Equal(ActorCreateResult.Created, decoded.Completion?.Result);
-        Assert.Equal("actor-canonical", decoded.Completion?.ActorId);
+        Assert.Equal("actor-a", decoded.Completion?.ActorId);
         Assert.Equal(1UL, decoded.Completion?.ObjectGeneration);
 
         var dotnetEnvelope = ZLinkActorCreationTerminalCodec.Encode(
@@ -7260,14 +7263,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 ServiceWireConstants.FrameworkErrorCode.None,
                 new ActorCreateCompletion(
                     ActorCreateResult.Created,
-                    new ActorRef("actor-canonical", 1, "mesh", RoutingId.From("node"))
+                    new ActorRef("actor-a", 1, "mesh", RoutingId.From("node"))
                 )
-            ),
-            codecs
+            )
         );
         Assert.Equal(nodeEnvelope, dotnetEnvelope);
 
-        var boundaryFailure = Convert.FromHexString("010000000a00000065000000000000");
+        var boundaryFailure = Convert.FromHexString("0866");
         Assert.True(
             ZLinkActorCreationTerminalCodec.TryDecode(
                 boundaryFailure,
@@ -7285,8 +7287,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 new ActorCreateOperationTerminal(
                     RequestResult.TimedOut,
                     ServiceWireConstants.FrameworkErrorCode.None
-                ),
-                codecs
+                )
             )
         );
 
@@ -7299,7 +7300,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         Assert.False(
             ZLinkActorCreationTerminalCodec.TryDecode(
-                Convert.FromHexString("010000000a00000069ffffffff0000"),
+                Convert.FromHexString("086a1005"),
                 codecs,
                 out _
             )

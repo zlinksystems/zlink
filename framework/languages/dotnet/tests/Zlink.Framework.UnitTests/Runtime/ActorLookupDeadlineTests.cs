@@ -66,10 +66,11 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData("truncatedPayload")]
+    [InlineData("corruptJson")]
+    [InlineData("wrongMagic")]
     public async Task Actor_lookup_reports_data_lost_and_preserves_unreadable_authority(
-        bool corruptJson
+        string corruption
     )
     {
         IZLinkLocationStore? provider = null;
@@ -83,8 +84,9 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         var original = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key)).Value;
         var row = JsonNode.Parse(original.Bytes.Span)!.AsObject();
-        row["payload"] = Convert.ToBase64String("ZLAU"u8);
-        var corrupt = corruptJson
+        var payload = corruption == "wrongMagic" ? "XLAU"u8.ToArray() : "ZLAU"u8.ToArray();
+        row["payload"] = Convert.ToBase64String(payload);
+        var corrupt = corruption == "corruptJson"
             ? "{"u8.ToArray()
             : System.Text.Encoding.UTF8.GetBytes(row.ToJsonString());
         var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(
