@@ -21,6 +21,36 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed partial class ProviderLocationRepositoryAuthorityTests
 {
+    [Fact]
+    public async Task Canonical_authority_accepts_full_width_node_generation()
+    {
+        const string actorId = "full-width-node-generation";
+        var repository = new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore());
+        var owner = await ClaimAsync(repository, "full-width-owner");
+        var descriptor = Descriptor("full-width-node", owner) with
+        {
+            LifecycleGeneration = 1UL << 63,
+        };
+        await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
+        var request = Reservation(actorId, descriptor, owner);
+        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(request)
+        );
+        var payload = ActorPayload(actorId, descriptor, owner, ZLinkActorAuthorityState.Ready);
+        Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await repository.CommitAsync(reserved.Reservation, payload)
+        );
+
+        var read = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await repository.ReadAuthorityAsync(request.Key)
+        );
+        Assert.Equal(payload, read.Snapshot.Payload.ToArray());
+        Assert.Equal(
+            descriptor.LifecycleGeneration,
+            read.Snapshot.Allocation.DescriptorLifecycleGeneration
+        );
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
