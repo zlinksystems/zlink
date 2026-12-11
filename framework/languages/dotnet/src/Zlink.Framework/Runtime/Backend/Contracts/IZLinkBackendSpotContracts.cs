@@ -206,7 +206,17 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         throw new NotSupportedException("This MeshNode backend does not support node requests.");
     }
 
-    ValueTask<TReply> RequestToNodeAsync<TReply>(
+    ValueTask<ZLinkBackendRouteReceived> RequestToOwnerNodeAsync(
+        RoutingId targetNodeRid,
+        IReadOnlyList<Message> parts,
+        TimeSpan timeout,
+        CancellationToken cancellationToken
+    ) =>
+        ValueTask.FromException<ZLinkBackendRouteReceived>(
+            new NotSupportedException("This MeshNode backend does not support owner node requests.")
+        );
+
+    ValueTask<TReply> RequestToNodeDirectAsync<TReply>(
         RoutingId targetNodeRid,
         IReadOnlyList<Message> parts,
         SendFlags flags,

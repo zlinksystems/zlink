@@ -253,14 +253,18 @@ defines the mapping between each result and `zlink_errno()`.
 
 ROUTER `ZLINK_POLLIN` means that the application queue contains an admitted DATA or REQUEST record,
 or that a complete REQUEST can reserve a token slot. It is not ready when every readable head is a
-token-blocked REQUEST. For ordinary sends and
-requests, `ZLINK_POLLOUT` indicates that retrying a submit after
+token-blocked REQUEST. For ordinary sends,
+requests, and raw replies, `ZLINK_POLLOUT` indicates that retrying a submit after
 [backpressure](../glossary.en.md#backpressure), the state in which additional submissions are
 limited because the receiver cannot keep up, is worthwhile. It does not guarantee that the next
 submit succeeds. While an unread `ZLINK_COMPLETION_WRITABLE` record exists, `ZLINK_POLLOUT` and
 `ZLINK_POLLCOMPLETION` are level-held, and the precise per-RID signal is that record's token and
 `peer_rid`. Results of SEND and REQUEST operations retained by Core are received through
 `ZLINK_POLLCOMPLETION` and `zlink_completion_recv()`. Reply submit creates no completion.
+When `zlink_reply()` ends with `ZLINK_SUBMIT_BACKPRESSURED` (`EAGAIN`), Core waits for the write credit of that
+source RID to recover and then sets `ZLINK_POLLOUT`. A reply creates no wait token or completion record, so there
+is no per-RID signal: recovery of another reply route can set it first, and resubmitting the same reply then may
+end with `BACKPRESSURED` again.
 
 ### 10.1 Observing the selected route
 
@@ -421,8 +425,8 @@ and status snapshots. Each item maps to one test.
 **Readiness**
 - `ZLINK_POLLIN` is set when a complete raw record can be received. `ZLINK_POLLOUT` indicates only
   that retry after backpressure is worthwhile and does not guarantee that the next submit succeeds.
-- `ZLINK_POLLOUT` indicates only that a retry after backpressure is worthwhile and does not guarantee that the next submit succeeds.
 - While an unread `ZLINK_COMPLETION_WRITABLE` record exists, `ZLINK_POLLOUT` and `ZLINK_POLLCOMPLETION` are level-held, and draining through `NO_DATA` clears them.
+- When a raw reply is refused by backpressure, `ZLINK_POLLOUT` is set when the write credit of that source RID recovers ([§10](#10-results-and-readiness)). Replies have no per-RID WRITABLE record.
 
 **Receive flow state**
 - Setting the current state again succeeds and sends nothing.

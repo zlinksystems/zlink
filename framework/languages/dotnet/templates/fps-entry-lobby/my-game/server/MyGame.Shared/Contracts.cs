@@ -12,6 +12,7 @@ public static class GameNames
     public const string RoomPrefix = "room-";
     public const long MaxSequence = 9007199254740991;
     public const int PlayersPerRoom = 2;
+    public const uint RoomObjectId = 0;
     public const int InitialHp = 100;
     public const int ShotDamage = 25;
     public const double ShotRange = 80;
@@ -84,6 +85,10 @@ public sealed record RoomView(
     MatchPhase Phase,
     string? Winner
 );
+
+public sealed record RoomSyncStatus(MatchPhase Phase, string? Winner);
+
+public sealed record RoomSyncObject(RoomSyncStatus? Room = null, PlayerView? Player = null);
 
 public sealed record ShotResult(string Outcome, string? TargetId, long Sequence);
 

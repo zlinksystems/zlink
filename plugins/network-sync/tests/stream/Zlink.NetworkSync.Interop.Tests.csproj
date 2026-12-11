@@ -10,7 +10,7 @@
     <!-- Compile the UPM runtime sources against the same released connector the server uses. -->
     <!-- The server reference already compiles the shared codec and warning sources. -->
     <Compile Include="../../connector/unity/com.zlink.network-sync/Runtime/*.cs"
-             Exclude="../../connector/unity/com.zlink.network-sync/Runtime/NetworkSyncBinaryCodec.cs;../../connector/unity/com.zlink.network-sync/Runtime/PayloadRejectionWarnings.cs"
+             Exclude="../../connector/unity/com.zlink.network-sync/Runtime/NetworkSyncBinaryCodec.cs;../../connector/unity/com.zlink.network-sync/Runtime/PayloadRejectionWarnings.cs;../../connector/unity/com.zlink.network-sync/Runtime/ObjectWire.cs"
              Link="Unity/%(Filename)%(Extension)" />
     <Compile Include="../../connector/unity/network-sync-fps-demo/Assets/Scripts/DemoPredictor.cs" Link="Demo/DemoPredictor.cs" />
     <PackageReference Include="Zlink.Stream.Connector" Version="0.36.0" />

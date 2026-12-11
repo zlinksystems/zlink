@@ -27,10 +27,7 @@ public sealed class WireFixturesTests
             var packet = fixture.GetProperty("packet").GetString()!;
             // The configured input handler checks the codec in ProtobufHandlerDropsInvalidInputAndAppliesTheNextInput.
             // The Framework resolves packet names before decoding, and the server never receives Pong.
-            // The server only sends snapshots: the state/delta exclusivity and snapshot_us range rules are enforced
-            // by protocol/validate.py, not by the server's DTOs.
-            if (name is "name-mismatch" or "zero-tick-interval" or "snapshot-delta-missing-base-tick"
-                or "snapshot-state-and-delta" or "snapshot-without-state-or-delta" or "snapshot-us-zero"
+            if (name is "name-mismatch" or "zero-tick-interval" or "snapshot-us-zero"
                 or "input-unknown-codec" or "input-uppercase-codec")
                 continue;
             yield return [name, packet, fixture.GetProperty("payload").GetString()!, fixture.GetProperty("valid").GetBoolean(),
@@ -60,17 +57,12 @@ public sealed class WireFixturesTests
         using var document = JsonDocument.Parse(json);
         var fields = document.RootElement;
         var binary = fields.TryGetProperty("payload_codec", out var codec) && codec.ValueKind != JsonValueKind.Null;
-        var delta = fields.TryGetProperty("delta", out _);
         var payload = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, Encoding.UTF8.GetBytes(json));
         return packet switch
         {
             "NetworkSyncInputV1" when binary => RoundTripBinaryInput(payload),
             "NetworkSyncInputV1" => RoundTrip<NetworkSyncInputV1<JsonElement, JsonElement>>(payload),
             "NetworkSyncPingV1" => RoundTrip<NetworkSyncPingV1>(payload),
-            "NetworkSyncSnapshotV1" when delta && binary => RoundTrip<NetworkSyncDeltaSnapshotV1<byte[]>>(payload),
-            "NetworkSyncSnapshotV1" when delta => RoundTrip<NetworkSyncDeltaSnapshotV1<JsonElement>>(payload),
-            "NetworkSyncSnapshotV1" when binary => RoundTrip<NetworkSyncSnapshotV1<byte[]>>(payload),
-            "NetworkSyncSnapshotV1" => RoundTrip<NetworkSyncSnapshotV1<JsonElement>>(payload),
             "NetworkSyncPongV1" => RoundTrip<NetworkSyncPongV1>(payload),
             _ => throw new InvalidDataException($"Unknown fixture packet {packet}."),
         };

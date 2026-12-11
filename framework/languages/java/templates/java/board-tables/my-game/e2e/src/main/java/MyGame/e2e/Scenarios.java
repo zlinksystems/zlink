@@ -376,6 +376,20 @@ public final class Scenarios {
                         seat.playerId().equals(balance.playerId()),
                         "Reloaded seat has the wrong player ID");
                 check(seat.chips() == balance.chips(), "New Actor did not load the settled chips");
+
+                var session = reconnected.sessionInfo();
+                host.stop(view.nodeId());
+                reconnected.clear();
+                reconnected.send(new TableViewRequest());
+                check(
+                        reconnected
+                                .next(ActionRejected.class)
+                                .equals(new ActionRejected(Rules.ACTOR_UNAVAILABLE, 0)),
+                        "A relay to the stopped Table owner must return ActionRejected");
+                check(
+                        reconnected.sessionInfo().equals(session)
+                                && reconnected.disconnects.get() == 0,
+                        "Relay failure closed or rebound the Session");
             }
         }
     }

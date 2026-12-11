@@ -225,6 +225,77 @@ public sealed class ListenerIdentityAndNodeDirectTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Node_direct_request_waits_for_peer_within_its_deadline(
+        bool connectBeforeDeadline
+    )
+    {
+        const string mesh = "listener-node-direct";
+        var timeout = TimeSpan.FromSeconds(5);
+        var targetRid = RoutingId.From("waiting-target");
+        using var target = BuildMeshHost(targetRid, 0);
+        using var source = BuildMeshHost(RoutingId.From("waiting-source"), 0);
+        await target.StartAsync();
+        await source.StartAsync();
+        try
+        {
+            var targetStatus = target
+                .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+                .GetMeshNodeRuntime(mesh)
+                .Node.MeshStatus();
+            var endpoint = Assert.IsType<string>(targetStatus.LocalEndpoint);
+            var sourceNode = (ZLinkBackendSpotNodeWrapper)
+                source
+                    .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+                    .GetMeshNodeRuntime(mesh)
+                    .Node;
+            var requester = sourceNode.NativeNode;
+            requester.SetPeerExpectation(
+                targetRid,
+                endpoint,
+                ZLinkServiceSecurityIdentity.Plaintext,
+                targetStatus.LifecycleGeneration
+            );
+            Assert.Equal(0UL, requester.ObservePeerRoute(targetRid).ReadyGeneration);
+            Assert.Equal(0, requester.PendingOperationCount);
+
+            var completion = source
+                .Services.GetRequiredService<IZLinkRouteClient>()
+                .RequestToNode(mesh, targetRid, new ProbeRequest("waiting"))
+                .Timeout(timeout)
+                .Async<ProbeReply>()
+                .AsTask();
+
+            if (connectBeforeDeadline)
+            {
+                await WaitUntilAsync(() =>
+                    requester.PendingOperationCount != 0 || completion.IsCompleted
+                );
+                requester.ConnectPeer(endpoint, targetRid);
+                Assert.Equal("waiting-reply", (await completion.WaitAsync(timeout)).Value);
+            }
+            else
+            {
+                // Submit and Completion §§5 and 9 use the same request deadline for admission.
+                var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    completion.WaitAsync(timeout + timeout)
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failure.Kind);
+                requester.ConnectPeer(endpoint, targetRid);
+            }
+
+            await WaitForPeerAsync(source, targetRid);
+            Assert.Equal(0, requester.PendingOperationCount);
+        }
+        finally
+        {
+            await source.StopAsync();
+            await target.StopAsync();
+        }
+    }
+
     [Fact]
     public async Task FrameworkDiagnosticLogTests_Expected_route_rejection_completes_while_the_provider_is_blocked()
     {

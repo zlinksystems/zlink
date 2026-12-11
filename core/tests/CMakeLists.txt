@@ -1234,7 +1234,15 @@ target_link_libraries(test_wake_invariants ${TESTUTIL_LIB})
 add_executable(
   test_two_poller_wake
   ${INTEGRATION_TEST_ROOT}/test_two_poller_wake.cpp)
-target_link_libraries(test_two_poller_wake ${TESTUTIL_LIB})
+# The Linux wake cases need mailbox internals and poller hooks from test-core.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_compile_definitions(test_two_poller_wake PRIVATE ZLINK_INTERNAL_BUILD=1 ZLINK_BUILD_TESTS=1)
+  target_compile_options(test_two_poller_wake PRIVATE -include "${CMAKE_BINARY_DIR}/platform.hpp")
+  target_include_directories(test_two_poller_wake PRIVATE ${CORE_TEST_INTERNAL_INCLUDE_DIRS})
+  target_link_libraries(test_two_poller_wake PRIVATE testutil-common test-core)
+else()
+  target_link_libraries(test_two_poller_wake PRIVATE ${TESTUTIL_LIB})
+endif()
 
 # Regression: closing a SUB (linger 0) while its engine is still receiving a
 # frame payload must not release the decoder frame reservation through the
@@ -1370,3 +1378,9 @@ endif()
 
 # Applied last so that every deadline set above is scaled.
 include("${CMAKE_CURRENT_LIST_DIR}/scale_test_timeouts.cmake")
+
+if(NOT DEFINED ZLINK_TEST_TIMEOUT_SCALE)
+  set(ZLINK_TEST_TIMEOUT_SCALE 1)
+endif()
+target_compile_definitions(test_two_poller_wake PRIVATE
+  ZLINK_TEST_TIMEOUT_SCALE=${ZLINK_TEST_TIMEOUT_SCALE})
