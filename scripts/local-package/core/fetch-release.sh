@@ -146,7 +146,7 @@ command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || {
   echo "sha256sum or shasum is required to verify the Core release" >&2
   exit 1
 }
-release_base="https://github.com/zlink-systems/zlink/releases/download/${release_tag}"
+release_base="https://github.com/zlinksystems/zlink/releases/download/${release_tag}"
 binary_name="libzlink-${platform}"
 if [[ "$platform" == windows-* ]]; then
   binary_archive_name="${binary_name}.zip"
@@ -174,7 +174,7 @@ download() {
   local output="$2"
   if [[ -n "${GH_TOKEN:-}" ]] && command -v gh >/dev/null 2>&1; then
     echo "Downloading ${url##*/} with gh from ${release_tag}" >&2
-    if gh release download "$release_tag" -R zlink-systems/zlink -p "${url##*/}" -O "$output" --clobber >&2; then
+    if gh release download "$release_tag" -R zlinksystems/zlink -p "${url##*/}" -O "$output" --clobber >&2; then
       return 0
     fi
     echo "gh release download failed; falling back to ${url}" >&2

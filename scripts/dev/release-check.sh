@@ -171,7 +171,7 @@ mode = sys.argv[5]
 action = sys.argv[6] if len(sys.argv) > 6 else "check"
 dry_run = (sys.argv[7] if len(sys.argv) > 7 else "0") == "1"
 errors = []
-GITHUB_REPO = "zlink-systems/zlink"
+GITHUB_REPO = "zlinksystems/zlink"
 # Overridable only so release-check-test.sh can point write mode at a local
 # fixture server instead of the real GitHub; unset in every real invocation.
 GITHUB_BASE_URL = os.environ.get(
@@ -224,7 +224,7 @@ def npm_package(relative, expected_directory):
     else:
         if repository.get("type") != "git":
             error(f"{relative}: repository.type은 git이어야 함")
-        if repository.get("url") != "https://github.com/zlink-systems/zlink.git":
+        if repository.get("url") != "https://github.com/zlinksystems/zlink.git":
             error(f"{relative}: repository.url이 공식 저장소가 아님")
         if repository.get("directory") != expected_directory:
             error(f"{relative}: repository.directory={repository.get('directory')!r}")
@@ -288,7 +288,7 @@ def validate_nuget():
         "ZLinkFrameworkVersionFile",
         "ZLINK_FRAMEWORK_VERSION=",
         "<PackageLicenseFile>LICENSE</PackageLicenseFile>",
-        "<PackageProjectUrl>https://github.com/zlink-systems/zlink</PackageProjectUrl>",
+        "<PackageProjectUrl>https://github.com/zlinksystems/zlink</PackageProjectUrl>",
     )
     expected_names = {
         "Systems.Zlink.Stream.Connector",
@@ -370,7 +370,7 @@ def validate_maven():
             build,
             "group = 'systems.zlink'",
             f"version = '{version}'",
-            "url = 'https://github.com/zlink-systems/zlink'",
+            "url = 'https://github.com/zlinksystems/zlink'",
             "licenses {",
             "developers {",
             "scm {",
@@ -391,7 +391,7 @@ def validate_maven():
             build,
             'group = "systems.zlink"',
             'layout.projectDirectory.file("VERSION")',
-            'url.set("https://github.com/zlink-systems/zlink")',
+            'url.set("https://github.com/zlinksystems/zlink")',
             "licenses {",
             "developers {",
             "scm {",
