@@ -153,14 +153,21 @@ public sealed partial class BoundSessionSendIngressTests
         Assert.Equal(before, fixture.ProtocolErrors);
     }
 
-    private static byte[] CompressedStreamFrame()
+    // A whole STREAM frame (02-session-actor-binding.en.md:331-336: the payload of an
+    // unreliable push is exactly one STREAM frame). Unreliable frames carry a packet name.
+    internal static readonly byte[] SampleStreamFrame = StreamFrame(ZlinkStreamHeaderFlags.None);
+
+    private static byte[] CompressedStreamFrame() =>
+        StreamFrame(ZlinkStreamHeaderFlags.PayloadCompressed);
+
+    private static byte[] StreamFrame(ZlinkStreamHeaderFlags flags)
     {
         var header = new ZlinkStreamHeader(
             ZlinkStreamMessageKind.Unreliable,
             ZlinkStreamCodec.Raw,
-            ZlinkStreamHeaderFlags.PayloadCompressed,
+            flags,
             null,
-            null,
+            "SessionPush",
             ZlinkStreamMetadata.Empty
         );
         var encodedHeader = new ZlinkStreamHeaderCodec().Encode(header);

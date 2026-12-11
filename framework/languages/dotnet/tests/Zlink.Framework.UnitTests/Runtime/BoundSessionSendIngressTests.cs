@@ -39,7 +39,7 @@ public sealed partial class BoundSessionSendIngressTests
         var (source, record, frame) = await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(fixture.RawRid, source);
-        Assert.Equal(new byte[] { 1, 2, 3 }, frame);
+        Assert.Equal(SampleStreamFrame, frame);
         var decoded = GoldenDecoded(name);
         Assert.Equal(decoded.GetProperty("actor").GetProperty("actor").GetProperty("actorId").GetString(), record.Actor.Actor.ActorId.Value);
         Assert.Equal(ulong.Parse(decoded.GetProperty("actor").GetProperty("actor").GetProperty("objectGeneration").GetString()!), record.Actor.Actor.ObjectGeneration.Value);
@@ -190,7 +190,7 @@ public sealed partial class BoundSessionSendIngressTests
             using var wireHead = Message.From(head);
             using var payload = Message.From(
                 ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
-                    new ReadOnlyMemory<byte>[] { new byte[] { 1, 2, 3 } }
+                    new ReadOnlyMemory<byte>[] { SampleStreamFrame }
                 )
             );
             await _raw.Send().Messages([wireHead, payload]).Async(CancellationToken.None).Admitted;
