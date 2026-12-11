@@ -23,6 +23,7 @@
 #include "runtime/transport/listener_identity.hpp"
 
 #include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/protocol/instance_spot_service_record.hpp"
 
 #include <service_wire_pilot_codec.hpp>
 #include <service_wire_codec.hpp>
@@ -156,6 +157,12 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 reply_command = protocol::command::channelRequest;
                 reply_correlation = control.channel_request ().correlation ();
             }
+            if (control.has_instance_spot ()
+                && control.instance_spot ().operation_kind ()
+                     == ::zlink::framework::service::v1::INSTANCE_OPERATION_KIND_REQUEST) {
+                reply_command = protocol::command::instanceSpot;
+                reply_correlation = control.instance_spot ().reply_route ().reply_route_id ();
+            }
             protocol::validate_service_record (control, parts.size (),
                                                parts.size () > 1
                                                  ? std::optional{parts[1].size ()}
@@ -280,6 +287,30 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                                                      std::nullopt,
                                                      admitted->descriptor.lifecycle_generation),
                                      raw_mesh_pump_result_t::infrastructure);
+        }
+        if (!legacy && (control.has_instance_spot () || control.has_instance_spot_follow ())) {
+            auto instance = protocol::read_instance_spot_service_record (control);
+            const auto &activation = instance.activation;
+            const auto local = _topology.local_descriptor ();
+            const bool is_follow = control.has_instance_spot_follow ();
+            const bool ready_send = !activation.request && activation.target.authority_owner_generation != 0;
+            if (activation.request != reply_token.has_value ()
+                || (!is_follow && !ready_send
+                    && (activation.source_node_routing_id != received->source_routing_id
+                        || activation.source_node_generation != admitted->descriptor.lifecycle_generation))
+                || (!is_follow && (activation.target.target_node_routing_id != local.node_routing_id
+                                   || activation.target.target_node_generation != local.lifecycle_generation)))
+                return reject ();
+            const auto correlation = activation.request ? std::optional{activation.reply_route_id}
+                                                        : std::nullopt;
+            received->classify (header);
+            received->instance_spot =
+              std::make_unique<protocol::instance_spot_service_record_t> (std::move (instance));
+            return enqueue_received (
+              route_received (owner_key (local.node_routing_id),
+                              service_mailbox_domain_t::infrastructure, correlation,
+                              admitted->descriptor.lifecycle_generation),
+              raw_mesh_pump_result_t::infrastructure);
         }
         if (!legacy) {
             const ::zlink::framework::service::v1::MetadataFrame *metadata = nullptr;
@@ -430,57 +461,6 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                                                      close.correlation,
                                                      admitted->descriptor.lifecycle_generation),
                                      raw_mesh_pump_result_t::infrastructure);
-        }
-        if (header.kind == protocol::command::instanceSpotFollow) {
-            const auto follow = protocol::decode_instance_spot_follow_header (
-              protocol::message_bytes (received->parts ().front ()));
-            if (received->reply_token ()
-                || received->parts ().size () != (follow.has_metadata ? 3u : 2u))
-                return reject ();
-            if (follow.has_metadata) {
-                namespace wire = protocol::generated::detail;
-                wire::metadata_frame_t metadata;
-                wire::reader_t reader (protocol::message_bytes (received->parts ()[1]));
-                if (wire::decode_value_metadata_frame (reader, metadata) != wire::error_code::ok
-                    || !reader.empty ())
-                    return reject ();
-            }
-            (void) protocol::decode_application_payload (
-              protocol::message_bytes (received->parts ().back ()), false);
-            const auto local = _topology.local_descriptor ();
-            return enqueue_received (route_received (owner_key (local.node_routing_id),
-                                                     service_mailbox_domain_t::infrastructure),
-                                     raw_mesh_pump_result_t::infrastructure);
-        }
-        if (header.kind == protocol::command::instanceSpot) {
-            const auto activation = protocol::decode_instance_spot_activation_header (
-              protocol::message_bytes (received->parts ().front ()));
-            const auto expected_parts = activation.has_metadata ? 3u : 2u;
-            const bool ready_send =
-              !activation.request && activation.target.authority_owner_generation != 0;
-            // The relocation target authenticates a Ready relay against its attempt.
-            if (received->parts ().size () != expected_parts
-                || (!ready_send
-                    && (activation.source_node_routing_id != received->source_routing_id
-                        || activation.source_node_generation
-                             != admitted->descriptor.lifecycle_generation))) {
-                return reject ();
-            }
-            const auto local = _topology.local_descriptor ();
-            if (activation.target.target_node_routing_id != local.node_routing_id
-                || activation.target.target_node_generation != local.lifecycle_generation
-                || (activation.request != received->reply_token ().has_value ())
-                || (!activation.request && activation.reply_route_id != 0)) {
-                return reject ();
-            }
-            (void) protocol::decode_application_payload (
-              protocol::message_bytes (received->parts ().back ()), false);
-            return enqueue_received (
-              route_received (
-                owner_key (local.node_routing_id), service_mailbox_domain_t::infrastructure,
-                activation.request ? std::make_optional (activation.reply_route_id) : std::nullopt,
-                admitted->descriptor.lifecycle_generation),
-              raw_mesh_pump_result_t::infrastructure);
         }
         if (header.kind == protocol::command::actorCreate
             || header.kind == protocol::command::userSpotCreate
