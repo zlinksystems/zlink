@@ -25,8 +25,10 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
             ? MissingConnection
             : null;
 
-    internal static string RequireConnection() =>
-        ConfiguredConnection ?? throw new InvalidOperationException(MissingConnection);
+    internal static string RequireConnection(string? connectionString = null) =>
+        !string.IsNullOrWhiteSpace(connectionString)
+            ? connectionString
+            : ConfiguredConnection ?? throw new InvalidOperationException(MissingConnection);
 
     private readonly string _connectionString;
     private readonly string _directoryPath;
@@ -57,9 +59,7 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
         bool dropSchemaOnDispose = true
     )
     {
-        connectionString ??= RequireConnection();
-        if (string.IsNullOrWhiteSpace(connectionString))
-            throw new InvalidOperationException(MissingConnection);
+        connectionString = RequireConnection(connectionString);
 
         var database = new PostgresqlTestDatabase(connectionString, dropSchemaOnDispose);
         if (initialize)

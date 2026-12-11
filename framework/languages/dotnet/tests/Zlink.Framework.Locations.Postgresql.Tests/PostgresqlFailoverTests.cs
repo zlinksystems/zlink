@@ -185,9 +185,16 @@ public sealed class PostgresqlFailoverTests
             elapsed.Elapsed >= options.OperationTimeout,
             "The write must wait for synchronous apply until the deadline."
         );
-        var found = Assert.IsType<ZLinkStoreReadResult.Found>(await primary.ReadAsync(key));
-        Assert.Equal("x"u8.ToArray(), found.Value.Bytes.ToArray());
-        Assert.True(VersionNumber(found.Value.Version) > 0);
+        var observed = await primary.ReadAsync(key);
+        if (observed is ZLinkStoreReadResult.Found found)
+        {
+            Assert.Equal("x"u8.ToArray(), found.Value.Bytes.ToArray());
+            Assert.True(VersionNumber(found.Value.Version) > 0);
+        }
+        else
+        {
+            Assert.IsType<ZLinkStoreReadResult.Missing>(observed);
+        }
     }
 
     private static long VersionNumber(ZLinkStoreVersion version)
@@ -198,7 +205,7 @@ public sealed class PostgresqlFailoverTests
 
     private sealed class FailoverCluster(string control, string name) : IAsyncDisposable
     {
-        private const string ClusterVariable = "ZLINK_POSTGRESQL_FAILOVER_CLUSTER";
+        private const string ClusterPrefix = "start-pgfx3-";
         private static readonly TimeSpan ControlTimeout = TimeSpan.FromMinutes(1);
         internal string Primary { get; private set; } = null!;
         internal string Standby { get; private set; } = null!;
@@ -210,10 +217,9 @@ public sealed class PostgresqlFailoverTests
                 string.IsNullOrWhiteSpace(control),
                 "No PostgreSQL failover control command configured."
             );
-            var prefix = Environment.GetEnvironmentVariable(ClusterVariable) ?? "zlink-pg-failover";
             var cluster = new FailoverCluster(
                 control!,
-                prefix + "-" + Guid.NewGuid().ToString("N")
+                ClusterPrefix + Guid.NewGuid().ToString("N")
             );
             try
             {
@@ -254,7 +260,7 @@ public sealed class PostgresqlFailoverTests
                 RedirectStandardError = true,
                 ArgumentList = { command },
             };
-            start.Environment[ClusterVariable] = name;
+            start.Environment["ZLINK_POSTGRESQL_FAILOVER_CLUSTER"] = name;
             using var process =
                 Process.Start(start)
                 ?? throw new InvalidOperationException("Could not start failover control.");

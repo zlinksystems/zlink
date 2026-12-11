@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Set ZLINK_POSTGRESQL_FAILOVER_CONTROL to this executable to run PostgresqlFailoverTests.
-# The test passes a unique ZLINK_POSTGRESQL_FAILOVER_CLUSTER for each invocation.
+# ZLINK_POSTGRESQL_FAILOVER_CLUSTER is the complete cluster name passed by the test.
 # reset prints two loopback connection strings (primary first), and destroy removes the pair.
 set -euo pipefail
 

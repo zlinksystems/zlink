@@ -12,9 +12,9 @@ public sealed class PostgresqlCreationContentionContracts(ITestOutputHelper outp
     [InlineData("at-limit")]
     public async Task DifferentActorIdsCreateWithOneAtomicProvider(string caseId)
     {
-        var connection = Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_CONNECTION_STRING");
-        Skip.If(connection is null, "PostgreSQL test connection is not configured.");
-        await using var database = await PostgresqlTestDatabase.CreateAsync(connection);
+        var skipReason = PostgresqlTestDatabase.SkipReason;
+        Skip.If(skipReason is not null, skipReason ?? string.Empty);
+        await using var database = await PostgresqlTestDatabase.CreateAsync();
         await using var store = new ZLinkPostgresqlLocationStore(database.Options());
         await LocationCreationContentionContract.VerifyAsync(store, caseId, output);
     }
