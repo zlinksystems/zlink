@@ -5581,6 +5581,7 @@ internal sealed class CanonicalRelocationTransportProbe
         var cutover = _cutover ?? throw new InvalidOperationException("No cutover was captured.");
         Assert.False(ReleaseCutoverSend.Task.IsCompleted);
         Assert.Equal(0UL, cutover.BoundaryRecordCount);
+        var frozen = new ZLinkServiceWireCodec.FrozenRecord(record);
         await SendDataAsync(
             transport,
             _targetNodeRid,
@@ -5590,14 +5591,14 @@ internal sealed class CanonicalRelocationTransportProbe
                 cutover.Coordinator,
                 cutover.SenderRole,
                 cutover.Object,
-                new(record)
+                frozen
             ),
             CancellationToken.None
         );
         _cutover = cutover with
         {
             BoundaryRecordCount = 1,
-            BoundaryChecksumCrc32c = ZLinkRelocationBoundaryBatch.ComputeChecksum([record]),
+            BoundaryChecksumCrc32c = ZLinkRelocationBoundaryBatch.ComputeChecksum([frozen.Encoded]),
         };
     }
 

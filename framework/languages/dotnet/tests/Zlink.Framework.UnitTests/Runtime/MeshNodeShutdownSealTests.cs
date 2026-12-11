@@ -1347,7 +1347,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
     [InlineData(true)]
     public async Task Canonical_prepare_ignores_one_way_relocation_terminals(bool failed)
     {
-        await using var fixture = new CanonicalPhysicalRequest();
+        await using var fixture = new CanonicalPhysicalRequest(useNativeContext: true);
         await fixture.MakeReadyAsync();
         await fixture.AdmitTransportPeerAsync().WaitAsync(TimeSpan.FromSeconds(5));
         using var monitor = fixture.Node.OpenMonitor();
@@ -1390,7 +1390,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         Assert.Equal(ready, await request.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(0, fixture.Node.PendingOperationCount);
         Assert.Equal(0, fixture.Node.PendingCanonicalRelocationPrepareCount);
-        Assert.Equal(1, fixture.Context.NativeRequests);
+        Assert.Equal(1, fixture.CountReceivedPrepareRequests());
 
         async Task ObserveTerminalAsync()
         {
@@ -1531,13 +1531,20 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         private readonly OperationDeadlineClock _clock = new();
         private readonly ZLinkMeshPeer _peer;
         private readonly ZLinkRelocationTransferPayload _payload;
-        internal readonly CanonicalRequestContext Context;
+        private readonly CanonicalRequestContext? _wrapped;
+        private int _receivedPrepareCount;
+        internal CanonicalRequestContext Context =>
+            _wrapped ?? throw new InvalidOperationException("The fixture uses the native context.");
         internal readonly ZLinkManagedMeshNode Node;
         internal readonly ZLinkServiceWireCodec.RelocationPrepareRecord Prepare;
 
-        internal CanonicalPhysicalRequest(ChunkReturnGate? chunkGate = null)
+        internal CanonicalPhysicalRequest(
+            ChunkReturnGate? chunkGate = null,
+            bool useNativeContext = false
+        )
         {
-            Context = new CanonicalRequestContext(_native) { ChunkGate = chunkGate };
+            if (!useNativeContext)
+                _wrapped = new CanonicalRequestContext(_native) { ChunkGate = chunkGate };
             var target = RoutingId.From("late-physical-target");
             _peer = new ZLinkMeshPeer(1)
             {
@@ -1545,15 +1552,14 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                 PhysicalRoutingId = target,
                 LifecycleGeneration = 1,
             };
-            var poller = new MeshReceiveWakeTests.ControlledReceivePoller
-            {
-                CaptureIdleWait = true,
-            };
+            var poller = _wrapped is null
+                ? null
+                : new MeshReceiveWakeTests.ControlledReceivePoller { CaptureIdleWait = true };
             Node = new ZLinkManagedMeshNode(
-                Context,
+                _wrapped is null ? _native : _wrapped,
                 MeshName,
                 deadlineTimeProvider: _clock,
-                receivePollerFactory: () => new CanonicalRequestPoller(poller),
+                receivePollerFactory: poller is null ? null : () => new CanonicalRequestPoller(poller),
                 peersByRid: new Dictionary<RoutingId, ZLinkMeshPeer> { [target] = _peer }
             );
             Node.SetRoutingId(RoutingId.From("late-physical-source"));
@@ -1663,14 +1669,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             while (true)
             {
                 Assert.True(_server.Recv(request));
-                if (
-                    request.MessageType == ReceivedMessageType.Request
-                    && ZLinkServiceWireCodec.TryDecodeRelocationPrepare(
-                        request.Parts[0].AsReadOnlySpan(),
-                        out _,
-                        out _
-                    )
-                )
+                if (ObservePrepare(request))
                     break;
             }
             return request;
@@ -1682,6 +1681,8 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             for (var ordinal = 0; ordinal < _payload.ChunkCount; )
             {
                 Assert.True(_server.Recv(chunk));
+                if (ObservePrepare(chunk))
+                    continue;
                 if (
                     ZLinkServiceWireCodec.TryDecodeRelocationState(
                         chunk.Parts[0].AsReadOnlySpan(),
@@ -1694,6 +1695,27 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                     ordinal++;
                 }
             }
+        }
+
+        internal int CountReceivedPrepareRequests()
+        {
+            using var queued = Received.Create();
+            while (_server.Recv(queued, RecvFlags.DontWait))
+                ObservePrepare(queued);
+            return Volatile.Read(ref _receivedPrepareCount);
+        }
+
+        private bool ObservePrepare(Received received)
+        {
+            if (
+                received.MessageType != ReceivedMessageType.Request
+                || !ZLinkServiceWireCodec.TryDecodeRelocationPrepare(
+                    received.Parts[0].AsReadOnlySpan(), out _, out _
+                )
+            )
+                return false;
+            Interlocked.Increment(ref _receivedPrepareCount);
+            return true;
         }
 
         internal void SendOneWay(Message payload) =>
