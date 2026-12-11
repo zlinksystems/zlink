@@ -101,8 +101,6 @@ import {
   jsonObject,
   type LegacyAggregate
 } from './legacy-aggregate-record';
-import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
-
 import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
 import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
@@ -418,6 +416,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       return { kind: 'missing', storeNow: result.storeNow };
     }
     return await this.projectAuthority(
+      rowKey,
       decodeAuthorityRecord(rowKey, result.value.bytes),
       result.value.version,
       result.value.storeNow,
@@ -463,6 +462,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (record === undefined) continue;
       try {
         const snapshot = await this.projectAuthority(
+          item.key,
           record,
           item.value.version,
           item.value.storeNow,
@@ -471,7 +471,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         items.push({ key: authorityContractKey(encodedKey), snapshot });
       } catch (error) {
         if (!isAuthorityDataLost(error)) throw error;
-        unreadableAuthorityRecord(item.key, error);
       }
     }
     return {
@@ -513,10 +512,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         return { kind: 'conflict', current: { kind: 'missing', storeNow: current.storeNow } };
       }
       const { record, aggregate } = await this.readAuthorityAggregate(
+        rowKey,
         decodeAuthorityRecord(rowKey, current.value.bytes),
         signal
       );
       const snapshot = await this.projectAuthority(
+        rowKey,
         record,
         current.value.version,
         current.value.storeNow,
@@ -1680,6 +1681,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         return 'conflict';
       }
       const { record, aggregate } = await this.readAuthorityAggregate(
+        rowKey,
         decodeAuthorityRecord(rowKey, current.value.bytes),
         signal
       );
@@ -3719,6 +3721,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   }
 
   private async readAuthorityAggregate(
+    rowKey: ZLinkStoreKey,
     record: AuthorityRecord,
     signal?: AbortSignal
   ): Promise<{ record: AuthorityRecord; aggregate: AggregateRecord | undefined }> {
@@ -3726,10 +3729,15 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     if (marker === undefined) return { record, aggregate: undefined };
     const fence = aggregateFence(aggregateId(marker.aggregateId), marker.aggregateGeneration);
     const aggregateRead = await this.provider.read(aggregateKey(fence), signal);
-    if (aggregateRead.kind === 'missing') {
-      throw new Error('Aggregate participant references a missing authority record.');
+    let aggregate: AggregateRecord;
+    try {
+      if (aggregateRead.kind === 'missing') {
+        throw new TypeError('Aggregate participant references a missing authority record.');
+      }
+      aggregate = decodeAggregateRecord(aggregateRead.value.bytes, fence);
+    } catch (error) {
+      throw unreadableAuthorityRecord(rowKey, error);
     }
-    const aggregate = decodeAggregateRecord(aggregateRead.value.bytes, fence);
     return {
       record:
         aggregate.state === 'aborted'
@@ -3740,6 +3748,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   }
 
   private async projectAuthority(
+    rowKey: ZLinkStoreKey,
     record: AuthorityRecord,
     version: ZLinkStoreVersion,
     storeNow: Date,
@@ -3747,7 +3756,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     knownAggregate?: AggregateRecord
   ): Promise<ZLinkAuthoritySnapshot> {
     if (record.aggregate !== undefined && knownAggregate === undefined) {
-      ({ record, aggregate: knownAggregate } = await this.readAuthorityAggregate(record, signal));
+      ({ record, aggregate: knownAggregate } = await this.readAuthorityAggregate(
+        rowKey,
+        record,
+        signal
+      ));
     }
     const marker = record.aggregate;
     const aggregate = knownAggregate;
@@ -3762,19 +3775,26 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       return authoritySnapshot(record.snapshot, publicVersion, storeNow);
     }
     const fence = aggregateFence(aggregateId(marker.aggregateId), marker.aggregateGeneration);
-    const sealedPayload = await this.aggregateInventory.readAuthorityPayload(
-      fence,
-      marker.index,
-      marker.authorityPayloadSha256,
-      signal
-    );
-    const payload = projectRelocationAuthorityPayload(sealedPayload, {
-      owner: aggregate.targetOwner,
-      descriptor: aggregate.targetDescriptor,
-      nodeGeneration: aggregate.targetDescriptorLifecycleGeneration,
-      objectGeneration: record.snapshot.objectGeneration,
-      ownerTransition: marker.ownerTransition
-    });
+    let payload: Uint8Array;
+    try {
+      const sealedPayload = await this.aggregateInventory.readAuthorityPayload(
+        fence,
+        marker.index,
+        marker.authorityPayloadSha256,
+        signal
+      );
+      payload = projectRelocationAuthorityPayload(sealedPayload, {
+        owner: aggregate.targetOwner,
+        descriptor: aggregate.targetDescriptor,
+        nodeGeneration: aggregate.targetDescriptorLifecycleGeneration,
+        objectGeneration: record.snapshot.objectGeneration,
+        ownerTransition: marker.ownerTransition
+      });
+    } catch (error) {
+      if (!(error instanceof ZLinkAggregateInventoryError) && !isAuthorityDataLost(error))
+        throw error;
+      throw unreadableAuthorityRecord(rowKey, error);
+    }
     const projected: StoredAuthoritySnapshot =
       marker.ownerTransition === 'newOwner'
         ? {
@@ -3810,8 +3830,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     root: ZLinkStoreScanItem,
     aggregate: LegacyAggregate,
     signal?: AbortSignal
-  ): Promise<void> {
-    if (aggregate.layout === 'cpp') return;
+  ): Promise<boolean> {
+    if (aggregate.layout === 'cpp') return true;
     const target = {
       targetOwner: { ownerId: aggregate.ownerId, leaseGeneration: aggregate.leaseGeneration },
       targetDescriptor: {
@@ -3821,6 +3841,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       targetDescriptorLifecycleGeneration: aggregate.lifecycleGeneration
     };
     const fence = aggregateFence(aggregateId(aggregate.id), aggregate.generation);
+    let settled = true;
     let cursor: ZLinkStoreScanCursor | undefined;
     do {
       const page = await this.provider.scan(
@@ -3916,13 +3937,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             error instanceof RangeError
           ))
             throw error;
-          throw new ZLinkConfigurationException(
-            `Cannot settle v11 aggregate participant ${authority.key.value}. ${error.message}`
-          );
+          unreadableAuthorityRecord(authority.key, error);
+          settled = false;
         }
       }
       cursor = page.value.nextCursor;
     } while (cursor !== undefined);
+    return settled;
   }
 
   private async normalizeCommittedAggregate(
