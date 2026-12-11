@@ -110,17 +110,8 @@ internal sealed partial class ZLinkActorSessionManager
             .ExecuteLockedAsync(() => state.RetiredLocalActorRef, cancellationToken)
             .ConfigureAwait(false);
         if (retired is { } retiredActor && getActorSpotNode() is { } node)
-        {
             await DestroyNativeActorAttemptAsync(node, retiredActor, cancellationToken)
                 .ConfigureAwait(false);
-
-            await state
-                .ExecuteLockedAsync(
-                    () => state.ClearRetiredLocalActorRef(retiredActor),
-                    CancellationToken.None
-                )
-                .ConfigureAwait(false);
-        }
 
         await state.PrepareForTransferredActivationAsync(cancellationToken).ConfigureAwait(false);
     }

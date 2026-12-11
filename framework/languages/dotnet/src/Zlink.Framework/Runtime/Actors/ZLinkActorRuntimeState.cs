@@ -541,6 +541,7 @@ internal sealed class ZLinkActorRuntimeState(
             $"actor_state_native_bound actor={ActorId} generation={actorRef.Generation} node={actorRef.NodeRid} previous_generation={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(NativeActorRef?.Generation)}"
         );
         NativeActorRef = actorRef;
+        RetiredLocalActorRef = null;
     }
 
     public bool BindActorInstance(IZLinkActor actor)
@@ -1496,12 +1497,6 @@ internal sealed class ZLinkActorRuntimeState(
         _dispatchMailbox.ReopenAdmission();
         _terminalLifecycleCompletion = null;
         _handlerActivationClosed = false;
-    }
-
-    public void ClearRetiredLocalActorRef(ZLinkBackendActorRef actor)
-    {
-        if (RetiredLocalActorRef == actor)
-            RetiredLocalActorRef = null;
     }
 
     internal async ValueTask WaitForPriorDestroyAsync(
