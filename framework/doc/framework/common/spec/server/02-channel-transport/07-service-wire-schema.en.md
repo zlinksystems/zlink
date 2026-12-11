@@ -262,7 +262,7 @@ protobuf message but a sequence of records, and one record is the following byte
 - **A chunk may split the stream at any byte boundary.** A cut inside the header length, the header, or the payload is allowed. The
   chunk size and transfer are fixed by [06 §9](06-wire-protocol.en.md#9-maintenance-capture-and-relocation-envelope) and
   [Relocation flow §4.2](../05-location-relocation/04-relocation-flow.en.md).
-- **CRC-32C covers the whole stream bytes.** The source accumulates it as it builds the stream, and the target accumulates it as it
+- **CRC-32C covers the whole stream bytes.** For every record the header length varint, the header, and the payload are all input. The source accumulates it as it builds the stream, and the target accumulates it as it
   receives and checks once at the end. Chunk boundaries and record boundaries do not affect the value.
 - **The receiver parses the header with a standard parser and gathers that record's payload into one buffer.** No buffer for the whole
   stream is allocated. There is one buffer per record, released once the record is consumed. The header length must be at or below

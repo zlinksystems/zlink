@@ -207,7 +207,7 @@ record 하나는 다음 순서의 bytes다.
 - **record의 종류와 순서, header 필드는 `.proto`가 정한다.** application state와 saved work의 record만 payload를 가진다. participant별 vector의 정렬·유일은 validator가 검사한다.
 - **chunk는 stream을 모든 byte 경계에서 나눌 수 있다.** header 길이, header, payload 안쪽에서 끊겨도 된다. chunk 크기와 전송은 [06 §9](06-wire-protocol.ko.md#9-maintenance-capture와-relocation-envelope)와
   [Relocation 흐름 §4.2](../05-location-relocation/04-relocation-flow.ko.md)가 정한다.
-- **CRC-32C는 stream bytes 전체를 덮는다.** source가 stream을 만들며 누적하고, target이 받는 대로 누적해 마지막에 한 번 확인한다. chunk 경계와 record 경계는 값에 영향을 주지 않는다.
+- **CRC-32C는 stream bytes 전체를 덮는다.** record마다 header 길이 varint, header, payload 전부가 입력이다. source가 stream을 만들며 누적하고, target이 받는 대로 누적해 마지막에 한 번 확인한다. chunk 경계와 record 경계는 값에 영향을 주지 않는다.
 - **receiver는 표준 parser로 header를 parse하고, 그 record의 payload를 buffer 하나에 모은다.** stream 전체를 담는 buffer는 할당하지 않는다. buffer는 record마다 하나이며
   record를 소비한 뒤 정리한다. header 길이는 `relocationRecordHeaderBytes`(16,384 byte) 이하여야 하고, 선언한 `payload_length`는 아래 한도 이하여야 한다. 넘으면 buffer를 할당하기 전에 거부한다.
 - **성공은 마지막 chunk에서만 확정한다.** 누적 길이와 CRC-32C가 [Prepare](06-wire-protocol.ko.md#relocation-manifest와-direct-chunk-transfer)가 선언한 값과 같고, 마지막 record가 완결되어 있고, 마지막 record 뒤에 남는 byte가 없어야 한다.
