@@ -2290,6 +2290,30 @@ result_t<message_t> stream_runtime_t::decode_compressed_packet (const zlink::mes
       message_t::from_raw (std::move (decoded.value ()), state.serializers));
 }
 
+runtime::flow_context_t::scope_t
+stream_runtime_t::receive_packet (const stream_header_t &header,
+                                  const std::optional<zlink::routing_id_t> &rid) const
+{
+    const detail::message_flow_tracer_t flow_tracer (_state->dispatch);
+    const auto flow_mode = flow_tracer.mode ();
+    std::optional<std::string> inbound_flow_id;
+    if (runtime::flow_context_t::tracing (flow_mode)) {
+        if (auto id = header.flow_id ())
+            inbound_flow_id = std::string (*id);
+    }
+    auto flow_scope = runtime::flow_context_t::enter (
+      std::move (inbound_flow_id), header.flow_origin (), flow_mode, flow_origin_t::inbound,
+      runtime::flow_context_t::tracing (flow_mode) && rid
+        ? std::optional<std::string> (rid->to_hex ())
+        : std::nullopt);
+    if (flow_tracer.enabled_for (message_flow_outcome_t::received)) {
+        flow_tracer.trace (message_flow_outcome_t::received, [&] {
+            return stream_packet_flow_event (message_flow_outcome_t::received, header);
+        });
+    }
+    return flow_scope;
+}
+
 result_t<void> stream_runtime_t::dispatch_packet (packet_stream_session_t &session,
                                                   stream_t &stream,
                                                   const stream_header_t &header,
@@ -2308,23 +2332,8 @@ result_t<void> stream_runtime_t::dispatch_packet (packet_stream_session_t &sessi
     }
     if (!header.unreliable)
         stream._state->application_codec.store (header.codec (), std::memory_order_release);
+    const auto flow_scope = receive_packet (header, stream.routing_id ());
     const detail::message_flow_tracer_t flow_tracer (_state->dispatch);
-    const auto flow_mode = flow_tracer.mode ();
-    std::optional<std::string> inbound_flow_id;
-    if (runtime::flow_context_t::tracing (flow_mode)) {
-        if (auto id = header.flow_id ())
-            inbound_flow_id = std::string (*id);
-    }
-    auto flow_scope = runtime::flow_context_t::enter (
-      std::move (inbound_flow_id), header.flow_origin (), flow_mode, flow_origin_t::inbound,
-      !runtime::flow_context_t::tracing (flow_mode) || !stream.routing_id ()
-        ? std::nullopt
-        : std::optional<std::string> (stream.routing_id ()->to_hex ()));
-    if (flow_tracer.enabled_for (message_flow_outcome_t::received)) {
-        flow_tracer.trace (message_flow_outcome_t::received, [&] {
-            return stream_packet_flow_event (message_flow_outcome_t::received, header);
-        });
-    }
     auto current_flow = runtime::flow_context_t::current ();
     auto dispatch_stream = stream;
     dispatch_stream._reply_header = header;
@@ -2364,14 +2373,35 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
                                                         async_dispatch_started_t ticket_used,
                                                         bool authentication) const
 {
+    if (auto valid = validate_header (header); !valid) {
+        return valid;
+    }
+    const auto flow_scope = receive_packet (header, stream.routing_id ());
+    return dispatch_packet_async (
+      runtime::flow_context_t::current (), session, stream, header, payload,
+      std::move (completion), std::move (started), std::move (cancelled),
+      std::move (admission_lease), std::move (global_permit), std::move (ticket_used),
+      authentication);
+}
+
+result_t<void> stream_runtime_t::dispatch_packet_async (std::optional<runtime::flow_value_t> flow,
+                                                        packet_stream_session_t &session,
+                                                        stream_t &stream,
+                                                        const stream_header_t &header,
+                                                        const zlink::message_t &payload,
+                                                        async_dispatch_completion_t completion,
+                                                        async_dispatch_started_t started,
+                                                        async_dispatch_cancel_t cancelled,
+                                                        std::shared_ptr<void> admission_lease,
+                                                        std::shared_ptr<void> global_permit,
+                                                        async_dispatch_started_t ticket_used,
+                                                        bool authentication) const
+{
     std::shared_ptr<packet_dispatch_state_t> packet;
     if (admission_lease) {
         packet = std::make_shared<packet_dispatch_state_t> (header);
         packet->reply_submission = std::make_shared<stream_reply_submission_t> (
           std::move (admission_lease), stream._state->closed.get_token ());
-    }
-    if (auto valid = validate_header (header); !valid) {
-        return valid;
     }
     const bool compressed = has_flag (header.flags (), stream_header_flags_t::payload_compressed);
     auto handler_payload = payload;
@@ -2384,23 +2414,6 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
     if (!header.unreliable)
         stream._state->application_codec.store (header.codec (), std::memory_order_release);
     const detail::message_flow_tracer_t flow_tracer (_state->dispatch);
-    const auto flow_mode = flow_tracer.mode ();
-    std::optional<std::string> inbound_flow_id;
-    if (runtime::flow_context_t::tracing (flow_mode)) {
-        if (auto id = header.flow_id ())
-            inbound_flow_id = std::string (*id);
-    }
-    auto flow_scope = runtime::flow_context_t::enter (
-      std::move (inbound_flow_id), header.flow_origin (), flow_mode, flow_origin_t::inbound,
-      !runtime::flow_context_t::tracing (flow_mode) || !stream.routing_id ()
-        ? std::nullopt
-        : std::optional<std::string> (stream.routing_id ()->to_hex ()));
-    if (flow_tracer.enabled_for (message_flow_outcome_t::received)) {
-        flow_tracer.trace (message_flow_outcome_t::received, [&] {
-            return stream_packet_flow_event (message_flow_outcome_t::received, header);
-        });
-    }
-    auto current_flow = runtime::flow_context_t::current ();
     auto dispatch_stream = stream;
     dispatch_stream._reply_header = header;
     if (!packet) {
@@ -2421,14 +2434,14 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
     return dispatch_application_async (
       stream,
       [session = &session, dispatch_stream = std::move (dispatch_stream),
-       packet = std::move (packet), current_flow = std::move (current_flow), flow_tracer,
+       packet = std::move (packet), flow = std::move (flow), flow_tracer,
        authentication] () mutable {
           if (packet->reply_submission && packet->reply_submission->admission_limited ()
               && dispatch_stream._state->closed.stop_requested ()) {
               return task_t<void> (result_t<void>::failure (framework_error_kind_t::shutting_down,
                                                             "STREAM session is disconnected"));
           }
-          runtime::flow_context_t::scope_t callback_flow (std::move (current_flow));
+          runtime::flow_context_t::scope_t callback_flow (std::move (flow));
           auto *actors = dispatch_stream._state->actors.load (std::memory_order_acquire);
           std::shared_ptr<connect_token_authentication_t> verification;
           if (authentication && dispatch_stream._state->connect_tokens) {

@@ -131,9 +131,12 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 
     template <typename Work> void schedule_admission (Work work)
     {
-        asio::post (_liveness_io, [self = shared_from_this (), work = std::move (work)] () mutable {
-            work (std::move (self));
-        });
+        asio::post (_liveness_io,
+                    [self = shared_from_this (), work = std::move (work),
+                     flow = flow_context_t::current ()] () mutable {
+                        const flow_context_t::scope_t flow_scope (std::move (flow));
+                        work (std::move (self));
+                    });
     }
 
     void

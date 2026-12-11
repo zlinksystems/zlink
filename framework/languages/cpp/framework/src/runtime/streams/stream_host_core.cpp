@@ -987,7 +987,7 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
             auto dispatched = _ingress.publish (
               _runtime, *current->session, current->stream, _stream.name, header, payload,
               std::move (application_permit),
-              [this, self = shared_from_this (), current, rid,
+              [this, self = shared_from_this (), current, rid, flow = flow_context_t::current (),
                header] (const result_t<void> &result, detail::stream_metadata_t metadata = {}) {
                   trace_stream_host (
                     "core-dispatch-complete", _stream, header,
@@ -998,7 +998,10 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
                                + " error="
                                + (result.error () ? result.error ()->what () : "unknown")));
                   if (!result) {
-                      report_packet_dispatch_error (header, result);
+                      {
+                          const flow_context_t::scope_t flow_scope (flow);
+                          report_packet_dispatch_error (header, result);
+                      }
                       send_core_error_frame (rid, current->stream, header, result, {},
                                              std::move (metadata));
                   }
@@ -1112,6 +1115,7 @@ bool stream_host_service_t::listener_t::process_core_packet (
     }
 
     try {
+        const auto flow_scope = _runtime.receive_packet (header, rid);
         if (!current)
             current = get_or_create_core_session (rid, received_at, &header);
         if (!current)
@@ -1124,7 +1128,7 @@ bool stream_host_service_t::listener_t::process_core_packet (
           current->stream,
           [self = shared_from_this (), current, rid, header = std::move (header),
            payload = std::move (packet.body ()), queued = std::move (queued),
-           unreliable_kind] () mutable {
+           unreliable_kind, flow = flow_context_t::current ()] () mutable {
               if (unreliable_kind) {
                   const auto *transport = self->find_core_transport (rid);
                   if (transport && transport->route == core_route_t::datagram) {
@@ -1136,6 +1140,7 @@ bool stream_host_service_t::listener_t::process_core_packet (
                       return task_t<void> (result_t<void>::success ());
                   }
               }
+              const flow_context_t::scope_t flow_scope (std::move (flow));
               self->dispatch_core_packet (rid, current, std::move (payload), std::move (header),
                                           std::move (*queued));
               return task_t<void> (result_t<void>::success ());
