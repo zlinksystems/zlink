@@ -44,7 +44,7 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
                 cancellationToken,
                 async (connection, token) =>
                 {
-                    await using var command = store.Command(
+                    await using var command = Command(
                         connection,
                         null,
                         $"SELECT c.now_ms,r.value,r.version,r.expires_ms FROM {store.Clock} c LEFT JOIN {store.Records} r ON r.namespace=c.namespace AND r.key=@p1 WHERE c.namespace=@p0 AND {PrimaryPredicate}",
@@ -162,7 +162,7 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
             );
             if (locks.Length != 0)
             {
-                await using var command = store.Command(
+                await using var command = Command(
                     connection,
                     transaction,
                     PostgresqlStorageFormat.AcquireLocksSql,
@@ -190,7 +190,7 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
                 args[0] = store.Namespace;
                 for (var i = 0; i < keys.Length; i++)
                     args[i + 1] = Key(keys[i].Value);
-                await using var command = store.Command(
+                await using var command = Command(
                     connection,
                     transaction,
                     sql.ToString(),
@@ -273,7 +273,7 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
             }
             if (putKeys.Count != 0)
             {
-                await using var command = store.Command(
+                await using var command = Command(
                     connection,
                     transaction,
                     $"INSERT INTO {store.Records}(namespace,key,value,version,expires_ms) "
@@ -297,7 +297,7 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
             }
             if (deleteKeys.Count != 0)
             {
-                await using var command = store.Command(
+                await using var command = Command(
                     connection,
                     transaction,
                     $"DELETE FROM {store.Records} WHERE namespace=@p0 AND key=ANY(@p1::bytea[])",

@@ -129,7 +129,7 @@ public sealed partial class ZLinkPostgresqlLocationStore
                     ? [store.Namespace, prefix, position, request.Limit + 1]
                     : [store.Namespace, prefix, position, upper, request.Limit + 1];
                 var rows = 0;
-                await using var command = store.Command(
+                await using var command = Command(
                     snapshot.Connection,
                     snapshot.Transaction,
                     sql,
@@ -241,7 +241,7 @@ public sealed partial class ZLinkPostgresqlLocationStore
                             token
                         );
                         await using (
-                            var readOnly = store.Command(
+                            var readOnly = Command(
                                 connection,
                                 transaction,
                                 "SET TRANSACTION READ ONLY"

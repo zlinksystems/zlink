@@ -92,9 +92,10 @@ try
         var connection = await dataSource.OpenConnectionAsync(token);
         try
         {
-            await using var command = new NpgsqlCommand(
-                "SELECT pg_is_in_recovery(),current_setting('transaction_read_only')",
-                connection
+            await using var command = Command(
+                connection,
+                null,
+                "SELECT pg_is_in_recovery(),current_setting('transaction_read_only')"
             );
             await using var reader = await command.ExecuteReaderAsync(token);
             if (
@@ -118,7 +119,7 @@ try
         params object[] values
     )
     {
-        var command = new NpgsqlCommand(sql, connection, transaction);
+        var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = 0 };
         for (var i = 0; i < values.Length; i++)
             command.Parameters.AddWithValue("p" + i, values[i]);
         return command;

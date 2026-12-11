@@ -55,7 +55,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
             var now = await store.Now(connection, transaction, token, checkPrimary: true);
             var expires = Expiry(now, retention);
             await using (
-                var insert = store.Command(
+                var insert = Command(
                     connection,
                     transaction,
                     $"INSERT INTO {store.Blobs}(namespace,reference,payload,expires_ms) VALUES(@p0,@p1,@p2,@p3) ON CONFLICT DO NOTHING",
@@ -75,7 +75,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
             byte[] existing;
             long originalExpiry;
             await using (
-                var query = store.Command(
+                var query = Command(
                     connection,
                     transaction,
                     $"SELECT payload,expires_ms FROM {store.Blobs} WHERE namespace=@p0 AND reference=@p1 FOR UPDATE",
@@ -95,7 +95,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 return new ZLinkBlobPutResult.Conflict(Time(now));
             if (originalExpiry <= now)
             {
-                await using var update = store.Command(
+                await using var update = Command(
                     connection,
                     transaction,
                     $"UPDATE {store.Blobs} SET payload=@p2,expires_ms=@p3 WHERE namespace=@p0 AND reference=@p1",
@@ -108,7 +108,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
             }
             else
             {
-                await using var update = store.Command(
+                await using var update = Command(
                     connection,
                     transaction,
                     $"UPDATE {store.Blobs} SET expires_ms=@p2 WHERE namespace=@p0 AND reference=@p1",
@@ -143,7 +143,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 async (connection, token) =>
                 {
                     await using var transaction = await connection.BeginTransactionAsync(token);
-                    await using var command = store.Command(
+                    await using var command = Command(
                         connection,
                         transaction,
                         $"SELECT c.now_ms,b.payload,b.expires_ms FROM {store.Clock} c LEFT JOIN {store.Blobs} b ON b.namespace=c.namespace AND b.reference=@p1 WHERE c.namespace=@p0 AND {PrimaryPredicate}",
@@ -201,7 +201,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
             var now = await store.Now(connection, transaction, token, checkPrimary: true);
             long? original = null;
             await using (
-                var query = store.Command(
+                var query = Command(
                     connection,
                     transaction,
                     $"SELECT expires_ms FROM {store.Blobs} WHERE namespace=@p0 AND reference=@p1 FOR UPDATE",
@@ -220,7 +220,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 return new ZLinkBlobRenewResult.Missing(Time(now));
             var expires = Expiry(now, retention);
             await using (
-                var update = store.Command(
+                var update = Command(
                     connection,
                     transaction,
                     $"UPDATE {store.Blobs} SET expires_ms=@p2 WHERE namespace=@p0 AND reference=@p1 AND expires_ms>@p3",
@@ -252,7 +252,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 {
                     await using var transaction = await connection.BeginTransactionAsync(token);
                     _ = await store.Now(connection, transaction, token, checkPrimary: true);
-                    await using var command = store.Command(
+                    await using var command = Command(
                         connection,
                         transaction,
                         $"DELETE FROM {store.Blobs} WHERE namespace=@p0 AND reference=@p1",

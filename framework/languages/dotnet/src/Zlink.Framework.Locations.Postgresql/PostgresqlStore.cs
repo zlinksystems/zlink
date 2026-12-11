@@ -102,7 +102,7 @@ internal sealed class PostgresqlStore : IAsyncDisposable
 
     internal static async Task CheckPrimary(NpgsqlConnection connection, CancellationToken token)
     {
-        await using var command = new NpgsqlCommand("SELECT " + PrimaryPredicate, connection);
+        await using var command = Command(connection, null, "SELECT " + PrimaryPredicate);
         if (await command.ExecuteScalarAsync(token) is not true)
             throw PrimaryFailure(connection);
     }
@@ -189,14 +189,14 @@ internal sealed class PostgresqlStore : IAsyncDisposable
         }
     }
 
-    internal NpgsqlCommand Command(
+    internal static NpgsqlCommand Command(
         NpgsqlConnection connection,
         NpgsqlTransaction? transaction,
         string sql,
         params object[] args
     )
     {
-        var command = new NpgsqlCommand(sql, connection, transaction);
+        var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = 0 };
         for (var i = 0; i < args.Length; i++)
             command.Parameters.AddWithValue("p" + i, args[i]);
         return command;
