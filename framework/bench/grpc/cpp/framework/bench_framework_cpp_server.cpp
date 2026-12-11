@@ -5,7 +5,6 @@
 #include "../common/game_message.hpp"
 #include "bench.pb.h"
 #include <zlink/framework.hpp>
-#include <zlink/codecs/protobuf.hpp>
 #include <csignal>
 
 std::atomic<bool> stop_target{false};
@@ -75,7 +74,6 @@ int main (int argc, char **argv)
         });
         server.app ().logging ().disable_record_capture ();
         auto &options = server.app ().add_zlink_framework ();
-        options.codecs ().use (zlink::framework_codecs::protobuf ());
         // Metrics outlive the server; handlers get them by constructor injection (#4145).
         options.services ().add_factory<server_metrics_t> (
           [&metrics] (fw::service_provider_t &) {

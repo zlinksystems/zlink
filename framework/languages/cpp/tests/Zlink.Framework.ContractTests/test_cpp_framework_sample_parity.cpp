@@ -254,8 +254,6 @@ void check_bingo_observer_join (std::optional<zlink::framework::framework_error_
     using namespace zlink::framework::detail;
     using namespace zlink::samples::bingo;
     serializer_registry_t serializers;
-    codec_registration_context_t codecs (serializers);
-    zlink::framework_codecs::protobuf ().register_framework_codecs (codecs);
     auto builder = zlink::framework::test::runtime_failure_builder ();
     auto transport = channel_runtime_t::from (builder.message_bus ());
     const auto resolver = std::make_shared<bingo_observation_resolver_t> ();
@@ -1528,12 +1526,12 @@ TEST (CppFrameworkSampleParity, BingoUsesProtobufCodecSurface)
     const auto session = read_text_file (bingo_root / "Server/Session/Sessions/bingo_session.hpp");
     const auto client = read_text_file (bingo_root / "Client/main.cpp");
 
-    EXPECT_NE (readme.find ("Protobuf codec extension"), std::string::npos)
-      << "Bingo README must describe the Protobuf codec path";
+    EXPECT_NE (readme.find ("내장된 Protobuf codec"), std::string::npos)
+      << "Bingo README must describe the built-in Protobuf codec";
     EXPECT_EQ (readme.find ("framework 기본 JSON codec"), std::string::npos)
       << "Bingo README must not claim JSON payloads";
-    EXPECT_NE (inventory.find ("Protobuf codec extension"), std::string::npos)
-      << "Bingo inventory must record the Protobuf codec path";
+    EXPECT_NE (inventory.find ("내장 Protobuf codec"), std::string::npos)
+      << "Bingo inventory must record the built-in Protobuf codec";
     EXPECT_EQ (inventory.find ("framework 기본 JSON codec"), std::string::npos)
       << "Bingo inventory must not mark JSON codec parity as done";
     EXPECT_NE (contracts.find ("#include \"bingo_messages.pb.h\""), std::string::npos);
@@ -1979,11 +1977,11 @@ TEST (CppFrameworkSampleParity, BingoHostsUseRouteMeshCapabilities)
     EXPECT_EQ (play_factory.find ("[topology] (entry_spot_context_t context)"), std::string::npos);
     EXPECT_EQ (play_factory.find ("[] (spot_context_t context)"), std::string::npos);
     EXPECT_EQ (play_factory.find (".add_spot_factory<bingo_room_t>"), std::string::npos);
-    EXPECT_NE (api_framework.find ("options.codecs ().use (zlink::framework_codecs::protobuf ())"),
+    EXPECT_EQ (api_framework.find ("options.codecs ().use (zlink::framework_codecs::protobuf ())"),
                std::string::npos);
-    EXPECT_NE (play_factory.find ("options.codecs ().use (zlink::framework_codecs::protobuf ())"),
+    EXPECT_EQ (play_factory.find ("options.codecs ().use (zlink::framework_codecs::protobuf ())"),
                std::string::npos);
-    EXPECT_NE (
+    EXPECT_EQ (
       session_factory.find ("options.codecs ().use (zlink::framework_codecs::protobuf ())"),
       std::string::npos);
     EXPECT_NE (client_main.find (".typed_codec = std::make_shared"), std::string::npos);

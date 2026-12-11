@@ -94,7 +94,7 @@ framework가 링크하는 것은 `opentelemetry-cpp::api` 하나이므로 `-DOTE
 | target | 언제 추가하나 |
 | --- | --- |
 | `zlink::framework_locations_redis` | Redis location store로 자동 연결을 사용할 때([Location](guide/server/25-location.ko.md)) |
-| `zlink::framework_codec_protobuf` · `_messagepack` | 기본 JSON codec 대신 사용할 때([Handler와 메시지 처리](guide/server/31-handler-dispatch.ko.md#3-codec--payload를-바이트로-바꾼다)) |
+| `zlink::framework_codec_messagepack` | MessagePack 확장을 사용할 때. Protobuf는 Framework에 내장되어 있다([Handler와 메시지 처리](guide/server/31-handler-dispatch.ko.md#3-codec--payload를-바이트로-바꾼다)) |
 | `zlink::stream_connector` | 외부 client(게임 client·모바일)를 만들 때([STREAM](guide/server/23-stream.ko.md)) |
 | `zlink::http_client` | 서버에서 HTTP를 호출할 때([HTTP Client 가이드](guide/http-client/README.ko.md)) |
 

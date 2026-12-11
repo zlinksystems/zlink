@@ -2,11 +2,13 @@
 #include <zlink/json.hpp>
 
 #include <zlink/framework.hpp>
+#include <google/protobuf/wrappers.pb.h>
 
 #include "runtime/codecs/serializer_test_access.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 
 #include <fstream>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -176,6 +178,110 @@ const nlohmann::json &payload_ownership_fixture ()
 
 int main ()
 {
+    namespace fw = zlink::framework;
+    fw::serializer_registry_t marker_serializers;
+    fw::detail::protobuf_registration_key_t marker;
+    const auto marker_type = std::type_index (typeid (marker));
+    const auto rejects_marker = [] (const char *operation, const auto &invoke) {
+        try {
+            invoke ();
+            std::cerr << "Protobuf registration marker " << operation << " unexpectedly succeeded\n";
+        }
+        catch (const fw::framework_exception_t &error) {
+            if (error.kind () == fw::framework_error_kind_t::invalid_operation) {
+                std::cout << "Protobuf registration marker " << operation << " rejects with invalid_operation\n";
+                return true;
+            }
+            std::cerr << "Protobuf registration marker " << operation << " returned error kind "
+                      << static_cast<int> (error.kind ()) << '\n';
+        }
+        return false;
+    };
+    const bool marker_serialize_rejected = rejects_marker ("serialize", [&] {
+        (void) marker_serializers.serialize (marker_type, &marker);
+    });
+    const bool marker_deserialize_rejected = rejects_marker ("deserialize", [&] {
+        marker_serializers.deserialize (marker_type, fw::encoded_payload_t{}, &marker);
+    });
+
+    fw::serializer_registry_t replacement_serializers;
+    if (replacement_serializers.get<google::protobuf::StringValue> ().content_type ()
+        != "application/x-protobuf") {
+        std::cerr << "Expected the built-in Protobuf serializer before replacement\n";
+        return 36;
+    }
+    fw::codec_registration_context_t replacement (replacement_serializers);
+    replacement.add_serializer<payload_t> (
+      [] (const payload_t &) { return fw::encoded_payload_t::from_string ("replacement"); },
+      [] (const fw::encoded_payload_t &) { return payload_t{}; }, "application/x-protobuf");
+    const auto replacement_payload = replacement_serializers.get<payload_t> ()
+                                       .serialize_with_content_type (payload_t{});
+    if (replacement_payload.content_type != "application/x-protobuf"
+        || replacement_payload.payload.to_string () != "replacement") {
+        std::cerr << "Expected the registered Protobuf replacement to encode its payload\n";
+        return 36;
+    }
+    static_assert (!zlink::detail::json_profile::is_json_candidate<google::protobuf::Int32Value> ());
+    const auto unmatched_serializer = replacement_serializers.get<google::protobuf::Int32Value> ();
+    bool replacement_rejected = false;
+    try {
+        (void) unmatched_serializer.serialize (google::protobuf::Int32Value{});
+        std::cerr << "Unmatched Protobuf serialization unexpectedly succeeded after replacement\n";
+    }
+    catch (const fw::framework_exception_t &error) {
+        const auto origin = fw::detail::failure_origin (error);
+        replacement_rejected = unmatched_serializer.content_type () == "application/json"
+                               && error.kind () == fw::framework_error_kind_t::protocol_error
+                               && origin == fw::detail::failure_origin_t::payload_encode;
+        if (replacement_rejected) {
+            std::cout << "Unmatched Protobuf serialization rejects with protocol_error and payload_encode\n";
+        } else {
+            std::cerr << "Unmatched Protobuf serialization used " << unmatched_serializer.content_type ()
+                      << ", error kind " << static_cast<int> (error.kind ()) << ", failure origin "
+                      << static_cast<int> (origin) << '\n';
+        }
+    }
+    const auto cached_content_type =
+      replacement_serializers.get<google::protobuf::StringValue> ().content_type ();
+    const bool cached_selection_replaced = cached_content_type == "application/json";
+    if (cached_selection_replaced) {
+        std::cout << "Previously resolved Protobuf type falls back to JSON after replacement\n";
+    } else {
+        std::cerr << "Previously resolved Protobuf type still selects " << cached_content_type
+                  << " after replacement\n";
+    }
+    if (!marker_serialize_rejected || !marker_deserialize_rejected || !replacement_rejected
+        || !cached_selection_replaced)
+        return 36;
+
+    google::protobuf::StringValue protobuf_value;
+    protobuf_value.set_value ("registry-default");
+    zlink::framework::serializer_registry_t protobuf_default_serializers;
+    const auto protobuf_default = protobuf_default_serializers.get<google::protobuf::StringValue> ()
+                                    .serialize_with_content_type (protobuf_value);
+    if (protobuf_default.content_type != "application/x-protobuf"
+        || protobuf_default.payload.to_string () != protobuf_value.SerializeAsString ())
+        return 34;
+
+    zlink::framework::codec_registration_context_t protobuf_registration (
+      protobuf_default_serializers);
+    protobuf_registration.add_serializer<google::protobuf::StringValue> (
+      [] (const google::protobuf::StringValue &value) {
+          return zlink::framework::encoded_payload_t::from_string ("custom:" + value.value ());
+      },
+      [] (const zlink::framework::encoded_payload_t &payload) {
+          google::protobuf::StringValue value;
+          value.set_value (payload.to_string ());
+          return value;
+      },
+      "application/x-custom-protobuf");
+    const auto protobuf_override = protobuf_default_serializers
+                                    .get<google::protobuf::StringValue> ()
+                                    .serialize_with_content_type (protobuf_value);
+    if (protobuf_override.content_type != "application/x-custom-protobuf"
+        || protobuf_override.payload.to_string () != "custom:registry-default")
+        return 35;
+
     const auto &fixture = codec_selection_fixture ();
     if (fixture.at ("fixture") != "zlink.framework.codec-selection" || fixture.at ("version") != 1)
         return 20;

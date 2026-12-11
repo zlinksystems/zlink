@@ -3,7 +3,6 @@
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include <zlink/framework.hpp>
-#include <zlink/codecs/protobuf.hpp>
 #include "../support/read_text_file.hpp"
 #include "test_completion_poller_driver.hpp"
 #include "runtime/channels/channel_packet_dispatcher.hpp"

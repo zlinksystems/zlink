@@ -78,6 +78,8 @@ file(READ "${connector_targets_file}" connector_targets_text)
 foreach(required_text IN ITEMS
     "find_dependency(Threads)"
     "find_dependency(nlohmann_json CONFIG)"
+    "find_package(protobuf CONFIG QUIET)"
+    "find_dependency(Protobuf MODULE)"
     # zlink_cpp is found through CMake own CONFIG search, not a hardcoded
     # relative include: the staged configs are not necessarily siblings of
     # this one. See zlink_framework_cppConfig.cmake.in for why.
@@ -104,8 +106,7 @@ if(ZLINK_FRAMEWORK_CPP_EXPECT_LIBUV)
 endif()
 foreach(forbidden_text IN ITEMS
     "zlink_stream_connector_cppTargets.cmake"
-    "find_dependency(msgpack-cxx CONFIG)"
-    "find_dependency(Protobuf)")
+    "find_dependency(msgpack-cxx CONFIG)")
   string(FIND "${framework_config_text}" "${forbidden_text}" forbidden_pos)
   if(NOT forbidden_pos EQUAL -1)
     message(FATAL_ERROR "framework package config must not include ${forbidden_text}")
@@ -124,7 +125,11 @@ foreach(forbidden_text IN ITEMS
     "zlink_framework_cppTargets.cmake"
     "find_dependency(zlink "
     "find_dependency(zlink)"
-    "find_dependency(zlink_cpp")
+    "find_dependency(zlink_cpp"
+    "find_dependency(Protobuf"
+    "find_dependency(protobuf"
+    "find_package(Protobuf"
+    "find_package(protobuf")
   string(FIND "${connector_config_text}" "${forbidden_text}" forbidden_pos)
   if(NOT forbidden_pos EQUAL -1)
     message(FATAL_ERROR "stream connector package config must not include ${forbidden_text}")
@@ -132,6 +137,9 @@ foreach(forbidden_text IN ITEMS
 endforeach()
 if(connector_targets_text MATCHES "zlink::cpp")
   message(FATAL_ERROR "stream connector package export must not link zlink::cpp")
+endif()
+if(connector_targets_text MATCHES "protobuf::libprotobuf")
+  message(FATAL_ERROR "stream connector package export must not link protobuf::libprotobuf")
 endif()
 foreach(required_target IN ITEMS
     "zlink::framework")
@@ -170,6 +178,10 @@ cmake_minimum_required(VERSION 3.20)
 project(zlink_framework_cpp_consumer LANGUAGES CXX)
 
 find_package(zlink_framework_cpp CONFIG REQUIRED)
+get_target_property(framework_public_links zlink::framework INTERFACE_LINK_LIBRARIES)
+if(NOT "protobuf::libprotobuf" IN_LIST framework_public_links)
+  message(FATAL_ERROR "framework package export lacks public protobuf linkage")
+endif()
 find_package(zlink_http_client_cpp CONFIG REQUIRED)
 find_package(zlink_stream_connector_cpp CONFIG REQUIRED)
 
@@ -213,6 +225,7 @@ endif()
 
 file(WRITE "${consumer_source_dir}/main.cpp" [=[
 #include <zlink/framework.hpp>
+#include <google/protobuf/wrappers.pb.h>
 #include <zlink/locations/redis.hpp>
 #ifdef ZLINK_CONSUMER_WITH_ETCD
 #include <zlink/locations/etcd.hpp>
@@ -286,6 +299,17 @@ static_assert (
 int
 main ()
 {
+  zlink::framework::serializer_registry_t protobuf_serializers;
+  google::protobuf::StringValue protobuf_value;
+  protobuf_value.set_value ("installed-consumer-protobuf");
+  const auto protobuf_serializer =
+    protobuf_serializers.get<google::protobuf::StringValue>();
+  const auto protobuf_encoded =
+    protobuf_serializer.serialize_with_content_type(protobuf_value);
+  const auto protobuf_round_trip = protobuf_serializer.deserialize(protobuf_encoded.payload);
+  if (protobuf_encoded.content_type != "application/x-protobuf"
+      || protobuf_round_trip.value() != "installed-consumer-protobuf")
+    return 3;
   auto app = zlink::framework::app_t::create ();
   (void) app;
   auto redis_options =

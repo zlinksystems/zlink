@@ -53,7 +53,7 @@ message는 packet 이름, payload, metadata와 Actor ID를 함께 전달한다. 
 타입의 이름과 서버 packet 이름이 다를 때 사용하는 형태다.
 
 `on<T>(handler)`와 `on<T>(name, handler)`의 `T`가 디코딩 타입이다.
-생성된 Protobuf 메시지는 `codec_traits<T>`가 `ParseFromString`으로 읽는다.
+생성된 Protobuf 메시지는 `codec_traits<T>`가 `ParseFromArray`로 읽는다.
 
 !!! note "Node Protobuf codec"
 

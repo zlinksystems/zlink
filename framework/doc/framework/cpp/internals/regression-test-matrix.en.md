@@ -57,7 +57,7 @@ Regression tests include both feature-level unit tests and application flow test
 | zlink route channel | manual connection, discovery connection, routing id selection, route handler dispatch, route handler not found, ambiguous route validation |
 | zlink backpressure | pending request limit, outbound queue limit, send-ready resume, shutdown while pending, same error kind for coroutines |
 | Application Job Queue | exact Auto profile coefficients, manual range rejection before bind, cancellable oldest-waiter admission, terminal completion bypass, actual-handler-start permit return, cancellation/teardown leak check |
-| zlink serializer/codec | raw message, JSON DTO, optional MessagePack/Protobuf target off/on, serializer missing startup failure, invalid payload runtime failure |
+| zlink serializer/codec | raw message, JSON DTO, optional MessagePack target off/on, serializer missing startup failure, invalid payload runtime failure |
 | zlink lifecycle | channel bind/connect start order, receive loop start/stop, in-flight drain, shutdown after close, reconnect/disconnect event |
 | SPOT | activation, destroy, join, leave, actor handler, publish, request_to, route resolver, discovery-backed remote address |
 | SPOT ordering | same user Spot packet/timer/subscription ordering, actor packet ordering, Entry Spot timer non-global serialization |
