@@ -1246,12 +1246,13 @@ export class RawServiceMeshRuntime {
 
   private reportProtocolError(
     received: ZLinkRawReceivedRecord,
-    wire: ServiceWireValue | undefined
+    wire: ServiceWireValue | undefined,
+    peerAdmitted = true
   ): RawServicePumpResult {
     const request = received.requestSeq !== undefined;
     const correlation = wire === undefined ? undefined : serviceRecordCorrelation(wire);
     const command = wire === undefined ? undefined : serviceRecordCommand(wire);
-    const replied = request && correlation !== undefined && received.reply !== undefined;
+    const replied = peerAdmitted && request && correlation !== undefined && received.reply !== undefined;
     if (replied) {
       received.reply!([
         encodeStatefulReply(
@@ -1262,7 +1263,7 @@ export class RawServiceMeshRuntime {
       ]);
     }
     this.onProtocolError?.({ sourceRoutingId: received.sourceRid, request, replied, command });
-    return 'protocolError';
+    return peerAdmitted ? 'protocolError' : 'dropped';
   }
 
   processReceived(
@@ -1279,11 +1280,11 @@ export class RawServiceMeshRuntime {
         error instanceof ServiceWireValidationError ||
         error instanceof RouteMeshCategoryError
       ) {
-        if (this.topology.claimIngress(received.sourceRid, received.routeGeneration, false) === undefined) {
-          return 'dropped';
-        }
+        const peerAdmitted = this.topology.claimIngress(
+          received.sourceRid, received.routeGeneration, false
+        ) !== undefined;
         const wire = error instanceof ServiceWireParseError ? undefined : error.record;
-        return this.reportProtocolError(received, wire);
+        return this.reportProtocolError(received, wire, peerAdmitted);
       }
       throw error;
     }
