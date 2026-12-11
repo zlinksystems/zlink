@@ -21,11 +21,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 final class PostgresqlScan {
-    // A snapshot connection fetches through a cursor, one round trip per fetch. A page is at most
-    // 1,000 items (spec 08-location-store-postgresql §7), so the fetch is the page's limit + 1 rows,
-    // capped so one fetch holds at most 64 values of 1 MiB; a 1,000-item page of small values
-    // then needs 16 round trips instead of 251 with four rows.
-    private static final int MAXIMUM_FETCH_ROWS = 64;
+    // A fetch holds at most four values of 1 MiB even when the requested page is larger.
+    private static final int FETCH_ROWS = 4;
     private static final long LIFETIME_NANOS = SNAPSHOT_LIFETIME.toNanos();
     private final PostgresqlStore store;
     private final ConcurrentHashMap<String, Snapshot> snapshots = new ConcurrentHashMap<>();
@@ -211,7 +208,6 @@ final class PostgresqlScan {
         byte[] upper = upperBound(prefix);
         var page = new Page(last);
         int fetch = request.limit() + 1;
-        int fetchRows = Math.min(fetch, MAXIMUM_FETCH_ROWS);
         String sql =
                 "SELECT key,value,version,expires_ms FROM "
                         + store.records
@@ -230,7 +226,7 @@ final class PostgresqlScan {
                     operation.query(
                             snapshot.connection,
                             sql,
-                            fetchRows,
+                            FETCH_ROWS,
                             rows -> {
                                 int count = 0;
                                 while (rows.next()) {
