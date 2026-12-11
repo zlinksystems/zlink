@@ -1,5 +1,5 @@
 import type { ServiceWireCommand } from './service-wire-constants.generated';
-import type { ServiceApplicationPayload } from './service-wire-m6a-codec';
+import { ServiceWireProtocolError, type ServiceApplicationPayload } from './service-wire-m6a-codec';
 import { Reader, type IConversionOptions, type Writer } from 'protobufjs/minimal';
 import { zlink } from '../protocol/generated/service-wire-v1';
 import {
@@ -27,14 +27,14 @@ function messageCodec(name: string): MessageCodec {
   return codec as MessageCodec;
 }
 
-export class ServiceWireParseError extends Error {
+export class ServiceWireParseError extends ServiceWireProtocolError {
   constructor(message: ServiceWireMessage, cause: unknown) {
     super(`Could not parse service wire ${message}.`, { cause });
     this.name = 'ServiceWireParseError';
   }
 }
 
-export class ServiceWireValidationError extends Error {
+export class ServiceWireValidationError extends ServiceWireProtocolError {
   readonly rule: string;
   readonly field: string;
 
