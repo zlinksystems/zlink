@@ -245,6 +245,12 @@ internal readonly record struct ZLinkSessionOutboundTenure(
     RoutingId SessionRid
 );
 
+internal readonly record struct ZLinkSessionPushIdentity(
+    string ActorId,
+    ulong ObjectGeneration,
+    ulong ExpectedBindingGeneration
+);
+
 internal enum ZLinkSessionOutboundAdmissionKind
 {
     Immediate,
@@ -614,10 +620,40 @@ internal sealed class ZLinkSessionActorBindingTable
         await (queuedSubmission ?? unboundSubmission!()).ConfigureAwait(false);
     }
 
-    internal async ValueTask<ZLinkSessionOutboundAdmission> AdmitOutboundAsync(
+    internal ValueTask<ZLinkSessionOutboundAdmission> AdmitOutboundAsync(
         ZLinkSessionOutboundTenure tenure,
         byte[] frame,
         byte? unreliableChannel = null
+    ) =>
+        AdmitAsync(
+            tenure.ActorId,
+            entry => MatchesPhysicalSession(entry, tenure),
+            frame,
+            unreliableChannel
+        );
+
+    // 04-session/02-session-actor-binding §8.1: a boundSessionSend(36) names the
+    // binding only by ActorId, ObjectGeneration and expected binding generation;
+    // the Session owner resolves the physical session from its own entry.
+    internal ValueTask<ZLinkSessionOutboundAdmission> AdmitBoundSessionPushAsync(
+        ZLinkSessionPushIdentity push,
+        byte[] frame,
+        byte? unreliableChannel
+    ) =>
+        AdmitAsync(
+            push.ActorId,
+            entry =>
+                entry.ObjectGeneration == push.ObjectGeneration
+                && entry.BindingGeneration == push.ExpectedBindingGeneration,
+            frame,
+            unreliableChannel
+        );
+
+    private async ValueTask<ZLinkSessionOutboundAdmission> AdmitAsync(
+        string actorIdText,
+        Func<ZLinkSessionBindingEntry, bool> matchesBinding,
+        byte[] frame,
+        byte? unreliableChannel
     )
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -626,7 +662,7 @@ internal sealed class ZLinkSessionActorBindingTable
         await _lane
             .RunAsync(() =>
             {
-                var actorId = ZLinkActorId.FromBoundary(tenure.ActorId, nameof(tenure.ActorId));
+                var actorId = ZLinkActorId.FromBoundary(actorIdText, nameof(actorIdText));
                 if (!TryGetCurrentEntry(actorId, out var entry))
                 {
                     result = new ZLinkSessionOutboundAdmission(
@@ -634,7 +670,7 @@ internal sealed class ZLinkSessionActorBindingTable
                     );
                     return;
                 }
-                if (!MatchesPhysicalSession(entry, tenure))
+                if (!matchesBinding(entry))
                 {
                     result = new ZLinkSessionOutboundAdmission(
                         ZLinkSessionOutboundAdmissionKind.WrongSession

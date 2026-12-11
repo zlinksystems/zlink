@@ -61,10 +61,15 @@
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
         <Compile Include="Runtime/BoundSessionRelayPushOrderTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionSendTests.cs"/>
+        <Compile Include="Runtime/BoundSessionSendFixture.cs"/>
+        <Compile Include="Runtime/BoundSessionSendIngressTests.cs"/>
+        <Compile Include="Runtime/BoundSessionSendIngressTests.Sender.cs"/>
+        <Compile Include="Runtime/SessionActorCoordinatorTests.BoundSessionSend.cs"/>
         <Compile Include="Runtime/BoundSessionCloseOrderTests.cs"/>
         <Compile Include="Runtime/BoundSessionReplacementCloseTests.cs"/>
         <Compile Include="Runtime/SameNodeDuplicateBindTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionBound.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.RemoteBoundSessionPush.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSendAdmission.cs"/>
         <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
         <Compile Include="AssemblyInfo.cs"/>

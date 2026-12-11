@@ -9,6 +9,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
@@ -1005,9 +1006,10 @@ public sealed partial class EntrySpotActorDispatchTests
             () => CancellationToken.None
         )
         {
-            RemotePushRelayAsync = (_, session, frame, _) =>
+            RemoteBoundSessionPushAsync = (_, session, frame, channel, _) =>
             {
                 Assert.Equal("join-notify", System.Text.Encoding.UTF8.GetString(frame));
+                Assert.Equal(unreliableChannel, channel);
                 relays++;
                 selected = session;
                 return ValueTask.FromResult(
@@ -16295,8 +16297,40 @@ public sealed partial class EntrySpotActorDispatchTests
             IZLinkBackendAuthorityObserver,
             IZLinkBackendRequestSourceFenceObserver,
             IZLinkBackendLocalActorAuthorityReader,
+            IZLinkBackendBoundSessionSend,
             IZLinkBackendBoundSessionBind
     {
+        public List<(
+            RoutingId SessionNodeRid,
+            ServiceWireCodec.BoundSessionSend36 Record,
+            byte[] Frame
+        )> BoundSessionPushes { get; } = [];
+
+        public void SetBoundSessionSendHandler(
+            Func<RoutingId, ServiceWireCodec.BoundSessionSend36, byte[], ValueTask> handler
+        ) { }
+
+        public SubmitResult SendBoundSession(
+            RoutingId sessionNodeRid,
+            ServiceWireCodec.BoundSessionSend36 record,
+            byte[] frame
+        )
+        {
+            BoundSessionPushes.Add((sessionNodeRid, record, frame));
+            return SubmitResult.Ok;
+        }
+
+        public ValueTask SendBoundSessionAsync(
+            RoutingId sessionNodeRid,
+            ServiceWireCodec.BoundSessionSend36 record,
+            byte[] frame,
+            CancellationToken cancellationToken
+        )
+        {
+            BoundSessionPushes.Add((sessionNodeRid, record, frame));
+            return ValueTask.CompletedTask;
+        }
+
         private IContext? actorRequestContext;
         private ZLinkBackendSpotNodeWrapper? actorRequestRegistryBackend;
         public ZLinkManagedMeshNode RequestOperations

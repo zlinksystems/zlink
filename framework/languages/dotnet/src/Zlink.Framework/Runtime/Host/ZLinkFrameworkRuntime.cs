@@ -180,8 +180,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             telemetrySubmission: TelemetrySubmission
         )
         {
-            RemotePushRelay = RelayRemoteSessionPush,
-            RemotePushRelayAsync = RelayRemoteSessionPushAsync,
+            RemoteBoundSessionPush = RelayRemoteBoundSessionPush,
+            RemoteBoundSessionPushAsync = RelayRemoteBoundSessionPushAsync,
             RemoteFrameRelayAsync = RelayRemoteActorFrameAsync,
         };
         _standaloneActorRelocationRuntime = new ZLinkStandaloneActorRelocationRuntime(
