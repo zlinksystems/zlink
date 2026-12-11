@@ -9,19 +9,19 @@
  *
  * - the source chunk plan: how one encoded payload maps onto a manifest
  *   (total length, chunk count, CRC-32C) and onto individual wire chunks;
- * - the target assembly: ordered reassembly of chunks bound to one exact
- *   relocation identity, with the manifest checks the contract requires
- *   (exact identity match, in-order ordinals, declared length, and a full
- *   payload CRC-32C comparison; a mismatch is an explicit, non-retryable
- *   failure).
+ * - the target assembly: incremental stream validation bound to one exact
+ *   relocation identity, with a final manifest CRC-32C comparison.
+ *   Restore receives staged records only after the last chunk validates.
  */
 
-#include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/relocation_envelope_codec.hpp"
 #include <zlink/framework/detail/crc32c.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <utility>
 #include <span>
 #include <vector>
 
@@ -48,7 +48,11 @@ inline constexpr std::uint64_t first_target_attempt_generation = 1;
 class relocation_boundary_checksum_t
 {
   public:
-    void add (const protocol::relocation_data_t &record) { add (record.record.canonical_bytes); }
+    void add (const protocol::relocation_data_t &record)
+    {
+        const auto bytes = protocol::frozen_service_record_checksum_bytes (record.record);
+        _accumulator.update (std::as_bytes (std::span (bytes)));
+    }
 
     void add (std::span<const std::uint8_t> frozen_record) { _accumulator.update (frozen_record); }
 
@@ -134,9 +138,8 @@ enum class relocation_assembly_result_t
 
 /* Ordered reassembly of one relocation payload.  Bound to a single exact
  * identity (RelocationId + targetAttemptGeneration + coordinator fence +
- * object) and one declared manifest.  Chunks are copied into the assembly
- * buffer immediately so the caller can release its transport ownership of
- * the arriving record right after the call. */
+ * object) and one declared manifest. The generated reader consumes each
+ * chunk before the caller releases its transport ownership. */
 class relocation_state_assembly_t
 {
   public:
@@ -149,17 +152,14 @@ class relocation_state_assembly_t
         _target_attempt_generation (target_attempt_generation),
         _coordinator (std::move (coordinator)),
         _object (std::move (object)),
-        _manifest (manifest)
+        _manifest (manifest),
+        _reader (std::in_place, manifest.total_length, manifest.checksum_crc32c)
     {
-        _payload.reserve (static_cast<std::size_t> (manifest.total_length));
     }
 
-    bool complete () const noexcept
-    {
-        return _next_ordinal == _manifest.chunk_count && _payload.size () == _manifest.total_length;
-    }
+    bool complete () const noexcept { return _envelope.has_value (); }
 
-    bool failed () const noexcept { return _failed; }
+    bool failed () const noexcept { return !_reader && !_envelope; }
 
     const relocation_payload_manifest_t &manifest () const noexcept { return _manifest; }
 
@@ -172,27 +172,30 @@ class relocation_state_assembly_t
             || chunk.target_attempt_generation != _target_attempt_generation
             || chunk.coordinator != _coordinator)
             return relocation_assembly_result_t::ignored;
-        if (_failed || complete () || chunk.chunk_ordinal != _next_ordinal
-            || _payload.size () + chunk.chunk_data.size () > _manifest.total_length) {
-            _failed = true;
-            _payload.clear ();
+        if (!_reader || chunk.chunk_ordinal != _next_ordinal) {
+            _reader.reset ();
+            _envelope.reset ();
             return relocation_assembly_result_t::conflict;
         }
-        _payload.insert (_payload.end (), chunk.chunk_data.begin (), chunk.chunk_data.end ());
-        ++_next_ordinal;
-        if (_next_ordinal != _manifest.chunk_count)
-            return relocation_assembly_result_t::accepted;
-        if (_payload.size () != _manifest.total_length
-            || protocol::relocation_checksum_crc32c (_payload) != _manifest.checksum_crc32c) {
-            _failed = true;
-            _payload.clear ();
+        try {
+            _reader->push (chunk.chunk_data);
+            ++_next_ordinal;
+            if (_next_ordinal != _manifest.chunk_count)
+                return relocation_assembly_result_t::accepted;
+            _envelope = _reader->finish ();
+            _reader.reset ();
+            return relocation_assembly_result_t::completed;
+        }
+        catch (const protocol::service_wire_error_t &) {
+            _reader.reset ();
             return relocation_assembly_result_t::conflict;
         }
-        return relocation_assembly_result_t::completed;
     }
 
-    /* The fully assembled payload. Valid only after completion. */
-    std::vector<std::uint8_t> take_payload () noexcept { return std::move (_payload); }
+    std::optional<protocol::relocation_envelope_t> take_envelope () noexcept
+    {
+        return std::exchange (_envelope, std::nullopt);
+    }
 
   private:
     protocol::relocation_id_t _relocation;
@@ -200,9 +203,9 @@ class relocation_state_assembly_t
     protocol::relocation_coordinator_fence_t _coordinator;
     protocol::relocation_object_t _object;
     relocation_payload_manifest_t _manifest;
-    std::vector<std::uint8_t> _payload;
+    std::optional<protocol::relocation_stream_reader_t> _reader;
+    std::optional<protocol::relocation_envelope_t> _envelope;
     std::uint32_t _next_ordinal = 0;
-    bool _failed = false;
 };
 
 } // namespace zlink::framework::runtime::stateful

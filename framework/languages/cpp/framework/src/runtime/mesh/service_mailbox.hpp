@@ -169,6 +169,8 @@ class service_mailbox_reply_target_t
     std::vector<std::uint8_t> source_routing_id;
     std::optional<std::uint64_t> correlation;
 
+    std::optional<protocol::command> request_command;
+
   private:
     std::optional<zlink::routing_id_t> _routing_id;
     std::optional<zlink::reply_token_t> _token;
@@ -191,6 +193,9 @@ struct service_mailbox_record_t
     // Admission moves with the original until its handler or terminal takes it.
     std::optional<application_job_queue_t::permit_t> application_permit;
     service_mailbox_application_t application;
+    std::unique_ptr<const protocol::relocation_control_t> relocation_control;
+    std::string service_channel;
+    std::shared_ptr<const std::vector<std::uint8_t>> service_metadata;
     messaging::envelope_header_t envelope_header{.content_type = {}};
     service_mailbox_settlement_t transferred;
     // Read once by the publication owner before the mailbox accepts the record.
@@ -278,8 +283,14 @@ struct service_mailbox_record_t
     }
     const protocol::service_wire_header_t &service_header () const;
     std::optional<host::record_kind_t> application_kind () const;
+    std::optional<protocol::command> classified_command () const noexcept
+    {
+        return _service_header ? std::optional{_service_header->kind} : std::nullopt;
+    }
 
     std::shared_ptr<const service_mailbox_reply_target_t> reply_source () const;
+
+    void classify (protocol::service_wire_header_t header) const;
 
   private:
     zlink::received_t _received;
@@ -299,6 +310,7 @@ class service_mailbox_reply_view_t
     service_mailbox_reply_view_t (const service_mailbox_record_t &record) noexcept :
         source_routing_id (record.source_routing_id),
         correlation (record.correlation),
+        request_command (record.classified_command ()),
         _routing_id (record.routing_id ()),
         _token (record.reply_token ())
     {
@@ -306,6 +318,7 @@ class service_mailbox_reply_view_t
     service_mailbox_reply_view_t (const service_mailbox_reply_target_t &target) noexcept :
         source_routing_id (target.source_routing_id),
         correlation (target.correlation),
+        request_command (target.request_command),
         _routing_id (target.routing_id ()),
         _token (target.reply_token ())
     {
@@ -314,6 +327,8 @@ class service_mailbox_reply_view_t
     const zlink::routing_id_t &source_rid () const { return _routing_id.value (); }
     const std::vector<std::uint8_t> &source_routing_id;
     const std::optional<std::uint64_t> &correlation;
+
+    std::optional<protocol::command> request_command;
 
   private:
     const std::optional<zlink::routing_id_t> &_routing_id;

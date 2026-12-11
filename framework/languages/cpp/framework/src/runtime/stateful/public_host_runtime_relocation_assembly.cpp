@@ -59,19 +59,14 @@ void public_host_runtime_t::complete_relocation_assembly (
           });
     };
     try {
-        auto payload = pending.assembly.take_payload ();
-        /* The direct-transfer payload is exactly the schema's
-     * relocation-envelope-v1 logical stream (28 §4.2): no provider
-     * envelope, no embedded digest, no session-route section. Identity
-     * and integrity were already verified by the assembly against the
-     * command-40 manifest. */
-        const auto envelope = stateful::maintenance_runtime_t::decode_envelope (payload);
+        const auto envelope = pending.assembly.take_envelope ();
         if (!envelope) {
             trace_mesh_host ("relocation-assembly-failed", "stage=decode");
             reply_failure ();
             return;
         }
-        if (envelope->object != pending.prepare.object
+        if (envelope->relocation != pending.prepare.relocation
+            || envelope->object != pending.prepare.object
             || envelope->application_version != pending.prepare.application_version) {
             trace_mesh_host ("relocation-assembly-failed",
                              "stage=principal-identity-or-application-version");

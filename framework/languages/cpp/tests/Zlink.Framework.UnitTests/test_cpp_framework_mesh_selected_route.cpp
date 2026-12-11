@@ -393,9 +393,18 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
         return admitted && admitted->ready;
     }));
     for (const auto command : {17, 19, 22, 25, 28}) {
-        auto head = protocol::encode_node_request_header (UINT64_MAX);
-        head[3] = static_cast<std::uint8_t> (command);
-        head[4] = 0xff;
+        const bool protobuf = command == 17 || command == 19;
+        std::vector<std::uint8_t> head;
+        if (protobuf) {
+            protocol::application_payload_t payload{"Packet", "application/json", {}};
+            head = protocol::encode_route_mesh_send (
+              command == 19 ? std::optional<std::string_view>{"test"} : std::nullopt,
+              payload, 0, UINT64_MAX).to_bytes ();
+        } else {
+            head = protocol::encode_node_request_header (UINT64_MAX);
+            head[3] = static_cast<std::uint8_t> (command);
+            head[4] = 0xff;
+        }
         auto request = port.request (bytes ("decode-target"), {head}, 2s);
         bool rejected = false;
         ASSERT_TRUE (pump_until ({}, [&] {
@@ -411,15 +420,18 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
         const auto &completion = request.result ().value ();
         ASSERT_EQ (zlink::request_result_t::ok, completion.terminal);
         ASSERT_EQ (1u, completion.parts.size ());
-        const auto reply =
-          protocol::decode_reply_header (protocol::message_bytes (completion.parts.front ()));
+        const auto bytes = protocol::message_bytes (completion.parts.front ());
+        const auto reply = protobuf
+                             ? protocol::decode_route_mesh_reply (
+                                 static_cast<protocol::command> (command), UINT64_MAX, bytes, 1, {})
+                             : protocol::decode_reply_header (bytes);
         EXPECT_EQ (UINT64_MAX, reply.correlation);
         EXPECT_EQ (104u, reply.terminal_result);
         EXPECT_EQ (16u, reply.failure_code);
         EXPECT_EQ (
           0u, target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application));
 
-        head.resize (12);
+        head.resize (protobuf ? head.size () - 1 : 12);
         auto truncated = port.request (bytes ("decode-target"), {head}, 20ms);
         rejected = false;
         ASSERT_TRUE (pump_until ({}, [&] {

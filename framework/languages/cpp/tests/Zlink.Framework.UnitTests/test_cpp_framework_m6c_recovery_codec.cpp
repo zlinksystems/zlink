@@ -34,7 +34,7 @@ void test_envelope_round_trip (test_context_t &test)
       1,
       protocol::application_payload_t{
         "ChatRequest", "application/json", {'{', '"', 'i', 'd', '"', ':', '1', '}'}}};
-    const auto canonical = protocol::encode_frozen_application_record (admitted);
+    const auto canonical = protocol::summarize_frozen_application_record (admitted);
 
     frozen_object_state_t frozen{
       .owner = {.kind = object_kind_t::user_spot,
@@ -46,8 +46,8 @@ void test_envelope_round_trip (test_context_t &test)
       .stable_type = "spot",
       .application_state = {7, 8, 9},
       .pending_application = {turn_record_t{
-        4, canonical.canonical_bytes,
-        protocol::application_payload_hwm_bytes (*canonical.application), std::nullopt, canonical}},
+        4, {}, protocol::application_payload_hwm_bytes (*canonical.application), std::nullopt,
+        canonical}},
       .timers = {{11, 100, 50, 3}}};
 
     const protocol::relocation_id_t relocation{0, 9};
@@ -224,7 +224,7 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
                                 .stable_type = "sample.Actor",
                                 .application_state = {1, 2, 3},
                                 .pending_application = {turn_record_t{
-                                  1, frozen.canonical_bytes, std::nullopt, std::nullopt, frozen}},
+                                  1, {}, std::nullopt, std::nullopt, frozen}},
                                 .timers = {}};
     const auto envelope_bytes = maintenance_runtime_t::encode_envelope ({actor}, relocation, 42);
     const auto envelope = maintenance_runtime_t::decode_envelope (envelope_bytes);

@@ -1545,7 +1545,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_compile_definitions(test_cpp_framework_relocation_envelope_golden PRIVATE
-    ZLINK_RELOCATION_ENVELOPE_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/relocation-envelope-v1.json")
+    ZLINK_RELOCATION_ENVELOPE_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/relocation-envelope-v2.json")
   target_link_libraries(test_cpp_framework_relocation_envelope_golden PRIVATE
     nlohmann_json::nlohmann_json
     zlink::framework
@@ -1977,7 +1977,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_compile_features(test_cpp_framework_instance_spot_relocation PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_instance_spot_relocation PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
+  add_dependencies(test_cpp_framework_instance_spot_relocation zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_instance_spot_relocation PRIVATE
     zlink_framework Threads::Threads)
   zlink_framework_cpp_add_test(

@@ -667,7 +667,8 @@ class raw_mesh_node_owner_t
     observe_request_peer_on_lane (const std::vector<std::uint8_t> &target_routing_id) const;
     task_t<bool> request_with_header (
       std::span<const std::uint8_t> target_routing_id,
-      const std::function<zlink::message_t (std::uint64_t)> &header,
+      const std::function<zlink::message_t (std::uint64_t, std::size_t)> &header,
+      protocol::command request_command,
       const protocol::application_payload_t &application_payload,
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t &&callback,
@@ -682,7 +683,8 @@ class raw_mesh_node_owner_t
       std::optional<foundation::call_id_t> registered_operation = {});
     std::shared_ptr<task_completion_source_t<void>> start_request_with_header (
       std::span<const std::uint8_t> target_routing_id,
-      const std::function<zlink::message_t (std::uint64_t)> &header,
+      const std::function<zlink::message_t (std::uint64_t, std::size_t)> &header,
+      protocol::command request_command,
       const protocol::application_payload_t &application_payload,
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t &&callback,
@@ -708,6 +710,7 @@ class raw_mesh_node_owner_t
                                  foundation::call_id_t operation,
                                  std::uint64_t correlation,
                                  result_t<detail::backend::raw_request_completion_t> settled,
+                                 protocol::command request_command,
                                  physical_receiver_t receiver = {});
     void trace_admission_phase (const std::vector<std::uint8_t> &node_routing_id,
                                 std::uint64_t lifecycle_generation,

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/mesh/mesh_record_dispatcher.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
 
@@ -1959,13 +1960,7 @@ public_host_runtime_t::dispatch_application_claim (
             }
             if (kind == record_kind_t::channel_send || kind == record_kind_t::channel_request) {
                 owner.owner_kind = owner_kind_t::channel;
-                owner.channel_name =
-                  kind == record_kind_t::channel_send
-                    ? protocol::decode_channel_send_header (
-                        protocol::message_bytes (mailbox_record.parts ().front ()))
-                    : protocol::decode_channel_request_header (
-                        protocol::message_bytes (mailbox_record.parts ().front ()))
-                        .channel_name;
+                owner.channel_name = mailbox_record.service_channel;
                 record.channel_name = owner.channel_name;
             } else if (kind == record_kind_t::spot_send || kind == record_kind_t::spot_request) {
                 owner.owner_kind = owner_kind_t::spot;
@@ -2002,8 +1997,21 @@ public_host_runtime_t::dispatch_application_claim (
             } else {
                 owner.owner_kind = owner_kind_t::node;
             }
-            auto parts = protocol::decode_application_parts (
-              std::move (mailbox_record.body_parts ()[0]), capture_flow ());
+            record.metadata = std::move (mailbox_record.service_metadata);
+            auto parts = detail::is_node_or_channel_record_kind (kind)
+                           ? protocol::decode_service_multipart (
+                               std::move (mailbox_record.body_parts ()[0]))
+                           : protocol::decode_application_parts (
+                               std::move (mailbox_record.body_parts ()[0]), capture_flow ());
+            if (mailbox_record.envelope_header.flow_id && !parts.empty ()) {
+                auto codec = messaging::envelope_codec_t{};
+                auto header = codec.decode_header (parts.front (), true);
+                if (header) {
+                    header.value ().flow_id = std::move (mailbox_record.envelope_header.flow_id);
+                    header.value ().flow_origin = mailbox_record.envelope_header.flow_origin;
+                    parts.front () = codec.encode_header (header.value ());
+                }
+            }
             trace_mesh_host (
               "dispatch",
               std::string ("kind=") + std::to_string (static_cast<int> (kind)) + " source="

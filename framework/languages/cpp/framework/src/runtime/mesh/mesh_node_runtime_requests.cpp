@@ -421,9 +421,8 @@ void mesh_node_runtime_t::submit_node_request_reply (const zlink::routing_id_t &
                     if (const auto failure = request_completion_failure (
                           status.terminal_result, status.failure_code, "MeshNode request"))
                         std::rethrow_exception (failure);
-                    auto views = runtime::protocol::decode_application_part_views (
-                      runtime::protocol::message_bytes (message), host->capture_flow (),
-                      complete.resource ());
+                    auto views = runtime::protocol::decode_service_multipart_views (
+                      runtime::protocol::message_bytes (message), complete.resource ());
                     complete (result_t<node_reply_t>::success (
                       node_reply_t::success (runtime::messaging::message_parts_t::borrow (views))));
                 }

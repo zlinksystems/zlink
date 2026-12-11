@@ -461,9 +461,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 const auto received_at =
                   std::get<std::chrono::steady_clock::time_point> (mailbox_record.received_at);
-                const auto control = protocol::decode_relocation_control (
-                  protocol::message_bytes (mailbox_record.parts ().front ()));
-                const auto *prepare = std::get_if<protocol::relocation_prepare_t> (&control);
+                const auto *prepare = std::get_if<protocol::relocation_prepare_t> (
+                  mailbox_record.relocation_control.get ());
                 const auto local = status ();
                 const auto owner = session_route_owner_resolver ();
                 if (!prepare || !owner
@@ -612,11 +611,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
             if (wire.kind == protocol::command::relocationState) {
-                if (mailbox_record.parts ().size () != 1)
-                    continue;
-                const auto control = protocol::decode_relocation_control (
-                  protocol::message_bytes (mailbox_record.parts ().front ()));
-                const auto *state = std::get_if<protocol::relocation_state_t> (&control);
+                const auto *state = std::get_if<protocol::relocation_state_t> (
+                  mailbox_record.relocation_control.get ());
                 if (!state || state->sender_role != protocol::relocation_role_t::source
                     || state->chunk_data.empty ())
                     continue;
@@ -662,11 +658,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
             if (wire.kind == protocol::command::relocationCutover) {
-                if (mailbox_record.parts ().size () != 1)
-                    continue;
-                const auto control = protocol::decode_relocation_control (
-                  protocol::message_bytes (mailbox_record.parts ().front ()));
-                const auto *cutover = std::get_if<protocol::relocation_cutover_t> (&control);
+                const auto *cutover = std::get_if<protocol::relocation_cutover_t> (
+                  mailbox_record.relocation_control.get ());
                 if (!cutover || cutover->sender_role != protocol::relocation_role_t::source)
                     continue;
                 const relocation_attempt_key_t key{cutover->relocation.high,

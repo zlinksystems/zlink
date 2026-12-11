@@ -2,6 +2,7 @@
 
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/protocol/relocation_wire_object.hpp"
+#include "runtime/protocol/relocation_stream_record.hpp"
 
 #include "runtime/transport/endpoint_notation.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
@@ -3267,6 +3268,20 @@ Buffer encode_application_payload_into (const Payload &payload)
     return result;
 }
 
+std::vector<std::uint8_t> encode_raw_application_payload (const application_payload_t &payload)
+{
+    auto result = allocate_wire_buffer<std::vector<std::uint8_t>> (application_body_size (payload));
+    append_application_body (result, payload);
+    return result;
+}
+
+zlink::message_t encode_service_payload_frame (const application_payload_t &application)
+{
+    auto result = native_wire_writer_t (application_body_size (application));
+    append_application_body (result, application);
+    return std::move (result).take ();
+}
+
 std::vector<std::uint8_t> encode_application_payload (const application_payload_t &payload)
 {
     if (const auto *encode = payload.envelope_encoder ())
@@ -3429,6 +3444,14 @@ std::pmr::vector<std::span<const std::byte>> decode_application_part_views (
       std::pmr::polymorphic_allocator<std::span<const std::byte>> (storage));
 }
 
+std::pmr::vector<std::span<const std::byte>> decode_service_multipart_views (
+  std::span<const std::uint8_t> bytes, std::pmr::memory_resource *resource)
+{
+    return decode_application_parts_bytes (
+      bytes, [] (auto part) { return std::as_bytes (part); },
+      std::pmr::polymorphic_allocator<std::span<const std::byte>>{resource});
+}
+
 namespace
 {
 // One received message backs every part decoded from it. Each part holds one
@@ -3450,14 +3473,17 @@ struct retained_application_message_t
 };
 }
 
-application_payload_t::multipart_t decode_application_parts (zlink::message_t &&bytes,
-                                                             bool capture_flow)
+namespace
+{
+template <typename Decode>
+application_payload_t::multipart_t retain_application_parts (zlink::message_t &&bytes,
+                                                             Decode decode)
 {
     auto *owner = new retained_application_message_t (std::move (bytes));
     application_payload_t::multipart_t parts;
     try {
-        parts = decode_application_parts_with (
-          message_bytes (owner->bytes), capture_flow, [owner] (auto part) {
+        parts = decode (
+          message_bytes (owner->bytes), [owner] (auto part) {
               owner->references.fetch_add (1, std::memory_order_relaxed);
               auto message = zlink::advanced::external_message_t::from (
                 std::span<std::uint8_t> (const_cast<std::uint8_t *> (part.data ()), part.size ()),
@@ -3479,6 +3505,23 @@ application_payload_t::multipart_t decode_application_parts (zlink::message_t &&
     }
     owner->release ();
     return parts;
+}
+
+} // namespace
+
+application_payload_t::multipart_t decode_application_parts (zlink::message_t &&bytes,
+                                                             bool capture_flow)
+{
+    return retain_application_parts (std::move (bytes), [capture_flow] (auto data, auto retain) {
+        return decode_application_parts_with (data, capture_flow, retain);
+    });
+}
+
+application_payload_t::multipart_t decode_service_multipart (zlink::message_t &&bytes)
+{
+    return retain_application_parts (std::move (bytes), [] (auto data, auto retain) {
+        return decode_application_parts_bytes (data, retain);
+    });
 }
 
 std::size_t application_payload_hwm_bytes (const application_payload_t &payload)
@@ -3624,6 +3667,284 @@ const pb::ClientServerAdmission &client_server_admission (const pb::ServiceAdmis
     return value.case_2 ().client_server ();
 }
 } // namespace
+
+zlink::message_t encode_route_mesh_send (std::optional<std::string_view> channel_name,
+                                         const application_payload_t &application,
+                                         std::size_t payload_size,
+                                         std::optional<std::uint64_t> correlation)
+{
+    pb::ServiceRecord record;
+    pb::PayloadDescriptor *descriptor;
+    if (correlation && channel_name) {
+        auto &request = *record.mutable_channel_request ();
+        request.set_channel_name (*channel_name);
+        request.set_correlation (*correlation);
+        descriptor = request.mutable_payload_descriptor ();
+    } else if (correlation) {
+        auto &request = *record.mutable_node_request ();
+        request.set_correlation (*correlation);
+        descriptor = request.mutable_payload_descriptor ();
+    } else if (channel_name) {
+        auto &send = *record.mutable_channel_send ();
+        send.set_channel_name (*channel_name);
+        descriptor = send.mutable_payload_descriptor ();
+    } else {
+        descriptor = record.mutable_node_send ()->mutable_payload_descriptor ();
+    }
+    descriptor->set_packet_name (application.packet_name ());
+    descriptor->set_content_type (application.content_type ());
+    validate_service_record (record, 2, payload_size);
+    auto frame = zlink::message_t::allocate (record.ByteSizeLong ());
+    if (!frame.valid ())
+        throw std::bad_alloc ();
+    if (!record.SerializeToArray (frame.data (), static_cast<int> (frame.size ())))
+        throw service_wire_error_t ("cannot serialize RouteMesh send");
+    return frame;
+}
+namespace
+{
+void validate_application_reply (const pb::ServiceRecord &record, command request,
+                                 std::size_t frames, std::optional<std::size_t> payload_size)
+{
+    service_wire::ValidatorContext context;
+    context.frameCount = frames;
+    context.payloadBytes = payload_size;
+    context.originalOperationKind = request == command::nodeRequest
+                                     ? pb::MESH_OPERATION_KIND_NODE_REQUEST
+                                     : pb::MESH_OPERATION_KIND_CHANNEL_REQUEST;
+    if (const auto error = service_wire::validate (record, context))
+        throw service_wire_validation_error_t (error->rule, error->field.view ());
+}
+}
+
+std::vector<std::uint8_t> encode_route_mesh_reply (
+  command request, const reply_header_t &header, const application_payload_t *application,
+  std::optional<std::size_t> payload_size)
+{
+    pb::ServiceRecord record;
+    auto &reply = *record.mutable_reply ();
+    reply.set_correlation (header.correlation);
+    reply.set_terminal_result (static_cast<pb::RequestTerminalResult> (header.terminal_result + 1));
+    if (header.failure_code)
+        reply.set_failure_code (static_cast<pb::FrameworkErrorCode> (header.failure_code + 1));
+    (void) reply.mutable_tail ()->mutable_otherwise_case ();
+    if (application) {
+        auto &descriptor = *reply.mutable_payload_descriptor ();
+        descriptor.set_packet_name (application->packet_name ());
+        descriptor.set_content_type (application->content_type ());
+    }
+    validate_application_reply (record, request, application ? 2 : 1, payload_size);
+    std::vector<std::uint8_t> head (record.ByteSizeLong ());
+    if (!record.SerializeToArray (head.data (), static_cast<int> (head.size ())))
+        throw service_wire_error_t ("cannot serialize RouteMesh reply");
+    return head;
+}
+
+reply_header_t decode_route_mesh_reply (command request, std::uint64_t correlation,
+                                        std::span<const std::uint8_t> head,
+                                        std::size_t frames, std::optional<std::size_t> payload_size)
+{
+    pb::ServiceRecord record;
+    if (!parse_service_record_head (head, record) || !record.has_reply ())
+        throw service_wire_error_t ("expected RouteMesh reply");
+    validate_application_reply (record, request, frames, payload_size);
+    const auto &reply = record.reply ();
+    if (reply.correlation () != correlation)
+        throw service_wire_error_t ("request reply correlation does not match");
+    if (reply.terminal_result () == pb::REQUEST_TERMINAL_RESULT_OK
+        && (!reply.has_payload_descriptor ()
+            || reply.payload_descriptor ().packet_name () != framework_multipart_packet_name
+            || reply.payload_descriptor ().content_type () != framework_multipart_content_type))
+        throw service_wire_error_t ("successful request reply requires a multipart payload");
+    return {reply.correlation (), static_cast<std::uint32_t> (reply.terminal_result ()) - 1,
+            reply.has_failure_code () ? static_cast<std::uint32_t> (reply.failure_code ()) - 1 : 0u};
+}
+
+
+namespace
+{
+std::vector<std::uint8_t> bytes_from_record (std::string_view value)
+{
+    return {value.begin (), value.end ()};
+}
+
+template <typename Value, typename Record>
+void write_relocation_identity (const Value &value, Record &record)
+{
+    auto &id = *record.mutable_relocation ();
+    id.set_high (value.relocation.high);
+    id.set_low (value.relocation.low);
+    record.set_target_attempt_generation (value.target_attempt_generation);
+    auto &coordinator = *record.mutable_coordinator ();
+    coordinator.set_coordinator_owner_id (value.coordinator.owner_id);
+    coordinator.set_coordinator_lease_generation (value.coordinator.lease_generation);
+    coordinator.set_coordinator_node_rid (value.coordinator.node_routing_id.data (),
+                                          value.coordinator.node_routing_id.size ());
+    coordinator.set_coordinator_node_generation (value.coordinator.node_generation);
+    coordinator.set_expected_authority_store_version (value.coordinator.expected_authority_store_version);
+    write_relocation_object (value.object, *record.mutable_object ());
+    if constexpr (requires { value.target; }) {
+        auto &target = *record.mutable_target ();
+        target.set_target_node_rid (value.target.target_node_routing_id.data (),
+                                    value.target.target_node_routing_id.size ());
+        target.set_target_node_generation (value.target.target_node_generation);
+        target.set_target_owner_id (value.target.target_owner_id);
+        target.set_target_owner_lease_generation (value.target.target_owner_lease_generation);
+    }
+    if constexpr (requires { value.sender_role; })
+        record.set_sender_role (static_cast<pb::RelocationRole> (static_cast<int> (value.sender_role) + 1));
+}
+
+template <typename Value, typename Record>
+Value read_relocation_identity (const Record &record)
+{
+    Value value;
+    value.relocation = {record.relocation ().high (), record.relocation ().low ()};
+    value.target_attempt_generation = record.target_attempt_generation ();
+    const auto &coordinator = record.coordinator ();
+    value.coordinator = {coordinator.coordinator_owner_id (), coordinator.coordinator_lease_generation (),
+                         bytes_from_record (coordinator.coordinator_node_rid ()),
+                         coordinator.coordinator_node_generation (), coordinator.expected_authority_store_version ()};
+    value.object = read_relocation_object (record.object ());
+    if constexpr (requires { record.target (); }) {
+        const auto &target = record.target ();
+        value.target = {bytes_from_record (target.target_node_rid ()),
+                        target.target_node_generation (), target.target_owner_id (),
+                        target.target_owner_lease_generation ()};
+    }
+    if constexpr (requires { record.sender_role (); })
+        value.sender_role = static_cast<relocation_role_t> (static_cast<int> (record.sender_role ()) - 1);
+    return value;
+}
+} // namespace
+
+std::vector<std::uint8_t> encode_relocation_service_record (const relocation_control_t &control)
+{
+    pb::ServiceRecord record;
+    std::visit (
+      [&record] (const auto &source) {
+          using source_t = std::decay_t<decltype (source)>;
+          if constexpr (std::is_same_v<source_t, relocation_prepare_t>) {
+              auto &target = *record.mutable_relocation_prepare ();
+              write_relocation_identity (source, target);
+              target.set_initiator_role (static_cast<pb::RelocationRole> (
+                static_cast<int> (source.initiator_role) + 1));
+              target.set_source_node_rid (source.source_node_routing_id.data (),
+                                          source.source_node_routing_id.size ());
+              target.set_source_node_generation (source.source_node_generation);
+              target.set_payload_total_length (source.payload_total_length);
+              target.set_payload_chunk_count (source.payload_chunk_count);
+              target.set_payload_checksum_crc32c (source.payload_checksum_crc32c);
+              target.set_application_version (static_cast<std::int64_t> (source.application_version));
+              target.set_deadline_unix_ms (source.deadline_unix_ms);
+          } else if constexpr (std::is_same_v<source_t, relocation_ready_t>) {
+              write_relocation_identity (source, *record.mutable_relocation_ready ());
+          } else if constexpr (std::is_same_v<source_t, relocation_failed_t>) {
+              auto &target = *record.mutable_relocation_failed ();
+              write_relocation_identity (source, target);
+              target.set_failure_code (static_cast<pb::FrameworkErrorCode> (source.failure_code + 1));
+          } else if constexpr (std::is_same_v<source_t, relocation_state_t>) {
+              auto &target = *record.mutable_relocation_state ();
+              write_relocation_identity (source, target);
+              target.set_chunk_ordinal (source.chunk_ordinal);
+              target.set_chunk_data (source.chunk_data.data (), source.chunk_data.size ());
+          } else if constexpr (std::is_same_v<source_t, relocation_cutover_t>) {
+              auto &target = *record.mutable_relocation_cutover ();
+              write_relocation_identity (source, target);
+              target.set_boundary_record_count (source.boundary_record_count);
+              target.set_boundary_checksum_crc32c (source.boundary_checksum_crc32c);
+          } else {
+              throw service_wire_error_t ("relocation data requires a multipart encoder");
+          }
+      },
+      control);
+    return serialize_service_record (record);
+}
+
+std::vector<std::vector<std::uint8_t>>
+encode_relocation_service_frames (const relocation_control_t &control)
+{
+    const auto *source = std::get_if<relocation_data_t> (&control);
+    if (!source)
+        return {encode_relocation_service_record (control)};
+    pb::ServiceRecord record;
+    auto &target = *record.mutable_relocation_data ();
+    write_relocation_identity (*source, target);
+    auto payload = write_frozen_service_record (source->record, *target.mutable_record ());
+    const bool has_payload = source->record.application.has_value ();
+    validate_service_record (record, has_payload ? 2 : 1,
+                              has_payload ? std::optional{payload.size ()} : std::nullopt);
+    std::vector<std::vector<std::uint8_t>> frames;
+    frames.reserve (has_payload ? 2 : 1);
+    frames.emplace_back (record.ByteSizeLong ());
+    if (!record.SerializeToArray (frames.front ().data (), static_cast<int> (frames.front ().size ())))
+        throw service_wire_error_t ("cannot serialize relocation data");
+    if (has_payload)
+        frames.push_back (std::move (payload));
+    return frames;
+}
+
+relocation_control_t relocation_service_record (const pb::ServiceRecord &record,
+                                                 std::span<const std::uint8_t> payload)
+{
+    switch (record.command_case ()) {
+        case pb::ServiceRecord::kRelocationPrepare: {
+            const auto &source = record.relocation_prepare ();
+            auto value = read_relocation_identity<relocation_prepare_t> (source);
+            value.initiator_role = static_cast<relocation_role_t> (
+              static_cast<int> (source.initiator_role ()) - 1);
+            value.source_node_routing_id = bytes_from_record (source.source_node_rid ());
+            value.source_node_generation = source.source_node_generation ();
+            value.payload_total_length = source.payload_total_length ();
+            value.payload_chunk_count = source.payload_chunk_count ();
+            value.payload_checksum_crc32c = source.payload_checksum_crc32c ();
+            value.application_version = static_cast<std::uint64_t> (source.application_version ());
+            value.deadline_unix_ms = source.deadline_unix_ms ();
+            return value;
+        }
+        case pb::ServiceRecord::kRelocationReady:
+            return read_relocation_identity<relocation_ready_t> (record.relocation_ready ());
+        case pb::ServiceRecord::kRelocationFailed: {
+            const auto &source = record.relocation_failed ();
+            auto value = read_relocation_identity<relocation_failed_t> (source);
+            value.failure_code = static_cast<std::uint32_t> (source.failure_code ()) - 1;
+            return value;
+        }
+        case pb::ServiceRecord::kRelocationCutover: {
+            const auto &source = record.relocation_cutover ();
+            auto value = read_relocation_identity<relocation_cutover_t> (source);
+            value.boundary_record_count = source.boundary_record_count ();
+            value.boundary_checksum_crc32c = source.boundary_checksum_crc32c ();
+            return value;
+        }
+        case pb::ServiceRecord::kRelocationData: {
+            const auto &source = record.relocation_data ();
+            auto value = read_relocation_identity<relocation_data_t> (source);
+            value.record = read_frozen_service_record (source.record (), payload);
+            return value;
+        }
+        case pb::ServiceRecord::kRelocationState: {
+            const auto &source = record.relocation_state ();
+            auto value = read_relocation_identity<relocation_state_t> (source);
+            value.chunk_ordinal = source.chunk_ordinal ();
+            value.chunk_data = bytes_from_record (source.chunk_data ());
+            return value;
+        }
+        default:
+            throw service_wire_error_t ("expected relocation control");
+    }
+}
+
+relocation_control_t decode_relocation_service_reply (std::span<const std::uint8_t> head,
+                                                       std::size_t frame_count)
+{
+    pb::ServiceRecord record;
+    if (!parse_service_record_head (head, record)
+        || (!record.has_relocation_ready () && !record.has_relocation_failed ()))
+        throw service_wire_error_t ("expected relocation prepare reply");
+    validate_service_record (record, frame_count);
+    return relocation_service_record (record);
+}
 
 std::vector<std::uint8_t>
 encode_route_mesh_admission (command kind, const mesh::service_node_descriptor_t &descriptor)

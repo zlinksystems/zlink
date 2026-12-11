@@ -11,6 +11,7 @@
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
+#include "service_wire_validator.generated.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -50,8 +51,8 @@ canonical_participants (const std::vector<frozen_object_state_t> &participants)
 }
 
 constexpr std::array<std::uint8_t, 4> session_journal_magic{'Z', 'L', 'S', 'J'};
-constexpr std::size_t max_envelope_bytes = 256u * 1024u * 1024u;
-constexpr std::size_t max_application_state_bytes = 64u * 1024u * 1024u;
+constexpr auto max_envelope_bytes = protocol::service_wire::BOUNDS.relocationEnvelopeBytes;
+
 constexpr std::uint32_t max_pending_records = 4096;
 constexpr std::uint32_t max_logical_timers = 4096;
 
@@ -1554,7 +1555,8 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
         const auto &frozen = *ordered[index];
         if (frozen.owner.key.empty () || frozen.stable_type.empty ()
             || frozen.owner.object_generation == 0 || frozen.owner.authority_owner_generation == 0
-            || frozen.application_state.size () > max_application_state_bytes
+            || frozen.application_state.size ()
+                 > protocol::service_wire::BOUNDS.relocationParticipantStateBytes
             || frozen.pending_application.size () > max_pending_records
             || frozen.timers.size () > max_logical_timers)
             return {};
@@ -1685,10 +1687,7 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
                 }
             }
         }
-        auto encoded = protocol::encode_relocation_envelope (envelope);
-        if (encoded.size () > max_envelope_bytes)
-            return {};
-        return encoded;
+        return protocol::encode_relocation_envelope (envelope);
     }
     catch (...) {
         return {};
@@ -1698,8 +1697,6 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
 std::optional<protocol::relocation_envelope_t>
 maintenance_runtime_t::decode_envelope (const std::vector<std::uint8_t> &payload) noexcept
 try {
-    if (payload.empty () || payload.size () > max_envelope_bytes)
-        return std::nullopt;
     return protocol::decode_relocation_envelope (payload);
 }
 catch (...) {

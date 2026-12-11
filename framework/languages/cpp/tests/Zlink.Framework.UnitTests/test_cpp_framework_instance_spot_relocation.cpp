@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/spot_authority_fixture.hpp"
 #include "../support/actor_authority_fixture.hpp"
 #include "../support/m6c_task.hpp"
 #include "../support/manual_internal_scheduler.hpp"
@@ -16,6 +17,7 @@
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/spots/spot_runtime_internal.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/stateful/relocation_transfer.hpp"
@@ -85,29 +87,6 @@ std::vector<std::uint8_t> java_record (bool request, std::string_view source_rid
         std::copy (source_rid.begin (), source_rid.end (), result.begin () + 5);
     }
     return result;
-}
-
-// Builds source wire bytes independently of the local typed relay encoder.
-std::vector<std::uint8_t> relay_bytes (const wire::relocation_data_t &data)
-{
-    auto bytes = wire::b3_header (31);
-    const auto &coordinator = data.coordinator;
-    wire::b3_source_base (
-      bytes, {data.relocation.high, data.relocation.low}, data.target_attempt_generation,
-      {coordinator.owner_id, coordinator.lease_generation, coordinator.node_routing_id,
-       coordinator.node_generation, coordinator.expected_authority_store_version},
-      wire::service_wire_pilot_relocation_role::source,
-      {wire::service_wire_pilot_relocation_object_kind::instance_spot, data.object.stable_type,
-       data.object.object_id, data.object.object_generation, 0});
-    if (data.sender_role != wire::relocation_role_t::source) {
-        // The role precedes the Instance object selector, body length and body.
-        const auto object_size =
-          3 + 1 + data.object.stable_type.size () + 1 + data.object.object_id.size () + 8;
-        bytes[bytes.size () - object_size - 1] = static_cast<std::uint8_t> (data.sender_role);
-    }
-    bytes.insert (bytes.end (), data.record.canonical_bytes.begin (),
-                  data.record.canonical_bytes.end ());
-    return bytes;
 }
 
 void check_codec (test_context_t &test, bool request)
@@ -246,10 +225,13 @@ void check_codec (test_context_t &test, bool request)
     if (intent_field != invalid_intent.end ()) {
         const auto intent_offset =
           static_cast<std::size_t> (intent_field - invalid_intent.begin ()) + store_version.size ();
-        invalid_intent[intent_offset] = 2;
+        test.require (intent_offset + 1 < invalid_intent.size ()
+                        && invalid_intent[intent_offset] == 0x28,
+                      "Ready route must encode the instance_intent field after authority");
+        invalid_intent.at (intent_offset + 1) = 0x80;
         try {
             (void) wire::decode_relocation_envelope (invalid_intent);
-            test.require (false, "relocation decoder must reject invalid Instance intent bool8");
+            test.require (false, "relocation decoder must reject a truncated Instance intent varint");
         }
         catch (const wire::service_wire_error_t &) {
         }
@@ -262,7 +244,7 @@ void check_boundary_values (test_context_t &test)
     boundary_record.record = wire::decode_frozen_record (java_record (false));
     stateful::relocation_boundary_checksum_t boundary_checksum;
     boundary_checksum.add (boundary_record);
-    test.require (boundary_checksum.value () == 0x302d112b,
+    test.require (boundary_checksum.value () == 0xf90bea10,
                   "cutover checksum must cover only the frozen record bytes");
     test.require (stateful::first_target_attempt_generation == 1,
                   "the first target attempt must use generation one");
@@ -318,30 +300,48 @@ void test_instance_spot_relocation (test_context_t &test)
                                                 {}}),
                   "Command 31 must register the Instance Spot participant");
     const auto receive = [&] (const wire::relocation_data_t &data, std::uint64_t generation = 7) {
+        auto frames = wire::encode_relocation_service_frames (data);
+        fw::service::v1::ServiceRecord header;
+        if (!wire::parse_service_record_head (frames.front (), header))
+            throw std::runtime_error ("cannot parse Instance Spot relay");
+        const auto payload = std::span<const std::uint8_t> (frames.at (1));
+        wire::validate_service_record (header, frames.size (), payload.size ());
+        auto control = wire::relocation_service_record (header, payload);
         auto mailbox = mesh::service_mailbox_record_t::from_parts (
           "target", mesh::service_mailbox_domain_t::infrastructure,
-          fw::detail::backend::materialize_binding_parts ({relay_bytes (data)}), sender,
+          fw::detail::backend::materialize_binding_parts (std::move (frames)), sender,
           std::nullopt, generation);
+        mailbox.classify ({wire::command::relocationData, 0});
+        mailbox.relocation_control =
+          std::make_unique<const wire::relocation_control_t> (std::move (control));
         return await_task (coordinator.process (mailbox));
     };
     const auto send = wire::decode_frozen_record (java_record (false));
     const auto request = wire::decode_frozen_record (java_record (true));
     auto data =
       wire::relocation_data_t{relocation, 1, fence, wire::relocation_role_t::source, object, send};
-    test.require (wire::encode_relocation_control (data) == relay_bytes (data),
-                  "Command 31 writer must preserve the canonical zero-ID send");
+    const auto send_frames = wire::encode_relocation_service_frames (data);
+    test.require (send_frames.size () == 2 && send_frames[1] == send.application->payload_bytes (),
+                  "Command 31 must write a separate raw payload frame for a zero-ID send");
     test.require (receive (data) == replay_result::applied,
                   "Command 31 must accept the zero-ID Instance Spot send");
     data.record = request;
-    test.require (wire::encode_relocation_control (data) == relay_bytes (data),
-                  "Command 31 writer must preserve the canonical request");
+    const auto request_frames = wire::encode_relocation_service_frames (data);
+    test.require (request_frames.size () == 2
+                    && request_frames[1] == request.application->payload_bytes ()
+                    && request_frames[0] != send_frames[0],
+                  "Command 31 must preserve the distinct request identity and raw payload");
     test.require (receive (data) == replay_result::applied,
                   "Command 31 must accept the nonzero Instance Spot request");
     test.require (receive (data, 8) == replay_result::stale_fence,
                   "Command 31 must reject a different sender incarnation");
     data.sender_role = wire::relocation_role_t::target;
-    test.require (receive (data) == replay_result::invalid,
-                  "Command 31 must reject the target sender role");
+    try {
+        test.require (receive (data) == replay_result::invalid,
+                      "Command 31 must reject the target sender role");
+    }
+    catch (const wire::service_wire_error_t &) {
+    }
     data.sender_role = wire::relocation_role_t::source;
     ++data.target_attempt_generation;
     test.require (receive (data) == replay_result::not_registered,
@@ -354,7 +354,11 @@ void test_instance_spot_relocation (test_context_t &test)
                   "the mismatched record must target a different Spot generation");
     test.require (receive (data) == replay_result::stale_fence,
                   "Command 31 must reject a different Spot incarnation");
-    test.require (staged == std::vector{send, request},
+    auto expected_send = send;
+    auto expected_request = request;
+    expected_send.canonical_bytes.clear ();
+    expected_request.canonical_bytes.clear ();
+    test.require (staged == std::vector{expected_send, expected_request},
                   "only the ordered pair of matching records may enter the boundary batch");
 
     unsigned replies = 0;
@@ -692,6 +696,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     creation.intent.stable_type = "Room";
     creation.target = {from.mesh_name, fw::node_rid_t::from_string (source_rid),
                        from.lifecycle_generation, source_lease};
+    creation.creating_payload = zlink::framework::test::spot_authority_fixture (creation, true);
     creation.capacity_bundle = {0, 1, fw::spot_type_capacity_delta_t{spot_kind, "Room", 1}};
     const auto reserved =
       std::get<fw::object_reserved_t> (await_task (locations.reserve (creation)));
@@ -747,19 +752,13 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     auto payload =
       wire::encode_relocation_envelope ({relocation, object, 1, {{1, false, {}}}, {}, {}, {}, {}});
     if (!use_spot_ingress) {
-        // The saved-work vector comes before the three empty timer and binding vectors.
-        auto saved_work_count = payload.end () - 16;
-        saved_work_count[3] = 1;
-        std::vector<std::uint8_t> saved_work;
-        wire::pilot_u64 (saved_work, 1);
-        wire::pilot_u64 (saved_work, 1);
-        saved_work.insert (saved_work.end (), send.canonical_bytes.begin (),
-                           send.canonical_bytes.end ());
-        payload.insert (saved_work_count + 4, saved_work.begin (), saved_work.end ());
-        test.require (wire::encode_relocation_envelope (
-                        {relocation, object, 1, {{1, false, {}}}, {{1, 1, send}}, {}, {}, {}})
-                        == payload,
-                      "saved-work writer must preserve the canonical kind 14 bytes");
+        payload = wire::encode_relocation_envelope (
+          {relocation, object, 1, {{1, false, {}}}, {{1, 1, send}}, {}, {}, {}});
+        auto expected = send;
+        expected.canonical_bytes.clear ();
+        test.require (wire::decode_relocation_envelope (payload).saved_work
+                        == std::vector<wire::relocation_envelope_saved_work_t>{{1, 1, expected}},
+                      "saved-work stream must preserve the kind 14 route and application bytes");
     }
     const auto manifest = stateful::plan_relocation_payload (payload, 1024);
     const wire::relocation_prepare_t prepare{

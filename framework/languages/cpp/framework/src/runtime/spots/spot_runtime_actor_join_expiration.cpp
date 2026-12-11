@@ -267,9 +267,8 @@ task_t<std::size_t> spot_node_runtime_t::cleanup_expired_actor_admissions_at_asy
               try {
                   if (record.service_header ().kind != protocol::command::relocationPrepare)
                       return false;
-                  const auto control = protocol::decode_relocation_control (
-                    protocol::message_bytes (record.parts ().front ()));
-                  const auto *prepare = std::get_if<protocol::relocation_prepare_t> (&control);
+                  const auto *prepare = std::get_if<protocol::relocation_prepare_t> (
+                    record.relocation_control.get ());
                   return prepare
                          && prepare->object.kind == protocol::relocation_object_kind_t::actor
                          && prepare->object.object_id == admission.source_actor.actor_id ().value ()
