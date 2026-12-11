@@ -2,7 +2,7 @@
 
 //  A byte-stream STREAM server whose application does not read must stop
 //  reading the socket once the receive pipe refuses writes
-//  (core/doc/spec/core/socket/08-stream.ko.md:294, 541: a full RCVHWM stops the
+//  (core/doc/spec/core/socket/08-stream.ko.md:287, 540: a full RCVHWM stops the
 //  pipe read and propagates backpressure, no data is dropped). The peer then
 //  sees a full TCP window: its writes stop completing.
 //
@@ -22,9 +22,9 @@
 //               does not depend on the allocator or on sanitizer quarantine.
 //   3. resume:  when the application starts to read, every byte arrives once,
 //               in order (position-dependent pattern).
-//   4. no drop: the total sent is above 10 MiB, the size at which the old
-//               engine buffer closed the connection, and every write completes
-//               without error.
+//   4. no loss: the total sent is above 10 MiB and every byte arrives once.
+//               The reader runs concurrently here, so this phase does not
+//               reproduce the old 10 MiB disconnect; phase 2 catches that engine.
 
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
@@ -158,8 +158,8 @@ struct drain_t
     }
 
     std::atomic<uint64_t> received;
-    bool mismatch;
-    bool failed;
+    std::atomic<bool> mismatch;
+    std::atomic<bool> failed;
     std::atomic<bool> stop;
 };
 
@@ -294,7 +294,10 @@ void run_transport (const char *transport_)
     TEST_ASSERT_FALSE_MESSAGE (pump.failed, verdict);
     TEST_ASSERT_TRUE_MESSAGE (accepted_at_stall <= stall_ceiling_bytes, verdict);
     TEST_ASSERT_TRUE_MESSAGE (accepted_at_stall > 0, verdict);
-    TEST_ASSERT_TRUE_MESSAGE (pipe_bytes <= rcvhwm_bytes, verdict);
+    //  The pipe is full once in_flight >= RCVHWM (pipe.hpp check_hwm), so the
+    //  write that crossed it may exceed RCVHWM by one engine read. One read is
+    //  bounded by the server's SO_RCVBUF, which the kernel doubles (socket(7)).
+    TEST_ASSERT_TRUE_MESSAGE (pipe_bytes <= rcvhwm_bytes + 2u * kernel_buffer_bytes, verdict);
 
     //  Phase 3 and 4: the application starts to read; the rest of total_bytes
     //  (above the old 10 MiB engine buffer) must arrive without loss.
