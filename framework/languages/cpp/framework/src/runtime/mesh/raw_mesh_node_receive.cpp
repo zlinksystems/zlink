@@ -110,12 +110,9 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
     }
     const auto &parts = received->parts ();
     const auto head = protocol::message_bytes (parts.front ());
-    const bool legacy = head.size () >= protocol::prefix_size
-                        && head[0] == protocol::magic[0] && head[1] == protocol::magic[1];
     const auto reply_source = received->routing_id ();
     const auto reply_token = received->reply_token ();
-    auto reply_correlation = legacy && reply_token
-                               ? protocol::recover_request_correlation (head) : std::nullopt;
+    std::optional<std::uint64_t> reply_correlation;
     protocol::route_mesh_ingress_t service_ingress;
     const auto reject = [&] {
         if (service_ingress.reply)
@@ -126,10 +123,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
               static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError),
               static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError)};
             auto frames = detail::backend::raw_message_t{
-              service_ingress.reply
-                ? protocol::encode_route_mesh_reply (service_ingress.reply->first, terminal)
-                : protocol::encode_reply_header (terminal.correlation, terminal.terminal_result,
-                                                 terminal.failure_code)};
+              protocol::encode_route_mesh_reply (service_ingress.reply->first, terminal)};
             (void) port->reply (*reply_source, *reply_token, std::move (frames));
         }
         return raw_mesh_pump_result_t::protocol_error;
@@ -148,18 +142,14 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
           return std::move (ingress);
       };
     try {
-        if (!legacy) {
-            protocol::read_route_mesh_ingress (
-              head, parts.size (), parts.size () > 1 ? std::optional{parts[1].size ()} : std::nullopt,
-              reply_token.has_value (), service_ingress);
-            if (service_ingress.reply)
-                reply_correlation = service_ingress.reply->second;
-        }
+        protocol::read_route_mesh_ingress (
+          head, parts.size (), parts.size () > 1 ? std::optional{parts[1].size ()} : std::nullopt,
+          reply_token.has_value (), service_ingress);
+        if (service_ingress.reply)
+            reply_correlation = service_ingress.reply->second;
         const auto &control = service_ingress.record;
-        const auto header = legacy
-                              ? received->service_header ()
-                              : protocol::service_wire_header_t{
-                                  static_cast<protocol::command> (control.command_case ()), 0};
+        const protocol::service_wire_header_t header{
+          static_cast<protocol::command> (control.command_case ()), 0};
         if (mesh_trace_enabled ())
             trace_mesh ("receive kind=" + std::to_string (static_cast<int> (header.kind))
                         + " parts=" + std::to_string (received->parts ().size ()) + " replyToken="
@@ -170,8 +160,6 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                                || header.kind == protocol::command::admit
                                || header.kind == protocol::command::reject;
         if (handshake || header.kind == protocol::command::update) {
-            if (legacy)
-                return reject ();
             // Receiving HELLO or ADMIT can race the turn's earlier route observation.
             if (handshake)
                 (void) apply_route_snapshot (zlink::poll_event_flag_t::pollroute);
@@ -197,8 +185,6 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             admitted->liveness->record_received (now);
         if (header.kind == protocol::command::livenessProbe
             || header.kind == protocol::command::livenessAck) {
-            if (legacy)
-                return reject ();
             const auto record = protocol::service_liveness (control);
             std::array<std::uint8_t, sizeof (received->route_generation ())> connection_id;
             detail::backend::encode_route_connection_id (received->route_generation (),
@@ -223,11 +209,8 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             }
             return raw_mesh_pump_result_t::infrastructure;
         }
-        if (!legacy
-            && (header.kind == protocol::command::relocationPrepare
-                || header.kind == protocol::command::relocationData
-                || header.kind == protocol::command::relocationCutover
-                || header.kind == protocol::command::relocationState)) {
+        if (control.has_relocation_prepare () || control.has_relocation_data ()
+            || control.has_relocation_cutover () || control.has_relocation_state ()) {
             auto relocation = protocol::relocation_service_record (
               control, parts.size () > 1 ? &parts[1] : nullptr);
             const auto source_fence = std::visit (
@@ -272,7 +255,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                                                      admitted->descriptor.lifecycle_generation),
                                      raw_mesh_pump_result_t::infrastructure);
         }
-        if (!legacy && (control.has_instance_spot () || control.has_instance_spot_follow ())) {
+        if (control.has_instance_spot () || control.has_instance_spot_follow ()) {
             auto instance = protocol::read_instance_spot_service_record (control);
             const auto &activation = instance.activation;
             const auto local = _topology.local_descriptor ();
@@ -445,7 +428,44 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 return raw_mesh_pump_result_t::infrastructure;
             }
         }
-        if (!legacy) {
+        if (control.has_bound_session_bind () || control.has_bound_session_close ()
+            || control.has_actor_create () || control.has_user_spot_create ()
+            || control.has_user_spot_close ()) {
+            const auto local = _topology.local_descriptor ();
+            const auto is_local = [&] (const auto &target) {
+                return target.target_node_routing_id == local.node_routing_id
+                       && target.target_node_generation == local.lifecycle_generation;
+            };
+            const auto matches_source = [&] (const auto &request) {
+                return request.source_node_routing_id == received->source_routing_id
+                       && request.source_node_generation == admitted->descriptor.lifecycle_generation;
+            };
+            bool fenced = true;
+            if (control.has_bound_session_bind ()) {
+                fenced = is_local (protocol::read_bound_session_bind (control.bound_session_bind ()).actor);
+            } else if (control.has_actor_create ()) {
+                const auto request = protocol::read_actor_create (control.actor_create ());
+                fenced = matches_source (request) && is_local (request.reservation);
+            } else if (control.has_user_spot_create ()) {
+                const auto request = protocol::read_user_spot_create (control.user_spot_create ());
+                fenced = matches_source (request) && is_local (request.reservation);
+            } else if (control.has_user_spot_close ()) {
+                const auto request = protocol::read_user_spot_close (control.user_spot_close ());
+                fenced = matches_source (request) && is_local (request.target);
+            }
+            if (!fenced)
+                return reject ();
+            received->classify (header);
+            received->service_control =
+              std::make_shared<const protocol::service_control_record_t> (
+                std::move (service_ingress.record));
+            return enqueue_received (
+              route_received (owner_key (local.node_routing_id),
+                              service_mailbox_domain_t::infrastructure, reply_correlation,
+                              admitted->descriptor.lifecycle_generation),
+              raw_mesh_pump_result_t::infrastructure);
+        }
+        {
             const ::zlink::framework::service::v1::MetadataFrame *metadata = nullptr;
             const std::string *channel = nullptr;
             const ::zlink::framework::service::v1::PayloadDescriptor *payload = nullptr;
@@ -547,85 +567,6 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                     mailbox_record.source_original = request_source_t{std::move (*source)};
             return enqueue_received (std::move (mailbox_record), raw_mesh_pump_result_t::application);
         }
-        if (header.kind == protocol::command::boundSessionBind) {
-            if (header.flags != 0 || received->parts ().size () != 1 || !received->reply_token ()) {
-                return reject ();
-            }
-            const auto bind = protocol::decode_bound_session_bind (
-              protocol::message_bytes (received->parts ().front ()));
-            const auto local = _topology.local_descriptor ();
-            if (bind.actor.target_node_routing_id != local.node_routing_id
-                || bind.actor.target_node_generation != local.lifecycle_generation) {
-                return reject ();
-            }
-            return enqueue_received (route_received (owner_key (local.node_routing_id),
-                                                     service_mailbox_domain_t::infrastructure,
-                                                     bind.correlation,
-                                                     admitted->descriptor.lifecycle_generation),
-                                     raw_mesh_pump_result_t::infrastructure);
-        }
-        if (header.kind == protocol::command::boundSessionClose) {
-            if (header.flags != 0 || received->parts ().size () != 1 || !received->reply_token ())
-                return reject ();
-            const auto close = protocol::decode_bound_session_close (
-              protocol::message_bytes (received->parts ().front ()));
-            const auto local = _topology.local_descriptor ();
-            return enqueue_received (route_received (owner_key (local.node_routing_id),
-                                                     service_mailbox_domain_t::infrastructure,
-                                                     close.correlation,
-                                                     admitted->descriptor.lifecycle_generation),
-                                     raw_mesh_pump_result_t::infrastructure);
-        }
-        if (header.kind == protocol::command::actorCreate
-            || header.kind == protocol::command::userSpotCreate
-            || header.kind == protocol::command::userSpotClose) {
-            if (header.flags != 0 || received->parts ().size () != 1 || !received->reply_token ()) {
-                return reject ();
-            }
-            const auto local = _topology.local_descriptor ();
-            std::vector<std::uint8_t> source_node_routing_id;
-            std::uint64_t source_node_generation = 0;
-            std::vector<std::uint8_t> target_node_routing_id;
-            std::uint64_t target_node_generation = 0;
-            std::uint64_t correlation = 0;
-            if (header.kind == protocol::command::actorCreate) {
-                const auto create = protocol::decode_actor_create_header (
-                  protocol::message_bytes (received->parts ().front ()));
-                source_node_routing_id = create.source_node_routing_id;
-                source_node_generation = create.source_node_generation;
-                target_node_routing_id = create.reservation.target_node_routing_id;
-                target_node_generation = create.reservation.target_node_generation;
-                correlation = create.correlation;
-            } else if (header.kind == protocol::command::userSpotCreate) {
-                const auto create = protocol::decode_user_spot_create_header (
-                  protocol::message_bytes (received->parts ().front ()));
-                source_node_routing_id = create.source_node_routing_id;
-                source_node_generation = create.source_node_generation;
-                target_node_routing_id = create.reservation.target_node_routing_id;
-                target_node_generation = create.reservation.target_node_generation;
-                correlation = create.correlation;
-            } else {
-                const auto close = protocol::decode_user_spot_close_header (
-                  protocol::message_bytes (received->parts ().front ()));
-                source_node_routing_id = close.source_node_routing_id;
-                source_node_generation = close.source_node_generation;
-                target_node_routing_id = close.target.target_node_routing_id;
-                target_node_generation = close.target.target_node_generation;
-                correlation = close.correlation;
-            }
-            if (source_node_routing_id != received->source_routing_id
-                || source_node_routing_id != admitted->descriptor.node_routing_id
-                || source_node_generation != admitted->descriptor.lifecycle_generation
-                || target_node_routing_id != local.node_routing_id
-                || target_node_generation != local.lifecycle_generation) {
-                return reject ();
-            }
-            return enqueue_received (route_received (owner_key (local.node_routing_id),
-                                                     service_mailbox_domain_t::infrastructure,
-                                                     correlation),
-                                     raw_mesh_pump_result_t::infrastructure);
-        }
-        return reject ();
     }
     catch (const protocol::service_wire_error_t &) {
         return reject ();
