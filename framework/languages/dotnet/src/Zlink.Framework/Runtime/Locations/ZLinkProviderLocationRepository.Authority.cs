@@ -3800,21 +3800,15 @@ internal sealed partial class ZLinkProviderLocationRepository
             )
                 throw new InvalidDataException("The authority record has invalid required fields.");
 
-            // Existing Actors can still have the legacy relocation envelope.
-            if (
-                allocation.ObjectKind == ZLinkPlacementObjectKind.Actor
-                && !meta.Payload.AsSpan().StartsWith(ZLinkCanonicalRelocationAuthorityStateCodec.AuthorityMagic)
-                && ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(meta.Payload, out _)
-            )
-                return meta;
-
-            _ = ServiceWireCodec.DecodeDurableAuthorityPayloadV1(
-                meta.Payload, ServiceWireCodec.DecodeContext.Empty
-            );
+            if (meta.Payload.AsSpan().StartsWith(ZLinkCanonicalRelocationAuthorityStateCodec.AuthorityMagic))
+                _ = ServiceWireCodec.DecodeDurableAuthorityPayloadV1(
+                    meta.Payload,
+                    ServiceWireCodec.DecodeContext.Empty
+                );
             return meta;
         }
         catch (Exception error) when (
-            error is JsonException or InvalidDataException or OverflowException
+            error is JsonException or InvalidDataException or EndOfStreamException or OverflowException
         )
         {
             var authority = DecodeAuthorityKey(key);
