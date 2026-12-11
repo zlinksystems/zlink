@@ -200,15 +200,15 @@ sequenceDiagram
     Note over Src,Tgt: request 재제출 경계는 Submit과 완료 §5가 정의한다
 ```
 
-- **`send`는 비동기 submit 하나만 제공한다.** One-way 완료 경계와 terminator 종류는
+- **`send`의 종결자는 비동기 submit과 동기 blocking 종결자다.** One-way 완료 경계와 terminator 종류는
   [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)가 정의한다.
 - **Queue가 일시적으로 가득 차면 send는 capacity가 회복될 때까지 기다린다.** 시간 상한과
   caller cancellation은 없으며 대기 종료는 [Submit과 완료 §7](../01-execution/01-submit-and-completion.ko.md#7-one-way-send의-대기-종료와-classic-fanout-send-timeout)이 정한다. 이미 수락한
   뒤 발생한 one-way 오류는 application이 구성한 standard logger·telemetry provider와
   monitoring으로 보고한다. Framework 전용 runtime error sink는 제공하지 않는다.
-- **Global Spot·Actor send도 같은 비동기 terminator를 사용한다.** Source는 current Ready
-  authority가 무엇인지 찾는다. 완료 경계는 [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)가 정의한다. Cache hit도 같은 public 의미를 유지하므로 cache 상태에 따라 동기 submit을 제공하거나 caller에게 owner
-  node와 generation을 요구하지 않는다. 완료 경계는 [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)가 정의한다.
+- **Global Spot·Actor send도 같은 terminator(비동기 submit과 동기 blocking 종결자)를 사용한다.** Source는 current Ready
+  authority가 무엇인지 찾는다. 완료 경계는 [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)가 정의한다. Cache hit도 같은 public 의미를 유지하므로 cache 상태에 따라
+  다른 종결자나 즉시 완료 경로를 두지 않고, caller에게 owner node와 generation을 요구하지 않는다.
 - **Message call은 Missing object의 creation intent를 기본적으로 만들지 않는다.** Spot 전용
   fluent call에서 Instance intent를 명시한 경우에만 실행 중인 Instance Spot이 없을 때 새
   Spot을 만들고 최초 message를 처리할 수 있게 준비한다. 이 과정을

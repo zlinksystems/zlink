@@ -449,7 +449,8 @@ A per-operation call object provides only the settings valid for that capability
   [Submit and completion §4](../01-execution/01-submit-and-completion.en.md#4-one-way-submit--the-admission-boundary).
 - request provides metadata, reply timeout, cancellation, and a typed reply.
 - Logical Multicast publish uses metadata, ChannelName,
-  [topic](02-glossary.en.md#topic), and a single async submit.
+  [topic](02-glossary.en.md#topic); its terminators are those of any one-way call
+  ([Submit and completion §4](../01-execution/01-submit-and-completion.en.md#4-one-way-submit--the-admission-boundary)).
 - Spot and Actor message calls preserve the global ID and resolve the current Ready
   [authority](02-glossary.en.md#authority) internally in the framework.
 - the ref returned by Create/lookup is used to change that specific incarnation or bind to a
