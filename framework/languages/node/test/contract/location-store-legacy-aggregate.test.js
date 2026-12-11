@@ -446,6 +446,89 @@ test('an obsolete .NET authority marker reports DataLost and retains the row', a
   assert.deepEqual(await snapshot(store), before);
 });
 
+test('startup settles other participants and preserves a corrupt committed participant', async (t) => {
+  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const repository = new framework.ZLinkLocationStoreRepository(store);
+  const aggregateId = '31020304-0506-0708-090a-0b0c0d0e0f10';
+  const dotnetRoot = root(aggregateId.replaceAll('-', ''));
+  const settledRoot = root('settled');
+  const damagedId = 'a-damaged';
+  const intactId = 'z-intact';
+  const damagedKey = 'authority\0actor\0' + damagedId;
+  const damagedPayloadKey = dotnetRoot + ':participant:0:payload';
+  const participants = [damagedId, intactId].flatMap((id, index) => {
+    const payload = actorAuthorityPayload(id, committedTarget, 'ready', 'Player');
+    const stored = Buffer.from(payload);
+    if (id === damagedId) stored[stored.length - 1] ^= 1;
+    return [
+      [
+        'authority\0actor\0' + id,
+        {
+          ...actorAuthority(id),
+          visibleStoreVersion: 'source-version',
+          aggregate: {
+            aggregateId,
+            aggregateGeneration: '1',
+            index,
+            expectedStoreVersion: 'source-version',
+            ownerTransition: 'newOwner',
+            targetAuthorityOwnerGeneration: '5',
+            authorityPayloadSha256: createHash('sha256').update(payload).digest('hex'),
+            membershipMutationSha256: createHash('sha256').update('[]').digest('hex')
+          }
+        }
+      ],
+      [dotnetRoot + ':participant:' + index + ':payload', stored]
+    ];
+  });
+  await seed(store, [
+    [
+      dotnetRoot,
+      {
+        status: 2,
+        participantsNormalized: false,
+        header: {
+          aggregateId,
+          aggregateGeneration: 1,
+          targetOwner: { ownerId: 'target-owner', leaseGeneration: 1 },
+          targetDescriptor: { meshName: 'mesh', routingIdHex: '746172676574' },
+          targetDescriptorLifecycleGeneration: 1,
+          capacity: { actors: 2, spots: 0 }
+        }
+      }
+    ],
+    [settledRoot, aggregate('committed')],
+    ...participants
+  ]);
+  const before = await snapshot(store);
+  const damagedAuthority = encodeAuthorityKey('actor', damagedId);
+  const intactAuthority = encodeAuthorityKey('actor', intactId);
+
+  await startup(t, store);
+  const failure = {
+    kind: framework.ZLinkFrameworkErrorKind.DataLost,
+    message: /a-damaged.*unreadable/
+  };
+  await assert.rejects(repository.readAuthority(damagedAuthority), failure);
+  await assert.rejects(
+    repository.compareExchangeAuthority(damagedAuthority, { value: 'source-version' }, {
+      kind: 'delete'
+    }),
+    failure
+  );
+  const page = await repository.listAuthorities('zla1:a:', undefined, 10);
+  assert.equal(page.kind, 'page');
+  assert.deepEqual(page.items.map(({ key }) => key), [intactAuthority]);
+  assert.equal(page.items[0].snapshot.ownerId, 'target-owner');
+  assert.equal(page.items[0].snapshot.authorityOwnerGeneration, 5n);
+  const after = await snapshot(store);
+  assert.equal(after[marker]?.toString(), 'converted');
+  assert.equal(after[settledRoot], undefined);
+  for (const key of [dotnetRoot, damagedKey, damagedPayloadKey]) {
+    assert.deepEqual(after[key], before[key], key);
+  }
+});
+
 for (const layout of ['legacy Node', 'common']) {
   test(`startup publishes a committed ${layout} participant stored in the common inventory`, async (t) => {
     const store = new framework.ZLinkInMemoryProviderLocationStore();
