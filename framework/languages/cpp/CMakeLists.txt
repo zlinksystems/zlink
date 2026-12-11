@@ -4651,6 +4651,17 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_route_payload_ownership
     LABELS "framework-unit;framework-regression;messaging"
     TIMEOUT 30)
+  foreach(bound_session_case
+      SpotBoundSessionRejectsUnreliablePushAtSubmission
+      ReliableBoundSessionSinkRejectsUnreliablePushAtSubmission
+      NativeBoundSessionWithoutRouteRejectsUnreliablePushAtSubmission)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_${bound_session_case}
+      COMMAND test_cpp_framework_route_payload_ownership
+        --gtest_filter=RoutePayloadOwnership.${bound_session_case}
+      LABELS "framework-unit;framework-regression;messaging"
+      TIMEOUT 30)
+  endforeach()
   target_use_zlink_gtest_main(test_cpp_framework_gtest_harness)
   target_link_libraries(test_cpp_framework_gtest_harness PRIVATE
     zlink::framework)

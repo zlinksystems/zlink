@@ -26,7 +26,9 @@
 #include "runtime/dispatch/offload_executor.hpp"
 #include "../support/cpp_source_root.hpp"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <coroutine>
 #include <filesystem>
@@ -1917,8 +1919,29 @@ std::shared_ptr<detail::mesh_node_builder_state_t> make_wire_test_node (const ch
 }
 }
 
-TEST (RoutePayloadOwnership, BoundSessionInternalSendSkipsUserTargetClassification)
+namespace
 {
+auto observe_bound_session_push (detail::actor_gateway_runtime_t &gateway)
+{
+    auto observations = std::make_shared<test::telemetry_observations_t<message_flow_event_t>> ();
+    dispatch_options_t dispatch;
+    dispatch.message_flow (message_flow_log_mode_t::detailed);
+    detail::dispatch_options_access_t::set_observer_for_tests (
+      dispatch, [observations] (const auto &event) { observations->record (event); });
+    gateway.set_dispatch (std::move (dispatch));
+    return observations;
+}
+
+std::size_t count_dropped_pushes (const std::vector<message_flow_event_t> &events)
+{
+    return std::count_if (events.begin (), events.end (), [] (const auto &event) {
+        return event.outcome == message_flow_outcome_t::dropped;
+    });
+}
+
+void verify_spot_bound_session_send (bool reject_unreliable)
+{
+    namespace msg = runtime::messaging;
     auto source_state = make_wire_test_node ("actor-node", object_role_t::server);
     auto target_state = make_wire_test_node ("session-node", object_role_t::client);
     detail::mesh_node_runtime_t source (source_state), target (target_state);
@@ -1964,29 +1987,138 @@ TEST (RoutePayloadOwnership, BoundSessionInternalSendSkipsUserTargetClassificati
     ASSERT_TRUE (gateway.bind_session_route (
       actor, detail::spot_node_runtime_t (source_state->spot_state).native_node (), serializers,
       "mesh", *target_state->routing_id));
+    const auto observations = observe_bound_session_push (gateway);
+    gateway.bind_serializers (serializers);
+    auto session = gateway.actor_context (actor).bound_session ();
+    if (reject_unreliable) {
+        auto submission = session.send (std::string ("unreliable")).unreliable (3).async ();
+        EXPECT_TRUE (submission.await_ready ());
+        const auto result = submission.result ();
+        EXPECT_FALSE (result);
+        EXPECT_TRUE (result.error () && result.error_kind () == framework_error_kind_t::invalid_operation);
+    }
+
+    // The reliable control push uses the same FIFO and peer connection.
+    // Its arrival bounds any preceding push that could have been sent on that route.
     store->lists = 0;
-    const auto sent = gateway.dispatch_bound_session_send (actor, "reply", stream_codec_t::json,
-                                                           zlink::message_t::from ("42"));
-    EXPECT_TRUE (sent) << (sent.error () ? sent.error ()->what () : "");
-    EXPECT_EQ (store->lists, 0);
+    if (reject_unreliable) {
+        ASSERT_TRUE (session.send (42).async ().result ());
+    } else {
+        ASSERT_TRUE (gateway.dispatch_bound_session_send (
+          actor, "reply", stream_codec_t::json, zlink::message_t::from ("42")));
+    }
+    const auto control_packet = reject_unreliable ? detail::message_name<int> () : "reply";
     bool delivered = false;
+    std::size_t unexpected_frames = 0;
     const auto receive_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
-    while (sent && !delivered && std::chrono::steady_clock::now () < receive_deadline) {
+    while (!delivered && std::chrono::steady_clock::now () < receive_deadline) {
         target
           .dispatch_ready ([&] (const auto &, const auto &, auto parts, auto) {
-              auto decoded = runtime::messaging::envelope_codec_t{}.decode_header (
-                runtime::messaging::message_parts_t (std::move (parts)), false);
-              delivered = decoded
-                          && decoded.value ().message_name
-                               == detail::actor_bound_session_route_request_t::packet_name;
+              const msg::message_parts_t message_parts (std::move (parts));
+              const msg::envelope_codec_t codec;
+              const auto decoded = codec.decode_header (message_parts, false);
+              if (!decoded || decoded.value ().message_name
+                                != detail::actor_bound_session_route_request_t::packet_name)
+                  return;
+              const auto body = codec.decode_body (message_parts);
+              ASSERT_TRUE (body);
+              const auto request =
+                serializers.get<detail::actor_bound_session_route_request_t> ().deserialize (
+                  detail::encoded_payload_from_raw (body.value ()));
+              if (request.packet_name_value == control_packet)
+                  delivered = true;
+              else
+                  ++unexpected_frames;
           })
           .result ()
           .value ();
         std::this_thread::yield ();
     }
     EXPECT_TRUE (delivered);
+    EXPECT_EQ (unexpected_frames, 0u);
+    EXPECT_EQ (store->lists, 0);
+    test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (2));
+    EXPECT_EQ (count_dropped_pushes (observations->snapshot ()), 0u);
     source.stop ();
     target.stop ();
+}
+} // namespace
+
+TEST (RoutePayloadOwnership, BoundSessionInternalSendSkipsUserTargetClassification)
+{
+    verify_spot_bound_session_send (false);
+}
+
+TEST (RoutePayloadOwnership, SpotBoundSessionRejectsUnreliablePushAtSubmission)
+{
+    verify_spot_bound_session_send (true);
+}
+
+TEST (RoutePayloadOwnership, ReliableBoundSessionSinkRejectsUnreliablePushAtSubmission)
+{
+    serializer_registry_t serializers;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    const auto observations = observe_bound_session_push (gateway);
+    const auto actor = detail::actor_ref_access_t::make (
+      node_rid_t::from_string ("actor-node"), "player", "reliable-sink-actor", 1);
+    auto frames = std::make_shared<std::atomic_size_t> (0);
+    ASSERT_TRUE (gateway.bind_session_sink (
+      actor, [frames] (std::string, stream_codec_t, const zlink::message_t &) {
+          ++*frames;
+          return task_t<void> (result_t<void>::success ());
+      }));
+
+    auto session = gateway.actor_context (actor).bound_session ();
+    auto submission = session.send (std::string ("unreliable")).unreliable (3).async ();
+    EXPECT_TRUE (submission.await_ready ());
+    const auto result = submission.result ();
+    EXPECT_FALSE (result);
+    EXPECT_TRUE (result.error () && result.error_kind () == framework_error_kind_t::invalid_operation);
+    EXPECT_EQ (frames->load (), 0u);
+    test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (2));
+    EXPECT_EQ (count_dropped_pushes (observations->snapshot ()), 0u);
+
+    ASSERT_TRUE (session.send (std::string ("reliable")).async ().result ());
+    EXPECT_EQ (frames->load (), 1u);
+}
+
+TEST (RoutePayloadOwnership, NativeBoundSessionWithoutRouteRejectsUnreliablePushAtSubmission)
+{
+    auto app = app_t::create ();
+    const auto node = zlink::routing_id_t::from ("native-route-node");
+    app.add_zlink_framework ([&] (zlink_framework_options_t &options) {
+        options.add_location_store (std::make_shared<runtime::in_memory_location_store_t> ());
+        options.add_route_mesh ("native-route-mesh")
+          .set_object_role (object_role_t::none)
+          .set_routing_id (node)
+          .listen (0);
+    });
+    auto provider = app.advanced ().services ().build_provider ();
+    test::scope_exit_t close_provider ([&] { provider.close (); });
+    auto &gateway = provider.get_required<detail::actor_gateway_runtime_t> ();
+    const auto state = gateway.weak_state ().lock ();
+    ASSERT_TRUE (state && state->bound_session_sender);
+    const auto observations = observe_bound_session_push (gateway);
+    const auto actor = detail::actor_ref_access_t::make (
+      node_rid_t::from_string ("native-route-node"), "player", "native-route-actor", 7);
+    ASSERT_TRUE (gateway.record_bound_session_route (actor, node, std::nullopt, 11, 13, 17, 19));
+
+    auto submission = gateway.actor_context (actor)
+                        .bound_session ()
+                        .send (std::string ("unreliable"))
+                        .unreliable (3)
+                        .async ();
+    EXPECT_TRUE (submission.await_ready ());
+    const auto result = submission.result ();
+    EXPECT_FALSE (result);
+    EXPECT_TRUE (result.error () && result.error_kind () == framework_error_kind_t::invalid_operation);
+    test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (2));
+    const auto events = observations->snapshot ();
+    EXPECT_EQ (count_dropped_pushes (events), 0u);
+    EXPECT_TRUE (std::none_of (events.begin (), events.end (), [] (const auto &event) {
+        return event.detail_stage == "fifo_accepted";
+    }));
 }
 
 TEST (RoutePayloadOwnership, UnconnectedObjectClientNodeDirectTargetIsNotFound)
