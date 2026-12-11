@@ -193,6 +193,7 @@ There is no ordering between the reliable and unreliable channels.
 `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` returns the public maximum `body_size_`, 890 (owned by `zlink::unreliable::MaxUnreliableBodyBytes` in `core/src/runtime/sockets/stream/unreliable_channel_queue.hpp`).
 On a `udp://` connection the size that connection can actually carry may be smaller: connection limit = min(890, the DATAGRAM size the peer and path allow − 10), or 0 if that is negative.
 A submit above the connection limit fails with `EMSGSIZE` in the table below. If the path shrinks after a message is queued so that it no longer fits, it is dropped.
+The limit checked at submit is computed from the path limit known to core. If the peer advertised a smaller DATAGRAM size, a message above it is accepted at submit and dropped when sent.
 Other paths (`tcp`, `tls`, `ws`, `wss`, `ipc`) keep the 890 limit, and every path is checked in one place.
 
 | Case | Result | errno |

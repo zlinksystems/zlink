@@ -183,6 +183,7 @@ ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
 `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY`는 `body_size_`의 공개 최대값 890을 돌려준다(`core/src/runtime/sockets/stream/unreliable_channel_queue.hpp`의 `zlink::unreliable::MaxUnreliableBodyBytes`가 소유자다).
 `udp://` 연결에서는 그 연결이 실제로 실을 수 있는 크기가 더 작을 수 있다: 연결 한도 = min(890, 상대·경로가 허용하는 DATAGRAM 크기 − 10), 0 아래면 0.
 제출 때 연결 한도를 넘으면 아래 표의 `EMSGSIZE`이다. 큐에 들어간 뒤 경로가 줄어 그 1건을 실을 수 없으면 버린다.
+제출 때 검사하는 연결 한도는 core가 아는 경로 한도로 계산한다. 상대가 그보다 작은 DATAGRAM 크기를 광고한 경우 그 크기를 넘는 1건은 제출은 되고 송신 때 버린다.
 다른 경로(`tcp`·`tls`·`ws`·`wss`·`ipc`)의 한도는 890 그대로이고, 모든 경로를 한 곳에서 검사한다.
 
 | 경우 | 결과 | errno |
