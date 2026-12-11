@@ -84,4 +84,10 @@ test('a corrupt Spot authority payload surfaces DataLost and leaves the Store ro
   const after = await provider.read(storeKey);
   assert.deepEqual(after.value.version, before.value.version);
   assert.deepEqual(after.value.bytes, corrupt);
+
+  payload[payload.length - 1] ^= 1;
+  row.payload = payload.toString('base64');
+  delete row.allocation.descriptor.routingIdHex;
+  await put(Buffer.from(JSON.stringify(row)));
+  await assert.rejects(repository.readAuthority(authority), isDataLost);
 });

@@ -4911,7 +4911,10 @@ function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
   if (state !== 'active' && state !== 'reserved') {
     throw new TypeError('Location Store authority allocation state is invalid.');
   }
-  const objectKind = runtimePlacementObjectKind(String(allocation.objectKind));
+  const objectKind = runtimePlacementObjectKind(
+    authorityRecordText(allocation.objectKind, 'objectKind')
+  );
+  const routingIdHex = authorityRecordText(descriptor.routingIdHex, 'routingIdHex');
   const payloadBase64 = authorityRecordText(value.payload, 'payload');
   const payload = Buffer.from(payloadBase64, 'base64');
   if (payload.toString('base64') !== payloadBase64) {
@@ -4933,19 +4936,25 @@ function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
     snapshot: {
       ...(aggregate?.relocation === undefined ? {} : { relocation: aggregate.relocation }),
       payload,
-      objectGeneration: generation(value.objectGeneration),
-      authorityOwnerGeneration: generation(value.authorityOwnerGeneration),
+      objectGeneration: generation(authorityRecordText(value.objectGeneration, 'objectGeneration')),
+      authorityOwnerGeneration: generation(
+        authorityRecordText(value.authorityOwnerGeneration, 'authorityOwnerGeneration')
+      ),
       ownerId: authorityRecordText(value.ownerId, 'ownerId'),
-      ownerLeaseGeneration: generation(value.ownerLeaseGeneration),
+      ownerLeaseGeneration: generation(
+        authorityRecordText(value.ownerLeaseGeneration, 'ownerLeaseGeneration')
+      ),
       allocation: {
         state,
         objectKind,
         stableType: authorityRecordText(allocation.stableType, 'stableType'),
         descriptor: {
           meshName: authorityRecordText(descriptor.meshName, 'meshName'),
-          rid: decodeRoutingId(String(descriptor.routingIdHex), descriptor.routingIdHex)
+          rid: decodeRoutingId(routingIdHex, routingIdHex)
         },
-        descriptorLifecycleGeneration: generation(allocation.descriptorLifecycleGeneration),
+        descriptorLifecycleGeneration: generation(
+          authorityRecordText(allocation.descriptorLifecycleGeneration, 'descriptorLifecycleGeneration')
+        ),
         capacity: {
           actors: authorityRecordCount(capacity.actors, 'actors'),
           spots: authorityRecordCount(capacity.spots, 'spots'),
@@ -4958,9 +4967,14 @@ function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
           ? undefined
           : {
               reservationId: authorityRecordText(pending.reservationId, 'reservationId'),
-              requestContentReference: authorityRecordText(pending.requestContentReference, 'requestContentReference'),
+              requestContentReference: authorityRecordText(
+                pending.requestContentReference,
+                'requestContentReference'
+              ),
               requestSha256: authorityRecordSha256(pending.requestSha256),
-              requestEncodedSize: BigInt(authorityRecordCount(pending.requestEncodedSize, 'requestEncodedSize'))
+              requestEncodedSize: BigInt(
+                authorityRecordCount(pending.requestEncodedSize, 'requestEncodedSize')
+              )
             }
     }
   };
