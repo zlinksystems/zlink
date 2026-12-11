@@ -542,7 +542,8 @@ record golden fixture. Each item maps to one test.
   (`framework/runtime/wire/golden/store-record-v1.json`) key-derivation
   vectors (preimage → SHA-256 → full key string) as-is; the five records
   with a canonical JSON value also consume its value byte vectors (including
-  tombstone and expired variants). The service-wire schema owns the creation
+  tombstone and expired variants). The service wire `.proto` and the [durable envelope](../02-channel-transport/07-service-wire-schema.en.md#10-durable-envelope)
+  (`creation-operation-terminal-v2`) own the creation
   terminal's value byte format.
 - An unrecognized format tag or `recordVersion` fails explicitly, and
   there's no backward-compatible path that reads the old key/value format

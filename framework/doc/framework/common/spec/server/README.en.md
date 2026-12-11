@@ -125,7 +125,7 @@ liveness checks, and the byte/command format on the wire.
 | [04. network-listener-identity](02-channel-transport/04-network-listener-identity.en.md) | Why do a listener's bind address and advertised address differ, and when is each used | Contract |
 | [05. transport-liveness](02-channel-transport/05-transport-liveness.en.md) | How is a remote connection's liveness checked, and how is it reconnected when it drops | Contract+Implementation |
 | [06. wire-protocol](02-channel-transport/06-wire-protocol.en.md) | What bytes and commands actually pass between nodes | Implementation spec |
-| [07. schema-dialect](02-channel-transport/07-schema-dialect.en.md) | How to read the wire schema file | Implementation spec |
+| [07. service-wire-schema](02-channel-transport/07-service-wire-schema.en.md) | How to write and change the service wire `.proto` | Implementation spec |
 
 ### 03-spot-actor
 
@@ -172,6 +172,7 @@ Actor Join, and so on), and the scope of automatic failover.
 | [04. relocation-flow](05-location-relocation/04-relocation-flow.en.md) | In what order do owner and message change while moving an Actor or Spot to another node | Contract+Implementation |
 | [05. host-relocation-flow](05-location-relocation/05-host-relocation-flow.en.md) | In what order does Host `Relocate` move workloads, and what does `Shutdown` clean up | Contract |
 | [06. failure-failover-policy](05-location-relocation/06-failure-failover-policy.en.md) | When a failure occurs, how far does the Framework automatically continue the same work | Contract |
+| [09. JSON Storage Formats](05-location-relocation/09-json-storage-formats.en.md) | Which storage formats were not moved to protobuf, and which document owns each | Contract |
 
 ### 06-observability
 

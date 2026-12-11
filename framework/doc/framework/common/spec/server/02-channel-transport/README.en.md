@@ -81,7 +81,7 @@ condition links the two diagrams.
 | [04. Network Listener Identity](04-network-listener-identity.en.md) | bind/advertise address, port determination, per-listener-kind records, transport RID/Spot ID issuance policy | Contract |
 | [05. Transport Liveness](05-transport-liveness.en.md) | probe/ack and beacon fixed timing, Ready and failure determination, connection loss and reconnect | Contract + implementation spec (sole source of truth) |
 | [06. Service Wire Protocol](06-wire-protocol.en.md) | The actual byte format and command list exchanged between nodes | Implementation spec |
-| [07. Service Wire Schema Dialect](07-schema-dialect.en.md) | How to read `service-wire-v1.schema.json` — top-level keys, byte layout per layout kind, keyword evaluation rules | Implementation spec |
+| [07. Service Wire Protobuf Schema](07-service-wire-schema.en.md) | The rules for writing `service-wire-v1.proto` — package and version, field numbers, integer types, presence, validator, durable envelope, relocation stream and limits | Implementation spec |
 
 ## 5. Find by Question
 
@@ -99,7 +99,7 @@ condition links the two diagrams.
 | When a connection drops, what is redone and what is not reused | [05. Transport Liveness](05-transport-liveness.en.md#6-connection-loss-and-reconnect) |
 | What bytes and commands actually travel between nodes | [06. Service Wire Protocol](06-wire-protocol.en.md#2-record-framing-and-decode) · [§3](06-wire-protocol.en.md#3-command-space) |
 | Where are the wire details of relocation/actor join covered | [06. Service Wire Protocol §9](06-wire-protocol.en.md#9-maintenance-capture-and-relocation-envelope) |
-| How do I read the keys, kinds, and keywords of the schema file | [07. Service Wire Schema Dialect](07-schema-dialect.en.md#2-top-level-keys) · [§4](07-schema-dialect.en.md#4-the-ten-typeskind-values) · [§5](07-schema-dialect.en.md#5-field-keywords) |
+| How do I choose integer types and presence in the `.proto` | [07. Service Wire Protobuf Schema](07-service-wire-schema.en.md#5-integer-types) · [§6](07-service-wire-schema.en.md#6-presence-and-wrappers) · [§8](07-service-wire-schema.en.md#8-the-generated-validator) |
 
 ## 6. Reading Order
 
@@ -122,12 +122,11 @@ differ, it is marked in the body only with **Per-language discretion.**
   (fixed timing), [§8](05-transport-liveness.en.md#8-a-liveness-determination-does-not-change-authority)
   (separation of responsibility), [§10. Verification Requirements](05-transport-liveness.en.md#10-verification-requirements)
 - [06. Service Wire Protocol §1](06-wire-protocol.en.md#1-schema-and-generation-boundary)
-  (schema is the sole source of truth), [§2](06-wire-protocol.en.md#2-record-framing-and-decode)
+  (the `.proto` is the sole source of truth), [§2](06-wire-protocol.en.md#2-record-framing-and-decode)
   (framing/decode), [§5](06-wire-protocol.en.md#5-service-liveness) (probe/ack wire),
   [§12. Verification Requirements](06-wire-protocol.en.md#12-verification-requirements)
-- [07. Service Wire Schema Dialect](07-schema-dialect.en.md) — everything needed to read the schema
-  when generating or hand-writing a codec. Read §3 (common rules), §4 (kinds), and §5 (field
-  keywords) before implementing the first layout
+- [07. Service Wire Protobuf Schema](07-service-wire-schema.en.md) — the rules for writing or changing
+  the `.proto`. Read §4 (numbers), §5 (integer types), and §8 (validator) before writing the first message
 
 **Application developer**
 

@@ -435,7 +435,7 @@ exactly one authority row (§3.3). The
 pins the key-derivation vectors for this preimage shape.
 
 The provider stores and compares each record's value only as bytes, without interpreting
-its meaning. A creation terminal's value is the `creation-operation-terminal-v1` bytes as
+its meaning. A creation terminal's value is the `creation-operation-terminal-v2` bytes as
 they are (§7). Every other record's value is a canonical JSON value that includes at least
 the following fields.
 
@@ -536,7 +536,7 @@ number precision).
 | Field | Meaning |
 |---|---|
 | `recordVersion` | Same as above. The current value is `1`. |
-| `payload` | Framework authority payload bytes that hold the Actor or Spot authority state. The format is the `ZLAU` envelope, and its byte layout matches the shared golden (`*AuthorityPayloadHex` in `framework/runtime/wire/golden/aggregate-storage-v1.json`). The owner ID, owner lease generation, mesh name, node RID, and node generation inside it (the **owner location values**) are written in the same change as this record's owner. The Location Store doesn't interpret these bytes. Encoded in JSON as base64 in all four languages. |
+| `payload` | Framework authority payload bytes that hold the Actor or Spot authority state. The format is the `ZLAU` envelope (`authority-payload-v1`, unchanged in 0.38.0 — [07 §10](../02-channel-transport/07-service-wire-schema.en.md#10-durable-envelope)), and its byte layout matches the shared golden (`*AuthorityPayloadHex` in `framework/runtime/wire/golden/aggregate-storage-v1.json`). The owner ID, owner lease generation, mesh name, node RID, and node generation inside it (the **owner location values**) are written in the same change as this record's owner. The Location Store doesn't interpret these bytes. Encoded in JSON as base64 in all four languages. |
 | `objectGeneration` | The object's (§3.2) current generation. Issued from the Store-wide monotonic sequence defined above. |
 | `authorityOwnerGeneration` | The value distinguishing owner changes (§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | The current owner's `(OwnerId, LeaseGeneration)` (§3.1). |
@@ -1367,7 +1367,7 @@ exists before creation.
 
 | Stored final result | Contract |
 |---|---|
-| Format | `creation-operation-terminal-v1`. Network correlation and reply route aren't stored. |
+| Format | `creation-operation-terminal-v2` (a protobuf message, [07 §10](../02-channel-transport/07-service-wire-schema.en.md#10-durable-envelope)). Network correlation and reply route aren't stored. |
 | Storage | One opaque record, `creation-terminal` in §3.4. No companion meta/payload key exists. |
 | Size | At most 1,048,576 bytes. |
 | Retention | Up to 5 minutes after the original deadline. Uses the Store time the provider returned. |
@@ -1779,8 +1779,8 @@ target attempt (`target.attemptGeneration`) changes.
 record store bytes as they are, not JSON. The new authority payload record is the
 bytes that become the participant authority's `payload` at commit, with only the owner location values
 (§3.4 authority record `payload`) left at the source authority's values, and
-the membership change record is the body bytes of the normative schema's
-`aggregate-participant-mutation-bytes`. The type's u32 length prefix is used only on the wire and isn't
+the membership change record is the body bytes of
+`aggregate-participant-mutation-bytes` ([09. JSON Storage Formats §3](09-json-storage-formats.en.md#3-values-whose-format-did-not-change)). The length prefix isn't
 stored in the record. The size limits and SHA-256 apply to the body bytes. The common body rules below
 don't apply to these two records.
 
@@ -1831,7 +1831,7 @@ equal (`AlreadyPrepared` and `Conflict` of §8.1).
 
 **Inventory root and pages.** The inventory sorts participants by the UTF-8 bytes of their
 canonical authority key in ascending order and numbers them (`index`) from 0. A saved-work
-participant ID is `index + 1` (the normative schema's `saved-work-vector`). A level-0 page (leaf)
+participant ID is `index + 1` (the participant ID rule in [09. JSON Storage Formats §3](09-json-storage-formats.en.md#3-values-whose-format-did-not-change)). A level-0 page (leaf)
 holds entries, and a page at level 1 or above holds references to pages one level below. One page
 holds at most 1,024 entries or references and at most 1 MiB encoded
 ([02 §4](02-location-store-redis.en.md#4-conditional-atomic-batch)).

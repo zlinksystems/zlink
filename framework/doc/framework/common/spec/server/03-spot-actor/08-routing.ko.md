@@ -261,11 +261,11 @@ Relay를 완료한 runtime은 원래 송신 runtime에 통지한다. 통지를 �
 메우는 장치이지 정상 경로가 아니다 — 알림이 없으면 cache 수명이 끝날 때까지 우회가
 계속된다.
 
-통지 record의 공통 wire 형식은 schema가 정한다. `service-wire-v1.schema.json`의 command
-50 `messageFollow`에는 source와 target route의 fence, hop count, relay 시점의 queue 회계,
-원래 operation ID와 reply route가 들어간다. Flags와 application payload는 허용하지 않는다.
+통지 record의 공통 wire 형식은 `.proto`가 정한다. `service-wire-v1.proto`의 command
+50 `MessageFollow`에는 source와 target route의 fence, hop count, relay 시점의 queue 회계,
+원래 operation ID와 reply route가 들어간다. Metadata와 application payload frame은 허용하지 않는다.
 
-Schema는 record 형식만 고정한다. 각 runtime은 record를 relay하고 수신한 뒤, source route의
+`.proto`는 record 형식만 고정한다. 각 runtime은 record를 relay하고 수신한 뒤, source route의
 object generation, authority generation과 target node를 검증해야 한다. 현재 cache 항목이 이
 값과 일치할 때만 무효화하여, 이미 저장된 더 새로운 route를 지우지 않는다.
 

@@ -117,13 +117,13 @@ capture해 하나의 relocation payload로 확정한다. 이 payload는 저장�
 Source는 payload 전체를 memory에 유지한 채 target에 직접 전송하며, cutover submit이 terminal
 [§4.4](#44-ordered-relay와-one-way-cutover)의 authority 판정 또는 source lease 만료 terminal까지 이 memory 사본이 handoff 원본이다.
 
-직접 전송 payload는 schema의 `relocation-envelope-v1`이다. Provider 전체 envelope 없이
-canonical big-endian field stream으로 encoding한다. Schema 선언 순서는 `relocation`, `object`,
+직접 전송 payload는 `.proto`가 정한 `relocation-envelope-v2`이다. Provider 전체 envelope 없이
+[07 §11](../02-channel-transport/07-service-wire-schema.ko.md#11-relocation-logical-stream)의 record 연속으로 encoding한다. `.proto` 선언 순서는 `relocation`, `object`,
 `applicationVersion`, `applicationStates`, `savedWork`, `timerRegistrations`,
 `pendingTimerTicks`, `sessionBindings`다. Target은 Location Store의 authority key를 UTF-8 authority-key byte
 순서로 정렬해 canonical participant inventory를 재구성한다. Participant identity는 stream에
 의도적으로 넣지 않는다. `participantId`는 이 정렬된 inventory의 zero-based index에 1을 더한
-값이고, 모든 participant vector는 schema가 선언한 key로 정렬되고 unique해야 한다.
+값이고, 모든 participant vector는 `.proto`와 validator가 선언한 key로 정렬되고 unique해야 한다.
 
 `savedWork`는 `(participantId, order, record)`의 frozen ordered vector다. Frozen record에는
 record kind, source identity, optional metadata, `operationId`, operation kind, conditional reply

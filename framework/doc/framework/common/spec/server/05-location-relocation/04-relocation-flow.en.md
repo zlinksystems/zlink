@@ -127,14 +127,14 @@ timer information, and application state into one relocation payload, and fixes 
 payload is not written to any store. The source keeps the whole payload in memory and
 sends it directly to the target, and until authority settles or the source-lease-expiry terminal under [§4.4](#44-ordered-relay-and-one-way-cutover), this in-memory copy is the handoff source of truth.
 
-The direct-transfer payload is the schema's `relocation-envelope-v1`: a canonical
-big-endian field stream with no monolithic provider envelope. In schema declaration
+The direct-transfer payload is the `.proto`'s `relocation-envelope-v2`: the record
+sequence of [07 §11](../02-channel-transport/07-service-wire-schema.en.md#11-relocation-logical-stream) with no monolithic provider envelope. In `.proto` declaration
 order, it contains `relocation`, `object`, `applicationVersion`, `applicationStates`,
 `savedWork`, `timerRegistrations`, `pendingTimerTicks`, and `sessionBindings`. The target reconstructs the
 canonical ordered participant inventory from the Location Store's authority keys, sorted
 by UTF-8 authority-key bytes. Participant identity is deliberately absent from the
 stream: `participantId` is that sorted inventory's zero-based index plus one, and every
-participant vector must be sorted and unique by the schema's declared keys.
+participant vector must be sorted and unique by the keys the `.proto` and the validator declare.
 
 `savedWork` is a frozen, ordered `(participantId, order, record)` vector. Each frozen
 record carries record kind, source identity, optional metadata, `operationId`, operation

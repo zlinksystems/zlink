@@ -4,17 +4,17 @@ title: "Service wire protocol"
 
 # Service wire protocol
 
-[Channel·Transport 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 05. Transport liveness](05-transport-liveness.ko.md) · [다음: 07. Service wire schema dialect](07-schema-dialect.ko.md)
+[Channel·Transport 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 05. Transport liveness](05-transport-liveness.ko.md) · [다음: 07. Service wire protobuf schema](07-service-wire-schema.ko.md)
 
 > **이 장이 답하는 것** — node 사이에 오가는 byte 형식과 command 목록.
 >
-> **계약 소유** — `framework/runtime/wire/schema/service-wire-v1.schema.json`이 command ID, frame
-> 배치, field 관계와 검증 순서를 정하는 유일한 기준이다. 다른 구현이 상호운용을 위해 의존하는
-> byte 배치(frame 순서, field 순서, 크기 상한, enum 값)는 이 장에서 **계약 서술**이다 — schema와
-> 다르면 schema에 맞춰 이 장을 고친다. 그 byte를 만드는 절차(어느 함수가 buffer를 재사용하고
-> codec을 언제 생성하는가)는 **구현 서술**이다 — schema가 바뀌면 절차도 따라간다. 이 장은
-> 문장마다 결정·재량 표시를 따로 붙이지 않는다. 모든 command와 field 규칙이 schema가 소유한
-> 계약이기 때문이다.
+> **계약 소유** — `framework/runtime/wire/schema/service-wire-v1.proto`가 command ID, message 구성,
+> 필드 번호·타입과 enum 값을 정하는 유일한 기준이다. 다른 구현이 상호운용을 위해 의존하는
+> frame 구성(어느 frame에 무엇이 오는가)과 크기 상한은 이 장에서 **계약 서술**이다 — `.proto`와
+> 다르면 `.proto`에 맞춰 이 장을 고친다. 필드의 byte 표현은 표준 protobuf가 정하므로 이 장은
+> 적지 않는다. 그 message를 읽고 만드는 절차(어느 함수가 message를 재사용하고 parse를 몇 번 하는가)는
+> **구현 서술**이다 — `.proto`가 바뀌면 절차도 따라간다. 이 장은 문장마다 결정·재량 표시를 따로
+> 붙이지 않는다. 모든 command와 field 규칙이 `.proto`가 소유한 계약이기 때문이다.
 >
 > **함께 보는 계약** — [계층 경계와 식별자](../00-foundation/08-layering.ko.md) ·
 > [Location runtime](../05-location-relocation/01-location-runtime.ko.md) ·
@@ -24,8 +24,8 @@ title: "Service wire protocol"
 
 | 절 | 다루는 내용 |
 |---|---|
-| [1. Schema와 생성 경계](#1-schema와-생성-경계) | 규범 generated-codec 기준, 계층별 형식 소유, schema 관례, validator, Location Store authority key 형식 |
-| [2. Record framing과 decode](#2-record-framing과-decode) | multipart frame 구성, decode 검증, payload 크기 상한 |
+| [1. Schema와 생성 경계](#1-schema와-생성-경계) | 규범 `.proto` 기준, 생성 코드의 소유 범위, 계층별 형식 소유, `.proto` 작성 규칙, validator, Location Store authority key 형식(저장 형식 문서로 이동) |
+| [2. Record framing과 decode](#2-record-framing과-decode) | frame 구성(첫 frame과 payload frame), parse 뒤 검증, payload 크기 상한 |
 | [3. Command space](#3-command-space) | 53개 command 목록과 역할, Message Follow와 session 교체 notification |
 | [4. Admission과 connection fence](#4-admission과-connection-fence) | hello/admit/reject 절차, DescriptorRevision ordering, ClientServer 방향 |
 | [5. Service liveness](#5-service-liveness) | livenessProbe/Ack 주기, Classic fanout beacon, subscriber ready 판정 |
@@ -35,7 +35,7 @@ title: "Service wire protocol"
 | [9. Maintenance capture와 relocation envelope](#9-maintenance-capture와-relocation-envelope) | Retiring seal, byte reservation gate, relocation envelope encode |
 | [10. Relocation, Actor membership과 Ready](#10-relocation-actor-membership과-ready) | authority phase state machine, aggregate relocation commit, Ready 시점 |
 | [11. Request terminal identity](#11-request-terminal-identity) | OperationId·ReplyRouteId, terminal completion 추적, root replacement |
-| [12. 검증 요구](#12-검증-요구) | schema self-test·generated codec·golden fixture로 확인하는 관찰 결과 |
+| [12. 검증 요구](#12-검증-요구) | 생성 결과 대조·validator·golden fixture(byte 일치)로 확인하는 관찰 결과 |
 
 > §7~§11은 durable authority, cold activation recovery, relocation manifest·CAS, membership과
 > Ready, terminal identity를 다룬다. 내용이 05-location-relocation·03-spot-actor 주제와
@@ -46,20 +46,18 @@ title: "Service wire protocol"
 
 ### 규범 생성 기준
 
-`framework/runtime/wire/schema/service-wire-v1.schema.json`은 Framework service wire의 유일한 규범
-기준이다. 이 schema가 command ID, frame·logical stream layout, enum 값, field bound, durable format과
-semantic constraint를 고정한다. C++·.NET·JVM·Node.js의 각 codec과 상수 surface는 이 schema에서
-생성해야 한다. surface별로 생성된 구현으로 교체를 끝낼 때까지는 기존에 손으로 작성한 codec을
-전환 구현으로 유지한다. 새 wire surface 또는 변경한 wire surface는 반드시 생성을 거쳐야 하며 새 손작성
-encode/decode 경로를 추가해서는 안 된다.
+`framework/runtime/wire/schema/service-wire-v1.proto`는 Framework service wire의 유일한 규범
+기준이다. 이 파일이 command ID, message 구성, 필드 번호와 타입, enum 값, presence와 durable body를
+고정하고, 필드 상한과 semantic constraint는 생성된 validator가 소유한다([07 §8](07-service-wire-schema.ko.md#8-생성된-validator)).
+C++·.NET·JVM·Node.js의 message 클래스와 직렬화 코드는 표준 protobuf 생성기로 이 파일에서 만들며,
+손으로 쓴 encode·decode 경로를 두지 않는다. 새 wire message 또는 변경한 wire message는 반드시 생성을 거친다.
 
-따라서 wire 차이는 review를 거친 schema 변경으로만 생길 수 있다. Runtime은 source에서 layout을 갈라
-정의하거나, local compatibility encoding을 추가하거나, schema field를 다르게 해석해서는 안 된다. Schema
-self-test, generated-asset check, decoder-fixture check와 schema의 golden fixture가 언어 간 conformance
-수단이다. 생성된 모든 codec과 교체 전의 전환 손작성 codec은 선언한 같은 bytes와 failure를 만들고
-받아들여야 한다.
+따라서 wire 차이는 review를 거친 `.proto` 변경으로만 생길 수 있다. Runtime은 source에서 message를 갈라
+정의하거나, local compatibility encoding을 추가하거나, 필드를 다르게 해석해서는 안 된다. 생성 결과 대조 검사와
+golden fixture가 언어 간 conformance 수단이다. 네 언어가 생성한 모든 codec은 같은 값에서 같은 bytes를
+만들고([07 §12](07-service-wire-schema.ko.md#12-검증-요구)), 같은 입력에서 같은 validator 결과를 낸다.
 
-Channel envelope header는 service wire schema가 아니라 `framework/runtime/wire/schema/channel-header-v1.proto`가
+Channel envelope header는 service wire `.proto`가 아니라 `framework/runtime/wire/schema/channel-header-v1.proto`가
 규범 기준이다. 네 runtime의 header codec은 이 `.proto`에서 공식 protobuf 생성기로 만들며 손으로 쓴
 encode/decode 경로를 두지 않는다. Header의 값 검증과 형식 변경 규칙은
 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)이 소유한다.
@@ -68,27 +66,25 @@ encode/decode 경로를 두지 않는다. Header의 값 검증과 형식 변경 
 
 생성 코드가 무엇을 하고 Runtime과 어떻게 이어지는지는 네 runtime이 모두 같은 규칙을 따른다.
 
-- **service wire schema에서 만든 생성 코드는 schema가 정한 byte 형식의 encode·decode, 상수, schema가 정한
-  검사만 한다.** Message 소유권, relocation 상태 계산, 완료와 취소 결정은 Runtime이 소유한다. 생성 코드가
-  이런 결정을 가지면 schema를 바꾸지 않고도 wire 동작이 달라지는 곳이 하나 더 생기기 때문이다.
+- **`.proto`에서 만든 생성 코드는 message의 직렬화·parse, 상수와 `.proto`가 정한 validator 검사만 한다.** Message 소유권, relocation 상태 계산, 완료와 취소 결정은 Runtime이 소유한다. 생성 코드가
+  이런 결정을 가지면 `.proto`를 바꾸지 않고도 wire 동작이 달라지는 곳이 하나 더 생기기 때문이다.
 - **Runtime이 생성 코드를 호출하고, 생성 코드는 Runtime의 형식을 참조하지 않는다.** 의존은 Runtime에서
   생성 코드로 한 방향이다. Runtime 자체 형식과 생성된 형식 사이의 변환은 Runtime이 소유한다.
   생성 코드가 Runtime 형식에 의존하면 생성 코드만 따로 빌드할 수 없기 때문이다.
 - **생성된 형식은 애플리케이션 공개 API에 나타나지 않는다.** 애플리케이션이 wire 형식 변경에 묶이지
   않게 하기 위해서다.
-- **각 언어는 생성 코드를 Runtime과 따로 빌드하는 단위에 둔다.** 이 단위에는 schema에서 생성한 파일만
+- **각 언어는 생성 코드를 Runtime과 따로 빌드하는 단위에 둔다.** 이 단위에는 `.proto`에서 생성한 파일만
   넣고 손으로 쓴 코드를 넣지 않는다. 생성 코드가 Runtime에 의존하지 않는다는 규칙을 빌드가 확인하게
   하기 위해서다. 단위의 모양과 그 안의 형식의 공개 범위는 구현별 재량이다. 생성 파일을 직접 고치지
   않았는지는 위 생성 결과 대조 검사가 확인한다.
-- **한 surface의 손으로 쓴 codec은 그 surface를 생성 함수로 바꾸는 변경에서 함께 지운다.** 바꾸려면 그
-  언어의 시험이 해당 command의 golden fixture를 읽어 통과해야 한다. 옛 경로를 남기면 같은 bytes를
+- **손으로 쓴 codec과 checked-in codec table은 네 언어가 같은 변경에서 함께 지운다.** 전환용으로 남기지 않는다. 옛 경로를 남기면 같은 bytes를
   만드는 곳이 둘이 되어 한쪽만 고쳐질 수 있기 때문이다.
 
 golden fixture는 언어마다 같은 bytes와 같은 결과를 만드는지 확인하는 정답 파일이다.
 
-- **golden fixture는 bytes와 그 decode 결과(정상 값과 failure)만 고정한다.** Runtime이 어느 시점에 어떤
+- **golden fixture는 bytes와 그 parse·validator 결과(정상 값과 failure)만 고정한다.** 네 언어가 같은 값에서 만든 encode bytes는 golden과 byte 단위로 같아야 하며, 한 언어라도 어긋나면 그 언어 구현의 결함이다. decode 값 비교로 낮추지 않는다. Runtime이 어느 시점에 어떤
   값을 고르는지는 그 동작을 소유한 스펙과 각 runtime 시험이 확인한다.
-- **bytes나 decode 결과가 틀린 wire 결함을 고칠 때는 수정 전 구현에서 실패하는 입력을 golden fixture에
+- **bytes나 parse·validator 결과가 틀린 wire 결함을 고칠 때는 수정 전 구현에서 실패하는 입력을 golden fixture에
   먼저 추가한다.** 기존 입력이 수정 전에도 통과했다면 같은 결함이 다시 들어와도 시험이 잡지 못하기
   때문이다. 기존 입력이 이미 그 결함을 잡았다면 새 입력은 필요 없다.
 
@@ -96,10 +92,10 @@ golden fixture는 언어마다 같은 bytes와 같은 결과를 만드는지 확
 
 canonical wire와 그 생성물은 `zlink-wire` 저장소가 소유하고, 각 언어 Runtime은 그 저장소의 생성 모듈을 참조한다.
 
-- **service wire schema, golden fixture, 언어별 생성기 설정은 `zlink-wire` 저장소가 소유하고 Runtime 저장소에 사본을 두지 않는다.** 규범과 정답 파일이 두 곳에 있으면 한쪽만 바뀌어 네 언어가 서로 다른 bytes를 기준으로 삼을 수 있기 때문이다.
+- **service wire `.proto`, golden fixture, 언어별 생성기 설정은 `zlink-wire` 저장소가 소유하고 Runtime 저장소에 사본을 두지 않는다.** 규범과 정답 파일이 두 곳에 있으면 한쪽만 바뀌어 네 언어가 서로 다른 bytes를 기준으로 삼을 수 있기 때문이다.
 - **언어별 생성 모듈, 곧 위에서 Runtime과 따로 빌드하는 단위는 `zlink-wire` 저장소가 소유하고, Runtime 쪽 단위는 그 모듈을 참조하는 의존으로 둔다.** Runtime 저장소가 생성 모듈의 사본을 두면 그 사본을 직접 고친 변경이 대조 검사에 걸리지 않기 때문이다.
-- **각 언어 Runtime은 `zlink-wire`의 버전 tag로 고정한 생성 모듈만 참조한다.** branch나 경로로 참조하면 Runtime의 빌드가 schema 변경을 검토 없이 받아들이게 되기 때문이다. wire를 바꾸려면 `zlink-wire`에서 schema 변경을 검토해 새 tag를 만들고, Runtime이 그 tag로 참조를 올린다. 고정한 tag가 다른 커밋을 가리키도록 바뀌면 Runtime 빌드가 실패한다.
-- **생성 결과 대조 검사와 schema self-test는 `zlink-wire`의 검사 절차가 실행한다.** 생성기와 생성 파일이 같은 저장소에 있어야 생성 파일을 직접 고친 변경을 그 자리에서 발견할 수 있기 때문이다.
+- **각 언어 Runtime은 `zlink-wire`의 버전 tag로 고정한 생성 모듈만 참조한다.** branch나 경로로 참조하면 Runtime의 빌드가 `.proto` 변경을 검토 없이 받아들이게 되기 때문이다. wire를 바꾸려면 `zlink-wire`에서 `.proto` 변경을 검토해 새 tag를 만들고, Runtime이 그 tag로 참조를 올린다. 고정한 tag가 다른 커밋을 가리키도록 바뀌면 Runtime 빌드가 실패한다.
+- **생성 결과 대조 검사와 `.proto` 검사는 `zlink-wire`의 검사 절차가 실행한다.** 생성기와 생성 파일이 같은 저장소에 있어야 생성 파일을 직접 고친 변경을 그 자리에서 발견할 수 있기 때문이다.
 - **Runtime 저장소의 언어별 codec 시험은 고정한 tag의 golden fixture를 읽어 같은 bytes와 같은 결과를 확인한다.** 이 시험이 언어별 codec의 conformance를 확인하므로, 교차언어 시험은 형식이 아니라 relocation 순서와 reply 도착 같은 동작을 확인한다.
 
 ### 계층별 규범 형식
@@ -108,111 +104,88 @@ canonical wire와 그 생성물은 `zlink-wire` 저장소가 소유하고, 각 �
 |---|---|---|
 | Location Store record | canonical JSON envelope | [Location runtime §2.4](../05-location-relocation/01-location-runtime.ko.md)가 JSON record의 byte 배치를 정확히 정의하며 provider는 opaque bytes로 취급한다. |
 | ClientServer application record | protobuf `ChannelHeader` channel envelope | Client가 send/request를 시작하고 Server가 handler 실행과 reply를 담당하는 단방향 service 경계인 [ClientServer Channel](../00-foundation/02-glossary.ko.md#clientserver-channel)([상세](03-client-server-channel.ko.md))의 application-record 계약이 이 envelope의 값 검증과 의미를 소유한다. |
-| Internal mesh command와 relocation 직접 전송 stream | `service-wire-v1.schema.json` binary format | 생성된 codec이 command frame을 소유하며 `relocation-envelope-v1`은 그 big-endian logical stream이다. |
-| Application payload bytes | opaque, application 소유 bytes | Framework는 선언한 envelope 경계만 검증하며 bytes에 업무 의미를 부여하지 않는다. |
+| Internal mesh command와 relocation 직접 전송 stream | `service-wire-v1.proto` protobuf message | 표준 생성기가 만든 message가 command record를 소유하며 `relocation-envelope-v2`은 [07 §11](07-service-wire-schema.ko.md#11-relocation-logical-stream)의 record 연속이다. |
+| Durable envelope body | protobuf body를 가진 envelope(magic·format version 2·CRC-32C) | 저장소에 남는 bytes. [07 §10](07-service-wire-schema.ko.md#10-durable-envelope)이 소유한다. |
+| Application payload bytes | opaque, application 소유 bytes | Framework는 payload frame의 경계만 검증하며 bytes에 업무 의미를 부여하지 않는다. |
 
-### Machine-readable schema 관례
+### `.proto` 작성 규칙
 
-생성기 입력은 언어별 추론 모델이 아니라 현재 schema다. schema의 최상위 키, `types[].kind`별 byte
-배치, `$ref`·`$bound`·`when`·`constraints` 같은 keyword의 평가 규칙은
-[07. Service wire schema dialect](07-schema-dialect.ko.md)가 소유한다. 이 장은 그 규칙을 다시 적지
-않는다.
-
-Generator는 schema에서 모든 layout kind의 encoder·decoder, layout 안의 conditional·constraint 검사,
-generated asset과 fixture를 생성한다. 최상위 semantic constraint 중 runtime 검사로 생성되는 범위는
-[07 §8.2](07-schema-dialect.ko.md#82-semanticconstraints)가 정한다. 아직 생성되지 않는 layout이 있어도 private syntax나 손으로 작성한
-codec 예외를 도입하지 않는다 — schema를 확장하고 generator를 그에 맞춘다.
+생성기 입력은 언어별 추론 모델이 아니라 현재 `.proto`다. package와 버전, 필드 번호, 정수 타입, presence, enum,
+validator 소유 범위, 잘못된 입력의 처리, durable envelope와 relocation logical stream은
+[07. Service wire protobuf schema](07-service-wire-schema.ko.md)가 소유하며 이 장은 그 규칙을 다시 적지 않는다.
+`.proto`로 아직 표현하지 않은 message가 있어도 private syntax나 손으로 작성한 codec 예외를 도입하지 않는다 —
+`.proto`를 확장하고 validator를 그에 맞춘다.
 
 ### Validator
 
-생성기와 fixture builder는 파일을 만들기 전에 validator를 실행한다.
+생성기와 fixture builder는 파일을 만들기 전에 `.proto`와 validator 규칙 목록을 검사한다. 실행 명령은
+`zlink-wire`의 검사 절차가 정한다. `.proto`와 golden fixture가 다르거나 검사가 번호 중복, 필드 주석 누락,
+정수 타입과 값 종류의 불일치(`fixed` 필드가 random·hash가 아님)를 발견하면 build를 중단한다.
 
-```bash
-node framework/runtime/wire/gen/validate-service-wire-schema.mjs \
-  --self-test framework/runtime/wire/schema/service-wire-v1.schema.json
-```
-
-Wire major는 `1`이고 required capability는 `framework-service-v14`이다. Schema와 golden fixture가 다르거나
-validator가 undefined type, 중복 ID, 잘못된 enum·bound·conditional field를 발견하면 build를 중단한다.
+`Hello.wire_major`의 값은 `2`이고 required capability는 `framework-service-v15`이다. 두 값의 역할과 확인 위치는
+[07 §2](07-service-wire-schema.ko.md#2-package와-버전)와 [4. Admission과 connection fence](#4-admission과-connection-fence)가 정한다.
 
 ### Location Store authority key 형식
 
-객체가 지금 어느 node에 있는지 기록하는 저장소를
-[Location Store](../00-foundation/02-glossary.ko.md#location-store)라고 한다. Actor와, 주소와 상태를 가지고
-실행 node가 바뀌어도 같은 global ID로 계속 접근할 수 있는 논리 instance인
-[Spot](../00-foundation/02-glossary.ko.md#spot)의 authority key를 만드는 규칙도 같은
-schema와 golden fixture가 고정한다.
-
-| 객체 | key 형식 |
-|---|---|
-| Actor | `zla1:a:<byte-length>:<encoded-ActorId>` |
-| [Spot](../00-foundation/02-glossary.ko.md#spot) | `zla1:s:<byte-length>:<encoded-SpotRid>` |
-
-- MeshName은 key에 포함하지 않으며 authority payload의 current placement attribute로만 저장한다.
-- Percent encoding은 RFC 3986 unreserved byte만 그대로 두고 나머지는 uppercase hex로 표현한다.
+이 형식은 service wire가 아니라 Location Store의 저장 형식이며
+[09. JSON 저장 형식](../05-location-relocation/09-json-storage-formats.ko.md#1-location-store-authority-key-형식)이 소유한다.
 
 ## 2. Record framing과 decode
 
 ### Frame 구성
 
 ROUTER routing identity는 raw binding이 소비하는 transport envelope다. Service codec은 이를 application frame에
-복사하지 않는다. Service record는 다음 순서의 multipart로 구성한다 — 이 순서와 각 frame의 byte 배치는 다른
-구현이 상호운용을 위해 그대로 의존하는 계약 서술이고, 그 bytes를 만드는 절차는 schema에서 생성한 codec이
-소유하는 구현 서술이다.
+복사하지 않는다. Service record는 다음 순서의 multipart로 구성한다 — 이 순서는 다른 구현이 상호운용을 위해
+그대로 의존하는 계약 서술이고, 그 bytes를 만드는 절차는 표준 protobuf 생성기와 생성된 validator가 소유하는
+구현 서술이다.
 
 ```text
-frame 0                     frame 1              그다음 frame
-+------------------------+  +----------------+  +------------------------+
-| head prefix (5 byte)   |  | metadata       |  | typed payload envelope |
-| + command body         |  | flag 0x01일 때 |  | command이 허용할 때    |
-+------------------------+  +----------------+  +------------------------+
-   항상 있다                  flag가 정한다        command이 정한다
+frame 0                          frame 1
++---------------------------+    +----------------------------+
+| ServiceRecord (protobuf)  |    | application payload        |
+| command + metadata        |    | serializer가 만든 raw bytes |
++---------------------------+    +----------------------------+
+   항상 있다                       command이 정한다
 ```
 
-Frame 0 맨 앞 5 byte는 모든 record가 같다.
+Frame 0은 `ServiceRecord` message 하나다. head(command ID와 command body)와 metadata가 한 frame에 함께 있다.
+metadata는 command message의 `MetadataFrame` 필드이며 필드가 있으면 metadata가 있는 것이다. record 앞에
+magic, major, flags byte는 없다. wire 버전은 `hello`의 `wire_major` 한 곳에서만 확인한다([4. Admission과
+connection fence](#4-admission과-connection-fence)).
 
-```text
-byte    0      1      2         3          4
-     +------+------+---------+----------+---------+
-     | 0x5A | 0x4D |    1    | command  |  flags  |
-     |  'Z' |  'M' |  major  |    ID    | 비트 합 |
-     +------+------+---------+----------+---------+
-      \___ magic ___/       각 1 byte
-```
+Application payload는 `ServiceRecord`에 담지 않는 별도 frame이다. 큰 typed payload를 record 안으로 복사하지
+않기 위해서다. payload frame의 내용은 serializer가 만든 raw bytes이고, packet name과 content type은 frame 0의
+command message의 `payload_descriptor` 필드(`PayloadDescriptor`)가 싣는다. payload frame이 있으면 이 필드가 있고, 없으면 없다
+(validator 규칙 `payload-descriptor-frame`). command가 payload frame을 허용하는지(`forbidden`·`optional`·`required`)는
+`.proto`가 정하고 validator가 frame 수와 대조한다.
 
-이어지는 command body의 배치는 schema의 `commands[].body` 선언 순서를 따른다. 2 byte 이상인
-정수는 모두 big-endian이다.
+이어지는 command body의 필드와 번호는 `.proto`의 message가 정한다([07 §3](07-service-wire-schema.ko.md#3-message-구성)).
+이전에 flag byte가 담던 사실은 다음이 대신한다.
 
-Flags는 뒤에 무엇이 더 붙는지를 정한다.
+- metadata가 있는가: command message의 `MetadataFrame` 필드 존재.
+- bound session tail이 있는가: `bound_session_tail` message 존재. 같은 사실을 담는 별도 `bool` 필드는 없다.
+  tail은 source session RID, binding generation, session sequence 세 필드로 이루어진다.
+- extension이 있는가: command body의 extension 필드 존재.
 
-| 비트 | 이름 | 세우면 | 비우면 |
-|---|---|---|---|
-| `0x01` | `metadata` | frame 1에 metadata frame이 **반드시 있다** | metadata frame이 있으면 거부한다 |
-| `0x02` | `boundSession` | command body 뒤에 bound session tail이 붙는다 | 붙지 않는다 |
-| `0x04` | `sourceSpotId` | 같은 tail에 source Spot RID가 붙는다 | 붙지 않는다 |
-| `0x08` | `extension` | command body에 extension이 붙는다 | 붙지 않는다 |
+`.proto`가 정하지 않은 command이거나 허용하지 않는 payload frame 구성이거나 validator 규칙을 어긴 record는
+application dispatch 전에 protocol error로 거부한다. parse에 실패한 record도 같다.
 
-이 flag들은 schema가 허용하거나 요구한 command에서만 사용할 수 있다. 정의하지 않은 flag, frame
-수, conditional tail 또는 trailing byte가 있으면 application dispatch 전에 protocol error로
-거부한다.
-
-수신 record를 protocol error로 거부할 때 transport가 원래 request의 reply 경로를 제공하고
-schema에 따라 command와 유효한 correlation을 확보할 수 있으면, runtime은 application
-dispatch 없이 command 20의 `ProtocolError`/`requestProtocolError` terminal을 보낸다.
-이를 확보할 수 없으면 record를 폐기하고 protocol error를 관측한다. 호출자는 reply 없이
-자신의 deadline으로 완료할 수 있다. One-way record에는 reply를 보내지 않으며, correlation
-0이나 추측한 값을 사용하지 않는다.
+Protocol error로 거부할 record가 parse에 성공해 command와 correlation을 읽을 수 있고 transport가 원래 request의
+reply 경로를 제공하면, runtime은 application dispatch 없이 command 20의 `ProtocolError`/`requestProtocolError`
+terminal을 보낸다. parse에 실패한 record는 부분 decode로 correlation을 되찾지 않는다. 그 record와, reply 경로나
+correlation을 확보할 수 없는 record는 폐기하고 protocol error를 관측하며, 호출자는 reply 없이 자신의 deadline으로
+완료한다. One-way record에는 reply를 보내지 않으며, correlation 0이나 추측한 값을 사용하지 않는다.
 
 ### Decode 검증과 크기 상한
 
-- Decoder는 allocation 전에 complete record 길이, item count, UTF-8 validity와 모든 bound를 검사한다.
-- Application metadata의 크기는 어느 command가 싣든 한 가지 계산으로 잰다. [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)처럼 entry 하나를 `ChannelHeader` field 13으로 encoding한 길이(field tag와 length prefix 포함)를 모든 entry에 대해 더하고, 그 합이 1,024 byte를 넘을 수 없다. Metadata frame을 쓰는 command(16·17·23·24·25·39)도 frame을 decode한 entry에 같은 계산을 적용한다. 그래서 한 command에서 받아들인 metadata는 Message Follow 등으로 다른 command(예: 39 → 21·22)에 옮겨도 상한 안에 있다.
-- Metadata frame 자체의 길이 상한 1,024 byte는 decode 전 allocation 방어용이다. Metadata가 유효한지는 위 계산으로만 판단한다.
-- Application payload의 schema 절대 상한은 `applicationPayloadAbsoluteBytes`인 4,294,966,774 byte다.
+- 각 frame의 최대 크기는 transport가 allocation 전에 강제하며 parse 중의 할당을 묶는다. 첫 frame(`ServiceRecord`)과 payload frame은 상한을 따로 둔다. 생성된 validator가 parse 뒤에 필수 필드, 범위·상한, 닫힌 enum, UTF-8 byte 길이와 NUL, 목록의 정렬·유일, item 수를 검사한다([07 §7](07-service-wire-schema.ko.md#7-closed-enum과-값의-검증)).
+- Application metadata의 크기는 어느 command가 싣든 한 가지 계산으로 잰다. [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)처럼 entry 하나를 `ChannelHeader` field 13으로 encoding한 길이(field tag와 length prefix 포함)를 모든 entry에 대해 더하고, 그 합이 1,024 byte를 넘을 수 없다. `MetadataFrame` 필드를 쓰는 command(16·17·23·24·25·39)도 parse한 entry에 같은 계산을 적용한다. 그래서 한 command에서 받아들인 metadata는 Message Follow 등으로 다른 command(예: 39 → 21·22)에 옮겨도 상한 안에 있다.
+- Metadata가 유효한지는 위 계산으로만 판단한다.
+- Application payload의 `.proto` 절대 상한은 `applicationPayloadAbsoluteBytes`인 4,294,966,774 byte다.
 - 여러 runtime node가 이름으로 서로를 찾아 message를 주고받는 연결 그룹인
-  [RouteMesh](../00-foundation/02-glossary.ko.md#routemesh)의 ServerServer에서는 schema·wire 표현
+  [RouteMesh](../00-foundation/02-glossary.ko.md#routemesh)의 ServerServer에서는 `.proto`·wire 표현
   절대 상한만 적용하고 Framework-level message-size 상한은 두지 않는다.
-- ClientServer에서 실제로 허용하는 payload 크기는 schema 절대 상한과 `normalizedEffectiveMaxMessageBytes`에서 실제 envelope overhead를 뺀 값 중 작은 값이다.
+- ClientServer에서 실제로 허용하는 payload 크기는 `.proto` 절대 상한과 `normalizedEffectiveMaxMessageBytes`에서 실제 envelope overhead를 뺀 값 중 작은 값이다.
 - Application payload에는 별도의 숨은 16 MiB 고정 상한을 적용하지 않는다.
 
 ClientServer complete-message 상한은 startup admission에서 정한다.
@@ -224,21 +197,22 @@ ClientServer complete-message 상한은 startup admission에서 정한다.
 
 ### Typed payload envelope
 
-Typed payload는 packet name, contract 정보와 serializer payload를 하나의 envelope로 보존한다. Application code에
-raw frame 조합, codec table 또는 maintenance field를 노출하지 않는다.
+Typed payload는 packet name, contract 정보(content type)와 serializer payload를 보존한다. packet name과 content type은
+frame 0의 command message 필드가 싣고, serializer payload는 payload frame의 raw bytes다. 받는 쪽은 payload frame을
+parse하지 않고 보관하며 payload를 소비하는 곳에서만 해석한다. Application code에 raw frame 조합, codec table 또는
+maintenance field를 노출하지 않는다.
 
 ### Framework multipart application profile
 
-여러 Framework message part를 하나의 application payload로 전달하는 service messaging command에서는 outer
-application envelope에 공통 profile을 사용한다. 이 envelope의 packet name은 `ZLinkFrameworkMultipart`이고 content type은
-`application/x-zlink-multipart`로 고정한다. 실제 application message의 bytes는 envelope의 payload 안에
+여러 Framework message part를 하나의 application payload로 전달하는 service messaging command에서는 application payload에 공통 profile을 사용한다. 이 payload의 packet name은 `ZLinkFrameworkMultipart`이고 content type은
+`application/x-zlink-multipart`로 고정한다. 실제 application message의 bytes는 payload frame 안에
 있는 part 순서로 그대로 보존한다. part는 opaque bytes이며, 이 profile은 part별 packet name이나
 content type을 wire에 싣지 않는다.
 
-Actor creation처럼 command 자체가 별도의 application-payload envelope를 정의한 operation은 이 profile의
+Actor creation처럼 command 자체가 별도의 packet name과 content type 규칙을 정의한 operation은 이 profile의
 대상이 아니다. 그 operation의 packet name과 content type은 해당 operation 계약을 따른다.
 
-Payload의 byte 배치는 다음과 같다.
+이 profile의 byte 배치는 service wire `.proto`가 아니라 이 소절이 소유한다. 이 payload는 application payload 안쪽 형식이기 때문이다. 배치는 다음과 같다.
 
 ```text
 +-------------+  +--------------+------------------+  +--------------+-----+
@@ -252,7 +226,7 @@ Part count는 1 이상이어야 한다. Decoder는 결과 list를 만들기 전�
 확인하고, 각 length가 남은 범위를 넘지 않는지 확인한다. 모든 part를 읽은 뒤 남은 bytes가 있으면 거부한다.
 Framework는 part의 내용을 업무 의미로 해석하지 않고 원래 bytes를 각 Message로 복원한다.
 
-이 profile의 count·length, outer envelope, content-type frame과 Framework metadata를 Framework의 별도
+이 profile의 count·length, packet name·content type 필드와 Framework metadata를 Framework의 별도
 Application byte HWM으로 다시 계산하지 않는다. Core의 byte charge는 complete message가 binding/Framework로
 dequeue되는 시점에 끝나며, decode된 payload는 Framework의 일반 소유권 규칙을 따른다. Framework는 receive/claim
 전에 application job queue permit을 확보하여 handler admission을 job 개수로 제한한다.
@@ -278,11 +252,11 @@ Actor에게 보내는 typed message인 `actorSend`(24)와 `actorRequest`(25)는 
 
 ## 3. Command space
 
-Wire v1은 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `56..255`는 reserved이며
+Service wire는 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `56..255`는 reserved이며
 다른 의미로 재사용하지 않는다. 괄호 안의 이전 command 이름은 호환 진단용 이름일 뿐 decode하거나
 전송하는 command가 아니다.
 
-| ID | Command | 계층 | application payload | 사용할 수 있는 flag | 역할 |
+| ID | Command | 계층 | application payload frame | metadata | 역할 |
 |---:|---|---|---|---|---|
 | 1 | `hello` | infrastructure | 없음 | — | 이 연결을 받아 달라고 자기 descriptor를 제안한다 |
 | 2 | `admit` | infrastructure | 없음 | — | selected connection 승인 |
@@ -290,16 +264,16 @@ Wire v1은 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `56..25
 | 4 | `update` | infrastructure | 없음 | — | admitted descriptor revision 갱신 |
 | 5 | `livenessProbe` | infrastructure | 없음 | — | 현재 connection의 round-trip 확인 |
 | 6 | `livenessAck` | infrastructure | 없음 | — | 같은 probe ID 응답 |
-| 16 | `nodeSend` | application | 필수 | `metadata` | node one-way |
-| 17 | `nodeRequest` | application | 필수 | `metadata` | node request |
+| 16 | `nodeSend` | application | 필수 | 허용 | node one-way |
+| 17 | `nodeRequest` | application | 필수 | 허용 | node request |
 | 18 | `channelSend` | application | 필수 | — | channel one-way (RouteMesh connection 전용) |
 | 19 | `channelRequest` | application | 필수 | — | channel request (RouteMesh connection 전용) |
 | 20 | `reply` | infrastructure | 선택 | — | request terminal result (RouteMesh connection 전용) |
 | 21 | `spotSend` | application | 필수 | — | Spot one-way |
 | 22 | `spotRequest` | application | 필수 | — | Spot request |
-| 23 | `logicalMulticast` | application | 필수 | `metadata` | logical multicast |
-| 24 | `actorSend` | application | 필수 | `metadata`·`boundSession`·`sourceSpotId` | Actor one-way |
-| 25 | `actorRequest` | application | 필수 | `metadata`·`boundSession`·`sourceSpotId` | Actor request |
+| 23 | `logicalMulticast` | application | 필수 | 허용 | logical multicast |
+| 24 | `actorSend` | application | 필수 | 허용 | Actor one-way |
+| 25 | `actorRequest` | application | 필수 | 허용 | Actor request |
 | 26 | `actorLookup` | infrastructure | 없음 | — | Actor route lookup |
 | 27 | `actorDestroy` | infrastructure | 없음 | — | Actor destroy coordination |
 | 28 | `actorJoin` | infrastructure | 선택 | — | Actor가 어느 Spot에 속하는지 나타내는 [Actor membership](../00-foundation/02-glossary.ko.md#actor-membership) proposal |
@@ -313,7 +287,7 @@ Wire v1은 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `56..25
 | 36 | `boundSessionSend` | application | 필수 | — | bound, STREAM client connection 하나를 수락한 때부터 닫을 때까지 유지하는 서버 실행 단위인 [STREAM session](../00-foundation/02-glossary.ko.md#stream-session) egress |
 | 37 | `actorJoined` | infrastructure | 없음 | — | Actor join commit |
 | 38 | `boundSessionBind` | infrastructure | 없음 | — | Session binding 요청 · 중복 bind의 콘텐츠 판정은 Session–Actor binding §6이며, 거부 메시지는 command 20의 `streamBind` rejection tail로 반환한다 |
-| 39 | `instanceSpot` | application | 필수 | `metadata` | logical Instance Spot operation |
+| 39 | `instanceSpot` | application | 필수 | 허용 | logical Instance Spot operation |
 | 40 | `relocationPrepare` | infrastructure | 없음 | — | temporary queue 설치·final-stage(과 선택적 base-stage) payload manifest 선언·relay 준비 request |
 | 41 | reserved (`relocationReserved`) | — | — | — | 제거된 relocation별 capacity reservation ACK |
 | 42 | `sessionRelocationSeal` | infrastructure | 없음 | — | session ingress seal 요청 |
@@ -329,23 +303,23 @@ Wire v1은 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `56..25
 | 52 | `relocationState` | infrastructure | 없음 | — | source memory에서 target으로 직접 전달하는 payload chunk 전송(base·final stage) |
 | 53 | `relocationFailed` | infrastructure | 없음 | — | 대응하는 `relocationPrepare`에 대한 assembly·준비 실패 명시 reply |
 | 54 | `boundSessionClose` | infrastructure | 없음 | — | current binding의 physical connection close를 Session owner에 요청한다 |
-| 55 | `instanceSpotFollow` | application | 필수 | `metadata` | Message Follow로 전달하는 Ready Instance Spot one-way(operation ID 0, reply route 없음). [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다) |
+| 55 | `instanceSpotFollow` | application | 필수 | 허용 | Message Follow로 전달하는 Ready Instance Spot one-way(operation ID 0, reply route 없음). [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다) |
 
-표의 "계층"·"application payload"·"사용할 수 있는 flag" 열은 schema 선언을 그대로 옮긴 것이다.
+표의 "계층"·"application payload frame"·"metadata" 열은 `.proto`의 message 주석과 `metadata` 필드 유무를 그대로 옮긴 것이다. `actorSend`·`actorRequest`는 선택적 `bound_session_tail`도 가진다.
 **application 계층 command만 application handler로 들어간다.** infrastructure command는 runtime이
 자기들끼리 주고받으며 application queue에 넣지 않는다. 알 수 없는 command, 반대 direction의
 infrastructure command와 topology에서 허용하지 않은 command도 마찬가지로 넣지 않는다.
 
-Command별 body 배치와 direction은 schema의 closed definition을 따른다.
+Command별 body 필드는 `.proto`의 message를 따르고, direction은 이 장과 relocation 상태 기계([10](#10-relocation-actor-membership과-ready))가 정한다.
 
 ### 3.1 Message Follow notification
 
 #### Body 구성
 
-`messageFollow`는 응답을 기다리지 않는 infrastructure record다. flags와 application payload를 허용하지 않으며,
-service record 하나에 version `1`과 길이로 닫힌 body를 담는다. body에는 source route, target route, hop count,
-relay 시점의 queue count·byte, 원래 operation ID와 원래 reply route ID가 들어간다. 두 queue 값은
-포화 방식으로 기록하는 `u32` 진단 snapshot이다. `UINT32_MAX`는 실제 건수 또는 queue byte가 이 값
+`messageFollow`는 응답을 기다리지 않는 infrastructure record다. metadata와 application payload frame을 허용하지 않으며,
+`MessageFollow` message 하나를 담는다. 필드에는 source route, target route, hop count,
+relay 시점의 queue count·byte, 원래 operation ID와 원래 reply route ID가 있다. 두 queue 값은
+포화 방식으로 기록하는 `uint32` 진단 snapshot이다. `UINT32_MAX`는 실제 건수 또는 queue byte가 이 값
 이상이라는 뜻이며, 이 snapshot을 payload admission 판단에 사용하지 않는다.
 
 #### Route 검증
@@ -366,7 +340,7 @@ relay 시점의 queue count·byte, 원래 operation ID와 원래 reply route ID�
 `boundSessionReplaced`는 [Session–Actor binding §6](../04-session/02-session-actor-binding.ko.md#6-rebind와-이전-연결-교체)의
 중복 bind 결정이 받아들임이고 새 Actor binding을 current로 확정한 뒤 이전 session owner에 보내는 one-way
 infrastructure record다. Actor authority source fence와 이전 session owner의 lifecycle·binding identity를
-전달하며 flags, application payload와 ACK를 사용하지 않는다. 보내는 node가 Actor authority target과 일치하는지
+전달하며 metadata, application payload frame과 ACK를 사용하지 않는다. 보내는 node가 Actor authority target과 일치하는지
 확인하고, 받는 node에서는 이전 session owner identity를 local target fence로 검사한다. 전송과 이전 owner의
 callback·연결 종료는 새 bind terminal을 지연시키거나 되돌리지 않는다. 이전 owner는 retired identity와
 일치하는 record만 적용한다. 이전 session의 종료 시점(callback terminal 뒤 `100 ms`)은
@@ -378,13 +352,14 @@ callback·연결 종료는 새 bind terminal을 지연시키거나 되돌리지 
 
 - RouteMesh와 ClientServer는 `hello → admit|reject`로 current physical connection을 service route로 승인한다.
   REJECT 뒤의 route·peer 상태는 [MeshNode §7.1](../03-spot-actor/03-mesh-node.ko.md)이 정한다.
+- `Hello`의 `wire_major`가 이 구현의 값과 다르면 reject한다. 다른 command에서는 `wire_major`를 확인하지 않는다. 같은 버전으로 배포한 node끼리만 한 mesh를 만들며 협상은 없다. 0.37.x 이하 node의 `hello`는 parse되지 않거나 reject되어 연결되지 않는다.
 - Manual 구성의 lifecycle token은 예측하기 어려운 난수를 만드는 [CSPRNG](../00-foundation/02-glossary.ko.md#csprng)로 만든 non-zero opaque equality token이다.
 - 숫자 크기로 새 값을 판단하지 않으며 current physical connection의 handover와 liveness로 이전 token을 차단한다.
 
 ### DescriptorRevision ordering
 
 - `DescriptorRevision`만 같은 lifecycle에서 strictly increasing ordering을 가진다.
-- 같은 revision의 같은 bytes는 멱등하고, 같은 revision의 다른 bytes나 낮은 revision은 protocol error다.
+- 같은 revision의 같은 descriptor 값은 멱등하고, 같은 revision의 다른 값이나 낮은 revision은 protocol error다. 같은 값인지는 parse한 값으로 비교한다.
 - `update`가 바꿀 수 있는 값은 기존 channel weight, runtime state, placement capacity와 maintenance wave뿐이다.
 - RID, topology, security identity, capability, application version과 normalized message 상한은 connection을 다시 admit해야 바뀐다.
 
@@ -402,7 +377,7 @@ physical pipe 선택·교체는 [Core ROUTER §10.1](../../../../../../../core/d
 - ClientServer connection에서 service wire record는 infrastructure command에만 사용한다. client는 `hello`를 Core request로 시작하고 liveness 쌍을 주고받으며, server는 그 hello request의 reply leg로만 `admit`/`reject`를 돌려주고 `update`와 liveness를 push한다.
 - ClientServer connection의 application record는 service wire command를 사용하지 않는다. 네 runtime이 channel messaging에 공유하는 channel envelope — `[protobuf ChannelHeader, payload]` 두 frame record — 를 탄다. request는 Core request envelope을 타고 response/error는 그 reply leg로 돌아오며, one-way command는 plain send다. `channelSend`(18)/`channelRequest`(19)와 command 20 reply는 RouteMesh connection에서만 오간다. RouteMesh의 `channelSend`(18)/`channelRequest`(19)와 `spotSend`(21)/`spotRequest`(22)가 싣는 application payload의 첫 part도 같은 `ChannelHeader`다.
 - ClientServer application metadata의 내부 wire 표현은 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)이 정한다.
-- RouteMesh의 `channelSend`(18)·`channelRequest`(19)·`spotSend`(21)·`spotRequest`(22)는 application metadata를 application payload 첫 part인 `ChannelHeader`의 metadata(field 13)에만 싣고, 값 검증·정렬·1,024 byte 계산은 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)을 따른다. 이 네 command의 service-wire `metadata` flag(`0x01`)는 0이며, 별도 metadata frame이나 header와 frame 중 하나를 고르는 처리는 없다. flag가 1인 record는 protocol error다. 다른 application command의 metadata 표현은 이 규칙으로 바뀌지 않는다.
+- RouteMesh의 `channelSend`(18)·`channelRequest`(19)·`spotSend`(21)·`spotRequest`(22)는 application metadata를 application payload 첫 part인 `ChannelHeader`의 metadata(field 13)에만 싣고, 값 검증·정렬·1,024 byte 계산은 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)을 따른다. 이 네 command message에는 `metadata` 필드가 없으며, 별도 metadata나 header와 metadata 중 하나를 고르는 처리는 없다. `.proto`가 이 금지를 표현한다. 다른 application command의 metadata 표현은 이 규칙으로 바뀌지 않는다.
 - node 여럿이 이름으로 서로를 찾는 [RouteMesh](../00-foundation/02-glossary.ko.md#routemesh)의 record를 ClientServer connection에 재사용하거나 반대로 재사용하면 protocol error다.
 
 ## 5. Service liveness
@@ -506,8 +481,8 @@ factory를 실행하지 않는다.
 Normal Instance send·request는 global SpotRid만 포함하며 create command가 아니다. Target Spot이 없을 때
 새 Instance Spot을 준비해도 된다는 caller의 명시적 선택인
 [Instance intent](../00-foundation/02-glossary.ko.md#instance-intent)를 실은 Missing+Instance intent의
-target은 command 39의 optional metadata presence·frame까지 보존한 complete
-`instance-activation-recovery-v1` envelope를, Instance Spot cold activation에 필요한 activation
+target은 command 39의 optional metadata presence와 `MetadataFrame`까지 보존한 complete
+`instance-activation-recovery-v2` envelope([07 §10](07-service-wire-schema.ko.md#10-durable-envelope))를, Instance Spot cold activation에 필요한 activation
 envelope와 relocation 뒤 완료되는 reply payload를 보관하는 저장소인
 [Relocation Store](../00-foundation/02-glossary.ko.md#relocation-store)에 저장하고 receipt를 Reserve에
 연결한다. 이 format과 durable activation inbox는 target-owned
@@ -515,7 +490,7 @@ Instance cold activation에만 사용하며 Actor·User Spot generic create에�
 
 ### Command 39 route kind
 
-Command 39 route는 첫 byte와 `u16` body length로 닫힌 union을 이룬다.
+Command 39 route는 `oneof`로 닫힌 union이다. 아래 `Kind`는 그 case 번호다.
 
 | Kind | 용도 | 내용 |
 |---|---|---|
@@ -523,7 +498,7 @@ Command 39 route는 첫 byte와 `u16` body length로 닫힌 union을 이룬다.
 | `2` | Cold activation 요청 — 원본 authority가 Missing이거나, owner lease가 무효인 Ready(target이 현재 authority를 다시 읽어 [Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas) 해제를 요청한다) | target Mesh·node RID·lifecycle, Spot RID, stable type, descriptor version, deadline — authority fence는 금지 |
 
 Kind `2` route와 operation identity가 같은 ZLIA가 그 target에 이미 저장되어 있으면, 두 값의 target Mesh·stable
-type·descriptor version·deadline과 metadata presence·bytes가 다를 때 protocol error로 거부한다. 같은 operation의
+type·descriptor version·deadline과 metadata presence나 parse한 값이 다를 때 protocol error로 거부한다. 같은 operation의
 재전송만 대조한다. operation identity가 다른 Instance intent는
 [Spot 주소 메시징 §4.2](../03-spot-actor/06-spot-address-messaging.ko.md#42-여러-node가-동시에-첫-message를-받는-경우)의
 같은 target activation 합류를 따르고, 저장된 ZLIA가 없는 첫 activation에서는 target이 route로 ZLIA를 만든다.
@@ -565,15 +540,15 @@ Recovery pointer를 지우기까지의 순서는 다음과 같다.
 #### Command 48 — remote close
 
 - User Spot remote close는 command 48을 사용한다.
-- Source node lifecycle과 operation identity 외에 닫을 대상을 정확히 가리키는 `SpotRef`, target node lifecycle, AuthorityOwnerGeneration과 StoreVersion을 보낸다.
+- Source node lifecycle과 operation identity 외에 닫을 대상을 정확히 가리키는 Spot ID와 object generation(`spot_id`, `spot_object_generation`), target node lifecycle, AuthorityOwnerGeneration과 StoreVersion을 보낸다.
 - Target은 current authority와 [Actor membership](../00-foundation/02-glossary.ko.md#actor-membership)과 relocation state를 수용 판단 전에 검사한다.
-- 두 command는 RouteMesh infrastructure command이며 flags와 payload를 허용하지 않는다.
+- 두 command는 RouteMesh infrastructure command이며 metadata와 payload frame을 허용하지 않는다.
 
 #### Reply envelope
 
 두 operation의 결과는 command 20 reply envelope로 전달한다.
 
-- Create 성공 tail은 `Existing`·`Created`·`Rejected` discriminator와 그 대상을 가리키는 `SpotRef`이고, Close 성공 tail은 `closed` bool 하나다.
+- Create 성공 tail은 `Existing`·`Created`·`Rejected`를 고르는 `oneof`와 그 대상 Spot ID·object generation이고, Close 성공 tail은 `closed` bool 하나다.
 - Create의 application reply는 `Existing`에서 금지하고 `Created` 또는 `Rejected`에서만 선택적으로 허용한다.
 - Source operation table은 source RID·lifecycle과 operation ID로 terminal-once를 보장한다.
 - Location row polling과 application packet으로 만든 control message는 reply를 대신하지 않는다.
@@ -583,7 +558,7 @@ Recovery pointer를 지우기까지의 순서는 다음과 같다.
 ### Actor join 요청 envelope
 
 `actorJoin`(28)은 `[request]`로 보내며, 그 결과는 command 20 reply — 이 request의 `[reply]`
-leg — 로만 돌아온다. `actorJoin`(28)의 요청 body — correlation, actor route fence, `entry` flag와 target spot
+leg — 로만 돌아온다. `actorJoin`(28)의 요청 body — correlation, actor route fence, `entry` bool 필드와 target spot
 route fence — 는 이 operation의 완전한 cross-language 계약이다. 이 body 외에 wire로 전달되는
 필드는 없다. 특히 runtime이 진행 중인 이동을 내부에서 추적하기 위해 사용하는 transfer 단위
 bookkeeping identifier(예: transfer id)는 language-internal일 뿐 이 body에 나타나지 않는다.
@@ -599,9 +574,9 @@ Join 수락 reply에 application reply가 있으면 target은 그것을
 [Framework multipart application profile](#framework-multipart-application-profile)로 감싸
 reply leg에 싣는다. Part는 정확히 하나이며, 그 part는 handler가 만든 application reply
 message의 bytes를 그대로 싣는다. 이 profile은 part별 packet name이나 content type을 wire에
-싣지 않는다 — envelope의 packet name과 content type은 profile 고정값이며, part bytes의
+싣지 않는다 — payload의 packet name과 content type은 profile 고정값이며, part bytes의
 해석은 계층별 규범 형식 원칙에 따라 application 계층의 소관이다. Application reply가 없으면
-multipart envelope 자체를 싣지 않는다. Source는 이 profile을 언랩해 sole part를 application
+multipart payload 자체를 싣지 않는다. Source는 이 profile을 언랩해 sole part를 application
 reply로 전달하며, part bytes를 다시 다른 envelope로 해석하지 않는다. Source가 caller에
 노출하는 reply metadata는 profile 고정 outer content type이거나 없음이다 — request의 content
 type 등 다른 값으로 재구성하지 않는다. 이 profile 외의 프레이밍 — part를 중첩 envelope로
@@ -623,8 +598,8 @@ route fence와 정확히 일치할 때만 join을 수용한다.
 | `objectGeneration` | `ObjectGeneration` | 일치 |
 | owner node RID | target node RID | 일치 |
 | descriptor lifecycle generation | node generation | 일치 |
-| `authorityOwnerGeneration` | `expectedAuthorityOwnerGeneration` | 일치 |
-| `ownerLeaseGeneration` | `expectedOwnerLeaseGeneration` | 일치 |
+| `authorityOwnerGeneration` | `expected_authority_owner_generation` | 일치 |
+| `ownerLeaseGeneration` | `expected_owner_lease_generation` | 일치 |
 
 일곱 줄 중 하나라도 어긋나면 join을 받아들이지 않는다.
 
@@ -637,7 +612,7 @@ drop이 아니다: 없거나 읽을 수 없는 row는 `Unavailable`(Store unavai
 factory 부재)은 typed rejection. 여기서 비교하는 generation은 bounded generation이며 정확 equality로만
 대조하고 숫자 크기 순서로 판정하지 않는다(§12).
 
-source가 fence의 `expectedOwnerLeaseGeneration`에 넣는 lease 값은 bound-Session token이 아니라
+source가 fence의 `expected_owner_lease_generation`에 넣는 lease 값은 bound-Session token이 아니라
 Actor의 현재 Location owner lease다. unbound Actor도 자기 owner lease를 실으며, bound Session은
 seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28) 수용에 bound Session을
 요구해서는 안 된다.
@@ -645,9 +620,9 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
 ### Session seal과 source relay
 
 - Relocation coordinator는 source application dispatch를 멈추기 전에 command 42로 bound Session
-  binding을 seal한다. Command 42는 relocation target node(`targetNodeRid`·`targetNodeGeneration`)를 함께 싣는다 —
+  binding을 seal한다. Command 42는 relocation target node(`target_node_rid`·`target_node_generation`)를 함께 싣는다 —
   Session owner는 이 값으로만 target과의 route 준비를 요청한다([Session과 Actor binding §8.1](../04-session/02-session-actor-binding.ko.md#81-seal-held-message와-route-전환)).
-  Command 43은 seal 설치 결과(`sealResult`: `sealed` 또는 `bindingAbsent`)를 알린다.
+  Command 43은 seal 설치 결과(`seal_result`: `sealed` 또는 `bindingAbsent`)를 알린다.
 - Session owner는 current Session identity, binding generation, ActorId·ObjectGeneration과
   relocation identity만 확인한다. Numeric high-water를 만들거나 Actor authority를 다시 조회하지
   않는다.
@@ -661,23 +636,24 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
 
 - Source는 command 40 `relocationPrepare`을 `[request]`로 보내 temporary queue 설치와 뒤이을
   전송의 payload manifest 선언을 요청한다. Body에는 object identity, source node RID·generation,
-  payload를 설명하는 `payloadTotalLength`, `payloadChunkCount`, `payloadChecksumCrc32c`와 relocation을
-  시작한 source operation의 absolute deadline `deadlineUnixMs`가 들어간다. Target은 relay 수신 준비
+  payload를 설명하는 `payload_total_length`, `payload_chunk_count`, `payload_checksum_crc32c`와 relocation을
+  시작한 source operation의 absolute deadline `deadline_unix_ms`가 들어간다. Target은 relay 수신 준비
   대기를 이 값으로 끝낸다([relocation §4.3](../05-location-relocation/04-relocation-flow.ko.md#43-target은-실행하지-않은-상태로-복원한다)). relocation-root pointer나 Relocation Store lookup key는 싣지 않는다 —
   Prepare 하나로 이어질 direct transfer(source memory 원본)를 완전히 설명한다. Target은 temporary
   queue가 수신 준비되었을 때만 command 30 `relocationReady`를 `[reply]`로 보낸다. 이 pair는
   선언한 manifest 외의 message·byte allowance나 participant reservation을 협상하지 않는다.
 - Source는 payload를 같은 ordered connection 위에서 하나 이상의 command 52 `relocationState`
   `[send]` record로 보낸다. 각 record는 relocation·targetAttemptGeneration·coordinator fence,
-  object identity, `senderRole`과 0-base `chunkOrdinal`을 담는다. chunk bytes는 기존
-  `relocation-data-chunk-v1` format을 재사용한다. Target의 chunk 공급과 저장소 수명은
+  object identity, `sender_role`과 0-base `chunk_ordinal`을 담는다. chunk bytes는
+  logical stream([07 §11](07-service-wire-schema.ko.md#11-relocation-logical-stream))을 순서대로 자른 raw slice이며 envelope를 붙이지 않는다.
+  `relocation-data-chunk-v2`([07 §10](07-service-wire-schema.ko.md#10-durable-envelope))는 Relocation Store에 저장할 때만 쓴다. Target의 chunk 공급과 저장소 수명은
   [Relocation 흐름 §4.3](../05-location-relocation/04-relocation-flow.ko.md#43-target은-실행하지-않은-상태로-복원한다)을 따른다.
-- 조립(assembly)은 target이 각 chunk를 순서대로 누적 CRC-32C와 생성 incremental decoder
-  ([07 §7.2 `replay`](07-schema-dialect.ko.md#72-relocationlogicalstreamformat))에 직접 공급하는
-  진행 상태다. Chunk를 공급한 뒤 입력 message buffer는 일반 Framework 소유권 규칙에 따라
-  정리하며, decoder는 complete encoded stream용 buffer를 할당하지 않는다. 마지막 chunk에서 누적
-  길이와 CRC-32C가 Prepare가 선언한 값과 일치하고 decode가 완료된 경우에만 복원을 시작한다.
-  어느 하나라도 어긋나면 명시적 실패이며, target은 부분 조립 복원을 시도하지 않고 투명하게
+- 조립(assembly)은 target이 각 chunk를 순서대로 누적 CRC-32C와 relocation record parser에 직접 공급하는
+  진행 상태다([07 §11](07-service-wire-schema.ko.md#11-relocation-logical-stream)). Chunk를 공급한 뒤 입력 message
+  buffer는 일반 Framework 소유권 규칙에 따라 정리하며, stream 전체를 담는 buffer는 할당하지 않고 record별 buffer만 쓴다.
+  마지막 chunk에서 누적 길이와 CRC-32C가 Prepare가 선언한 값과 일치하고 마지막 record가 완결된 경우에만 복원을
+  시작한다. 어느 하나라도 어긋나거나 [07 §11](07-service-wire-schema.ko.md#11-relocation-logical-stream)의 한도를 넘으면
+  명시적 실패이며, target은 부분 조립 복원을 시도하지 않고 투명하게
   재시도하지 않는다. 실패하면 target은 자신의 부분 chunk와 준비 자원을 정리한 뒤 대응하는
   Prepare에 command 53 `relocationFailed`를 reply로 보낸다. source memory에서 capture한 payload는 명시적 실패 전에는 즉시 복원할 수 있다. Relay-ready 뒤 cutover submit 결과나 source를 가리키는 이전 read만으로 source dispatch를 열지 않는다. [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 source `Preserve` fence가 확인되면 보관 작업을 source에서 재개하고, target commit이 확인되면 source로 되돌리지 않는다.
 - Command 31 `relocationData`는 capture 뒤 ingress hold의 application record만 같은 ordered
@@ -685,8 +661,8 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   52 chunk로만 이동한다. Saved queue prefix와 timer를 포함하지 않으며 record별 ACK나
   numeric high-water를 만들지 않는다.
 - Source는 현재 ingress-hold relay prefix 뒤에 command 34 `relocationCutover`를 `[send]`로
-  넣는다. Body에는 그 boundary가 마감하는 정확한 relay batch를 설명하는 `boundaryRecordCount`와
-  `boundaryChecksumCrc32c`가 추가된다. Target은 response를 보내지 않는다. Reserved ID 32, 35와
+  넣는다. Body에는 그 boundary가 마감하는 정확한 relay batch를 설명하는 `boundary_record_count`와
+  `boundary_checksum_crc32c`가 추가된다. Target은 response를 보내지 않는다. Reserved ID 32, 35와
   41은 보내거나 accept하지 않는다.
 - Same-endpoint transport 재연결은 [Transport liveness §6](05-transport-liveness.ko.md#6-connection-loss와-reconnect)에 따라 Core가 수행한다. Core가 선택한 route를 노출하면 Framework가 service handshake와 identity admission을 다시 수행한다. 그 뒤 source의 batch 재전송과 target의 부분 staging 교체는 [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)를 따른다.
 - Source는 application state, relocation 시작 전에 실행하지 않은 queue와 timer 정보를 direct
@@ -701,25 +677,26 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
 
 ### CRC-32C 규약과 capability
 
-- `relocationTransferChecksumProfile`이 나열하는 모든 checksum(`payloadChecksumCrc32c`,
-  `boundaryChecksumCrc32c`, 그리고 아래 남은 Store 경로가 사용하는
+- relocation 전송이 쓰는 모든 checksum(`payload_checksum_crc32c`,
+  `boundary_checksum_crc32c`, 그리고 아래 남은 Store 경로가 사용하는
   chunk·manifest checksum)은 같은 CRC-32C(Castagnoli) 규약을 사용한다: polynomial
   `0x1EDC6F41`, initial value `0xFFFFFFFF`, reflected input·output, XOR output
   `0xFFFFFFFF`, `check("123456789") == 0xE3069283`.
-- `boundaryChecksumCrc32c`의 입력은 그 boundary가 마감하는 relay batch의 command 31 `relocationData`가 담은
-  frozen record bytes를 보낸 순서대로 이어 붙인 것이다. Command header, 다른 field와 wire framing은 넣지
-  않는다. `boundaryRecordCount`는 그 record의 수다.
-- Wire major는 `1`이고 required capability는 `framework-service-v14`이다 — channel envelope header를
-  JSON에서 protobuf `ChannelHeader`로 바꾸며 v13에서 올렸다(v13은 command 52·53과 Prepare·Cutover
-  manifest field 때문에 v12에서 올렸다). 네 runtime을 동시에 승급한다.
-- Target의 유효 수신 chunk-byte 상한은 admission-accept reply의 `receiveChunkLimitBytes`
+- `boundary_checksum_crc32c`의 입력은 그 boundary가 마감하는 relay batch의 command 31 `relocationData`가 담은
+  frozen record bytes(`.proto`의 frozen record를 직렬화한 bytes)를 보낸 순서대로 이어 붙인 것이다. Command header, 다른 field와 wire framing은 넣지
+  않는다. `boundary_record_count`는 그 record의 수다.
+- `Hello.wire_major`는 `2`이고 required capability는 `framework-service-v15`이다 — service wire를 자체 byte 배치에서
+  protobuf message로 바꾸며 v14에서 올렸다(v14는 channel envelope header를 JSON에서 protobuf `ChannelHeader`로
+  바꾸며 v13에서 올렸고, v13은 command 52·53과 Prepare·Cutover manifest field 때문에 v12에서 올렸다). 네 runtime을
+  동시에 승급한다.
+- Target의 유효 수신 chunk-byte 상한은 admission-accept reply의 `receive_chunk_limit_bytes`
   field로 협상하거나, 그 reply가 없으면 host preflight로 협상한다. 이 형태와 상한은
   `actor-join-reply-tail` golden fixture
-  (`framework/runtime/wire/golden/actor-join-reply-v1.json`)가 고정하며 네 runtime(cpp,
+  (`framework/runtime/wire/golden/actor-join-reply-v2.json`)가 고정하며 네 runtime(cpp,
   dotnet, java, node) 모두 동일하게 decode한다. **네 runtime 모두** 다른 node에 있는 target의 canonical
   capability(observed authority fence + 그 generation에 admitted된 peer)가 확인되면 canonical
   `actorJoin`(28)을 `[request]`로 originate하고, command 20 reply — 이 request의 `[reply]`
-  leg — 에 `receiveChunkLimitBytes`를 실어 보낸다.
+  leg — 에 `receive_chunk_limit_bytes`를 실어 보낸다.
   다른 node의 target에서 capability가 확인되지 않으면 각 runtime은 언어-내부 admission 경로를 유지한다
   (과도기 폴백). 같은 node의 Actor Join 경로와 commit 순서는
   [Spot과 Actor membership §4](../03-spot-actor/05-spot-actor-membership.ko.md#4-actor-join과-commit-순서)가
@@ -738,7 +715,7 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   transfer가 유일한 handoff 경로이며 두 Store는 이를 위해 distributed transaction이나 2PC를
   사용한 적이 없다. Relocation Store에 남은 책임은 Instance Spot cold activation envelope(§8)와
   relocation 후 pending request terminal record뿐이며, 이 두 경로는 이 절과 무관하게 Store 자체의
-  `relocation-manifest-v1`·`relocation-root-pointer` format과 CAS 규율을 그대로 사용한다.
+  `relocation-manifest-v2`(durable envelope, [07 §10](07-service-wire-schema.ko.md#10-durable-envelope))·`relocation-root-pointer`(형식 변경 없음) format과 CAS 규율을 그대로 사용한다.
 - Target의 CAS 오류와 불확정 응답은 [Location runtime §10](../05-location-relocation/01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)의 같은 `RelocationId` authority read로 수렴한다. Target CAS 재제출과 staging terminal은 [Location runtime §10](../05-location-relocation/01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)을 따른다.
 - CAS가 성공하면 source로 되돌리지 않는다.
 
@@ -787,7 +764,7 @@ Session seal을 복원한다. 그 뒤 submit 결과만으로 source를 복원하
 - Session route는 Session owner의 current Session과 binding에서만 검증한다.
 - Command 42는 current binding을 seal하고 command 43은 seal 설치 결과만 반환한다.
   Command 43은 Session message sequence나 high-water를 전달하지 않는다.
-- Command 43의 마지막 body field `sealResult`(u8)는 `sealed`(1) 또는 `bindingAbsent`(2)다. Exact binding이
+- Command 43의 `seal_result`는 `sealed` 또는 `bindingAbsent`를 고르는 closed enum이다. Exact binding이
   이미 정리됐으면 Session owner는 seal 없이 `bindingAbsent`를 반환하고, coordinator는 그 Session을 envelope와
   command 44에서 뺀다([Session·Actor binding §8.3](../04-session/02-session-actor-binding.ko.md#83-이미-정리된-binding에-대한-seal)).
 - Command 44는 session-route update이면 target runtime이, relay-ready reply가 accepted 상태가 되기 전 abort이면 source coordinator가 `[send]`로
@@ -811,8 +788,8 @@ Transport, target과 Session owner가 수행하는 검증과 그 경계는
 
 ### `OperationId`와 `ReplyRouteId`
 
-- `OperationId`는 두 `u64` word(`high`, `low`)로 이루어진 non-zero identity다. `ReplyRouteId`는
-  별도 non-zero `u64`다. 둘 다 source owner lifecycle 안에서 고유하며 wrap과 reuse는
+- `OperationId`는 두 64-bit word(`high`, `low`)로 이루어진 non-zero identity message다. `ReplyRouteId`는
+  별도 non-zero 64-bit 값이다. 둘 다 source owner lifecycle 안에서 고유하며 wrap과 reuse는
   terminal runtime error다.
 - Operation ID는 deduplication identity이고 reply route를 대신하지 않는다. Registry와
   durable record는 `OperationId`를 한 word로 줄이지 않는다.
@@ -833,9 +810,9 @@ Transport, target과 Session owner가 수행하는 검증과 그 경계는
 
 ### `SendReady` record와 binding completion
 
-Schema의 Framework service-wire `SendReady` record kind `12`는 service control에 사용한다. Core 0.13의
+`.proto`의 frozen record 종류 `SendReady`(`FrozenRecordBody`의 `oneof` case)는 service control에 사용한다. Core 0.13의
 operation별 `send_completion`과 binding awaitable은 HWM 재시도 완료를 전달하는 별도 계약이다. Binding에서
-send-ready callback이 폐기되어도 service-wire record와 schema 값은 유지한다.
+send-ready callback이 폐기되어도 service-wire record와 `.proto` 값은 유지한다.
 
 ## Wire record와 shared capacity
 
@@ -843,25 +820,26 @@ Wire command 자체는 우회 권한이 아니며 ordinary control·malformed re
 
 ## 12. 검증 요구
 
-Schema self-test, 생성된 codec의 golden fixture decode 결과와 checked-in codec table만으로 다음을
-확인한다.
+생성 결과 대조 검사와 네 언어 codec의 golden fixture 결과(parse·validator·encode bytes)로 다음을 확인한다.
 
-**Schema와 codec**
-- 생성 결과와 checked-in codec table이 schema와 일치한다.
+**`.proto`와 codec**
+- 생성 결과가 `.proto`와 일치한다.
+- 네 언어가 같은 값에서 encode한 bytes가 golden과 byte 단위로 일치한다.
 - 모든 runtime은 typed application message의 `framework-json-v1` golden fixture에서 같은 value와 failure를 만든다.
-- `zlink-wire`의 검사 절차가 schema self-test와 생성 결과 대조 검사를 실행하며, 생성 파일을 직접 고친 변경은 이 검사가 실패시킨다.
+- `zlink-wire`의 검사 절차가 `.proto` 검사와 생성 결과 대조 검사를 실행하며, 생성 파일을 직접 고친 변경은 이 검사가 실패시킨다.
 - 각 언어 Runtime의 codec 시험은 고정한 `zlink-wire` tag의 golden fixture를 읽고 같은 bytes와 같은 결과를 확인한다.
 
 **Decode와 admission**
-- 완결되지 않은 길이, item count, UTF-8, enum·flag 값 또는 topology 방향을 담은 record는 application
+- parse에 실패하거나 필수 필드, 범위·상한, UTF-8, 닫힌 enum 값 또는 topology 방향이 validator에 어긋나는 record는 application
   dispatch 전에 protocol error로 거부되어 application에 도달하지 않는다.
-- 같은 lifecycle에서 낮은 `DescriptorRevision`이나 같은 revision에 다른 bytes를 담은 `update`는
-  protocol error로 거부되고, 같은 revision·같은 bytes를 다시 보내면 상태가 그대로 유지된다(idempotent).
+- `Hello`의 `wire_major`가 다르면 reject된다.
+- 같은 lifecycle에서 낮은 `DescriptorRevision`이나 같은 revision에 다른 값을 담은 `update`는
+  protocol error로 거부되고, 같은 revision·같은 값을 다시 보내면 상태가 그대로 유지된다(idempotent).
 - Peer deadline의 갱신은 [Transport liveness §3](05-transport-liveness.ko.md#3-routemesh와-clientserver)이 정한다.
 
 **Relocation 전송과 CAS**
 - Connection-bound accepted work가 relocation envelope에 들어가지 않는다.
-- 조립한 `relocationState` stage의 checksum 불일치는 명시적 실패다 — blind retry나 부분 조립
+- 조립한 `relocationState` stage의 checksum 불일치와 [07 §11](07-service-wire-schema.ko.md#11-relocation-logical-stream) 한도 초과는 명시적 실패다 — blind retry나 부분 조립
   복원은 하지 않는다.
 - 저장소가 아는 참여 대상 목록과 relocation이 기록한 목록의 digest가 다르면 `RelocationDataLost`로 끝난다.
 - Actor relocation commit이 owner와 target Entry Spot membership을 atomic하게 바꾼다.
@@ -875,4 +853,4 @@ Schema self-test, 생성된 codec의 golden fixture decode 결과와 checked-in 
 
 ---
 
-[Channel·Transport 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 05. Transport liveness](05-transport-liveness.ko.md) · [다음: 07. Service wire schema dialect](07-schema-dialect.ko.md)
+[Channel·Transport 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 05. Transport liveness](05-transport-liveness.ko.md) · [다음: 07. Service wire protobuf schema](07-service-wire-schema.ko.md)

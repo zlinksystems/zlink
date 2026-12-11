@@ -305,12 +305,12 @@ bridges the transition until the cache refreshes, not the normal path —
 without the notification, the detour continues until the cache lifetime
 ends.
 
-The schema defines the common wire form of the notification record. Command
-50 `messageFollow` in `service-wire-v1.schema.json` carries the source and
+The `.proto` defines the common wire form of the notification record. Command
+50 `MessageFollow` in `service-wire-v1.proto` carries the source and
 target route fences, hop count, queue accounting at relay time, the original
-operation ID, and reply route. Flags and application payload aren't allowed.
+operation ID, and reply route. Metadata and an application payload frame aren't allowed.
 
-The schema fixes only the record form. After relaying and receiving it, each
+The `.proto` fixes only the record form. After relaying and receiving it, each
 runtime must verify the source route's object generation, authority
 generation, and target node. It invalidates the current cache entry only
 when those values match, so it doesn't clear a newer route already stored.

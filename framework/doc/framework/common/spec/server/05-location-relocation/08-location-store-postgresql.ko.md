@@ -4,7 +4,7 @@ title: "공식 PostgreSQL Location·Relocation Store provider"
 
 # 공식 PostgreSQL Location·Relocation Store provider
 
-[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 07. Location Store (etcd)](07-location-store-etcd.ko.md)
+[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 07. Location Store (etcd)](07-location-store-etcd.ko.md) · [다음: 09. JSON 저장 형식](09-json-storage-formats.ko.md)
 
 > 동기 복제하는 PostgreSQL에 Location Store와 Relocation Store를 두는 공식 provider가 지켜야 하는 운영 구성,
 > 언어 간에 상호 읽어야 하는 table·byte 형식, Store 시각과 각 SPI operation의 구현 규칙을 정의한다.
@@ -404,4 +404,4 @@ PostgreSQL provider가 같은 test를 실행한다.
 
 ---
 
-[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 07. Location Store (etcd)](07-location-store-etcd.ko.md)
+[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 07. Location Store (etcd)](07-location-store-etcd.ko.md) · [다음: 09. JSON 저장 형식](09-json-storage-formats.ko.md)
