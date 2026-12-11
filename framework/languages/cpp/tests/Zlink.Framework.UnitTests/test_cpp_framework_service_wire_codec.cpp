@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -203,201 +204,94 @@ nlohmann::json load_fixture (const char *path)
     return nlohmann::json::parse (input);
 }
 
-void verify_generated_service_roundtrip (const std::vector<std::uint8_t> &bytes)
+void verify_service_control_goldens (std::optional<protocol::command> only = std::nullopt)
 {
-    assert (bytes.size () >= 5);
-    switch (bytes[3]) {
-        case 30:
-            assert (
-              protocol::encode_relocation_ready_30 (protocol::decode_relocation_ready_30 (bytes))
-              == bytes);
-            break;
-        case 31:
-            assert (
-              protocol::encode_relocation_data_31 (protocol::decode_relocation_data_31 (bytes))
-              == bytes);
-            break;
-        case 33: {
-            const auto encoded =
-              protocol::encode_reply_relay_33 (protocol::decode_reply_relay_33 ({bytes}));
-            assert (encoded.size () == 1 && encoded.front () == bytes);
-            break;
-        }
-        case 34:
-            assert (protocol::encode_relocation_cutover_34 (
-                      protocol::decode_relocation_cutover_34 (bytes))
-                    == bytes);
-            break;
-        case 40: {
-            const auto decoded =
-              protocol::generated::detail::decode_relocationPrepare_40_frames ({bytes});
-            if (!decoded)
-                throw std::invalid_argument ("generated command 40 rejected fixture");
-            const auto encoded =
-              protocol::generated::detail::encode_relocationPrepare_40_frames (decoded.value);
-            assert (encoded && encoded.value.size () == 1 && encoded.value.front () == bytes);
-            break;
-        }
-        case 42: {
-            const auto decoded =
-              protocol::generated::detail::decode_sessionRelocationSeal_42_frames ({bytes});
-            if (!decoded)
-                throw std::invalid_argument ("generated command 42 rejected fixture");
-            const auto encoded =
-              protocol::generated::detail::encode_sessionRelocationSeal_42_frames (decoded.value);
-            assert (encoded && encoded.value.size () == 1 && encoded.value.front () == bytes);
-            break;
-        }
-        case 43:
-            assert (protocol::encode_session_relocation_sealed_43 (
-                      protocol::decode_session_relocation_sealed_43 (bytes))
-                    == bytes);
-            break;
-        case 44:
-            assert (protocol::encode_session_relocation_route_44 (
-                      protocol::decode_session_relocation_route_44 (bytes))
-                    == bytes);
-            break;
-        case 46:
-            assert (
-              protocol::encode_reply_relay_ack_46 (protocol::decode_reply_relay_ack_46 (bytes))
-              == bytes);
-            break;
-        case 47:
-            assert (
-              protocol::encode_user_spot_create_47 (protocol::decode_user_spot_create_47 (bytes))
-              == bytes);
-            break;
-        case 48:
-            assert (
-              protocol::encode_user_spot_close_48 (protocol::decode_user_spot_close_48 (bytes))
-              == bytes);
-            break;
-        case 49:
-            assert (protocol::encode_actor_create_49 (protocol::decode_actor_create_49 (bytes))
-                    == bytes);
-            break;
-        case 52:
-            assert (
-              protocol::encode_relocation_state_52 (protocol::decode_relocation_state_52 (bytes))
-              == bytes);
-            break;
-        case 53:
-            assert (
-              protocol::encode_relocation_failed_53 (protocol::decode_relocation_failed_53 (bytes))
-              == bytes);
-            break;
-        default:
-            assert (false);
-    }
-}
-
-void verify_runtime_service_roundtrip (const std::vector<std::uint8_t> &bytes)
-{
-    switch (static_cast<protocol::command> (bytes[3])) {
-        case protocol::command::replyRelay:
-            assert (protocol::encode_reply_relay (protocol::decode_reply_relay (bytes)) == bytes);
-            break;
-        case protocol::command::replyRelayAck:
-            assert (protocol::encode_reply_relay_ack (protocol::decode_reply_relay_ack (bytes))
-                    == bytes);
-            break;
-        case protocol::command::relocationReady:
-        case protocol::command::relocationData:
-        case protocol::command::relocationCutover:
-        case protocol::command::relocationPrepare:
-        case protocol::command::relocationState:
-        case protocol::command::relocationFailed:
-            assert (
-              protocol::encode_relocation_control (protocol::decode_relocation_control (bytes))
-              == bytes);
-            break;
-        case protocol::command::sessionRelocationSeal:
-            assert (protocol::encode_session_relocation_seal (
-                      protocol::decode_session_relocation_seal (bytes))
-                    == bytes);
-            break;
-        case protocol::command::sessionRelocationSealed:
-            assert (protocol::encode_session_relocation_sealed (
-                      protocol::decode_session_relocation_sealed (bytes))
-                    == bytes);
-            break;
-        case protocol::command::sessionRelocationRoute:
-            assert (protocol::encode_session_relocation_route (
-                      protocol::decode_session_relocation_route (bytes))
-                    == bytes);
-            break;
-        case protocol::command::userSpotCreate:
-            assert (protocol::encode_user_spot_create_header (
-                      protocol::decode_user_spot_create_header (bytes))
-                    == bytes);
-            break;
-        case protocol::command::userSpotClose:
-            assert (protocol::encode_user_spot_close_header (
-                      protocol::decode_user_spot_close_header (bytes))
-                    == bytes);
-            break;
-        case protocol::command::actorCreate:
-            assert (
-              protocol::encode_actor_create_header (protocol::decode_actor_create_header (bytes))
-              == bytes);
-            break;
-        default:
-            assert (false);
-    }
-}
-
-bool generated_service_rejects (const std::vector<std::uint8_t> &bytes)
-{
-    try {
-        verify_generated_service_roundtrip (bytes);
-    }
-    catch (const std::invalid_argument &) {
-        return true;
-    }
-    return false;
-}
-
-bool runtime_service_rejects (const std::vector<std::uint8_t> &bytes)
-{
-    try {
-        verify_runtime_service_roundtrip (bytes);
-    }
-    catch (const protocol::service_wire_error_t &) {
-        return true;
-    }
-    return false;
-}
-
-void verify_generated_adoption_goldens ()
-{
-    for (const auto path : {ZLINK_REPLY_RELAY_GOLDEN_PATH, ZLINK_RELOCATION_CONTROL_GOLDEN_PATH,
-                            ZLINK_SESSION_RELOCATION_BARRIER_GOLDEN_PATH}) {
-        const auto fixture = load_fixture (path);
-        for (const auto &item : fixture.at ("canonical")) {
-            const auto bytes = from_hex (item.at ("hex").get<std::string> ());
-            verify_generated_service_roundtrip (bytes);
-            verify_runtime_service_roundtrip (bytes);
-        }
-        if (fixture.contains ("malformed")) {
-            for (const auto &item : fixture.at ("malformed")) {
-                const auto bytes = from_hex (item.at ("hex").get<std::string> ());
-                assert (generated_service_rejects (bytes));
-                assert (runtime_service_rejects (bytes));
+    const auto load = [] (const char *name) {
+        return load_fixture ((std::string (ZLINK_SERVICE_CONTROL_V2_GOLDEN_DIR) + '/' + name).c_str ());
+    };
+    for (const auto *name : {"bound-session-replaced-v2.json", "bound-session-close-v2.json",
+                             "session-relocation-barrier-v2.json", "reply-relay-v2.json",
+                             "relocation-control-v2.json",
+                             "actor-create-v2.json", "user-spot-create-v2.json",
+                             "user-spot-close-v2.json"}) {
+        const auto fixture = load (name);
+        for (const auto &test : fixture.at ("canonical")) {
+            if (test.at ("message") != "ServiceRecord")
+                continue;
+            std::vector<std::vector<std::uint8_t>> frames;
+            for (const auto &frame : test.at ("framesHex"))
+                frames.push_back (from_hex (frame.get<std::string> ()));
+            const auto &bytes = frames.front ();
+            using record_t = zlink::framework::service::v1::ServiceRecord;
+            record_t parsed;
+            assert (protocol::parse_service_record_head (bytes, parsed));
+            if (only && static_cast<protocol::command> (parsed.command_case ()) != *only)
+                continue;
+            auto payload = frames.size () == 2
+                             ? std::optional{zlink::message_t::from (frames[1])} : std::nullopt;
+            protocol::validate_service_record (
+              parsed, frames.size (), payload ? std::optional{payload->size ()} : std::nullopt);
+            switch (parsed.command_case ()) {
+                case record_t::kRelocationReady:
+                case record_t::kRelocationData:
+                case record_t::kRelocationCutover:
+                case record_t::kRelocationPrepare:
+                case record_t::kRelocationState:
+                case record_t::kRelocationFailed:
+                    assert (protocol::encode_relocation_service_frames (
+                              protocol::relocation_service_record (parsed, payload ? &*payload : nullptr))
+                            == frames);
+                    break;
+                case record_t::kBoundSessionReplaced:
+                    assert (protocol::encode_bound_session_replaced (
+                              protocol::read_bound_session_replaced (parsed.bound_session_replaced ()))
+                            == bytes);
+                    break;
+                case record_t::kBoundSessionClose:
+                    assert (protocol::encode_bound_session_close (
+                              protocol::read_bound_session_close (parsed.bound_session_close ()))
+                            == bytes);
+                    break;
+                case record_t::kSessionRelocationSeal:
+                    assert (protocol::encode_session_relocation_seal (
+                              protocol::read_session_relocation_seal (parsed.session_relocation_seal ()))
+                            == bytes);
+                    break;
+                case record_t::kSessionRelocationSealed:
+                    assert (protocol::encode_session_relocation_sealed (
+                              protocol::read_session_relocation_sealed (parsed.session_relocation_sealed ()))
+                            == bytes);
+                    break;
+                case record_t::kSessionRelocationRoute:
+                    assert (protocol::encode_session_relocation_route (
+                              protocol::read_session_relocation_route (parsed.session_relocation_route ()))
+                            == bytes);
+                    break;
+                case record_t::kReplyRelay:
+                    assert (protocol::encode_reply_relay_service_record (
+                              protocol::read_reply_relay (parsed.reply_relay ()), nullptr).front ()
+                            == bytes);
+                    break;
+                case record_t::kReplyRelayAck:
+                    assert (protocol::encode_reply_relay_ack (
+                              protocol::read_reply_relay_ack (parsed.reply_relay_ack ()))
+                            == bytes);
+                    break;
+                case record_t::kActorCreate:
+                    assert (protocol::encode_actor_create_header (
+                              protocol::read_actor_create (parsed.actor_create ())) == bytes);
+                    break;
+                case record_t::kUserSpotCreate:
+                    assert (protocol::encode_user_spot_create_header (
+                              protocol::read_user_spot_create (parsed.user_spot_create ())) == bytes);
+                    break;
+                case record_t::kUserSpotClose:
+                    assert (protocol::encode_user_spot_close_header (
+                              protocol::read_user_spot_close (parsed.user_spot_close ())) == bytes);
+                    break;
+                default:
+                    assert (false);
             }
-        }
-    }
-
-    for (const auto path : {ZLINK_USER_SPOT_CREATE_GOLDEN_PATH, ZLINK_USER_SPOT_CLOSE_GOLDEN_PATH,
-                            ZLINK_ACTOR_CREATE_GOLDEN_PATH}) {
-        const auto fixture = load_fixture (path);
-        const auto canonical = from_hex (fixture.at ("canonical").at ("hex").get<std::string> ());
-        verify_generated_service_roundtrip (canonical);
-        verify_runtime_service_roundtrip (canonical);
-        for (const auto &item : fixture.at ("malformed")) {
-            const auto bytes = from_hex (item.at ("hex").get<std::string> ());
-            assert (generated_service_rejects (bytes));
-            assert (runtime_service_rejects (bytes));
         }
     }
 
@@ -1177,36 +1071,35 @@ void verify_session_owner_identity_contract ()
       number (owner.at ("leaseGeneration")),
       from_hex (text (session.at ("sessionRidHex"))),
       number (session.at ("bindingGeneration"))};
-    const auto &accepted = fixture.at ("accepted");
-
-    // The Actor owner encodes the stored identity unchanged.
     const protocol::bound_session_replaced_t replaced{
       protocol::actor_route_fence_t{
         text (actor.at ("actorId")), number (actor.at ("objectGeneration")),
         from_hex (text (actor.at ("ownerNodeRidHex"))), number (actor.at ("ownerNodeGeneration")),
         number (actor.at ("authorityOwnerGeneration")), number (actor.at ("ownerLeaseGeneration"))},
       local};
-    assert (protocol::encode_bound_session_replaced (replaced)
-            == from_hex (text (accepted.at ("command51Hex"))));
     const protocol::bound_session_close_t close{number (fixture.at ("correlation")),
                                                 text (actor.at ("actorId")),
                                                 number (actor.at ("objectGeneration")), local};
-    assert (protocol::encode_bound_session_close (close)
-            == from_hex (text (accepted.at ("command54Hex"))));
-
-    // The Session owner accepts only an exact match with its current values.
-    const auto identifies = [&] (const nlohmann::json &commands) {
-        const auto replaced_bytes = from_hex (text (commands.at ("command51Hex")));
-        const auto close_bytes = from_hex (text (commands.at ("command54Hex")));
+    const auto identifies = [&] (const protocol::retired_bound_session_route_fence_t &identity) {
+        auto replacement = replaced;
+        replacement.retired_session = identity;
+        auto closed = close;
+        closed.session = identity;
         return std::pair{
           protocol::same_session_owner_identity (
-            protocol::decode_bound_session_replaced (replaced_bytes).retired_session, local),
+            protocol::decode_bound_session_replaced (
+              protocol::encode_bound_session_replaced (replacement)).retired_session, local),
           protocol::same_session_owner_identity (
-            protocol::decode_bound_session_close (close_bytes).session, local)};
+            protocol::decode_bound_session_close (
+              protocol::encode_bound_session_close (closed)).session, local)};
     };
-    assert ((identifies (accepted) == std::pair{true, true}));
-    for (const auto &rejected : fixture.at ("rejected"))
-        assert ((identifies (rejected) == std::pair{false, false}));
+    assert ((identifies (local) == std::pair{true, true}));
+    auto wrong_owner = local;
+    wrong_owner.session_owner_id += "-other";
+    assert ((identifies (wrong_owner) == std::pair{false, false}));
+    auto wrong_lease = local;
+    wrong_lease.session_owner_lease_generation = wrong_lease.session_owner_node_generation;
+    assert ((identifies (wrong_lease) == std::pair{false, false}));
 
     // Without the Session owner descriptor the operation is Unavailable; a rejected request
     // carries the Unavailable representative on the wire.
@@ -1236,19 +1129,13 @@ int main (int argc, char **argv)
         return found->at ("hex").template get<std::string> ();
     };
     if (argc == 2 && std::string_view (argv[1]) == "--command40-deadline") {
-        verify_runtime_service_roundtrip (
-          from_hex (command_golden (ZLINK_RELOCATION_CONTROL_GOLDEN_PATH, 40)));
+        verify_service_control_goldens (protocol::command::relocationPrepare);
         return 0;
     }
     if (argc == 2 && std::string_view (argv[1]) == "--command42-target") {
-        verify_runtime_service_roundtrip (
-          from_hex (command_golden (ZLINK_SESSION_RELOCATION_BARRIER_GOLDEN_PATH, 42)));
+        verify_service_control_goldens (protocol::command::sessionRelocationSeal);
         return 0;
     }
-    verify_runtime_service_roundtrip (
-      from_hex (command_golden (ZLINK_RELOCATION_CONTROL_GOLDEN_PATH, 40)));
-    verify_runtime_service_roundtrip (
-      from_hex (command_golden (ZLINK_SESSION_RELOCATION_BARRIER_GOLDEN_PATH, 42)));
     {
         std::ifstream input (ZLINK_SESSION_DISCONNECTED_GOLDEN_PATH);
         assert (input);
@@ -1316,7 +1203,7 @@ int main (int argc, char **argv)
         messages.clear ();
         assert (retained.size () == 4096 && retained.bytes ().back () == std::byte{0x5a});
     }
-    verify_generated_adoption_goldens ();
+    verify_service_control_goldens ();
     verify_session_owner_identity_contract ();
     verify_actor_create_reply_canonical_union ();
     const protocol::actor_route_fence_t bound_actor{
@@ -1340,34 +1227,6 @@ int main (int argc, char **argv)
           .binding = {.state = state, .generation = 7}};
         const auto encoded = protocol::encode_bound_session_bind (bound_bind);
         assert (protocol::decode_bound_session_bind (encoded) == bound_bind);
-    }
-
-    std::ifstream replacement_fixture (ZLINK_BOUND_SESSION_REPLACED_GOLDEN_PATH);
-    assert (replacement_fixture.good ());
-    const auto replacement_vectors = nlohmann::json::parse (replacement_fixture);
-    const auto canonical_replacement =
-      replacement_vectors.at ("canonical").at ("bytes").get<std::vector<std::uint8_t>> ();
-    const protocol::bound_session_replaced_t replacement{
-      .actor_authority = bound_actor,
-      .retired_session = {.session_owner_node_routing_id = {'s', 'e', 's', 's', 'i', 'o', 'n', '-',
-                                                            'o', 'w', 'n', 'e', 'r'},
-                          .session_owner_node_generation = 5,
-                          .session_owner_id = "session-runtime",
-                          .session_owner_lease_generation = 6,
-                          .session_routing_id = {'s', 'e', 's', 's', 'i', 'o', 'n', '-', 'a'},
-                          .retired_binding_generation = 7}};
-    assert (protocol::encode_bound_session_replaced (replacement) == canonical_replacement);
-    assert (protocol::decode_bound_session_replaced (canonical_replacement) == replacement);
-    for (const auto &malformed : replacement_vectors.at ("malformed")) {
-        bool rejected = false;
-        try {
-            static_cast<void> (protocol::decode_bound_session_replaced (
-              malformed.at ("bytes").get<std::vector<std::uint8_t>> ()));
-        }
-        catch (const protocol::service_wire_error_t &) {
-            rejected = true;
-        }
-        assert (rejected);
     }
 
     for (auto malformed : std::vector<std::vector<std::uint8_t>>{
@@ -1935,27 +1794,20 @@ int main (int argc, char **argv)
       {"source", 13, {'n', 'o', 'd', 'e', '-', 's'}, 17},
       protocol::reply_relay_ack_status_t::already_terminal};
     const auto encoded_reply_relay_ack = protocol::encode_reply_relay_ack (reply_relay_ack);
-    assert (encoded_reply_relay_ack
-            == from_hex (
-              "5a4d012e00000000000000000400000000000000050b636f6f7264696e61746f"
-              "720000000000000007066e6f64652d61000000000000000b000773746f72652d"
-              "3300000000000000010000000000000002000000000000000306736f75726365000000000000000d"
-              "066e6f64652d73000000000000001102"));
     assert (protocol::decode_reply_relay_ack (encoded_reply_relay_ack) == reply_relay_ack);
-    for (auto malformed : {encoded_reply_relay, encoded_reply_relay_ack}) {
-        malformed.push_back (0);
+    const auto reject_trailing_byte = [] (auto bytes, const auto &decode) {
+        bytes.push_back (0);
         bool rejected = false;
         try {
-            if (malformed[3] == static_cast<std::uint8_t> (protocol::command::replyRelay))
-                static_cast<void> (protocol::decode_reply_relay (malformed));
-            else
-                static_cast<void> (protocol::decode_reply_relay_ack (malformed));
+            (void) decode (bytes);
         }
         catch (const protocol::service_wire_error_t &) {
             rejected = true;
         }
         assert (rejected);
-    }
+    };
+    reject_trailing_byte (encoded_reply_relay, protocol::decode_reply_relay);
+    reject_trailing_byte (encoded_reply_relay_ack, protocol::decode_reply_relay_ack);
     {
         auto invalid = reply_relay;
         invalid.terminal_result = 102;
@@ -1969,8 +1821,11 @@ int main (int argc, char **argv)
         assert (rejected);
     }
     {
-        auto invalid = encoded_reply_relay_ack;
-        invalid.back () = 0;
+        zlink::framework::service::v1::ServiceRecord record;
+        assert (protocol::parse_service_record_head (encoded_reply_relay_ack, record));
+        record.mutable_reply_relay_ack ()->clear_status ();
+        auto invalid_string = record.SerializeAsString ();
+        const std::vector<std::uint8_t> invalid (invalid_string.begin (), invalid_string.end ());
         bool rejected = false;
         try {
             static_cast<void> (protocol::decode_reply_relay_ack (invalid));
@@ -2022,16 +1877,6 @@ int main (int argc, char **argv)
       9,
       {protocol::session_relocation_route_action_t::commit, 10, 11, {0xd1}, 12, 0, 13}};
     const auto encoded_session_route = protocol::encode_session_relocation_route (session_route);
-    assert (encoded_session_route
-            == from_hex ("5a4d012c00"
-                         "00000000000000010000000000000002"
-                         "05636f6f7264000000000000000301c1"
-                         "00000000000000040002763502"
-                         "056163746f72000000000000000601a1"
-                         "0000000000000007056f776e6572"
-                         "000000000000000801b10000000000000009"
-                         "010022000000000000000a000000000000000b01d1"
-                         "000000000000000c000000000000000d"));
     assert (protocol::decode_session_relocation_route (encoded_session_route) == session_route);
     auto abort_session_route = session_route;
     abort_session_route.sender_role = protocol::relocation_role_t::source;
@@ -2041,95 +1886,6 @@ int main (int argc, char **argv)
               protocol::encode_session_relocation_route (abort_session_route))
             == abort_session_route);
 
-    {
-        std::ifstream fixture (ZLINK_SESSION_RELOCATION_BARRIER_GOLDEN_PATH);
-        assert (fixture.good ());
-        const auto vectors = nlohmann::json::parse (fixture);
-        assert (vectors.at ("canonical").size () == 5);
-        const auto &identity = vectors.at ("identity");
-        const auto ordinal = [&identity] (const char *name) {
-            return std::stoull (identity.at (name).get<std::string> ());
-        };
-        const auto bytes = [&identity] (const char *name) {
-            const auto value = identity.at (name).get<std::string> ();
-            return std::vector<std::uint8_t> (value.begin (), value.end ());
-        };
-        const auto canonical = [&vectors] (const char *name) {
-            const auto &items = vectors.at ("canonical");
-            const auto found =
-              std::find_if (items.begin (), items.end (), [name] (const auto &item) {
-                  return item.at ("name").template get<std::string> () == name;
-              });
-            assert (found != items.end ());
-            const auto encoded = from_hex (found->at ("hex").template get<std::string> ());
-            assert (encoded.size () > 3);
-            assert (encoded[3] == found->at ("command").template get<std::uint8_t> ());
-            return encoded;
-        };
-        const protocol::relocation_id_t relocation{ordinal ("relocationHigh"),
-                                                   ordinal ("relocationLow")};
-        const protocol::relocation_coordinator_fence_t coordinator{
-          identity.at ("coordinatorOwnerId").get<std::string> (),
-          ordinal ("coordinatorLeaseGeneration"), bytes ("coordinatorNodeRid"),
-          ordinal ("coordinatorNodeGeneration"),
-          identity.at ("expectedAuthorityStoreVersion").get<std::string> ()};
-        const protocol::actor_route_fence_t actor{identity.at ("actorId").get<std::string> (),
-                                                  ordinal ("objectGeneration"),
-                                                  bytes ("sourceNodeRid"),
-                                                  ordinal ("sourceNodeGeneration"),
-                                                  ordinal ("sourceAuthorityOwnerGeneration"),
-                                                  ordinal ("sourceOwnerLeaseGeneration")};
-        const protocol::session_relocation_seal_t seal{
-          relocation,
-          coordinator,
-          protocol::relocation_role_t::source,
-          actor,
-          bytes ("sessionOwnerNodeRid"),
-          ordinal ("sessionOwnerNodeGeneration"),
-          identity.at ("sessionOwnerId").get<std::string> (),
-          ordinal ("sessionOwnerLeaseGeneration"),
-          bytes ("sessionRid"),
-          ordinal ("bindingGeneration"),
-          bytes ("targetNodeRid"),
-          ordinal ("targetNodeGeneration")};
-        const protocol::session_relocation_sealed_t sealed{relocation,
-                                                           coordinator,
-                                                           actor,
-                                                           seal.session_owner_node_routing_id,
-                                                           seal.session_owner_node_generation,
-                                                           seal.session_owner_id,
-                                                           seal.session_owner_lease_generation,
-                                                           seal.session_routing_id,
-                                                           seal.binding_generation};
-        const protocol::session_relocation_route_t commit{
-          relocation,
-          coordinator,
-          protocol::relocation_role_t::target,
-          {actor.actor_id, actor.object_generation},
-          seal.session_owner_node_routing_id,
-          seal.session_owner_node_generation,
-          seal.session_owner_id,
-          seal.session_owner_lease_generation,
-          seal.session_routing_id,
-          seal.binding_generation,
-          {protocol::session_relocation_route_action_t::commit,
-           ordinal ("sourceAuthorityOwnerGeneration"), ordinal ("targetAuthorityOwnerGeneration"),
-           bytes ("targetNodeRid"), ordinal ("targetNodeGeneration"), 0,
-           ordinal ("targetOwnerLeaseGeneration")}};
-        auto abort = commit;
-        abort.sender_role = protocol::relocation_role_t::source;
-        abort.route = {protocol::session_relocation_route_action_t::abort, 0, 0, {}, 0,
-                       ordinal ("sourceAuthorityOwnerGeneration"),         0};
-
-        assert (protocol::encode_session_relocation_seal (seal)
-                == canonical ("sessionRelocationSeal"));
-        assert (protocol::encode_session_relocation_sealed (sealed)
-                == canonical ("sessionRelocationSealed"));
-        assert (protocol::encode_session_relocation_route (commit)
-                == canonical ("sessionRelocationRouteCommit"));
-        assert (protocol::encode_session_relocation_route (abort)
-                == canonical ("sessionRelocationRouteAbort"));
-    }
     {
         auto malformed = encoded_session_route;
         malformed.push_back (0);

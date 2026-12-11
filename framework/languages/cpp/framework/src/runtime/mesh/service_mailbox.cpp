@@ -3,6 +3,7 @@
 #include "runtime/mesh/service_mailbox.hpp"
 #include "runtime/mesh/receive_path_probe.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/protocol/instance_spot_service_record.hpp"
 
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/spots/activation_admission.hpp"
@@ -33,19 +34,17 @@ const protocol::service_wire_header_t &service_mailbox_record_t::service_header 
         if (parts ().empty ())
             throw protocol::service_wire_error_t ("mailbox record is missing its head");
         const auto bytes = protocol::message_bytes (parts ().front ());
-        if (bytes.size () >= protocol::prefix_size
-            && bytes[0] == protocol::magic[0] && bytes[1] == protocol::magic[1]) {
-            classify (protocol::decode_header (bytes));
-        } else {
-            auto parsed = std::make_shared<protocol::service_control_record_t> ();
-            if (!protocol::parse_service_record_head (bytes, parsed->record))
-                throw protocol::service_wire_error_t ("mailbox record has an invalid ServiceRecord");
-            protocol::validate_service_record (
-              parsed->record, parts ().size (),
-              parts ().size () > 1 ? std::optional{parts ()[1].size ()} : std::nullopt);
-            classify ({static_cast<protocol::command> (parsed->record.command_case ()), 0});
-            service_control = std::move (parsed);
-        }
+        auto parsed = std::make_shared<protocol::service_control_record_t> ();
+        if (!protocol::parse_service_record_head (bytes, parsed->record))
+            throw protocol::service_wire_error_t ("mailbox record has an invalid ServiceRecord");
+        protocol::validate_service_record (
+          parsed->record, parts ().size (),
+          parts ().size () > 1 ? std::optional{parts ()[1].size ()} : std::nullopt);
+        if (parsed->record.has_instance_spot () || parsed->record.has_instance_spot_follow ())
+            instance_spot = std::make_unique<protocol::instance_spot_service_record_t> (
+              protocol::read_instance_spot_service_record (parsed->record));
+        classify ({static_cast<protocol::command> (parsed->record.command_case ()), 0});
+        service_control = std::move (parsed);
     }
     return *_service_header;
 }

@@ -2395,15 +2395,16 @@ task_t<bool> raw_mesh_node_owner_t::send_instance_spot_activation (
     if (target_routing_id != local.node_routing_id)
         co_return co_await relay_instance_spot_send (std::move (request), std::move (metadata),
                                                      std::move (application_payload));
-    detail::backend::raw_message_t parts{
-      protocol::encode_instance_spot_activation_header (request)};
-    if (metadata)
-        parts.push_back (std::move (*metadata));
-    parts.push_back (protocol::encode_application_payload (application_payload));
+    auto payload = protocol::encode_service_payload_frame (application_payload);
+    auto head = protocol::encode_instance_spot_service_record (
+      request, metadata, application_payload.packet_name (), application_payload.content_type (),
+      payload.size ());
+    std::vector<zlink::message_t> parts;
+    parts.push_back (detail::backend::materialize_binding_part (std::move (head)));
+    parts.push_back (std::move (payload));
     const auto accepted = _mailbox.try_enqueue (service_mailbox_record_t::from_parts (
       owner_key (local.node_routing_id), service_mailbox_domain_t::infrastructure,
-      detail::backend::materialize_binding_parts (std::move (parts)), local.node_routing_id,
-      std::nullopt));
+      std::move (parts), local.node_routing_id, std::nullopt, local.lifecycle_generation));
     if (accepted)
         signal_activity ();
     co_return accepted;
@@ -2440,19 +2441,13 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
         correlation = take_reply_route_id_locked ();
     }
     request.reply_route_id = correlation;
-    detail::backend::raw_message_t parts;
-    if (target_routing_id == local.node_routing_id) {
-        parts.push_back (protocol::encode_instance_spot_activation_header (request));
-        if (metadata)
-            parts.push_back (std::move (*metadata));
-        parts.push_back (protocol::encode_application_payload (application_payload));
-    } else {
-        auto payload = protocol::encode_raw_application_payload (application_payload);
-        parts.push_back (protocol::encode_instance_spot_service_record (
-          request, metadata, application_payload.packet_name (), application_payload.content_type (),
-          payload.size ()));
-        parts.push_back (std::move (payload));
-    }
+    auto payload = protocol::encode_service_payload_frame (application_payload);
+    auto head = protocol::encode_instance_spot_service_record (
+      request, metadata, application_payload.packet_name (), application_payload.content_type (),
+      payload.size ());
+    std::vector<zlink::message_t> parts;
+    parts.push_back (detail::backend::materialize_binding_part (std::move (head)));
+    parts.push_back (std::move (payload));
     const auto id = operation_id (local.lifecycle_generation, correlation);
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
     auto relocated_reply_packer = [correlation] (std::uint32_t terminal_result,
@@ -2477,8 +2472,7 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
     if (target_routing_id == local.node_routing_id) {
         const auto accepted = _mailbox.try_enqueue (service_mailbox_record_t::from_parts (
           owner_key (local.node_routing_id), service_mailbox_domain_t::infrastructure,
-          detail::backend::materialize_binding_parts (std::move (parts)), local.node_routing_id,
-          correlation));
+          std::move (parts), local.node_routing_id, correlation, local.lifecycle_generation));
         if (!accepted)
             (void) _operations->fail (id, foundation::operation_terminal_t::transport_failed);
         if (accepted)
@@ -2515,13 +2509,8 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
               parts.size () > 1 ? std::optional{parts[1].size ()} : std::nullopt, descriptor);
             std::optional<zlink::message_t> payload;
             if (parts.size () == 2) {
-                auto application =
-                  descriptor.first == protocol::framework_multipart_packet_name
-                    && descriptor.second == protocol::framework_multipart_content_type
-                    ? protocol::application_payload_t::from_parts (
-                        protocol::decode_service_multipart (parts[1].copy ()))
-                    : protocol::application_payload_t{
-                        std::move (descriptor.first), std::move (descriptor.second), parts[1].to_bytes ()};
+                auto application = protocol::application_payload_t::from_service_frame (
+                  std::move (descriptor.first), std::move (descriptor.second), parts[1].copy ());
                 payload = protocol::encode_application_payload_message (application);
             }
             (void) operations->complete (id,
@@ -2945,22 +2934,6 @@ raw_mesh_node_owner_t::admit_control (const service_node_descriptor_t &local,
             || record.source_routing_id != actual_source.node_routing_id
             || record.source_node_generation != actual_source.lifecycle_generation)
             return raw_mesh_pump_result_t::protocol_error;
-        if (!record.service_control) {
-            const auto head = protocol::message_bytes (record.parts ().front ());
-            if (head.size () < protocol::prefix_size
-                || head[0] != protocol::magic[0] || head[1] != protocol::magic[1]) {
-                protocol::route_mesh_ingress_t ingress;
-                protocol::read_route_mesh_ingress (
-                  head, record.parts ().size (),
-                  record.parts ().size () == 2 ? std::optional{record.parts ()[1].size ()}
-                                               : std::nullopt,
-                  false, ingress);
-                record.classify ({static_cast<protocol::command> (ingress.record.command_case ()), 0});
-                record.service_control =
-                  std::make_shared<const protocol::service_control_record_t> (
-                    std::move (ingress.record));
-            }
-        }
         const auto header = record.service_header ();
         if (header.flags != 0)
             return raw_mesh_pump_result_t::protocol_error;

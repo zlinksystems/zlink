@@ -206,7 +206,7 @@ struct service_mailbox_record_t
     std::optional<application_job_queue_t::permit_t> application_permit;
     service_mailbox_application_t application;
     std::unique_ptr<const protocol::relocation_control_t> relocation_control;
-    std::unique_ptr<protocol::instance_spot_service_record_t> instance_spot;
+    mutable std::unique_ptr<protocol::instance_spot_service_record_t> instance_spot;
     std::unique_ptr<protocol::actor_join_service_record_t> actor_join;
     mutable std::shared_ptr<const protocol::service_control_record_t> service_control;
     std::string service_channel;
