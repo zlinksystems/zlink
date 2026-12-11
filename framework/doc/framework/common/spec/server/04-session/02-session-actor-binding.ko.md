@@ -952,7 +952,6 @@ public interface IZLinkSessionActor
     ActorRef Ref { get; }
     // 원래 request 정보와 session sequence를 보존해 current Actor route로 제출한다 (command 24).
     ValueTask RelayAsync(
-        ZLinkSessionDispatchContext dispatch,
         ZLinkMessage payload);
     // connection이 유지된 상태에서 이 Actor 하나에 논리적 disconnect 통지를 보낸다.
     // Actor를 destroy하거나 Spot membership을 바꾸지 않는다 (§7).
@@ -966,7 +965,6 @@ var boundActor = await session.Actors
     .BindAsync(actorRef, cancellationToken); // 이 incarnation과 session을 고정한다.
 
 await boundActor.RelayAsync(
-    dispatch,
     payload); // 원래 request 정보와 session sequence를 보존해 제출한다.
 ```
 

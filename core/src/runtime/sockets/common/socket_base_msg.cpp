@@ -462,11 +462,8 @@ int zlink::socket_base_t::send_direct_with_retry (const zlink_routing_id_t *targ
         const uint64_t end = _clock.now_ms () + effective_submit_retry_timeout (options);
         int attempts_left = options.submit_retry_attempts;
         int last_errno = errno;
-        if (manage_public_send_recovery_) {
-            dispatch_runtime ().mark_send_recovery_pending ();
-            if (transport_has_out ())
-                dispatch_runtime ().mark_send_recovery_ready ();
-        }
+        if (manage_public_send_recovery_)
+            arm_send_recovery_after_backpressure ();
         while (attempts_left > 0) {
             const uint64_t now = _clock.now_ms ();
             if (now >= end)

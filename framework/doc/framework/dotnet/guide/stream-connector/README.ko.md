@@ -23,6 +23,13 @@
 
 파일 번호는 언어에 상관없이 같은 장을 가리키는 식별자다. 1~7장은 다섯 언어가 공유한다.
 
+## 채팅 연결의 Actor {#chat-connection-actors}
+
+한 연결에 채널별 Actor를 bind하면 클라이언트는 각 Actor의 [handle](05-receiving.ko.md#82-bound-통지로-handle을-받는다)로 해당 채널의 메시지를 보낸다.
+채널에 들어가기 전이나 모든 채널에서 나온 뒤에도 채널 목록과 입장 요청을 처리할 수 있도록, 앱은 Entry Spot에 남는 기본 Actor를 연결 동안 bind해 둘 수 있다.
+Actor를 여러 개 bind한 연결에서는 기본 Actor도 해당 handle로 지정한다.
+[서버 가이드](../server/README.ko.md#chat-client-actors)에 Actor를 bind하고 정리하는 순서가 있다.
+
 ## 관련 문서
 
 - 공개 계약: [`.NET` 공개 계약](../../../common/spec/stream-connector/languages/dotnet/03-stream-connector.ko.md)

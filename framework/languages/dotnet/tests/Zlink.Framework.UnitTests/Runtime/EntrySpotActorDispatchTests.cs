@@ -17276,7 +17276,23 @@ public sealed partial class EntrySpotActorDispatchTests
                 );
         }
 
-        public async ValueTask<TReply> RequestToNodeAsync<TReply>(
+        public ValueTask<ZLinkBackendRouteReceived> RequestToOwnerNodeAsync(
+            RoutingId targetNodeRid,
+            IReadOnlyList<Message> parts,
+            TimeSpan timeout,
+            CancellationToken cancellationToken
+        ) =>
+            RequestToNodeDirectAsync(
+                targetNodeRid,
+                parts,
+                SendFlags.None,
+                timeout,
+                cancellationToken,
+                static reply => reply,
+                static failure => failure
+            );
+
+        public async ValueTask<TReply> RequestToNodeDirectAsync<TReply>(
             RoutingId targetNodeRid,
             IReadOnlyList<Message> parts,
             SendFlags flags,

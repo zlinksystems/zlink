@@ -223,6 +223,8 @@ connector는 connector instance별 typed codec option
 | Application handler 예외 | Transport 오류가 아니므로 session 오류 callback을 실행하지 않고 handler 예외 처리 경로를 사용한다. |
 | Session 객체 생성 실패(등록한 session type의 factory·DI가 예외로 끝남) | 아래 "Session 생성 실패" 규칙을 따른다. Session이 없으므로 session 오류 callback을 실행하지 않는다. |
 
+**Session 생성은 연결당 한 번이다.** [STREAM session](../00-foundation/02-glossary.ko.md#stream-session)은 연결 하나에 하나다. Framework는 그 연결의 session admission 경계 한 곳에서 session 객체 생성(등록한 session type의 factory·DI 호출)을 한 번만 결정한다. 연결 수립 처리와 첫 packet 처리가 동시에 생성을 요구해도 factory는 한 번 실행되고, 나중 쪽은 그 결과(만들어진 session 또는 아래 생성 실패)를 그대로 쓴다. 쓰이지 않을 session 객체를 만들었다 버리지 않는다 — application의 생성자 부작용이 두 번 일어나기 때문이다.
+
 **Session 생성 실패.** Framework가 연결 하나의 session 객체를 만들지 못하면(연결 수립 시점이든 첫 packet 시점이든) 그 연결의 session admission 경계 한 곳에서 다음을 정확히 한 번 한다. 같은 실패를 연결 수립과 첫 packet이 함께 보아도 한 번이다.
 
 - 원래 예외를 기존 runtime logger에 `Error` 수준으로 기록한다. Debug 설정과 무관하게 기록한다.
@@ -359,6 +361,7 @@ STREAM packet과 cross-node Session record가 공유하는 host permit 규칙은
 - Handshake 실패와 socket 단위 오류는 session 오류 callback을 실행하지 않고 runtime monitoring에만
   기록된다.
 - Session factory가 예외를 던지면, 연결 수립 시점과 첫 packet 시점 각각에서 원래 예외가 Error로 한 번 기록되고 client는 `TransportError` 종료 사유로 끊김을 관찰한다. 첫 packet이 `Request`면 `Error(InternalFailure)` reply를 받는다. 같은 host의 다른 연결은 계속 동작한다.
+- 연결 수립 처리와 첫 packet 처리를 겹치게 한 연결(지연 주입으로 순서를 강제)에서 session factory가 정확히 한 번 실행되고, 첫 packet은 그 session의 handler로 간다.
 - Core `DISCONNECTED` event로 끝난 session의 오류 callback에서 그 event의 `zlink_disconnect_reason_t`
   값을 읽을 수 있고, 값은 Core가 알린 값과 같다.
 
