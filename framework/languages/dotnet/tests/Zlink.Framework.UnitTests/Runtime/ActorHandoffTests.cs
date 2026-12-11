@@ -9,6 +9,7 @@ using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 
@@ -1509,6 +1510,74 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         Assert.Null(state.NativeActorRef);
         Assert.Equal(source, state.RetiredLocalActorRef);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BoundSessionPush_AfterSourceMigration_IsUnavailable(bool asynchronous)
+    {
+        var state = _states.Track(new ZLinkActorRuntimeState("actor-1"));
+        var source = ActorRef("node-a", 1);
+        var sessionRid = RoutingId.From("session-1");
+        var bindingToken = ZLinkActorBoundSessionBindingToken.Native(sessionRid);
+        state.BindNativeActorRef(source);
+        state.BindSession(
+            source.NodeRid,
+            sessionRid,
+            bindingToken,
+            objectGeneration: source.Generation,
+            authorityOwnerGeneration: 1,
+            meshName: ZLinkMeshName.FromBoundary("mesh-a", "meshName"),
+            ownerLeaseGeneration: 1
+        );
+        state.Handoff.BeginCapture();
+        _ = Cutover(state, 0, source, ActorRef("node-b", 2));
+        state.RetireMigratedActorInstance(source);
+
+        var coordinator = CreateBoundSessionPushCoordinator(state);
+        using var frame = Message.From("push");
+        var failure = asynchronous
+            ? await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await coordinator.SendIfBoundToAsync(
+                    state.ActorId,
+                    bindingToken,
+                    [frame],
+                    CancellationToken.None
+                )
+            )
+            : Assert.Throws<ZLinkFrameworkException>(() =>
+                coordinator.Send(state.ActorId, [frame])
+            );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+    }
+
+    [Fact]
+    public void BoundSessionPush_AfterActorDestroy_IsNotFound()
+    {
+        var state = _states.Track(new ZLinkActorRuntimeState("actor-1"));
+        state.BindNativeActorRef(ActorRef("node-a", 1));
+        state.ClearAfterDestroy();
+
+        var coordinator = CreateBoundSessionPushCoordinator(state);
+        using var frame = Message.From("push");
+        var failure = Assert.Throws<ZLinkFrameworkException>(() =>
+            coordinator.Send(state.ActorId, [frame])
+        );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.NotFound, failure.Kind);
+    }
+
+    private static ZLinkActorBoundSessionCoordinator CreateBoundSessionPushCoordinator(
+        ZLinkActorRuntimeState state
+    ) =>
+        new(
+            _ => state,
+            () => null,
+            _ => null,
+            new ZLinkFrameworkRegistration(),
+            () => CancellationToken.None
+        );
 
     [Fact]
     public async Task RecreatingAfterMigration_DropsThePreservedRemoteBinding()
