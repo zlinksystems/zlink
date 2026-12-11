@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.channels;
 
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import zlink.framework.service.v1.ServiceWireV1.RejectReason;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkCloseException;
 import systems.zlink.contracts.errors.ZlinkRequestException;
@@ -1248,14 +1251,14 @@ final class ZLinkChannelSocketRegistry {
         if (received.parts().isEmpty()) {
             return false;
         }
-        byte[] frame = received.parts().get(0).toByteArray();
-        if (!ZLinkClientServerServiceWire.isControlFrame(frame)) {
+        if (received.parts().size() > 1
+                && ZLinkChannelEnvelope.tryDecodeHeader(received.parts(), false) != null) {
             return false;
         }
         byte[] reply = null;
         try {
             ZLinkClientServerServiceWire.Control control =
-                    ZLinkClientServerServiceWire.decode(frame);
+                    ZLinkClientServerServiceWire.decode(received.parts());
             if (control instanceof ZLinkClientServerServiceWire.LivenessAck ack
                     && received.routingId().isPresent()
                     && !received.isRequest()) {
@@ -1282,7 +1285,7 @@ final class ZLinkChannelSocketRegistry {
                         || descriptor == null
                         || !hello.channelName().equals(channelName)
                         || !hello.securityIdentity().equals(descriptor.securityIdentity())) {
-                    reply = ZLinkClientServerServiceWire.encodeReject(2);
+                    reply = ZLinkClientServerServiceWire.encodeReject(RejectReason.REJECT_REASON_TOPOLOGY_MISMATCH);
                 } else {
                     reply =
                             ZLinkClientServerServiceWire.encodeAdmit(
@@ -1293,9 +1296,16 @@ final class ZLinkChannelSocketRegistry {
                     }
                 }
             }
-        } catch (RuntimeException failure) {
+        } catch (ZLinkClientServerServiceWire.MissingCommand failure) {
+            if (received.parts().size() > 1) {
+                return false;
+            }
             if (received.isRequest()) {
-                reply = ZLinkClientServerServiceWire.encodeReject(1);
+                reply = ZLinkClientServerServiceWire.encodeReject(RejectReason.REJECT_REASON_INVALID_DESCRIPTOR);
+            }
+        } catch (IllegalArgumentException failure) {
+            if (received.isRequest()) {
+                reply = ZLinkClientServerServiceWire.encodeReject(RejectReason.REJECT_REASON_INVALID_DESCRIPTOR);
             }
         }
         if (reply != null && received.isRequest()) {
@@ -1507,12 +1517,8 @@ final class ZLinkChannelSocketRegistry {
             if (admission != null) admission.recordReceived(System.nanoTime());
             batch.record(ZLinkReceiveBatchBudget.bytesOf(received.parts()));
             try (received) {
-                if (received.parts().size() != 1) {
-                    terminateClientServerProtocol(connection);
-                    continue;
-                }
                 ZLinkClientServerServiceWire.Control control =
-                        ZLinkClientServerServiceWire.decode(received.parts().get(0).toByteArray());
+                        ZLinkClientServerServiceWire.decode(received.parts());
                 if (control instanceof ZLinkClientServerServiceWire.LivenessProbe probe) {
                     inStateLane(
                             () -> {

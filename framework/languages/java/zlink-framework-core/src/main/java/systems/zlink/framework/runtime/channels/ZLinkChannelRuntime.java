@@ -1151,12 +1151,12 @@ public final class ZLinkChannelRuntime
             ZLinkChannelSocketRegistry.AdmissionFence fence,
             ZLinkBackendReceived reply) {
         try (reply) {
-            if (reply.result() != ZLinkBackendRequestResult.OK || reply.parts().size() != 1) {
+            if (reply.result() != ZLinkBackendRequestResult.OK) {
                 sockets.restartClientServerAdmission(connectionId, fence);
                 return;
             }
             ZLinkClientServerServiceWire.Control control =
-                    ZLinkClientServerServiceWire.decode(reply.parts().get(0).toByteArray());
+                    ZLinkClientServerServiceWire.decode(reply.parts());
             if (!(control instanceof ZLinkClientServerServiceWire.Admit admit)
                     || !admit.admission().channelName().equals(channelName)
                     || !admit.admission()

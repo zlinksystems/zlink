@@ -2659,7 +2659,7 @@ final class ZLinkChannelRuntimeTest {
                 Duration timeout,
                 Runnable receiveAdmission,
                 CompletableFuture<Void> requestAdmission) {
-            if (!ZLinkClientServerServiceWire.isControlFrame(parts.get(0).toByteArray())) {
+            if (parts.size() != 1) {
                 return ZLinkTestAdmissionFactory.acceptedRequest(
                         CompletableFuture.completedFuture(
                                         new ZLinkBackendReceived(
@@ -2674,6 +2674,8 @@ final class ZLinkChannelRuntimeTest {
                                         }),
                         requestAdmission);
             }
+            assertInstanceOf(ZLinkClientServerServiceWire.Hello.class,
+                    ZLinkClientServerServiceWire.decode(parts));
             admissionRequests++;
             Message response =
                     Message.from(

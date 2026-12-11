@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.channels;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -155,6 +156,24 @@ final class ZLinkClientServerM6ARuntimeTest {
             sockets.receiveClientServerControls("automatic");
             assertEquals(25, sockets.clientServerConnectionDescriptor("automatic").weight());
             assertEquals(1, failures.size());
+        }
+    }
+
+    @Test
+    void serviceHelloCarriesV2AndRejectsVersionOneAndAnExtraFrame() throws Exception {
+        var encoded = ZLinkClientServerServiceWire.encodeHello(
+                new ZLinkClientServerServiceWire.Hello("orders", "default", 4096));
+        var record = zlink.framework.service.v1.ServiceWireV1.ServiceRecord.parseFrom(encoded);
+        assertEquals(2, record.getHello().getWireMajor());
+        assertInstanceOf(ZLinkClientServerServiceWire.Hello.class,
+                ZLinkClientServerServiceWire.decode(encoded));
+
+        var oldMajor = record.toBuilder().setHello(record.getHello().toBuilder().setWireMajor(1));
+        assertThrows(IllegalArgumentException.class,
+                () -> ZLinkClientServerServiceWire.decode(oldMajor.build().toByteArray()));
+        try (var head = Message.from(encoded); var extra = Message.from(new byte[0])) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> ZLinkClientServerServiceWire.decode(List.of(head, extra)));
         }
     }
 
