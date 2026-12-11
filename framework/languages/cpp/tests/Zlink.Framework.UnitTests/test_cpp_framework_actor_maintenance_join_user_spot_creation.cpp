@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/spot_authority_fixture.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -191,6 +192,7 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
                       owner};
     request.capacity_bundle = {
       0, 1, fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::user_spot, room_type, 1}};
+    request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
     const auto reservation = original.reserve (request).result ();
     ASSERT_TRUE (reservation);
     const auto *reserved = std::get_if<fw::object_reserved_t> (&reservation.value ());

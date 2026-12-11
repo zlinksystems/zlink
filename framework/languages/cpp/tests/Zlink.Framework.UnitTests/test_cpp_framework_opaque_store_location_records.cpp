@@ -6,6 +6,7 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/base64.hpp"
 #include "runtime/execution/infrastructure_wait_guard.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -34,6 +35,7 @@
 #include <vector>
 
 #include "../support/opaque_store_record_fixture.hpp"
+#include "../support/spot_authority_fixture.hpp"
 #include "../support/opaque_store_startup_fixture.hpp"
 
 namespace
@@ -71,6 +73,101 @@ TEST (ProviderLocationRepositoryTest, OwnerLeaseReadContinuesAfterProviderComple
     ASSERT_FALSE (read.await_ready ());
     store.completion.complete (result_t<store_read_result_t>::success (store_missing_t{}));
     ASSERT_TRUE (std::holds_alternative<owner_lease_missing_t> (read.result ().value ()));
+}
+
+class authority_mutation_spy_t final : public location_store_t
+{
+  public:
+    task_t<store_read_result_t> read (store_key_t key) override
+    {
+        return inner.read (std::move (key));
+    }
+
+    task_t<store_scan_result_t> scan (store_scan_request_t request) override
+    {
+        return inner.scan (std::move (request));
+    }
+
+    task_t<store_write_result_t> write (store_write_request_t request) override
+    {
+        writes += 1;
+        return inner.write (std::move (request));
+    }
+
+    in_memory_location_store_t inner;
+    unsigned writes = 0;
+};
+
+TEST (ProviderLocationRepositoryTest, SpotAuthorityCrcFailurePreventsMutations)
+{
+    authority_mutation_spy_t store;
+    provider_location_repository_t repository (store);
+    const auto claimed = repository.claim_owner_lease ("owner", 30s).result ().value ();
+    const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
+    const auto node = node_rid_t::from_string ("node");
+    const object_creation_target_t target{"mesh", node, 3, owner};
+    const auto expect_data_lost = [] (const auto &result) {
+        ASSERT_FALSE (result);
+        EXPECT_EQ (result.error_kind (), framework_error_kind_t::data_lost);
+    };
+
+    for (const auto kind :
+         {placement_object_kind_t::user_spot, placement_object_kind_t::instance_spot}) {
+        const bool instance = kind == placement_object_kind_t::instance_spot;
+        const auto *kind_name = instance ? "instanceSpot" : "userSpot";
+        SCOPED_TRACE (kind_name);
+        auto payload = instance
+          ? encode_instance_spot_authority_payload (
+              {instance_spot_authority_state_t::ready, "room", "spot", owner.owner_id,
+               static_cast<std::uint64_t> (owner.lease_generation), "mesh", node, 3})
+          : encode_user_spot_authority_payload (
+              {user_spot_authority_state_t::ready, "room", "spot", owner.owner_id,
+               static_cast<std::uint64_t> (owner.lease_generation), "mesh", node, 3});
+        const auto ready = payload;
+        payload.back () ^= std::byte{1};
+        const nlohmann::json row = {
+          {"recordVersion", 1},
+          {"ownerId", owner.owner_id},
+          {"ownerLeaseGeneration", std::to_string (owner.lease_generation)},
+          {"objectGeneration", "1"},
+          {"authorityOwnerGeneration", "2"},
+          {"payload", base64_encode (payload)},
+          {"allocation", {{"state", "active"},
+                          {"objectKind", kind_name},
+                          {"stableType", "room"},
+                          {"descriptor", {{"meshName", "mesh"}, {"routingIdHex", "6e6f6465"}}},
+                          {"descriptorLifecycleGeneration", "3"},
+                          {"capacity", {{"actors", 0}, {"spots", 1},
+                                        {"spotType", {{"objectKind", kind_name},
+                                                      {"stableType", "room"}, {"count", 1}}}}}}},
+          {"pendingCreation", nullptr}};
+        const store_key_t physical{std::string ("authority") + '\0' + "spot" + '\0' + "spot"};
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+          store.inner.write ({{}, {store_put_t{physical, bytes (row.dump ()), std::nullopt}}})
+            .result ().value ()));
+        const auto before = std::get<store_found_t> (store.read (physical).result ().value ()).value;
+        const auto original_writes = store.writes;
+        object_reserve_request_t reserve;
+        reserve.key = {kind, "spot"};
+        reserve.intent.stable_type = "room";
+        reserve.target = target;
+        reserve.creating_payload = zlink::framework::test::spot_authority_fixture (reserve, true);
+        reserve.capacity_bundle.spot_slots = 1;
+        reserve.capacity_bundle.spot_type = {kind, "room", 1};
+
+        expect_data_lost (repository.reserve (reserve).result ());
+        expect_data_lost (
+          repository.compare_exchange_authority (spot_authority_key ("spot"), before.version.value,
+                                                 authority_delete_t{}).result ());
+        expect_data_lost (
+          repository.compare_exchange_authority (spot_authority_key ("spot"), before.version.value,
+                                                 authority_retarget_t{ready, target}).result ());
+
+        EXPECT_EQ (store.writes, original_writes);
+        const auto after = std::get<store_found_t> (store.read (physical).result ().value ()).value;
+        EXPECT_EQ (after.version.value, before.version.value);
+        EXPECT_EQ (after.bytes, before.bytes);
+    }
 }
 
 TEST (ZLinkFrameworkOpaqueStoreProviders, ValueConditionFencesBytesButNotVersion)
