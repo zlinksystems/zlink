@@ -572,7 +572,7 @@ test('retained creation payloads keep serializer views off the payload slab', ()
 
   assert.notStrictEqual(frame.buffer, frameTimeSlab);
   assert.deepEqual(
-    creationPayloadCodec.decodeFrameworkCreationPayload(frame, registry),
+    creationPayloadCodec.readFrameworkCreationPayload(frame, registry).decode(),
     { kind: 'application', decoded: true }
   );
 });

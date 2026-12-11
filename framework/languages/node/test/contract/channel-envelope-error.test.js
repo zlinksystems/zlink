@@ -697,6 +697,7 @@ test('wire content type selects the exact serializer without parsing payload byt
 });
 
 test('creation payload preserves the selected serializer across the durable envelope', () => {
+  let deserializations = 0;
   const serializer = {
     canSerialize(value) {
       return value?.kind === 'application';
@@ -705,6 +706,7 @@ test('creation payload preserves the selected serializer across the durable enve
       return framework.ZLinkEncodedPayload.from(Buffer.from(`wire:${value.kind}`));
     },
     deserialize(payload) {
+      deserializations++;
       assert.equal(payload.getString('utf8'), 'wire:application');
       return { kind: 'application', decoded: true };
     }
@@ -715,12 +717,12 @@ test('creation payload preserves the selected serializer across the durable enve
     registry
   );
 
-  assert.deepEqual(
-    creationPayloadCodec.decodeFrameworkCreationPayload(encoded, registry),
-    { kind: 'application', decoded: true }
-  );
+  const request = creationPayloadCodec.readFrameworkCreationPayload(encoded, registry);
+  assert.equal(deserializations, 0);
+  assert.deepEqual(request.decode(), { kind: 'application', decoded: true });
+  assert.equal(deserializations, 1);
   assert.throws(
-    () => creationPayloadCodec.decodeFrameworkCreationPayload(Buffer.from('invalid'), registry),
+    () => creationPayloadCodec.readFrameworkCreationPayload(Buffer.from('invalid'), registry),
     (error) => error.kind === framework.ZLinkFrameworkErrorKind.ProtocolError
   );
 });
@@ -728,7 +730,7 @@ test('creation payload preserves the selected serializer across the durable enve
 test('creation payload represents an omitted request as JSON null', () => {
   const encoded = creationPayloadCodec.encodeFrameworkCreationPayload(undefined);
 
-  assert.equal(creationPayloadCodec.decodeFrameworkCreationPayload(encoded), null);
+  assert.equal(creationPayloadCodec.readFrameworkCreationPayload(encoded).decode(), null);
 });
 
 test('channel correlation follows the request versus one-way contract', () => {

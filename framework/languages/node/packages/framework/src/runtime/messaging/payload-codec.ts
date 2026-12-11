@@ -181,8 +181,8 @@ export function decodeFrameworkPayloadMessage<T>(
     registry,
     channelReply ? unsupportedChannelContentType : unsupportedContentType
   );
-  const protobufReply =
-    replySource !== undefined && contentType === FRAMEWORK_PROTOBUF_CONTENT_TYPE;
+  const protobufPayload = contentType === FRAMEWORK_PROTOBUF_CONTENT_TYPE;
+  const protobufReply = replySource !== undefined && protobufPayload;
   if (protobufReply && (type === undefined || !isProtobufjsGeneratedMessageType(type))) {
     throw new ZLinkFrameworkException(
       ZLinkFrameworkErrorKind.TypeMismatch,
@@ -190,8 +190,9 @@ export function decodeFrameworkPayloadMessage<T>(
     );
   }
   if (
-    !protobufReply &&
-    (message === undefined ||
+    (message === undefined && !protobufReply) ||
+    (message !== undefined &&
+      !protobufPayload &&
       (Buffer.isBuffer(message) ? message.length === 0 : message.isEmpty()))
   ) {
     return undefined as T;

@@ -181,8 +181,8 @@ import {
   type ZLinkStoreLocationResolvers
 } from '../locations';
 import {
-  decodeFrameworkCreationPayload,
-  encodeFrameworkCreationPayload
+  encodeFrameworkCreationPayload,
+  readFrameworkCreationPayload
 } from '../messaging/creation-payload-codec';
 import {
   decodeFrameworkPayloadMessage,
@@ -2808,7 +2808,7 @@ export class ZLinkFrameworkRuntimeHost
                     `User Spot factory '${record.stableType}' is not registered on RouteMesh '${meshName}'.`
                   );
                 }
-                const request = decodeFrameworkCreationPayload(
+                const request = readFrameworkCreationPayload(
                   requestPayload,
                   this.options.registration.messageSerializers
                 );
@@ -2909,7 +2909,7 @@ export class ZLinkFrameworkRuntimeHost
                     `RouteMesh '${meshName}' registers no Entry Spot type that accepts Actor type '${record.stableType}'.`
                   );
                 }
-                const request = decodeFrameworkCreationPayload(
+                const request = readFrameworkCreationPayload(
                   requestPayload,
                   this.options.registration.messageSerializers
                 );
