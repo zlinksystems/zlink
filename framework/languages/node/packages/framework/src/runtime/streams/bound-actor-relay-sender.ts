@@ -42,7 +42,8 @@ export interface ZLinkBoundActorRelaySenderOptions {
   readonly relay?: (
     actor: ZLinkSessionActor,
     header: ZLinkStreamFrameHeader,
-    payload: Message
+    payload: Message,
+    binding?: ServiceStreamSessionBinding
   ) => Promise<boolean>;
   readonly notifyDisconnected?: (
     actor: ZLinkSessionActor,
@@ -221,14 +222,16 @@ export class ZLinkBoundActorRelaySender {
     const payloadMessage =
       acceptedPayload ?? encodeFrameworkPayloadMessage(payload, this.options.messageSerializers);
     try {
+      const { stream } = (await this.routes.requireRoute(actor.actorId)).context;
       if (this.options.relay !== undefined) {
-        const handled = await this.options.relay(actor, header, payloadMessage);
+        const binding =
+          stream instanceof ZLinkManagedStream ? stream.actorBinding(actor.actorId) : undefined;
+        const handled = await this.options.relay(actor, header, payloadMessage, binding);
         if (handled) {
           return { status: ZLinkSubmitStatus.Submitted };
         }
       }
-      const route = await this.routes.requireRoute(actor.actorId);
-      if (!(route.context.stream instanceof ZLinkManagedStream)) {
+      if (!(stream instanceof ZLinkManagedStream)) {
         return { status: ZLinkSubmitStatus.TargetNotFound };
       }
       const headerMessage = this.frameMessages.createBinaryMessage(encodeStreamHeader(header));
@@ -236,7 +239,7 @@ export class ZLinkBoundActorRelaySender {
         messageToBytes(payloadMessage)
       );
       try {
-        return await route.context.stream.submitBoundActor(actor.actorId, [
+        return await stream.submitBoundActor(actor.actorId, [
           headerMessage,
           framePayloadMessage
         ]);

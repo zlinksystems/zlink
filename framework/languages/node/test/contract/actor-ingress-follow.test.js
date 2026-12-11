@@ -22,10 +22,7 @@ const follow = require('../../packages/framework/dist/runtime/actors/actor-messa
 const {
   ZLinkBufferMessage: Message
 } = require('../../packages/framework/dist/runtime/backend/runtime-message');
-const {
-  prepareZLinkRequestReply,
-  identityRequestReply
-} = require('../../packages/framework/dist/runtime/messaging/request-result');
+const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const protocol = require('../../packages/framework/dist/runtime/streams/protocol');
 const {
   ZLinkActorPacketRelay
@@ -106,17 +103,19 @@ function fixture() {
   const target = activation('target-spot');
   source.commitActorJoin(actor);
   const targetAdmission = new ZLinkSpotActorAdmissionCoordinator({ dispatchErrors: reporter });
-  async function deliver(payload) {
-    const parts = [payload.header, payload.payload].map((value) =>
-      Message.from(Buffer.from(value, 'base64'))
-    );
+  async function deliver(actorId, bytes, request, followOrigin) {
+    const parts = bytes.map((part) => Message.from(part));
     try {
       return await targetAdmission.dispatchActorPacket(
         'remote',
         target,
-        'alice',
+        actorId,
         parts,
-        payload.returnResponse
+        request,
+        undefined,
+        undefined,
+        undefined,
+        followOrigin
       );
     } finally {
       parts.forEach((part) => part.close());
@@ -134,18 +133,16 @@ function fixture() {
   const handoff = new framework.ZLinkActorHandoffCoordinator({
     requestSource: () => sourceOwner,
     validateReplySource: () => true,
-    routedTransport: {
-      sendToSpot: (_route, payload) => deliver(payload),
-      requestToSpot: (_route, payload, options, destination) => {
-        const work = deliver(payload).then((response) => ({ ok: true, response }));
-        if (destination !== undefined) {
-          void work.then(
-            value => destination.operationCompleted(options.requestOperation.id, value, undefined),
-            error => destination.operationFailed(options.requestOperation.id, error, undefined)
-          );
-        }
-        return prepareZLinkRequestReply(work, identityRequestReply);
-      }
+    relayMessageFollow(actorRef, fence, parts, wire, requestOperation) {
+      assert.equal(actorRef.nodeRid, 'target');
+      return deliver(actorRef.actorId, parts, wire.kind === 'actorRequest', {
+        sourceNodeRid: 'source',
+        originalOperation: wire.operation,
+        originalReplyRouteId: requestOperation?.id ?? 0n,
+        hopCount: wire.hopCount,
+        target: fence,
+        boundSession: wire.boundSession
+      });
     }
   });
   const admission = new ZLinkSpotActorAdmissionCoordinator({
@@ -336,8 +333,14 @@ for (const updated of [false, true]) {
     });
     f.actor.context = new DefaultZLinkActorContext(state);
     const callbacks = [];
+    const callbackEntered = deferred();
+    const releaseCallback = deferred();
     f.source.spot.onDisconnectActor = async () => callbacks.push('source-spot');
-    f.target.spot.onDisconnectActor = async () => callbacks.push('target-spot');
+    f.target.spot.onDisconnectActor = async () => {
+      callbacks.push('target-spot');
+      callbackEntered.resolve();
+      await releaseCallback.promise;
+    };
     f.move();
     const spotManager = {
       actorIngressMembership: {
@@ -392,31 +395,39 @@ for (const updated of [false, true]) {
       streamBindingRuntime: {},
       boundSessionRelay: {}
     });
-    const receiver = new ZLinkActorPacketRelay({
-      meshRouters: {},
-      actorManager: () => (updated ? { getState: () => state } : undefined),
-      spotManager: () => spotManager,
-      spotNodeRuntime: () => ({
-        dispatchEntryActorPacket: async (_origin, actorId, parts, response, bound, ref) => {
+    const {
+      resolveActorIngress
+    } = require('../../packages/framework/dist/runtime/spots/spot-actor-ingress-admission');
+    let operation = 0n;
+    let terminal;
+    const node = {
+      status: () => ({ routingId: 'session-owner' }),
+      requestToActor(target, bytes, { routeFence }) {
+        assert.equal(target.nodeRid, updated ? 'target' : 'source');
+        assert.deepEqual(routeFence.actor, target);
+        const header = protocol.decodeStreamHeader(bytes[0]);
+        assert.equal(header.kind, protocol.ZLinkStreamMessageKind.Request);
+        assert.equal(header.name, 'zlink.framework.actor.session_disconnected');
+        const parts = bytes.map((part) => Message.from(part));
+        const operationId = { high: 1n, low: ++operation };
+        const origin = {
+          sourceNodeRid: 'session-owner',
+          originalOperation: operationId,
+          originalReplyRouteId: operation,
+          target: routeFence
+        };
+        terminal = (async () => {
           if (!updated)
             return f.admission.dispatchActorPacket(
-              'remote',
-              f.source,
-              actorId,
-              parts,
-              response,
-              bound,
-              ref
+              'remote', f.source, target.actorId, parts, true,
+              undefined, undefined, undefined, origin
             );
-          const {
-            resolveActorIngress
-          } = require('../../packages/framework/dist/runtime/spots/spot-actor-ingress-admission');
           const result = resolveActorIngress(
             {
-              origin: 'remote', actorId, parts, returnResponse: response,
-              remoteBoundSessionTarget: bound, fallbackActorRef: ref
+              origin: 'remote', actorId: target.actorId, parts, returnResponse: true,
+              messageFollowOrigin: origin
             },
-            false,
+            true,
             {
               membership: runtime.actorIngressMembership,
               resolveActor: (id) => runtime.resolveActor(id)
@@ -424,25 +435,36 @@ for (const updated of [false, true]) {
           );
           assert.equal(result.kind, 'follow');
           return result.terminal;
-        }
-      })
-    });
+        })()
+          .then((response) => {
+            const body = response.toEncodedPayload().view();
+            assert.equal(body.byteLength, 0);
+            return {
+              terminalResult: RequestResult.Ok,
+              failureErrno: 0,
+              parts: [Message.from(protocol.encodeStreamFrame(
+                { ...header, kind: protocol.ZLinkStreamMessageKind.Response },
+                body
+              ))]
+            };
+          })
+          .finally(() => parts.forEach((part) => part.close()));
+        return operationId;
+      }
+    };
     const senderRelay = new ZLinkActorPacketRelay({
       meshRouters: {},
       actorManager: () => undefined,
       spotNodeRuntime: () => ({
-        primaryMeshNode: { status: () => ({ routingId: 'session-owner' }) }
-      }),
-      routeTransport: {
-        request: (_channel, _node, _name, payload) =>
-          prepareZLinkRequestReply(
-            receiver.receiveRemoteActorPacketRelay(payload, {
-              meshName: 'mesh',
-              sourceNodeRid: 'session-owner'
-            }),
-            identityRequestReply
-          )
-      }
+        primaryMeshNode: node,
+        meshNode: () => node,
+        meshCompletionTable: () => ({
+          submit(start) {
+            start();
+            return terminal;
+          }
+        })
+      })
     });
     const binding = {
       sessionOwnerNodeRid: 'session-owner',
@@ -477,7 +499,20 @@ for (const updated of [false, true]) {
           senderRelay.notifyBoundActorDisconnected(selected, signal, snapshot, authority)
       }
     );
-    await sender.notifyPhysicalDisconnect(context);
+    const disconnected = sender.notifyPhysicalDisconnect(context);
+    try {
+      await Promise.race([
+        callbackEntered.promise,
+        disconnected.then(() => assert.fail('disconnect completed before the target callback entered'))
+      ]);
+      let settled = false;
+      void disconnected.then(() => { settled = true; }, () => { settled = true; });
+      await new Promise(setImmediate);
+      assert.equal(settled, false);
+    } finally {
+      releaseCallback.resolve();
+      await disconnected;
+    }
     await sender.notifyPhysicalDisconnect(context);
     assert.deepEqual(callbacks, ['target-spot']);
     await telemetry.observed();

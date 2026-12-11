@@ -463,6 +463,8 @@ export interface ZLinkBackendMeshNode {
     options?: {
       flags?: number;
       routeFence?: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence;
+      boundSession?: Omit<import('../../foundation/service-stateful-wire-codec').ServiceBoundSessionSource, 'sequence'> & { readonly sequence?: bigint };
+      relay?: import('../../foundation/service-stateful-wire-codec').ServiceActorRelay;
     }
   ): Promise<SubmitResult>;
   requestToActor(
@@ -475,6 +477,8 @@ export interface ZLinkBackendMeshNode {
       applicationMetadata?: Buffer;
       onAdmitted?: () => void;
       routeFence?: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence;
+      boundSession?: Omit<import('../../foundation/service-stateful-wire-codec').ServiceBoundSessionSource, 'sequence'> & { readonly sequence?: bigint };
+      relay?: import('../../foundation/service-stateful-wire-codec').ServiceActorRelay;
     },
     completion?: ZLinkMeshCompletionHandler
   ): MeshOperationId;

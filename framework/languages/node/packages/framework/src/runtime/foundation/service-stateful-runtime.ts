@@ -1736,8 +1736,9 @@ export class ServiceStatefulRuntime {
     target: ServiceActorRef,
     payload: ServiceApplicationPayload,
     sourceActor?: ServiceActorRef,
-    boundSession?: { readonly sessionRid: string; readonly bindingGeneration: bigint },
-    routeFence?: ServiceActorRouteFence
+    boundSession?: { readonly sessionRid: string; readonly bindingGeneration: bigint; readonly sequence?: bigint },
+    routeFence?: ServiceActorRouteFence,
+    relay?: import('./service-stateful-wire-codec').ServiceActorRelay
   ): Promise<number> {
     const route = routeFence ?? this.tryActorFence(target);
     if (route === undefined) return SubmitResult.NotFound;
@@ -1750,10 +1751,10 @@ export class ServiceStatefulRuntime {
         ? undefined
         : {
             ...boundSession,
-            sequence: this.nextSessionSequence++
+            sequence: boundSession.sequence ?? this.nextSessionSequence++
           },
-      { high: this.nodeGeneration, low: this.nextMessageFollowOperation++ },
-      0,
+      relay?.operation ?? { high: this.nodeGeneration, low: this.nextMessageFollowOperation++ },
+      relay?.hopCount ?? 0,
       payload
     );
     return this.submitOneWay(
@@ -1768,13 +1769,14 @@ export class ServiceStatefulRuntime {
     payload: ServiceApplicationPayload,
     timeoutMs: number,
     sourceActor?: ServiceActorRef,
-    boundSession?: { readonly sessionRid: string; readonly bindingGeneration: bigint },
+    boundSession?: { readonly sessionRid: string; readonly bindingGeneration: bigint; readonly sequence?: bigint },
     onAdmitted?: () => void,
     routeFence?: ServiceActorRouteFence,
     requestOperation?: PendingOperation<unknown>,
-    receiver?: import('./operation-registry').OperationObserver<unknown, unknown>
+    receiver?: import('./operation-registry').OperationObserver<unknown, unknown>,
+    relay?: import('./service-stateful-wire-codec').ServiceActorRelay
   ): ServiceStatefulPendingOperation {
-    const operation = { high: this.nodeGeneration, low: this.nextMessageFollowOperation++ };
+    const operation = relay?.operation ?? { high: this.nodeGeneration, low: this.nextMessageFollowOperation++ };
     const pending =
       (requestOperation as PendingOperation<ServiceStatefulResult> | undefined) ??
       this.operations.register(timeoutMs);
@@ -1795,10 +1797,10 @@ export class ServiceStatefulRuntime {
         ? undefined
         : {
             ...boundSession,
-            sequence: this.nextSessionSequence++
+            sequence: boundSession.sequence ?? this.nextSessionSequence++
           },
       operation,
-      0,
+      relay?.hopCount ?? 0,
       payload
     );
     this.submitRequest(
@@ -2729,6 +2731,8 @@ export class ServiceStatefulRuntime {
               target: record.target,
               sourceNodeRid: ingress.sourceRoutingId,
               originalOperation: record.operation,
+              hopCount: record.messageFollowHopCount,
+              boundSession: record.boundSession,
               originalReplyRouteId: record.correlation ?? 0n
             },
             ...(record.kind === 'actorRequest'
@@ -5419,6 +5423,8 @@ export class ServiceStatefulRuntime {
             target: decoded.target,
             sourceNodeRid: ingress.sourceRoutingId,
             originalOperation: decoded.operation,
+            hopCount: decoded.messageFollowHopCount,
+            boundSession: decoded.boundSession,
             originalReplyRouteId: decoded.correlation ?? 0n
           },
           ...(decoded.sourceActor === undefined
@@ -5864,6 +5870,8 @@ export class ServiceStatefulRuntime {
         target: fence,
         sourceNodeRid: ingress.sourceRoutingId,
         originalOperation: record.operation,
+        hopCount: record.messageFollowHopCount,
+        boundSession: record.boundSession,
         originalReplyRouteId: record.correlation ?? 0n
       },
       parts,

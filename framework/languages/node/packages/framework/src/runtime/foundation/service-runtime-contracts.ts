@@ -220,6 +220,8 @@ export interface ZLinkMessageFollowOrigin {
   readonly sourceNodeRid: RoutingId;
   readonly originalOperation: MeshOperationId;
   readonly originalReplyRouteId: bigint;
+  readonly hopCount?: number;
+  readonly boundSession?: import('./service-stateful-wire-codec').ServiceBoundSessionSource;
   /** The canonical target accepted with the original native Actor frame. */
   readonly target?: import('./service-stateful-wire-codec').ServiceActorRouteFence;
 }

@@ -21,7 +21,7 @@ import {
   type MessageFollowSuppressionFence
 } from '../foundation/message-follow-suppression-registry';
 import type { ZLinkMessageFollowOrigin } from '../foundation/service-runtime-contracts';
-import type { ServiceActorRouteFence } from '../foundation/service-stateful-wire-codec';
+import type { ServiceActorRelay, ServiceActorRouteFence, ServiceBoundSessionSource } from '../foundation/service-stateful-wire-codec';
 import { OPERATION_IDENTITY_BYTES } from '../foundation/operation-identity';
 import { UINT64_BYTES } from '@zlink-systems/stream-wire';
 import {
@@ -52,11 +52,6 @@ import {
   type ZLinkActorMessageFollowContext,
   type ZLinkActorMessageFollowOwnerFence
 } from './actor-message-follow-context';
-import {
-  encodeMessageFollowRemoteActorPacketRelayPayload,
-  ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
-} from './actor-packet-relay-wire';
-import type { ZLinkActorRoutedJoinTransport } from './actor-routed-join-transport';
 import type { ZLinkRemoteBoundSessionTarget } from './actor-runtime-state';
 
 export const DEFAULT_MESSAGE_FOLLOW_DURATION_MS =
@@ -231,7 +226,6 @@ interface MessageFollowRoute {
   readonly oldNodeRidHex?: string;
   readonly sourceOwner: ZLinkActorMessageFollowOwnerFence;
   readonly targetOwner: ZLinkActorMessageFollowOwnerFence;
-  readonly target: ZLinkSpotRouteTarget;
   readonly targetActorRef: ActorRef;
   readonly suppressionFence: MessageFollowSuppressionFence;
   readonly expiresAt: number;
@@ -252,7 +246,16 @@ interface MessageFollowRoute {
 
 export interface ZLinkActorHandoffCoordinatorOptions {
   readonly requests?: RequestRuntime;
-  readonly routedTransport: ZLinkActorRoutedJoinTransport;
+  readonly relayMessageFollow: (
+    actor: ActorRef,
+    fence: ServiceActorRouteFence,
+    parts: readonly Uint8Array[],
+    wire: ServiceActorRelay & {
+      readonly kind: 'actorSend' | 'actorRequest';
+      readonly boundSession?: ServiceBoundSessionSource;
+    },
+    requestOperation?: PendingOperation<unknown>
+  ) => Promise<unknown>;
   readonly messageFollowDurationMs?: number;
   readonly requestTimeoutMs?: number;
   readonly onMarker?: (
@@ -926,7 +929,7 @@ export class ZLinkActorHandoffCoordinator {
       if (
         handoff.connectionBoundSealed &&
         !returnResponse &&
-        remoteBoundSessionTarget !== undefined
+        (remoteBoundSessionTarget !== undefined || messageFollowOrigin?.boundSession !== undefined)
       ) {
         // The Session route seal already fixed the accepted high water. A
         // send whose lifetime is only the Session connection can no longer
@@ -1234,7 +1237,6 @@ export class ZLinkActorHandoffCoordinator {
       handoff.oldNodeRidHex,
       handoff.sourceOwner,
       committedTargetOwner,
-      target,
       targetActorRef
     );
     for (const pending of handoff.pending) {
@@ -1413,7 +1415,6 @@ export class ZLinkActorHandoffCoordinator {
     oldNodeRidHex: string | undefined,
     sourceOwner: ZLinkActorMessageFollowOwnerFence,
     targetOwner: ZLinkActorMessageFollowOwnerFence,
-    target: ZLinkSpotRouteTarget,
     targetActorRef: ActorRef
   ): MessageFollowRoute {
     const departedAuthorityOwnerGeneration = BigInt(sourceOwner.authorityOwnerGeneration);
@@ -1471,7 +1472,6 @@ export class ZLinkActorHandoffCoordinator {
       oldNodeRidHex,
       sourceOwner,
       targetOwner,
-      target,
       targetActorRef,
       suppressionFence,
       expiresAt,
@@ -1734,7 +1734,7 @@ export class ZLinkActorHandoffCoordinator {
       return duplicate.result;
     }
     const bytes = packetBytes(packet);
-    if (context.hopCount >= ZLINK_MESSAGE_FOLLOW_MAX_HOPS) {
+    if (context.hopCount + (packet.messageFollowOrigin?.hopCount ?? 0) >= ZLINK_MESSAGE_FOLLOW_MAX_HOPS) {
       this.options.onMarker?.('message_follow_rejected', actorId);
       return Promise.reject(actorLocationStale(actorId));
     }
@@ -1782,32 +1782,33 @@ export class ZLinkActorHandoffCoordinator {
     resolve: (value: unknown) => void,
     reject: (reason: unknown) => void
   ): Promise<void> {
-    const { target, targetActorRef } = entry;
+    const { targetActorRef, sourceOwner, targetOwner } = entry;
     const context = packet.messageFollowContext;
+    if (BigInt(targetOwner.authorityOwnerGeneration) <= BigInt(sourceOwner.authorityOwnerGeneration)) {
+      throw actorLocationStale(actorId);
+    }
     let advanced: ZLinkActorMessageFollowContext;
     try {
-      advanced = advanceActorMessageFollowContext(context, entry.sourceOwner, entry.targetOwner);
+      advanced = advanceActorMessageFollowContext(context, sourceOwner, targetOwner);
     } catch {
       throw actorLocationStale(actorId);
     }
-    const payload = encodeMessageFollowRemoteActorPacketRelayPayload({
-      actorId,
-      routerChannelId: packet.remoteBoundSessionTarget?.routerChannelId,
-      boundSessionTargetNodeRid: packet.remoteBoundSessionTarget?.targetNodeRid,
-      boundSessionSpotId: packet.remoteBoundSessionTarget?.spotId,
-      header: packet.header,
-      payload: packet.payload,
-      actorNodeRid: String(targetActorRef.nodeRid),
-      actorNodeRidHex: encodeRoutingIdStorageHex(targetActorRef.nodeRid),
-      actorGeneration: targetActorRef.objectGeneration.toString(),
-      returnResponse: packet.returnResponse,
-      messageFollowContext: advanced
-    });
+    const route: ServiceActorRouteFence = {
+      actor: { actorId, generation: targetActorRef.objectGeneration, nodeRid: targetActorRef.nodeRid },
+      targetNodeGeneration: BigInt(targetOwner.nodeGeneration),
+      authorityOwnerGeneration: BigInt(targetOwner.authorityOwnerGeneration),
+      ownerLeaseGeneration: BigInt(targetOwner.ownerLeaseGeneration)
+    };
+    const parts = [Buffer.from(packet.header, 'base64'), Buffer.from(packet.payload, 'base64')];
+    const operation = Buffer.from(advanced.operationId, 'hex');
+    const wire = {
+      operation: { high: operation.readBigUInt64BE(0), low: operation.readBigUInt64BE(UINT64_BYTES) },
+      hopCount: advanced.hopCount + (packet.messageFollowOrigin?.hopCount ?? 0),
+      boundSession: packet.messageFollowOrigin?.boundSession
+    };
     if (!packet.returnResponse) {
-      await this.options.routedTransport.sendToSpot(target, payload, {
-        packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
-      });
-      await this.messageFollowRelayed(actorId, entry, packet, advanced);
+      await this.options.relayMessageFollow(targetActorRef, route, parts, { ...wire, kind: 'actorSend' });
+      await this.messageFollowRelayed(actorId, entry, packet, { ...advanced, hopCount: wire.hopCount });
       resolve(undefined);
       return;
     }
@@ -1822,38 +1823,20 @@ export class ZLinkActorHandoffCoordinator {
       resolve(await requestOperation.promise);
       return;
     }
-    try {
-      this.options.routedTransport.requestToSpot<Record<string, unknown>>(
-        target,
-        payload,
-        { packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET, timeoutMs, requestOperation },
-        {
-          operationCompleted: (_id, value) => {
-            requestOperation.clearFailureDispatcher(reject);
-            if (!requestOperation.isPending()) return;
-            void (async () => {
-              const reply = value as Record<string, unknown>;
-              if (reply.ok === false) throw actorRelayError(actorId, reply.errorKind, reply.error);
-              await this.messageFollowRelayed(actorId, entry, packet, advanced);
-              if (packet.requestOperation === undefined) requestOperation.complete(reply.response);
-              resolve(reply.response);
-            })().catch((error) => {
-              if (packet.requestOperation === undefined) requestOperation.fail(error);
-              reject(error);
-            });
-          },
-          operationFailed: (_id, error) => {
-            requestOperation.clearFailureDispatcher(reject);
-            if (packet.requestOperation === undefined) requestOperation.fail(error);
-            reject(error);
-          }
-        }
-      );
-    } catch (error) {
+    const relay = this.options.relayMessageFollow(
+      targetActorRef, route, parts, { ...wire, kind: 'actorRequest' }, requestOperation
+    );
+    void relay.then(async (response) => {
+      requestOperation.clearFailureDispatcher(reject);
+      if (!requestOperation.isPending()) return;
+      await this.messageFollowRelayed(actorId, entry, packet, { ...advanced, hopCount: wire.hopCount });
+      if (packet.requestOperation === undefined) requestOperation.complete(response);
+      resolve(response);
+    }).catch((error) => {
       requestOperation.clearFailureDispatcher(reject);
       if (packet.requestOperation === undefined) requestOperation.fail(error);
-      throw error;
-    }
+      reject(error);
+    });
   }
 
   private async messageFollowRelayed(
@@ -2177,23 +2160,5 @@ function actorMoving(actorId: string): ZLinkFrameworkException {
     ZLinkFrameworkInternalErrorKind.ActorMoving,
     `Actor '${actorId}' bound-session send arrived after its Session route seal.`,
     true
-  );
-}
-
-function actorRelayError(
-  actorId: string,
-  errorKind: unknown,
-  error: unknown
-): ZLinkFrameworkException {
-  const kind = Object.values(ZLinkFrameworkInternalErrorKind).includes(
-    errorKind as ZLinkFrameworkInternalErrorKind
-  )
-    ? (errorKind as ZLinkFrameworkInternalErrorKind)
-    : ZLinkFrameworkInternalErrorKind.RequestFailed;
-  return createInternalFrameworkException(
-    kind,
-    String(error ?? `Actor Message Follow relay failed for '${actorId}'.`),
-    kind === ZLinkFrameworkInternalErrorKind.ActorMoving ||
-      kind === ZLinkFrameworkInternalErrorKind.RouteNotConnected
   );
 }

@@ -1009,9 +1009,8 @@ test('coordinator uses the first 43 per participant and never resends a terminal
 
 for (const binding of ['absent', 'same', 'successor']) {
   test(`in-flight disconnect runs once with ${binding} Actor binding`, async () => {
-    const {
-      ZLinkActorPacketRelay
-    } = require('../../packages/framework/dist/runtime/host/actor-packet-relay');
+    const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
+    const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
     const packets = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
     const protocol = require('../../packages/framework/dist/runtime/streams/protocol');
     const {
@@ -1032,61 +1031,68 @@ for (const binding of ['absent', 'same', 'successor']) {
     };
     let callbacks = 0;
     let submissions = 0;
-    const actorRelay = new ZLinkActorPacketRelay({
-      meshRouters: {},
-      streamBindingRuntime: () => ({}),
-      actorManager: () => ({
-        getState: () => ({ boundSession: currentBinding, spotId: 'spot', actor: {} })
-      }),
-      spotNodeRuntime: () => ({
-        async dispatchEntryActorPacket(origin, actorId, parts) {
-          const state = new framework.ZLinkActorRuntimeState(actorId);
-          if (currentBinding !== undefined)
-            state.installBoundSessionBinding({
-              routerChannelId: 'route',
-              targetNodeRid: 'session-owner',
-              spotId: 'entry',
-              sessionRid: 'session',
-              sessionOwnerId: 'session-owner-id',
-              sessionOwnerLeaseGeneration: 8n,
-              ...currentBinding
-            });
-          return new ZLinkSpotActorPacketDispatch({
-            spot: {},
-            spotId: () => 'spot',
-            registry: {},
-            resolveActor: () => ({ context: new DefaultZLinkActorContext(state) }),
-            onDisconnectActor: async () => {
-              callbacks++;
-            }
-          }).dispatch(undefined, origin, actorId, parts);
-        }
-      })
+    const { host: actorHost, admission: actorAdmission } = createRelayHost({
+      registration: framework.createFrameworkRegistration()
     });
+    actorAdmission.register('mesh');
+    actorHost.setSpotManager(new DefaultZLinkSpotManager({
+      detachedTaskRunner: {},
+      async dispatchEntryActorDelivery({ origin, actorId, parts }) {
+        const state = new framework.ZLinkActorRuntimeState(actorId);
+        if (currentBinding !== undefined)
+          state.installBoundSessionBinding({
+            routerChannelId: 'route',
+            targetNodeRid: 'session-owner',
+            spotId: 'entry',
+            sessionRid: 'session',
+            sessionOwnerId: 'session-owner-id',
+            sessionOwnerLeaseGeneration: 8n,
+            ...currentBinding
+          });
+        return new ZLinkSpotActorPacketDispatch({
+          spot: {},
+          spotId: () => 'spot',
+          registry: {},
+          resolveActor: () => ({ context: new DefaultZLinkActorContext(state) }),
+          onDisconnectActor: async () => {
+            callbacks++;
+          }
+        }).dispatch(undefined, origin, actorId, parts);
+      }
+    }));
     const h = await relocationHarness(
       { source: 'source', owner: 'session-owner', session: 'session', target: 'target' },
       false,
       {
         async notifyDisconnected(actor) {
           submissions++;
-          const payload = packets.encodeRemoteActorPacketRelayPayload({
-            actorId: actor.actorId,
-            bindingActorRef: actor.ref,
-            header: protocol.encodeStreamHeader({
+          const parts = [
+            new ZLinkBufferMessage(protocol.encodeStreamHeader({
               kind: protocol.ZLinkStreamMessageKind.Send,
               codec: protocol.ZLinkStreamCodec.Raw,
               flags: protocol.ZLinkStreamHeaderFlags.None,
               name: packets.ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET,
               metadata: new Map()
-            }),
-            payload: encodeSessionDisconnected('session-owner', 4n, 6n)
-          });
+            })),
+            new ZLinkBufferMessage(encodeSessionDisconnected('session-owner', 4n, 6n))
+          ];
           entered.release();
-          await allowNotification.joined;
-          const result = await actorRelay.receiveRemoteActorPacketRelay(payload, {
-            sourceNodeRid: 'session-owner'
-          });
-          assert.equal(result.ok, true);
+          try {
+            await allowNotification.joined;
+            await actorHost.dispatchMeshRecord(() => 'remote', 'mesh', {
+              spotId: null,
+              actor: { actorId: actor.actorId, nodeRid: actor.ref.nodeRid, generation: actor.ref.objectGeneration }
+            }, {
+              kind: framework.ReceiveKind.ActorSend,
+              domain: framework.ReadyDomain.Application,
+              sourceNodeRid: 'session-owner',
+              sourceBindingGeneration: 0n,
+              parts,
+              reply() { assert.fail('ActorSend disconnect emitted a reply'); }
+            });
+          } finally {
+            parts.forEach(part => part.close());
+          }
         }
       }
     );

@@ -3198,10 +3198,6 @@ test('precommit abort reopens source admission and replays backlog before one-wa
     }
   };
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: {
-      async sendToSpot() {},
-      requestToSpot() { return prepareZLinkRequestReply((async () => { return { ok: true }; })(), identityRequestReply); }
-    },
     requestSource: () => ({
       meshName: 'mesh',
       objectGeneration: 9n,

@@ -931,6 +931,11 @@ export function encodeSpotHeader(
   });
 }
 
+export interface ServiceActorRelay {
+  readonly operation: ServiceWireOperationId;
+  readonly hopCount: number;
+}
+
 export function encodeActorHeader(
   kind: 'actorSend' | 'actorRequest',
   target: ServiceActorRouteFence,

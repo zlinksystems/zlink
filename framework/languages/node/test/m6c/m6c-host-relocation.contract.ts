@@ -3508,11 +3508,10 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   };
   const followed: string[] = [];
   const sourceHandoff = new ZLinkActorHandoffCoordinator({
-    routedTransport: {
-      async sendToSpot(route: { targetNodeRid: string }) {
-        followed.push(route.targetNodeRid);
-      }
-    } as never,
+    async relayMessageFollow(_actor, route, _parts, wire) {
+      assert.equal(wire.kind, 'actorSend');
+      followed.push(route.actor.nodeRid);
+    },
     requestSource: () => ({
       meshName: 'mesh-a',
       objectGeneration: 5n,
@@ -4351,7 +4350,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   const targetMailbox = new ZLinkActorSerialExecutor(actorId, 'entry-target');
   const targetTransfer = new ZLinkActorTransferRuntime({
     actorHandoff: new ZLinkActorHandoffCoordinator({
-      routedTransport: {} as never,
+      relayMessageFollow: async () => { throw new Error('Unexpected Message Follow relay.'); },
       requestSource: () => ({
         meshName: 'mesh-a',
         objectGeneration: 5n,

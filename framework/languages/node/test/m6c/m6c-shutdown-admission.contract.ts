@@ -1,28 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ZLinkFrameworkRuntimeHost } from '../../packages/framework/src/runtime/host';
+import { DefaultZLinkSpotManager } from '../../packages/framework/src/runtime/spots';
+import { decodeActorCompletion } from '../../packages/framework/src/runtime/actors/actor-client';
+import {
+  ZLinkRuntimeTaskRunner,
+  ZLinkRuntimeTaskErrorSink
+} from '../../packages/framework/src/runtime/execution';
 import {
   ZLinkRuntimeAdmissionGate,
   type ZLinkMeshDispatchAdmission
 } from '../../packages/framework/src/runtime/admission';
 import { ZLinkBufferMessage } from '../../packages/framework/src/runtime/backend/runtime-message';
-import { SubmitResult } from '../../packages/framework/src/runtime/backend/runtime-values';
+import { RequestResult, SubmitResult } from '../../packages/framework/src/runtime/backend/runtime-values';
 import {
+  OperationKind,
   ReadyDomain,
   ReceiveKind,
   type ReadyRecord,
   type ReceiveRecord
 } from '../../packages/framework/src/runtime/foundation/service-runtime-contracts';
-import {
-  encodeChannelEnvelopeParts,
-  decodeChannelReply,
-  ZLinkChannelMessageKind
-} from '../../packages/framework/src/runtime/channels/channel-envelope';
-import {
-  encodeRemoteActorPacketRelayPayload,
-  ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
-  ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
-} from '../../packages/framework/src/runtime/actors/actor-packet-relay-wire';
+import { ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET } from '../../packages/framework/src/runtime/actors/actor-packet-relay-wire';
 import {
   encodeStreamHeader,
   ZLinkStreamCodec,
@@ -31,29 +29,19 @@ import {
 } from '../../packages/framework/src/runtime/streams/protocol';
 import { ZLinkFrameworkErrorKind } from '../../packages/framework/src/contracts';
 
-function relayRecord(name: string, kind: number = ReceiveKind.NodeRequest): ReceiveRecord {
-  const payload = encodeRemoteActorPacketRelayPayload({
-    actorId: 'actor-1',
-    header: encodeStreamHeader({
-      kind: ZLinkStreamMessageKind.Send,
+function actorRecord(name: string, kind: number = ReceiveKind.ActorSend): ReceiveRecord {
+  const request = kind === ReceiveKind.ActorRequest;
+  const parts = [
+    encodeStreamHeader({
+      kind: request ? ZLinkStreamMessageKind.Request : ZLinkStreamMessageKind.Send,
       codec: ZLinkStreamCodec.Raw,
       flags: ZLinkStreamHeaderFlags.None,
+      requestSeq: request ? 1n : undefined,
       name,
       metadata: new Map()
     }),
-    payload: Buffer.alloc(0)
-  });
-  const parts = encodeChannelEnvelopeParts(
-    ZLinkChannelMessageKind.Request,
-    'mesh',
-    ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
-    payload,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    false
-  ).map((part) => ZLinkBufferMessage.from(part));
+    Buffer.alloc(0)
+  ].map((part) => ZLinkBufferMessage.from(part));
   return {
     kind,
     domain: ReadyDomain.Application,
@@ -62,7 +50,7 @@ function relayRecord(name: string, kind: number = ReceiveKind.NodeRequest): Rece
     sourceBindingGeneration: 0n,
     sourceActor: null,
     operationId: { high: 1n, low: 1n },
-    operationKind: 1,
+    operationKind: request ? OperationKind.ActorRequest : OperationKind.NodeRequest,
     channelName: null,
     topic: null,
     applicationMetadata: null,
@@ -79,6 +67,19 @@ function hostFixture() {
   const admission = new ZLinkRuntimeAdmissionGate();
   admission.register('mesh');
   let delivered = 0;
+  const deliver = async () => {
+    delivered += 1;
+    return { delivered: true };
+  };
+  const spotManager = new DefaultZLinkSpotManager({
+    spotFactories: [],
+    detachedTaskRunner: new ZLinkRuntimeTaskRunner(
+      new ZLinkRuntimeTaskErrorSink(),
+      new AbortController().signal
+    ),
+    dispatchEntryActorDelivery: deliver
+  });
+  Object.assign(spotManager, { dispatchMeshActorPacket: deliver });
   const fixture = Object.assign(Object.create(ZLinkFrameworkRuntimeHost.prototype), {
     admission,
     options: { registration: { messageSerializers: new Map() } },
@@ -95,14 +96,7 @@ function hostFixture() {
           delivered += 1;
         })
     },
-    boundSessionRelay: {
-      actorPackets: {
-        receiveRemoteActorPacketRelay: async () => {
-          delivered += 1;
-          return { ok: true };
-        }
-      }
-    }
+    spotManager
   }) as {
     dispatchMeshRecord(
       origin: () => 'remote',
@@ -114,12 +108,21 @@ function hostFixture() {
   return {
     admission,
     delivered: () => delivered,
-    dispatch: async (record: ReceiveRecord) => {
+    dispatch: async (record: ReceiveRecord, spotId: ReadyRecord['spotId'] = null) => {
       let reply: ZLinkBufferMessage[] | undefined;
-      const result = await fixture.dispatchMeshRecord(
+      await fixture.dispatchMeshRecord(
         () => 'remote',
         'mesh',
-        { ownerKind: 1, domain: record.domain, spotId: null, actor: null },
+        {
+          ownerKind: 1,
+          domain: record.domain,
+          spotId,
+          actor: {
+            actorId: 'actor-1',
+            nodeRid: 'target' as NonNullable<ReadyRecord['actor']>['nodeRid'],
+            generation: 1n
+          }
+        },
         {
           ...record,
           reply: (parts) => {
@@ -129,36 +132,41 @@ function hostFixture() {
           }
         }
       );
-      // Observe the request terminal emitted by its domain completion owner.
-      if (reply === undefined) return result;
-      try {
-        return decodeChannelReply(reply);
-      } finally {
-        for (const part of reply) part.close();
-      }
+      if (reply === undefined) return undefined;
+      return decodeActorCompletion({
+        terminalResult: RequestResult.Ok,
+        failureErrno: 0,
+        operationKind: OperationKind.ActorRequest,
+        kindData: null,
+        parts: reply
+      });
     }
   };
 }
 
-for (const kind of [ReceiveKind.NodeRequest, ReceiveKind.SpotRequest]) {
-  test(`shutdown keeps disconnect relay progressing for receive kind ${kind}`, async () => {
+for (const spot of ['Entry Spot', 'User Spot']) {
+  const spotId = (spot === 'Entry Spot' ? null : 'room') as ReadyRecord['spotId'];
+  test(`shutdown keeps ActorSend disconnect progressing at the ${spot}`, async () => {
     const host = hostFixture();
     host.admission.close();
-    const record = relayRecord(ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET, kind);
+    const record = actorRecord(ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET);
     try {
-      await host.dispatch(record);
+      await host.dispatch(record, spotId);
       assert.equal(host.delivered(), 1);
       assert.equal(host.admission.pending('mesh'), 0);
     } finally {
       for (const part of record.parts) part.close();
     }
   });
+}
 
-  test(`shutdown still refuses ordinary Actor relay for receive kind ${kind}`, async () => {
+for (const kind of [ReceiveKind.ActorSend, ReceiveKind.ActorRequest]) {
+  test(`shutdown still refuses ordinary Actor messages for receive kind ${kind}`, async () => {
     const host = hostFixture();
-    const record = relayRecord('application-message', kind);
+    const record = actorRecord('application-message', kind);
     try {
-      await host.dispatch(record);
+      const response = await host.dispatch(record);
+      assert.deepEqual(response, kind === ReceiveKind.ActorRequest ? { delivered: true } : undefined);
       assert.equal(host.delivered(), 1);
       host.admission.close();
       await assert.rejects(async () => host.dispatch(record), {
@@ -175,7 +183,7 @@ for (const kind of [ReceiveKind.NodeRequest, ReceiveKind.SpotRequest]) {
 test('shutdown keeps an infrastructure Node record progressing', async () => {
   const host = hostFixture();
   host.admission.close();
-  const record = { ...relayRecord('unused'), domain: ReadyDomain.Infrastructure };
+  const record = { ...actorRecord('unused', ReceiveKind.NodeRequest), domain: ReadyDomain.Infrastructure };
   try {
     await host.dispatch(record);
     assert.equal(host.delivered(), 1);
