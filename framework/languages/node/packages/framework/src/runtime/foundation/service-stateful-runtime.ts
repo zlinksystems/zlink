@@ -5086,7 +5086,7 @@ export class ServiceStatefulRuntime {
       return 'protocolError';
     }
     if (admitted === undefined) {
-      if (record.kind === 'userSpotClose' && record.deadlineUnixMs < BigInt(Date.now())) {
+      if (record.deadlineUnixMs < BigInt(Date.now())) {
         this.replyWire(ingress, record.correlation, RequestResult.TimedOut, 0);
         return 'infrastructure';
       }
