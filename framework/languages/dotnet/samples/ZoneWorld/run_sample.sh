@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ZoneWorld (dotnet). Brings up the topology in the order §12 fixes, then runs the
 # scenario client against it.
-# D1 injection: ZLINK_SAMPLE_ZW_TEST_SE_OWNER=1 ZLINK_SAMPLE_ZW_TEST_HOLD_D1_SOURCE_LEAVE=1 ./run_sample.sh ZW-D1
+# D1 injection: ./run_sample.sh --test-se-owner --test-hold-d1-source-leave ZW-D1
 # (holds source leave to reproduce duplicate D1 announcements deterministically).
-# F3 injection: ZLINK_SAMPLE_ZW_TEST_SE_OWNER=1 ./run_sample.sh ZW-F3 (single SE owner).
+# F3 injection: ./run_sample.sh --test-se-owner ZW-F3 (single SE owner).
 umask 077
 set -euo pipefail
 
@@ -21,8 +21,8 @@ B8_CHILD=0
 B8_PROVEN=0
 TRACE_STREAM="${ZLINK_SAMPLE_TRACE_STREAM:-0}"
 SPOT_DISCOVERY_TRACE="${ZLINK_SAMPLE_SPOT_DISCOVERY_TRACE:-1}"
-TEST_SE_OWNER="${ZLINK_SAMPLE_ZW_TEST_SE_OWNER:-0}"
-TEST_HOLD_D1_SOURCE_LEAVE="${ZLINK_SAMPLE_ZW_TEST_HOLD_D1_SOURCE_LEAVE:-0}"
+TEST_SE_OWNER=0
+TEST_HOLD_D1_SOURCE_LEAVE=0
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --browser-smoke)
@@ -43,6 +43,14 @@ while [[ "$#" -gt 0 ]]; do
       ;;
     --b8-child)
       B8_CHILD=1
+      shift
+      ;;
+    --test-se-owner)
+      TEST_SE_OWNER=1
+      shift
+      ;;
+    --test-hold-d1-source-leave)
+      TEST_HOLD_D1_SOURCE_LEAVE=1
       shift
       ;;
     --*)
