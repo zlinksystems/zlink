@@ -44,7 +44,7 @@ zlink::message_t encode_actor_join_service_reply (
   std::optional<std::size_t> payload_bytes);
 std::pair<actor_join_reply_tail_t, std::optional<application_payload_t>>
 decode_actor_join_service_reply (std::uint64_t correlation,
-                                 const std::vector<std::vector<std::uint8_t>> &frames);
+                                 std::vector<zlink::message_t> frames);
 
 zlink::message_t encode_bound_session_service_send (
   const bound_session_send_t &send, const application_payload_t &application,
