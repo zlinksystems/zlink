@@ -317,9 +317,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
             Consumer<Runnable> resubmit) {
         List<ZLinkRelocationReplyRow> accepted = new ArrayList<>();
         var envelope = ZLinkServiceRelocationEnvelopeCodec.decode(request.relocationPayload());
-        for (var work : envelope.savedWork()) {
-            captureRequest(request, work.frozenRecord(), accepted);
-        }
+        envelope.journal().forEach(work -> captureRequest(request, work.frozenRecord(), accepted));
         for (byte[] record : verifiedBatch) {
             captureRequest(request, record, accepted);
         }

@@ -434,8 +434,7 @@ public final class ZLinkDirectJoinRelocationAuthority {
                                         "direct Join relocation state policy differs");
                             }
                             List<ZLinkSerialExecutionQueue.QueuedRecord> journal =
-                                    root.savedWork().stream()
-                                            .filter(value -> value.joinRecovery() == null)
+                                    root.journal()
                                             .map(
                                                     value -> {
                                                         if (value.participantId() != 1) {

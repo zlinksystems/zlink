@@ -218,7 +218,17 @@ final class ZLinkJavaActorAuthorityFailureTest {
                                     });
             ReplyOperation reply =
                     message -> {
-                        replies.add(wire.decodeReplyHeader(message.toByteArray()));
+                        byte[] head = message.toByteArray();
+                        if (head[0] == (byte) ServiceWireConstants.MAGIC_0) {
+                            // This fixture also exercises the existing Spot terminal format.
+                            replies.add(wire.decodeReplyHeader(head));
+                        } else {
+                            var decoded = ZLinkServiceM6AWireCodec.parseRecord(message.dataBuffer());
+                            ZLinkServiceM6AWireCodec.validateRecord(decoded, 1, -1,
+                                    zlink.framework.service.v1.ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST_VALUE);
+                            org.junit.jupiter.api.Assertions.assertTrue(decoded.hasReply());
+                            replies.add(ZLinkServiceM6AWireCodec.replyStatus(decoded.getReply()));
+                        }
                         return submit;
                     };
             router =

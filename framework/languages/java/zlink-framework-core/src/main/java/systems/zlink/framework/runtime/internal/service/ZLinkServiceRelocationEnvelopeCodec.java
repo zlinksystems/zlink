@@ -183,6 +183,9 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
                         work.add(new SavedWorkEntry(entry.getParticipantId(), entry.getOrder(),
                                 ZLinkServiceFrozenRecordCodec.fromWire(entry.getRecord(), payload), null));
                     } else {
+                        if (!root.getObject().hasCase1()) {
+                            throw invalid("Actor Join saved work requires an Actor relocation");
+                        }
                         var recovery = ZLinkActorJoinRecoveryCodec.projectSavedWork(entry.getRecord(), attachment);
                         work.add(new SavedWorkEntry(entry.getParticipantId(), entry.getOrder(), null, recovery));
                     }
@@ -241,6 +244,10 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
             pendingTimerTicks = List.copyOf(pendingTimerTicks);
             sessionBindings = List.copyOf(sessionBindings);
             canonicalBytes = canonicalBytes.clone();
+        }
+
+        public java.util.stream.Stream<SavedWorkEntry> journal() {
+            return savedWork.stream().filter(entry -> entry.joinRecovery() == null);
         }
 
         @Override
