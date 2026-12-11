@@ -13,6 +13,9 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -65,13 +68,9 @@ final class ZLinkProviderDescriptorCapacityProjectionTest {
                         "dungeon",
                         "usage-instance");
         assertCapacity(only(reader).capacity(), 0, 1, 0, 2, 0, 1, 0, 1);
-        for (var reservation : List.of(actor, user, instance)) {
-            assertEquals(
-                    ZLinkObjectCommitResult.COMMITTED,
-                    writer.commit(reservation, new byte[] {2}, null, () -> false)
-                            .toCompletableFuture()
-                            .join());
-        }
+        commit(writer, actor, descriptor, owner, ZLinkPlacementObjectKind.ACTOR, "player");
+        commit(writer, user, descriptor, owner, ZLinkPlacementObjectKind.USER_SPOT, "room");
+        commit(writer, instance, descriptor, owner, ZLinkPlacementObjectKind.INSTANCE_SPOT, "dungeon");
         var active = only(reader);
         assertCapacity(active.capacity(), 1, 0, 2, 0, 1, 0, 1, 0);
         assertEquals(descriptor.rid(), active.rid());
@@ -278,12 +277,42 @@ final class ZLinkProviderDescriptorCapacityProjectionTest {
                                                         descriptor.meshName(), descriptor.rid()),
                                                 descriptor.lifecycleGeneration(),
                                                 owner,
-                                                new byte[] {1},
+                                                payload(descriptor, owner, kind, type, id, false),
                                                 capacity),
                                         () -> false)
                                 .toCompletableFuture()
                                 .join())
                 .reservation();
+    }
+
+    private static void commit(
+            ZLinkProviderLocationRepository repository, ZLinkObjectReservation reservation,
+            ZLinkMeshNodeDescriptor descriptor, ZLinkLocationOwnerToken owner,
+            ZLinkPlacementObjectKind kind, String type) {
+        byte[] ready = payload(descriptor, owner, kind, type,
+                ZLinkAuthorityKeyCodec.decode(reservation.authorityKey()).id(), true);
+        assertEquals(ZLinkObjectCommitResult.COMMITTED,
+                repository.commit(reservation, ready, null, () -> false).toCompletableFuture().join());
+    }
+
+    private static byte[] payload(
+            ZLinkMeshNodeDescriptor descriptor, ZLinkLocationOwnerToken owner,
+            ZLinkPlacementObjectKind kind, String type, String id, boolean ready) {
+        if (kind == ZLinkPlacementObjectKind.ACTOR) {
+            return new ZLinkActorAuthorityPayloadCodec().encode(
+                    ready ? ZLinkActorAuthorityPayloadCodec.State.READY
+                            : ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                    type, id, "entry", 1, 1, owner.ownerId(), owner.leaseGeneration(),
+                    descriptor.meshName(), descriptor.rid(), descriptor.lifecycleGeneration());
+        }
+        var codec = new ZLinkServiceAuthorityPayloadCodec();
+        var state = ready ? ZLinkServiceAuthorityPayloadCodec.State.READY
+                : ZLinkServiceAuthorityPayloadCodec.State.CREATING;
+        return kind == ZLinkPlacementObjectKind.USER_SPOT
+                ? codec.encodeUser(state, type, id, owner.ownerId(), owner.leaseGeneration(),
+                        descriptor.meshName(), descriptor.rid(), descriptor.lifecycleGeneration())
+                : codec.encodeInstance(state, type, id, owner.ownerId(), owner.leaseGeneration(),
+                        descriptor.meshName(), descriptor.rid(), descriptor.lifecycleGeneration());
     }
 
     private static void assertCapacity(

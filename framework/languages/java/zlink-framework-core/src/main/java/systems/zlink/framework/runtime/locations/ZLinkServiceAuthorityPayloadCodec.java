@@ -208,7 +208,7 @@ public final class ZLinkServiceAuthorityPayloadCodec {
             long ownerLeaseGeneration = body.nonzeroU64();
             String meshName = body.text8();
             RoutingId nodeRid = body.rid();
-            long nodeGeneration = body.nonzeroU64();
+            long nodeGeneration = body.opaqueNonzeroU64();
             if (!emptyConditional32(body)) {
                 return Optional.empty();
             }
@@ -264,7 +264,7 @@ public final class ZLinkServiceAuthorityPayloadCodec {
         body.nonzeroU64(ownerLeaseGeneration);
         body.text8(meshName);
         body.rid(nodeRid);
-        body.nonzeroU64(nodeGeneration);
+        body.opaqueNonzeroU64(nodeGeneration);
         body.conditional32(0, new byte[0]);
         body.conditional32(0, new byte[0]);
         Writer envelope = new Writer();
@@ -343,7 +343,7 @@ public final class ZLinkServiceAuthorityPayloadCodec {
         body.nonzeroU64(ownerLeaseGeneration);
         body.text8(meshName);
         body.rid(nodeRid);
-        body.nonzeroU64(nodeGeneration);
+        body.opaqueNonzeroU64(nodeGeneration);
         body.conditional32(0, new byte[0]);
         body.conditional32(
                 activationRecoveryState.isPresent() ? 1 : 0,

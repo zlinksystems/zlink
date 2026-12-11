@@ -544,7 +544,7 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                                 file);
                     }
                     case "command" -> {
-                        List<byte[]> frames = pointedFrames(golden, pointers);
+                        List<byte[]> frames = indexedCommandFrames(golden, pointers, indexed.path("surface").path("commandId").asInt());
                         assertFramesEqual(
                                 frames,
                                 ServiceWireCodec.encodeCommandFrames(
@@ -556,7 +556,7 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             if (kind.equals("command")) {
                 for (JsonNode malformed : indexed.path("malformed")) {
                     malformedCount++;
-                    List<byte[]> frames = pointedFrames(golden, malformed.path("pointers"));
+                    List<byte[]> frames = indexedCommandFrames(golden, malformed.path("pointers"), indexed.path("surface").path("commandId").asInt());
                     assertThrows(
                             Exception.class,
                             () -> ServiceWireCodec.decodeCommand(frames, CONTEXT),
@@ -1178,6 +1178,18 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
 
     private static byte[] pointedHex(JsonNode fixture, JsonNode pointers, String name) {
         return HexFormat.of().parseHex(fixture.at(pointers.path(name).asText()).asText());
+    }
+
+    private static List<byte[]> indexedCommandFrames(JsonNode fixture, JsonNode pointers, int command) {
+        var frames = pointedFrames(fixture, pointers);
+        if (command != systems.zlink.framework.runtime.protocol.ServiceWireConstants.COMMAND_BOUND_SESSION_SEND) {
+            return frames;
+        }
+        // The indexed command 36 fixture specifies frame 0. Supply its required application frame
+        // so rejection of a malformed head also proves something about that head.
+        var payload = new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                "Message", "application/json", new byte[] {'{', '}'});
+        return List.of(frames.getFirst(), new ZLinkServiceM6AWireCodec().encodeApplicationPayload(payload));
     }
 
     private static List<byte[]> pointedFrames(JsonNode fixture, JsonNode pointers) {

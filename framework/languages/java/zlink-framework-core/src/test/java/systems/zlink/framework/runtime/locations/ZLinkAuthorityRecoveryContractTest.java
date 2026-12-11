@@ -421,7 +421,10 @@ final class ZLinkAuthorityRecoveryContractTest {
         assertEquals(capacity, f.capacity());
         f.publish(1);
         String reserved = ZLinkAuthorityKeyCodec.spot("reserved");
-        f.reserve(reserved, false, new byte[] {1});
+        f.reserve(reserved, false, new ZLinkServiceAuthorityPayloadCodec().encodeUser(
+                ZLinkServiceAuthorityPayloadCodec.State.CREATING, "room", "reserved",
+                f.owner.ownerId(), f.owner.leaseGeneration(), f.node.meshName(), f.node.rid(),
+                f.publishedLifecycle));
         var reservation = f.read(reserved);
         assertInstanceOf(ZLinkAuthorityConflict.class, f.preserve(reserved, reservation));
         assertFalse(f.cleanup(reserved, reservation));
@@ -587,19 +590,38 @@ final class ZLinkAuthorityRecoveryContractTest {
                                 new ZLinkAuthorityExpectFound(invalidSpot.storeVersion()),
                                 new ZLinkAuthorityPut(new byte[] {1}),
                                 () -> false)));
-        var undecodable = invalid.read(invalidKey);
-        var failure =
-                assertThrows(
-                        RuntimeException.class, () -> invalid.cleanup(invalidKey, invalidSpot));
-        Throwable cause = failure;
-        while (cause instanceof CompletionException && cause.getCause() != null)
-            cause = cause.getCause();
-        assertEquals(
-                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
-                assertInstanceOf(
-                                systems.zlink.framework.errors.ZLinkFrameworkException.class, cause)
-                        .kind());
-        assertEquals(undecodable.storeVersion(), invalid.read(invalidKey).storeVersion());
+        if (provider) {
+            var key = ZLinkAuthorityKeyCodec.storeKey(invalidKey);
+            var persisted = assertInstanceOf(
+                    systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                    await(invalid.raw.read(key, () -> false)));
+            for (Runnable action : List.<Runnable>of(
+                    () -> invalid.read(invalidKey), () -> invalid.cleanup(invalidKey, invalidSpot))) {
+                Throwable failure = assertThrows(RuntimeException.class, action::run);
+                while (failure instanceof CompletionException && failure.getCause() != null) {
+                    failure = failure.getCause();
+                }
+                assertEquals(systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
+                        assertInstanceOf(systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                                failure).kind());
+            }
+            var retained = assertInstanceOf(
+                    systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                    await(invalid.raw.read(key, () -> false)));
+            assertEquals(persisted.value().version(), retained.value().version());
+            assertArrayEquals(persisted.value().bytes(), retained.value().bytes());
+        } else {
+            var undecodable = invalid.read(invalidKey);
+            Throwable failure = assertThrows(RuntimeException.class,
+                    () -> invalid.cleanup(invalidKey, invalidSpot));
+            while (failure instanceof CompletionException && failure.getCause() != null) {
+                failure = failure.getCause();
+            }
+            assertEquals(systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                            failure).kind());
+            assertEquals(undecodable.storeVersion(), invalid.read(invalidKey).storeVersion());
+        }
         assertEquals(
                 member.storeVersion(),
                 invalid.read(ZLinkAuthorityKeyCodec.actor("member")).storeVersion());

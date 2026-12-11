@@ -12,6 +12,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture;
 
@@ -286,7 +287,11 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
         var snapshot =
                 new ZLinkAuthoritySnapshot(
                         "issued-version",
-                        new byte[0],
+                        new ZLinkActorAuthorityPayloadCodec().encode(
+                                ZLinkActorAuthorityPayloadCodec.State.READY,
+                                "actor-type", issued.actor().actorId(), "entry", 1, 1,
+                                "issued-owner", issued.ownerLeaseGeneration(), "mesh",
+                                issued.actor().nodeRid(), issued.targetNodeGeneration()),
                         OBJECT_GENERATION,
                         issued.authorityOwnerGeneration(),
                         "issued-owner",
