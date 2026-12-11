@@ -50,6 +50,7 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobCont
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -2910,6 +2911,56 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             .toCompletableFuture()
                             .join());
             assertTrue(target.hasRemoteActorBoundSessionRoute(actor));
+        }
+    }
+
+    @Test
+    void relocatedActorCanPushToItsLocalSessionBeforeRouteUpdate() throws Exception {
+        try (var context = Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            RoutingId nodeRid = RoutingId.from("jvm-m6b-colocated-owner");
+            node.setRoutingId(nodeRid);
+            node.setBind("inproc://jvm-m6b-colocated-" + System.nanoTime());
+            node.start();
+
+            var target = node.spotNode();
+            ZLinkBackendActorRef actor;
+            try (Message create = Message.from("create")) {
+                actor = target.createActor("colocated-actor", create);
+            }
+            long generation = node.lifecycleGeneration();
+            var route = new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, generation, 41, 7);
+            var session =
+                    new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                            nodeRid,
+                            generation,
+                            nodeRid.toString(),
+                            7,
+                            RoutingId.from("jvm-m6b-colocated-session"),
+                            5);
+            target.installRelocatingActorBoundSession(route, session).toCompletableFuture().join();
+
+            try (Message push = Message.from("join completed")) {
+                byte[] expectedPayload =
+                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(push)).payload();
+                var deliveries = new AtomicInteger();
+                node.setBoundSessionSendHandler(
+                        (source, sourceGeneration, command, payload) -> {
+                            assertEquals(nodeRid, source);
+                            assertEquals(generation, sourceGeneration);
+                            assertEquals(
+                                    new ZLinkServiceM6BWireCodec.BoundSessionSend(route, 5),
+                                    command);
+                            assertArrayEquals(expectedPayload, payload.payload());
+                            deliveries.incrementAndGet();
+                            return CompletableFuture.completedFuture(true);
+                        });
+
+                target.sendRemoteActorBoundSession(actor, List.of(push))
+                        .toCompletableFuture()
+                        .join();
+                assertEquals(1, deliveries.get());
+            }
         }
     }
 
