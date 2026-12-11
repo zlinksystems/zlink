@@ -4,6 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
@@ -18,6 +21,17 @@ import java.util.HexFormat;
 import java.util.List;
 
 final class ZLinkServiceRelocationWireCodecTest {
+    @Test
+    void unreadableStoredReplyIsDataLost() {
+        var codec = new ZLinkServiceRelocationWireCodec();
+        // An incomplete part count and a complete envelope with an invalid protobuf head.
+        for (byte[] corrupt : List.of(new byte[] {0}, new byte[] {0, 0, 0, 1, 0, 0, 0, 1, 0})) {
+            var failure = assertThrows(ZLinkFrameworkException.class,
+                    () -> codec.decodeStoredReply(corrupt));
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, failure.kind());
+        }
+    }
+
     @Test
     void command33MatchesSharedGoldenByteForByte() throws Exception {
         var codec = new ZLinkServiceRelocationWireCodec();

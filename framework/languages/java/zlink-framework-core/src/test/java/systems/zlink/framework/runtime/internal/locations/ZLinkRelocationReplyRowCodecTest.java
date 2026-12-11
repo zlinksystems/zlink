@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator.RelocationDataLostException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -15,6 +17,24 @@ import java.util.UUID;
 
 final class ZLinkRelocationReplyRowCodecTest {
     private static final String MAX_UINT64 = "18446744073709551615";
+
+    @Test
+    void rejectsUnsupportedFormatAndMismatchedKeyAsDataLost() {
+        String prefix = "$zlink/relocation-reply/00000000-0000-0001-0000-000000000002/source.1.61.1/";
+        var key = new ZLinkStoreKey(
+                prefix + "00000000000000000000000000000001");
+        var wrongKey = new ZLinkStoreKey(
+                prefix + "00000000000000000000000000000002");
+        String row = """
+                {"formatVersion":"1","objectKey":"zla1:a:5:actor","operationId":"00000000000000000000000000000001","relocationId":"00000000-0000-0001-0000-000000000002","replyRouteId":"1","source":{"leaseGeneration":"1","nodeGeneration":"1","nodeRid":"61","ownerId":"source"},"state":"accepted","writer":{"leaseGeneration":"1","ownerId":"writer"}}""";
+        assertEquals(key, ZLinkRelocationReplyRow.decode(
+                key, row.getBytes(StandardCharsets.UTF_8)).key());
+        assertThrows(RelocationDataLostException.class, () -> ZLinkRelocationReplyRow.decode(
+                key, row.replace("\"formatVersion\":\"1\"", "\"formatVersion\":\"2\"")
+                        .getBytes(StandardCharsets.UTF_8)));
+        assertThrows(RelocationDataLostException.class, () -> ZLinkRelocationReplyRow.decode(
+                wrongKey, row.getBytes(StandardCharsets.UTF_8)));
+    }
 
     @Test
     void roundTripsMaximumUnsignedLeaseGenerations() {
