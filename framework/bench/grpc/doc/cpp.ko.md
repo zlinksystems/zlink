@@ -9,7 +9,7 @@
 |---|---|---|---|
 | `grpc-cpp` | `PrepareAsyncEcho` + `CompletionQueue` (unary) | `PrepareAsyncCommand`, `Empty` reply | vcpkg `gRPC::grpc++` |
 | `zlink-cpp` | raw ROUTER `request(peer).message(...).async()` | command 전용 raw ROUTER `send(peer).message(...).async()` | packaged `zlink::cpp` |
-| `zlink-framework-cpp` | `route_client_t::request_to_channel(...).async<BenchPayload>()` | `route_client_t::send_to_channel(...).async()` | 저장소 `zlink::framework`, `zlink::framework_codec_protobuf` |
+| `zlink-framework-cpp` | `route_client_t::request_to_channel(...).async<BenchPayload>()` | `route_client_t::send_to_channel(...).async()` | 저장소 `zlink::framework` (Protobuf 내장) |
 
 모든 행은 같은 `BenchPayload` protobuf DTO와 body 앞의 29-byte header(규격 §6)를 쓴다. raw는
 envelope와 protobuf body 두 part를 보내며 request와 command endpoint를 분리한다. framework 행은

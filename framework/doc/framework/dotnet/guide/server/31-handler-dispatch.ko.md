@@ -190,13 +190,14 @@ payload는 codec이 직렬화할 수 있는 DTO여야 한다. root나 요소 타
 등록한다. serializer의 책임은 업무 객체와 바이트 사이의 변환뿐이며, packet 이름 결정과 codec
 선택은 Framework가 한다.
 
-한 payload 타입에 **둘 이상이 해당하면 구성 오류**다. 타입 조건 없이 모든 타입을 받는 fallback
-serializer는 하나만 두고, 타입 조건을 받는 serializer는 서로 겹치지 않게 여러 개 둘 수 있다.
+내장 Protobuf codec은 생성된 `Google.Protobuf.IMessage` 타입에 해당한다. 내장 codec 뒤에 추가한
+codec 등록도 순서대로 평가하며 선언 payload 타입에 둘 이상이 맞으면 마지막 등록이 선택된다.
+어느 codec에도 맞지 않는 payload 타입은 JSON을 사용한다.
 
 ### 3.3 명시 등록을 고르는 기준
 
-명시 등록은 필요할 때만 하는 선택이다. 실시간 게임처럼 packet 크기와 인코딩 비용을 줄여야 하는
-경우에 Protobuf codec을 등록하고 `.proto`로 DTO를 정의한다. 그 밖의 경우는 기본값을 사용한다.
+`.proto`로 정의한 생성 `Google.Protobuf.IMessage` DTO는 별도 등록 없이 내장 Protobuf codec을
+사용한다. 그 밖의 payload는 JSON을 사용하며, 필요하면 MessagePack 같은 codec을 추가로 등록한다.
 
 ## 4. Spot과 Actor의 handler 종류
 

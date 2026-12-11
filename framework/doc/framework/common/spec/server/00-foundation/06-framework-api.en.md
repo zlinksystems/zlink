@@ -657,9 +657,16 @@ in the application execution area.
 
 ## 12. Codec
 
-JSON is the default codec for typed messages. An application using only JSON doesn't
-register a codec per message type. Protobuf, MessagePack, and custom codecs are registered
-in the root codec registry as optional extension packages.
+**Framework has the JSON and Protobuf codecs built in.** Both are registered in the root codec registry from the
+start, and an application adds no package and registers no codec for them. The Protobuf codec matches the language's
+protobuf-generated message types (types implementing .NET `Google.Protobuf.IMessage`, Java
+`com.google.protobuf.MessageLite`, Node.js protobufjs-generated message classes, or C++ `google::protobuf::MessageLite`) and records the
+content-type `application/x-protobuf`. Every other typed message uses the JSON codec. A value that isn't of a generated type, such as a Node.js plain
+object, is sent as JSON, not Protobuf. A dynamic-value format that tags each value with its kind isn't used, because
+generated types in other languages can't read it. Framework already includes the
+protobuf runtime for its header codec, so building the codec in adds no dependency. MessagePack and custom codecs are
+registered in the root codec registry as optional extension packages and, under the ordering rule below, count as
+registered after the built-in ones.
 
 A codec extension registers its content type as an ASCII media type in the form
 `type/subtype`, without parameters. The `type` and `subtype` may contain only the media-type
@@ -714,6 +721,12 @@ the instance's runtime subtype, the second argument to
 `ZLinkMessage.from(value, declaredType)` supplies the base-class constructor. A TypeScript
 interface has no runtime constructor, so representing an interface contract requires an
 explicit constructor token for an application-defined class compatible with that interface.
+
+Node.js treats a constructor as a protobufjs-generated message class if it is either a constructor linked with a
+protobufjs Reflection Type (`ctor` and `$type`), or a constructor with its own static `encode` and `decode` whose
+`encode`, run once on an empty instance made without calling the constructor, returns a Writer with `finish`, `uint32`,
+`fork` and `ldelim`. The check runs once per constructor and its result is stored. If the check fails or throws, JSON is
+selected, and a constructor that has static `encode` and `decode` but fails the check logs one warning per type.
 
 C++ uses the compile-time `TPayload` in
 `codec_registration_context_t::add_serializer<TPayload>(...)` as the declared payload

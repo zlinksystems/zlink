@@ -114,8 +114,9 @@ C++는 설치된 header가 곧 공개 표면이므로 다음 규칙을 지킨다
 
 - template header에는 type check와 공개 facade forwarding만 둔다.
 - public class의 state는 공개 계약 타입만 사용한다.
-- JSON, MessagePack, Protobuf와 같은 선택 dependency 타입은 해당 codec extension의 공개 계약에만
- 나타날 수 있다.
+- MessagePack 같은 선택 dependency 타입은 해당 codec extension의 공개 계약에만 나타날 수 있다. 내장 codec이
+ 쓰는 protobuf runtime 타입(`google::protobuf::MessageLite`)은 Framework 공개 header에 나타날 수 있으며, 설치 package가
+ 그 의존을 공개 의존으로 함께 내보낸다.
 - contract test는 설치된 public header만 include한다.
 - public inline 함수는 공개 validation과 forwarding을 넘어서 transport state를 조작하지 않는다.
 
@@ -309,7 +310,8 @@ Owner가 해제되지 않은 채 process가 끝나는 경우에는 암묵적인 
 
 Framework는 typed JSON serializer를 기본 경로로 사용한다. Handler와 messaging API는 payload type을
 받으며 application이 registry, type-erased pointer, encoder callback이나 raw dispatch table을 다루지 않는다.
-JSON으로 표현할 수 없는 payload는 codec extension package를 `options.codecs().use(...)`로 선택한다. Extension
+Protobuf 생성 type은 내장 Protobuf codec으로 보낸다. 내장 codec으로 표현할 수 없는 payload는 codec extension package를
+`options.codecs().use(...)`로 선택한다. Extension
 package의 registry 연결과 payload 변환은 runtime 내부 계약이며 application public header에 노출하지 않는다.
 Framework, connector와 HTTP client가 codec을 바꿔도 handler와 client의 typed API는 바뀌지 않는다.
 
@@ -324,9 +326,7 @@ Framework service wire에서 받은 값은 이미 canonical content-type이어�
 
 ```cmake
 target_link_libraries(app PRIVATE zlink::cpp)
-
-# Protobuf가 필요할 때만 추가한다.
-target_link_libraries(app PRIVATE zlink::framework_codec_protobuf)
+# JSON과 Protobuf codec은 내장이라 따로 link하지 않는다.
 ```
 
 ### 5.1 기본 typed JSON의 DTO와 enum 선언

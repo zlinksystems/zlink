@@ -34,7 +34,8 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | 선택 타깃 | 추가하는 경우 |
     |---|---|
     | `zlink::framework_locations_redis` | Redis location store를 사용할 때 |
-    | `zlink::framework_codec_protobuf` · `zlink::framework_codec_messagepack` | 기본 JSON codec 대신 사용할 때 |
+    | `zlink::framework_codec_messagepack` | MessagePack serializer를 사용할 때 |
+    | `zlink::framework_codec_protobuf` | Stream Connector에서 Protobuf payload를 사용할 때. 서버 Framework에는 Protobuf가 내장되어 있다 |
     | `zlink::stream_connector_throwing` | 오류를 예외로 받을 때 |
     | `zlink::stream_e2e_client` | e2e·성능 시나리오 client를 작성할 때 |
 
@@ -48,7 +49,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | `openssl` | Stream Connector TLS | `-DZLINK_STREAM_CONNECTOR_WITH_TLS=OFF` |
     | `nlohmann_json` | 기본 JSON serializer | 끌 수 없다 |
     | `opentelemetry-cpp` | 관측 | 끌 수 없다 |
-    | `protobuf` | protobuf codec | 해당 타깃을 링크할 때만 |
+    | `protobuf` | C++ Framework 내장 Protobuf codec | 끌 수 없다 |
     | `redis-plus-plus` · `libuv` | Redis location store | 해당 타깃을 링크할 때만 |
 
     압축 옵션은 둘 다 기본값이 `ON`이고, 켜져 있으면 `find_package(lz4 REQUIRED)`라 **없으면
@@ -96,7 +97,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | 선택 패키지 | 추가하는 경우 |
     |---|---|
     | `Zlink.Framework.Locations.Redis` | Redis location store를 사용할 때 |
-    | `Zlink.Framework.Codecs.Protobuf` · `Zlink.Framework.Codecs.MessagePack` | 기본 JSON codec 대신 사용할 때 |
+    | `Zlink.Framework.Codecs.MessagePack` | 기본 JSON codec 대신 사용할 때 |
 
     ASP.NET Core host가 아니면 `Zlink.Framework`를 설치하고 host를 코드에서 직접 시작한다.
     런타임은 .NET 8 이상이 필요하며, 첫 실행까지의 절차는
@@ -121,7 +122,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | 선택 아티팩트 | 추가하는 경우 |
     |---|---|
     | `zlink-framework-locations-redis` | Redis location store를 사용할 때 |
-    | `zlink-framework-codec-protobuf` · `zlink-framework-codec-msgpack` | 기본 JSON codec 대신 사용할 때 |
+    | `zlink-framework-codec-msgpack` | MessagePack payload를 서버에서 사용할 때 |
     | `zlink-stream-connector` | 서버가 STREAM client도 될 때 |
     | `zlink-framework-testkit` | 테스트에서 runtime을 띄울 때 |
 
@@ -154,7 +155,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | 선택 아티팩트 | 추가하는 경우 |
     |---|---|
     | `zlink-framework-locations-redis` | Redis location store를 사용할 때 |
-    | `zlink-framework-codec-protobuf` · `zlink-framework-codec-msgpack` | 기본 JSON codec 대신 사용할 때 |
+    | `zlink-framework-codec-msgpack` | MessagePack payload를 서버에서 사용할 때 |
     | `zlink-framework-testkit` | 테스트에서 runtime을 띄울 때 |
     | `zlink-http-client-kotlin` | HTTP client를 coroutine으로 호출할 때 |
 
@@ -179,7 +180,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | 선택 패키지 | 추가하는 경우 |
     |---|---|
     | `@zlink-systems/framework-locations-redis` | Redis location store를 사용할 때 |
-    | `@zlink-systems/framework-codec-protobuf` · `@zlink-systems/framework-codec-msgpack` | 기본 JSON codec 대신 사용할 때 |
+    | `@zlink-systems/framework-codec-msgpack` | 기본 JSON codec 대신 사용할 때 |
     | `@zlink-systems/stream-connector` | 서버가 STREAM client도 될 때 |
 
     NestJS를 사용하지 않는 서버(Express 등)는 `@zlink-systems/framework`를 설치하고 host를
