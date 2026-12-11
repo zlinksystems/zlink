@@ -1,3 +1,4 @@
+import { BOUNDS, RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
@@ -270,6 +271,9 @@ const RELOCATION_ABORTABLE_OPERATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
 const RELOCATION_OPERATION_TIMEOUT_MS = 30_000;
 
+const [, actorRetireCommand] = RUNTIME_RULES['actor-retire-membership-integrity'];
+const [, sessionRelocationSealCommand] = RUNTIME_RULES['bound-session-relocation-barrier-integrity'];
+
 export class ZLinkRelocationStateIncompatibleError extends Error {
   constructor(message: string) {
     super(message);
@@ -277,7 +281,7 @@ export class ZLinkRelocationStateIncompatibleError extends Error {
   }
 }
 
-const RELOCATION_PARTICIPANT_STATE_LIMIT_BYTES = 64 * 1024 * 1024;
+const RELOCATION_PARTICIPANT_STATE_LIMIT_BYTES = BOUNDS.relocationParticipantStateBytes;
 const RELOCATION_TARGET_TOMBSTONE_LIMIT = 1024;
 const RELOCATION_OPERATION_RETENTION_MS = 5 * 60_000;
 const SERVICE_CONTROL_TERMINAL_CAPACITY = 4096;
@@ -1101,7 +1105,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (ingress === undefined) return false;
     const { wire } = ingress;
     const command = wire.command;
-    if (command === 'actorLeft') {
+    if (command === actorRetireCommand) {
       if (
         record.domain !== ReadyDomain.Infrastructure ||
         record.kind !== ReceiveKind.NodeSend ||
@@ -1109,7 +1113,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         record.sourceNodeGeneration === undefined ||
         record.sourceNodeGeneration === 0n
       ) return false;
-      const value = wire.actorLeft as {
+      const value = wire[actorRetireCommand] as {
         actorId: string;
         actorObjectGeneration: bigint;
         previousMembershipSpotId: string;
@@ -1121,7 +1125,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         record.sourceNodeRid,
         record.sourceNodeGeneration,
         {
-          command: 'actorLeft',
+          command: actorRetireCommand,
           flags: 0,
           actor: { actorId: value.actorId, objectGeneration: value.actorObjectGeneration },
           previousMembership: {
@@ -1161,7 +1165,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       );
       return true;
     }
-    if (command === 'sessionRelocationSeal') {
+    if (command === sessionRelocationSealCommand) {
       const request = projectSessionRelocationSeal(wire);
       let response: ServiceSessionRelocationSealed | undefined;
       try {
@@ -1176,7 +1180,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           this.options.messageFlow?.(),
           record.sourceNodeRid ?? '',
           request.actor.actor.actorId,
-          'sessionRelocationSeal',
+          sessionRelocationSealCommand,
           error instanceof ZLinkFrameworkException &&
             error.kind === ZLinkFrameworkErrorKind.Unavailable
             ? 'location_unavailable'
@@ -4390,7 +4394,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           ? undefined
           : (sourceNodeRid) =>
               this.submitActorJoinSourceLeave(meshName, sourceNodeRid, {
-                command: 'actorLeft',
+                command: actorRetireCommand,
                 flags: 0,
                 actor: { actorId: nativeRef.actorId, objectGeneration: nativeRef.generation },
                 previousMembership,
@@ -4409,7 +4413,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   ): Promise<void> {
     const { actorId } = leave.actor;
     try {
-      const frame = encodeServiceRecord('actorLeft', {
+      const frame = encodeServiceRecord(actorRetireCommand, {
         actorId: leave.actor.actorId,
         actorObjectGeneration: leave.actor.objectGeneration,
         previousMembershipSpotId: leave.previousMembership.spot.spotId,

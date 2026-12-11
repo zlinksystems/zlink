@@ -31,6 +31,13 @@ import { ServiceWireProtocolError, type ServiceApplicationPayload } from './serv
 
 export const M6bServiceWireCommand = ServiceWireCommand;
 
+const [, boundSessionReplacedCommand] = RUNTIME_RULES['replacement-notification-one-way-submit'];
+const [, relocationPrepareCommand] = RUNTIME_RULES['relocation-handoff-integrity'];
+const [, relocationReadyCommand] = RUNTIME_RULES['relocation-target-attempt-integrity'];
+const [, relocationFailedCommand] = RUNTIME_RULES['reply-only-to-matching-relocationPrepare'];
+const [, sessionRelocationSealCommand] = RUNTIME_RULES['bound-session-relocation-barrier-integrity'];
+const [frozenRecordMessage] = RUNTIME_RULES['frozen-record-integrity'];
+
 export interface ServiceWireOperationId {
   readonly high: bigint;
   readonly low: bigint;
@@ -106,7 +113,7 @@ export type ServiceWireRelocationObject =
       readonly objectGeneration: bigint;
     };
 
-export const RELOCATION_PAYLOAD_CHUNK_COUNT_MAX = 4096;
+export const RELOCATION_PAYLOAD_CHUNK_COUNT_MAX = BOUNDS.relocationChunkCount;
 export { RELOCATION_STATE_CHUNK_DATA_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
 
 interface ServiceWireRelocationBase {
@@ -1058,7 +1065,7 @@ export function encodeBoundSessionReplacedHeader(
   actorAuthority: ServiceBoundSessionActorAuthority,
   retiredSession: ServiceRetiredBoundSessionRouteFence
 ): Buffer {
-  return encodeServiceRecord('boundSessionReplaced', {
+  return encodeServiceRecord(boundSessionReplacedCommand, {
     actorAuthority: generatedActorFence(actorAuthority),
     retiredSession: generatedRetiredSession(retiredSession)
   });
@@ -1079,7 +1086,7 @@ function sessionActorFromWire(value: ServiceWireValue): ServiceBoundSessionActor
 }
 
 export function encodeSessionRelocationSeal(value: ServiceSessionRelocationSeal): Buffer {
-  return encodeCheckedRelocationHead('sessionRelocationSeal', {
+  return encodeCheckedRelocationHead(sessionRelocationSealCommand, {
     targetNodeRid: toGeneratedRoutingId(value.targetNodeRid, 'targetNodeRid'),
     targetNodeGeneration: value.targetNodeGeneration,
     relocation: value.relocation,
@@ -1095,8 +1102,8 @@ export function decodeSessionRelocationSeal(frame: Uint8Array): ServiceSessionRe
 }
 
 export function projectSessionRelocationSeal(wire: ServiceWireValue): ServiceSessionRelocationSeal {
-  if (wire.command !== 'sessionRelocationSeal') fail('Expected a session relocation seal.');
-  const value = wire.sessionRelocationSeal as ServiceWireValue;
+  if (wire.command !== sessionRelocationSealCommand) fail('Expected a session relocation seal.');
+  const value = wire[sessionRelocationSealCommand] as ServiceWireValue;
   return {
     targetNodeRid: fromGeneratedRoutingId(value.targetNodeRid as Uint8Array, 'targetNodeRid'),
     targetNodeGeneration: value.targetNodeGeneration as bigint,
@@ -1394,7 +1401,7 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
         actor: { actorId: body.actorId as string, generation: body.actorObjectGeneration as bigint },
         session: fromGeneratedRetiredSession(body.session as ReturnType<typeof generatedRetiredSession>)
       };
-    case 'boundSessionReplaced':
+    case boundSessionReplacedCommand:
       return {
         kind,
         actorAuthority: fromGeneratedActorFence(body.actorAuthority as ReturnType<typeof generatedActorFence>),
@@ -1593,7 +1600,7 @@ export function encodeMaintenanceRelocationControl(value: ServiceMaintenanceRelo
   };
   switch (value.kind) {
     case 'prepare':
-      return encodeCheckedRelocationHead('relocationPrepare', {
+      return encodeCheckedRelocationHead(relocationPrepareCommand, {
         ...base,
         target: toGeneratedTargetFence(value.target),
         initiatorRole: relocationRoleCodes[value.initiatorRole],
@@ -1607,7 +1614,7 @@ export function encodeMaintenanceRelocationControl(value: ServiceMaintenanceRelo
       });
     case 'ready':
     case 'failed':
-      return encodeCheckedRelocationHead(value.kind === 'ready' ? 'relocationReady' : 'relocationFailed', {
+      return encodeCheckedRelocationHead(value.kind === 'ready' ? relocationReadyCommand : relocationFailedCommand, {
         ...base,
         target: toGeneratedTargetFence(value.target),
         senderRole: relocationRoleCodes[value.senderRole],
@@ -1654,7 +1661,7 @@ export function projectMaintenanceRelocationControl(
   payload?: Uint8Array
 ): ServiceMaintenanceRelocationControl | undefined {
   const command = wire.command;
-  if (command !== 'relocationPrepare' && command !== 'relocationReady' && command !== 'relocationFailed' &&
+  if (command !== relocationPrepareCommand && command !== relocationReadyCommand && command !== relocationFailedCommand &&
       command !== 'relocationCutover' && command !== 'relocationState' && command !== 'relocationData') return undefined;
   const value = wire[command] as ServiceWireValue;
   const base = {
@@ -1663,7 +1670,7 @@ export function projectMaintenanceRelocationControl(
     coordinator: fromGeneratedCoordinatorFence(value.coordinator as GeneratedCoordinatorFence),
     object: relocationObjectFromWire(value.object as ServiceWireValue)
   };
-  if (command === 'relocationPrepare') {
+  if (command === relocationPrepareCommand) {
     return {
       kind: 'prepare',
       ...base,
@@ -1679,9 +1686,9 @@ export function projectMaintenanceRelocationControl(
     };
   }
   const senderRole = relocationRoles[(value.senderRole as number) - 2]!;
-  if (command === 'relocationReady' || command === 'relocationFailed') {
+  if (command === relocationReadyCommand || command === relocationFailedCommand) {
     const target = fromGeneratedTargetFence(value.target as GeneratedTargetFence);
-    return command === 'relocationReady'
+    return command === relocationReadyCommand
       ? { kind: 'ready', ...base, target, senderRole }
       : { kind: 'failed', ...base, target, senderRole, failureCode: (value.failureCode as number) - 1 };
   }
@@ -2038,7 +2045,7 @@ export function freezeReadyInstanceSpot(
 
 export function decodeServiceWireFrozenRecord(bytes: Uint8Array): ServiceWireFrozenRecord {
   const { record, payload } = decodeFrozenSavedWork(bytes);
-  validateServiceWireMessage('FrozenRecord', record, {});
+  validateServiceWireMessage(frozenRecordMessage, record, {});
   return projectFrozenRecord(record, payload);
 }
 

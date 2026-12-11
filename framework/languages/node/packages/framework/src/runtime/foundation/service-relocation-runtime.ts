@@ -16,12 +16,13 @@ import {
   relocationObjectToWire, type ServiceWireRelocationObject
 } from './service-stateful-wire-codec';
 import {
-  BOUNDS, createRelocationStreamValidator, validateRelocationRecordPayload
+  BOUNDS, RUNTIME_RULES, createRelocationStreamValidator, validateRelocationRecordPayload
 } from '../protocol/generated/service_wire_validator.generated';
 import {
   encodeServiceWireMessage, parseServiceWireMessage, serviceWireEncodedSize, ServiceWireValidationError, type ServiceWireValue
 } from './service-wire-protobuf';
-const MAX_RELOCATION_GENERATION = 0x7fff_ffff_ffff_ffffn;
+const MAX_RELOCATION_GENERATION = BOUNDS.signed64Max;
+const [frozenRecordMessage] = RUNTIME_RULES['frozen-record-integrity'];
 
 const RELOCATION_PREPARING_PHASE = enumWireRelocationPhase('preparing');
 const RELOCATION_LAST_PHASE = enumWireRelocationPhase('aborted');
@@ -866,7 +867,7 @@ export function computeBoundaryChecksum(
   for (let index = from; index < records.length; index++) {
     const record = records[index]!.frozenRecord;
     const wire = record.wire ?? decodeFrozenSavedWork(record.canonicalBytes).record;
-    state = updateCrc32c(state, encodeServiceWireMessage('FrozenRecord', wire));
+    state = updateCrc32c(state, encodeServiceWireMessage(frozenRecordMessage, wire));
   }
   return (state ^ 0xffff_ffff) >>> 0;
 }
