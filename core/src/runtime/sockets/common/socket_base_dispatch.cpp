@@ -389,7 +389,8 @@ const zlink_routing_id_t *zlink::socket_base_t::last_recv_source_rid_view () con
              : NULL;
 }
 
-void zlink::socket_base_t::arm_send_recovery_after_backpressure ()
+void zlink::socket_base_t::arm_send_recovery_after_backpressure (
+  const zlink_routing_id_t *route_rid_or_null_)
 {
     const bool was_pending = dispatch_runtime ().send_recovery_pending ();
     const bool was_ready = dispatch_runtime ().send_recovery_ready ();
@@ -398,7 +399,10 @@ void zlink::socket_base_t::arm_send_recovery_after_backpressure ()
     // immediately before this EAGAIN armed recovery. Recheck the transport
     // after publishing pending so that state becomes a level-ready poll edge
     // instead of waiting for a second pipe transition that may never come.
-    if (transport_has_out ())
+    const bool credit_ready = route_rid_or_null_
+                                ? xsend_writable_target_ready (route_rid_or_null_)
+                                : transport_has_out ();
+    if (credit_ready)
         dispatch_runtime ().mark_send_recovery_ready ();
     if (!was_pending
         || (!was_ready && dispatch_runtime ().send_recovery_ready ()))

@@ -899,8 +899,9 @@ class socket_base_t : public own_t,
 
     //  The default implementation assumes that send is not supported.
     virtual bool xhas_out ();
-    // Exact readiness used only by the DONTWAIT SEND fallback. Unrouted
-    // sockets pass NULL; ROUTER and STREAM override this for one logical RID.
+    // Exact readiness of one logical target, used by the DONTWAIT SEND fallback
+    // and by backpressure recovery of a raw reply. Unrouted sockets pass NULL;
+    // ROUTER and STREAM override this for one logical RID.
     virtual bool xsend_writable_target_ready (
       const zlink_routing_id_t *target_rid_or_null_);
     // Whether the logical target can ever become writable. A ROUTER/STREAM
@@ -1082,7 +1083,11 @@ class socket_base_t : public own_t,
     bool copy_last_recv_source_rid (zlink_routing_id_t *out_) const;
     const zlink_routing_id_t *last_recv_source_rid_view () const;
     socket_base_t *detach_monitor_socket (bool send_monitor_stopped_event_ = true);
-    void arm_send_recovery_after_backpressure ();
+    // Every submit that ends BACKPRESSURED arms recovery here. A ROUTER reply
+    // passes its source RID so readiness follows that RID's write credit;
+    // NULL checks the whole socket.
+    void arm_send_recovery_after_backpressure (
+      const zlink_routing_id_t *route_rid_or_null_ = NULL);
 
   protected:
     // The caller owns socket receive state through the lifecycle turn.
