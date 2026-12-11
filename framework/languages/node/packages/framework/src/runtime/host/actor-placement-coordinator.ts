@@ -1,5 +1,5 @@
 import { awaitWithAbort } from '../abort';
-import { createObjectOperationDeadline } from './object-operation-deadline';
+import { createObjectOperationDeadline, readCreationAuthority } from './object-operation-deadline';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
 import { waitForAuthorityChange } from '../locations/authority-observation';
 import { sameAuthorityIncarnation } from '../locations/lifecycle-runtime';
@@ -291,7 +291,10 @@ export class ZLinkActorPlacementCoordinator {
               if (result === undefined || !isCompletedActorCreate(result)) {
                 const retained = await this.options.store.readCreationTerminal(operation);
                 if (retained.kind === 'found') {
-                  result = remoteActorCreateResult(retained.terminalEnvelope, target);
+                  result = remoteActorCreateResult(
+                    retained.terminalEnvelope,
+                    String(target.nodeRid)
+                  );
                 }
               }
               if (result === undefined) throw transportFailure;
@@ -406,31 +409,31 @@ export class ZLinkActorPlacementCoordinator {
     signal: AbortSignal
   ): Promise<ServiceUserSpotOperationResult> {
     const key = { kind: 'actor' as const, globalId: record.actorId };
-    const current = await this.options.store.readAuthority(
+    const current = await readCreationAuthority(
+      this.options.store,
       encodeAuthorityKey('actor', record.actorId),
+      'Actor creation',
       signal
     );
-    requireExactReservation(current, record);
-    if (current.kind !== 'snapshot') {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-        `Actor '${record.actorId}' reservation is missing.`
+    if (current.kind !== 'snapshot' || !matchesReservation(current, record)) {
+      const retained = await this.options.store.readCreationTerminal(
+        terminalPublicationIdentity(record),
+        signal
       );
-    }
-    if (current.allocation.state === 'active') {
-      const identity = decodeActorAuthorityIdentity(current.payload, current.objectGeneration);
-      if (identity?.state !== 'ready') {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-          `Actor '${record.actorId}' authority is not Ready.`
-        );
+      if (retained.kind === 'found') {
+        return remoteActorCreateResult(retained.terminalEnvelope, record.reservation.targetNodeRid);
       }
-      return actorResult('existing', identity.actor);
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.ActorLocationStale,
+        `Actor '${record.actorId}' reservation fence is stale.`,
+        true
+      );
     }
     const pending = current.pendingCreation!;
     let local: Awaited<ReturnType<typeof materialize>>;
     let completion: Awaited<ReturnType<ZLinkObjectCreationStore['completeCreation']>>;
     try {
+      signal.throwIfAborted();
       const requestPayload = await readCreationRequest(this.options.store, pending, signal);
       local =
         requestPayload === undefined
@@ -441,7 +444,8 @@ export class ZLinkActorPlacementCoordinator {
                 'Actor creation request failed integrity validation.'
               )
             }
-          : await materialize(requestPayload, current, signal);
+          : await awaitWithAbort(materialize(requestPayload, current, signal), signal);
+      signal.throwIfAborted();
       if (local.result === 'failed') {
         completion = await this.options.store.completeCreation(
           {
@@ -515,7 +519,14 @@ export class ZLinkActorPlacementCoordinator {
       } finally {
         cleanup.close();
       }
+      if (signal.aborted) throw signal.reason;
       throw error;
+    }
+    if (completion.kind === 'alreadyCompleted' && local.result !== 'created') {
+      return remoteActorCreateResult(
+        completion.terminal.terminalEnvelope,
+        record.reservation.targetNodeRid
+      );
     }
     if (local.result === 'failed') {
       if (completion.kind !== 'failed' && completion.kind !== 'alreadyCompleted') {
@@ -640,31 +651,23 @@ function reservationTarget(target: ZLinkActorPlacementTarget) {
   };
 }
 
-function requireExactReservation(
-  current: Awaited<ReturnType<ZLinkAuthorityStore['readAuthority']>>,
+function matchesReservation(
+  current: ZLinkAuthoritySnapshot,
   record: ServiceActorCreateRecord
-): void {
-  const pending = current.kind === 'snapshot' ? current.pendingCreation : undefined;
-  if (
-    current.kind !== 'snapshot' ||
-    current.allocation.objectKind !== 'actor' ||
-    current.allocation.stableType !== record.stableType ||
-    current.objectGeneration !== record.reservation.objectGeneration ||
-    current.authorityOwnerGeneration !== record.reservation.authorityOwnerGeneration ||
-    !routingIdsEqual(current.allocation.descriptor.rid, record.reservation.targetNodeRid) ||
-    current.allocation.descriptorLifecycleGeneration !== record.reservation.targetNodeGeneration ||
-    current.ownerId !== record.reservation.targetOwnerId ||
-    current.ownerLeaseGeneration !== record.reservation.targetOwnerLeaseGeneration ||
-    (current.allocation.state === 'reserved' &&
-      (current.storeVersion.value !== record.reservation.expectedStoreVersion ||
-        pending?.reservationId !== record.reservation.reservationId))
-  ) {
-    throw createInternalFrameworkException(
-      ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-      `Actor '${record.actorId}' reservation fence is stale.`,
-      true
-    );
-  }
+): boolean {
+  return (
+    current.allocation.state === 'reserved' &&
+    current.allocation.objectKind === 'actor' &&
+    current.allocation.stableType === record.stableType &&
+    current.objectGeneration === record.reservation.objectGeneration &&
+    current.authorityOwnerGeneration === record.reservation.authorityOwnerGeneration &&
+    routingIdsEqual(current.allocation.descriptor.rid, record.reservation.targetNodeRid) &&
+    current.allocation.descriptorLifecycleGeneration === record.reservation.targetNodeGeneration &&
+    current.ownerId === record.reservation.targetOwnerId &&
+    current.ownerLeaseGeneration === record.reservation.targetOwnerLeaseGeneration &&
+    current.storeVersion.value === record.reservation.expectedStoreVersion &&
+    current.pendingCreation?.reservationId === record.reservation.reservationId
+  );
 }
 
 function actorResult(
@@ -761,7 +764,7 @@ function encodeActorTerminal(terminal: ActorTerminal): Buffer {
 
 function remoteActorCreateResult(
   terminalEnvelope: Uint8Array,
-  target: ZLinkActorPlacementTarget
+  targetNodeRid: string
 ): ServiceUserSpotOperationResult {
   const terminal = decodeCreationOperationTerminalV1(
     terminalEnvelope,
@@ -785,7 +788,7 @@ function remoteActorCreateResult(
             actor: {
               actorId: creation.actor.actorId,
               generation: creation.actor.objectGeneration,
-              nodeRid: String(target.nodeRid)
+              nodeRid: targetNodeRid
             }
           })
     },
@@ -801,13 +804,19 @@ function remoteActorCreateResult(
   };
 }
 
+function terminalPublicationIdentity(
+  record: ServiceActorCreateRecord
+): ZLinkCreationOperationIdentity {
+  return {
+    sourceNodeRid: record.sourceNodeRid as RoutingId,
+    sourceNodeGeneration: record.sourceNodeGeneration,
+    operationId: record.operation
+  };
+}
+
 function terminalPublication(record: ServiceActorCreateRecord, terminalEnvelope: Uint8Array) {
   return {
-    operation: {
-      sourceNodeRid: record.sourceNodeRid as RoutingId,
-      sourceNodeGeneration: record.sourceNodeGeneration,
-      operationId: record.operation
-    },
+    operation: terminalPublicationIdentity(record),
     terminalEnvelope,
     operationDeadline: new Date(Number(record.deadlineUnixMs))
   };

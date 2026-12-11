@@ -257,6 +257,7 @@ function creationCommand(request, reserved, publication) {
     actorId: key.globalId,
     spotId: key.globalId,
     stableType: intent.stableType,
+    meshName: target.meshName,
     correlation: 1n,
     operation: publication.operation.operationId,
     sourceNodeRid: publication.operation.sourceNodeRid,
@@ -612,5 +613,279 @@ test('Instance Spot cold activation keeps its Relocation Store reference', async
       batch.mutations.filter(({ key }) => key.value.startsWith('creation-request\0')),
       []
     );
+  }
+});
+
+test('in-memory authority checks encoded size before reserve, completion and CAS', async () => {
+  const store = new ZLinkInMemoryLocationStore();
+  const target = await creationTarget(store);
+  const request = actorRequest(target, Buffer.from('request'));
+  const key = encodeAuthorityKey(request.key.kind, request.key.globalId);
+  const oversized = Buffer.alloc(800 * 1024);
+  const {
+    encodeCanonicalAuthorityPayload
+  } = require('../../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
+  const oversizedEnvelope = encodeCanonicalAuthorityPayload({
+    body: Buffer.alloc(ZLINK_PROVIDER_MAX_VALUE_BYTES)
+  });
+  assert.ok(oversizedEnvelope.byteLength > ZLINK_PROVIDER_MAX_VALUE_BYTES);
+  await assert.rejects(
+    store.reserve({ ...request, creatingPayload: oversizedEnvelope }),
+    RangeError
+  );
+  await assert.rejects(store.reserve({ ...request, creatingPayload: oversized }), RangeError);
+  assert.equal((await store.readAuthority(key)).kind, 'missing');
+  const reserved = await store.reserve(request);
+  assert.equal(reserved.kind, 'reserved');
+  const terminal = {
+    ...terminalPublication(),
+    terminalEnvelope: Buffer.from(
+      fs
+        .readFileSync(path.resolve(__dirname, 'fixtures/creation-terminal-node.hex'), 'utf8')
+        .trim(),
+      'hex'
+    )
+  };
+  const complete = (readyPayload) =>
+    store.completeCreation({
+      ...transition(request, reserved),
+      completion: { kind: 'created', readyPayload, terminal }
+    });
+  await assert.rejects(complete(oversized), RangeError);
+  assert.deepEqual(
+    await store.readCreationRequest(reserved.reservationId),
+    request.intent.requestBytes
+  );
+  assert.equal((await store.readCreationTerminal(terminal.operation)).kind, 'missing');
+  const ready = await complete(Buffer.from('ready'));
+  assert.equal(ready.kind, 'created');
+  await assert.rejects(
+    store.compareExchangeAuthority(key, ready.ready.storeVersion, {
+      kind: 'put',
+      generationTransition: 'preserve',
+      payload: oversized
+    }),
+    RangeError
+  );
+  const current = await store.readAuthority(key);
+  assert.deepEqual(current.storeVersion, ready.ready.storeVersion);
+  assert.deepEqual(current.payload, ready.ready.payload);
+});
+
+for (const kind of ['actor', 'user_spot']) {
+  test(`${kind} stale reservation fence returns Unavailable without invoking the factory`, async () => {
+    const store = new ZLinkInMemoryLocationStore();
+    const target = await creationTarget(store);
+    const request =
+      kind === 'actor'
+        ? actorRequest(target, Buffer.from('request'))
+        : userSpotReserveRequest('fenced-spot', target);
+    const reserved = await store.reserve(request);
+    assert.equal(reserved.kind, 'reserved');
+    const publication = terminalPublication();
+    const command = creationCommand(request, reserved, publication);
+    command.reservation.reservationId = 'different-reservation';
+    const coordinator =
+      kind === 'actor'
+        ? new ZLinkActorPlacementCoordinator({ store })
+        : new ZLinkUserSpotCreationCoordinator({ store });
+    let calls = 0;
+    await assert.rejects(
+      coordinator.handleRemoteCreate(
+        command,
+        async () => {
+          calls++;
+        },
+        ...(kind === 'actor' ? [new AbortController().signal] : [])
+      ),
+      (error) =>
+        internalFrameworkErrorKind(error) ===
+        (kind === 'actor' ? 'actorLocationStale' : 'spotMoving')
+    );
+    assert.equal(calls, 0);
+    assert.equal((await store.readCreationTerminal(publication.operation)).kind, 'missing');
+    assert.deepEqual(
+      await store.readCreationRequest(reserved.reservationId),
+      request.intent.requestBytes
+    );
+  });
+}
+
+for (const backend of ['authority', 'provider']) {
+  test(`${backend} User Spot rejection is replayed and returns reservation capacity`, async () => {
+    const store =
+      backend === 'authority'
+        ? new ZLinkInMemoryLocationStore()
+        : repositoryOver(new ZLinkInMemoryProviderLocationStore());
+    const target = await creationTarget(store);
+    const request = userSpotReserveRequest('rejected-spot', target);
+    const reserved = await store.reserve(request);
+    assert.equal(reserved.kind, 'reserved');
+    const publication = terminalPublication();
+    const command = creationCommand(request, reserved, publication);
+    const { ZLinkSpotCreateState } = require('../../packages/framework/dist');
+    const options = {
+      store,
+      encodeRemoteReply: (reply) => Buffer.from(reply),
+      decodeRemoteReply: (reply) => Buffer.from(reply).toString()
+    };
+    const first = await new ZLinkUserSpotCreationCoordinator(options).handleRemoteCreate(
+      command,
+      async () => ({ state: ZLinkSpotCreateState.Rejected, reply: 'denied' })
+    );
+    assert.equal(first.result.state, ZLinkSpotCreateState.Rejected);
+    assert.equal(first.result.reply, 'denied');
+    assert.equal((await store.readCreationTerminal(publication.operation)).kind, 'found');
+    assert.equal(await store.readCreationRequest(reserved.reservationId), undefined);
+    assert.equal(
+      (await store.reserve(userSpotReserveRequest('next-spot', target))).kind,
+      'reserved'
+    );
+    let calls = 0;
+    const replay = await new ZLinkUserSpotCreationCoordinator(options).handleRemoteCreate(
+      command,
+      async () => {
+        calls++;
+      }
+    );
+    assert.equal(calls, 0);
+    assert.deepEqual(replay, first);
+  });
+}
+
+for (const failure of ['deadline', 'shutdown', 'retirement']) {
+  test(`User Spot ${failure} aborts creation without persisting a terminal`, async () => {
+    const store = new ZLinkInMemoryLocationStore();
+    const target = await creationTarget(store);
+    const request = userSpotReserveRequest('aborted-spot', target);
+    const reserved = await store.reserve(request);
+    assert.equal(reserved.kind, 'reserved');
+    const publication = terminalPublication();
+    const command = creationCommand(request, reserved, publication);
+    const controller = new AbortController();
+    const {
+      createInternalFrameworkException
+    } = require('../../packages/framework/dist/runtime/framework-errors-internal');
+    const reason = createInternalFrameworkException(
+      failure === 'deadline' ? 'deadlineExceeded' : 'runtimeShutdown',
+      failure
+    );
+    await assert.rejects(
+      new ZLinkUserSpotCreationCoordinator({ store }).handleRemoteCreate(
+        command,
+        async () => {
+          if (failure !== 'retirement') {
+            controller.abort(reason);
+            throw reason;
+          }
+          const {
+            creationPreparationError
+          } = require('../../packages/framework/dist/runtime/creation-preparation-error');
+          throw creationPreparationError(reason);
+        },
+        undefined,
+        controller.signal
+      ),
+      (error) => error === reason
+    );
+    assert.equal((await store.readCreationTerminal(publication.operation)).kind, 'missing');
+    assert.equal(await store.readCreationRequest(reserved.reservationId), undefined);
+    assert.equal(
+      (await store.reserve(userSpotReserveRequest('next-spot', target))).kind,
+      'reserved'
+    );
+  });
+}
+
+for (const input of ['invalid envelope', 'Entry Spot not accepting']) {
+  test(`Actor target handles ${input} before materialization`, async () => {
+    const provider = new ZLinkInMemoryProviderLocationStore();
+    const store = repositoryOver(provider);
+    const target = await creationTarget(store);
+    const request = actorRequest(target, Buffer.from('invalid application envelope'));
+    const reserved = await store.reserve(request);
+    assert.equal(reserved.kind, 'reserved');
+    const publication = terminalPublication();
+    const command = creationCommand(request, reserved, publication);
+    const { createMeshHost } = require('./fixtures/mesh-host');
+    const { host, meshRuntime } = createMeshHost({
+      registration: frameworkInternal.createFrameworkRegistration({
+        locations: { storeInstance: provider },
+        spotNodes: {
+          main: {
+            router: { bind: 'tcp://local-main', routingId: target.nodeRid },
+            objectRole: 'server',
+            entrySpotType: class Entry {},
+            entrySpotActorType: input === 'invalid envelope' ? 'player' : 'other',
+            actorFactories: { player: class Player {} }
+          }
+        }
+      })
+    });
+    let handler;
+    meshRuntime.meshNode = () => ({
+      registerUserSpotOperationHandler(value) {
+        handler = value;
+      }
+    });
+    let factoryCalls = 0;
+    host.setActorManager({
+      createReservedActorResult() {
+        factoryCalls++;
+      }
+    });
+    host.createPublicSpotManager({});
+    const expected = input === 'invalid envelope' ? 'actorCreateFailed' : 'routeNotConnected';
+    await assert.rejects(
+      handler.createActor(command, new AbortController().signal),
+      (error) => internalFrameworkErrorKind(error) === expected
+    );
+    assert.equal(factoryCalls, 0);
+    const terminal = await store.readCreationTerminal(publication.operation);
+    assert.equal(terminal.kind, input === 'invalid envelope' ? 'found' : 'missing');
+    if (terminal.kind === 'found') {
+      assert.equal(
+        decodeCreationOperationTerminalV1(terminal.terminalEnvelope, {
+          effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: ZLINK_PROVIDER_MAX_VALUE_BYTES,
+          effectiveCompleteMessageBytes: ZLINK_PROVIDER_MAX_VALUE_BYTES
+        }).failureCode,
+        'actorCreateFailed'
+      );
+    }
+    assert.equal(await store.readCreationRequest(reserved.reservationId), undefined);
+    assert.equal((await store.reserve(request)).kind, 'reserved');
+  });
+}
+
+test('Actor callback cancellation releases capacity while the callback is still running', async () => {
+  const store = new ZLinkInMemoryLocationStore();
+  const target = await creationTarget(store);
+  const request = actorRequest(target, Buffer.from('request'));
+  const reserved = await store.reserve(request);
+  assert.equal(reserved.kind, 'reserved');
+  const publication = terminalPublication();
+  const command = creationCommand(request, reserved, publication);
+  const controller = new AbortController();
+  const started = Promise.withResolvers();
+  const callback = Promise.withResolvers();
+  const reason = new Error('operation cancelled');
+  const coordinator = new ZLinkActorPlacementCoordinator({ store });
+  const creation = coordinator.handleRemoteCreate(
+    command,
+    () => {
+      started.resolve();
+      return callback.promise;
+    },
+    controller.signal
+  );
+  await started.promise;
+  try {
+    controller.abort(reason);
+    await assert.rejects(creation, (error) => error === reason);
+    assert.equal((await store.readCreationTerminal(publication.operation)).kind, 'missing');
+    assert.equal(await store.readCreationRequest(reserved.reservationId), undefined);
+    assert.equal((await store.reserve(request)).kind, 'reserved');
+  } finally {
+    callback.resolve({ result: 'failed', error: reason });
   }
 });

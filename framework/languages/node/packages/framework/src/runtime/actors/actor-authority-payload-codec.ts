@@ -70,13 +70,7 @@ export function encodeCanonicalAuthorityPayload(value: ZLinkCanonicalAuthorityPa
     u32be(body.byteLength),
     body
   );
-  const encoded = concat(envelope, u32be(crc32c(envelope)));
-  if (encoded.byteLength > AUTHORITY_ENVELOPE_MAX_BYTES) {
-    throw new RangeError(
-      `Actor authority payload exceeds ${AUTHORITY_ENVELOPE_MAX_BYTES / (1024 * 1024)} MiB.`
-    );
-  }
-  return encoded;
+  return concat(envelope, u32be(crc32c(envelope)));
 }
 
 /** Decodes and checksum-validates the durable authority-payload-v1 envelope. */

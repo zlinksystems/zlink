@@ -1,3 +1,9 @@
+import {
+  canonicalAuthorityCapacity,
+  encodeAuthorityRecord,
+  type AuthorityRecord,
+  type StoredAuthoritySnapshot
+} from './authority-record-codec';
 import { RelocationReplyStore } from './relocation-reply-store';
 import {
   type AuthorityAggregateMarker as AggregateParticipantFenceRecord,
@@ -54,10 +60,7 @@ import {
 
 import { type RoutingId, ZLINK_MAX_ROUTING_ID_BYTES } from '../../contracts/Common/CoreTypes';
 
-import {
-  AUTHORITY_ENVELOPE_MAX_BYTES,
-  CREATION_TERMINAL_ENVELOPE_MAX_BYTES
-} from '../../contracts/Configuration/InternalDefaults';
+import { CREATION_TERMINAL_ENVELOPE_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
 import {
   isValidPublicWeight,
   ZLINK_MAX_PUBLIC_WEIGHT
@@ -182,15 +185,6 @@ const CREATION_TERMINAL_RETENTION_MS = 5 * 60 * 1000;
 const MAX_DESCRIPTOR_WRITE_RETRIES = 3;
 
 type SingleKeyCondition = Exclude<ZLinkStoreCondition, { kind: 'sumAtMost' }>;
-
-type StoredAuthoritySnapshot = Omit<ZLinkAuthoritySnapshot, 'kind' | 'storeVersion' | 'storeNow'>;
-
-interface AuthorityRecord {
-  readonly snapshot: StoredAuthoritySnapshot;
-  readonly terminal?: 'committed' | 'rejected' | 'failed' | 'aborted';
-  readonly aggregate?: AggregateParticipantFenceRecord;
-  readonly visibleStoreVersion?: string;
-}
 
 /** An Actor membership of an ended User Spot incarnation (location runtime §6.1). */
 interface EndedSpotMember {
@@ -491,9 +485,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     signal?: AbortSignal
   ): Promise<ZLinkAuthorityCompareExchangeResult> {
     if (mutation.kind === 'rebindOwnerLease') validateAuthorityMutation(mutation);
-    if (mutation.kind !== 'delete') {
-      validatePayloadSize(mutation.payload, 'Authority payload');
-    }
     const rowKey = authorityKey(requireText(key.value, 'authority key'));
     for (;;) {
       signal?.throwIfAborted();
@@ -2267,10 +2258,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   ): Promise<ZLinkObjectCreationCompleteResult> {
     if (
       request.key.kind !== 'actor' &&
-      !(request.key.kind === 'user_spot' && request.completion.kind === 'failed')
+      !(request.key.kind === 'user_spot' && request.completion.kind !== 'created')
     ) {
       throw new TypeError(
-        'Creation terminal requires an Actor creation or a failed User Spot request.'
+        'Creation terminal requires an Actor creation or an unsuccessful User Spot request.'
       );
     }
     const terminal = createTerminalRecord(request, this.nowProvider());
@@ -2340,24 +2331,22 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             )
           : [];
       if (!Array.isArray(membershipConditions)) return { kind: 'stale' };
-      const mutations: ZLinkStoreWriteRequest['mutations'][number][] =
+      const ready: AuthorityRecord | undefined =
         request.completion.kind === 'created'
-          ? [
-              {
-                kind: 'put',
-                key: rowKey,
-                bytes: encodeAuthorityRecord({
-                  terminal: 'committed',
-                  snapshot: {
-                    ...record.snapshot,
-                    payload: Buffer.from(request.completion.readyPayload),
-                    allocation: { ...record.snapshot.allocation, state: 'active' },
-                    pendingCreation: undefined
-                  }
-                } satisfies AuthorityRecord)
+          ? {
+              terminal: 'committed',
+              snapshot: {
+                ...record.snapshot,
+                payload: Buffer.from(request.completion.readyPayload),
+                allocation: { ...record.snapshot.allocation, state: 'active' },
+                pendingCreation: undefined
               }
-            ]
-          : [{ kind: 'delete', key: rowKey }];
+            }
+          : undefined;
+      const mutations: ZLinkStoreWriteRequest['mutations'][number][] =
+        ready === undefined
+          ? [{ kind: 'delete', key: rowKey }]
+          : [{ kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(ready) }];
       addCreationRequestDelete(mutations, record.snapshot);
       const result = await this.provider.write(
         {
@@ -2394,23 +2383,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         return { kind: request.completion.kind, terminal: publishedTerminal };
       }
       const version = result.putVersions.find((entry) => entry.key.value === rowKey.value)?.version;
-      if (version === undefined) {
+      if (version === undefined || ready === undefined) {
         throw new Error('Actor creation completion did not return an authority row version.');
       }
-      const readyRecord = decodeAuthorityRecord(
-        encodeAuthorityRecord({
-          terminal: 'committed',
-          snapshot: {
-            ...record.snapshot,
-            payload: Buffer.from(request.completion.readyPayload),
-            allocation: { ...record.snapshot.allocation, state: 'active' },
-            pendingCreation: undefined
-          }
-        } satisfies AuthorityRecord)
-      );
       return {
         kind: 'created',
-        ready: authoritySnapshot(readyRecord.snapshot, version, result.storeNow),
+        ready: authoritySnapshot(ready.snapshot, version, result.storeNow),
         terminal: publishedTerminal
       };
     }
@@ -4883,55 +4861,6 @@ function runtimeState(state: string): ZLinkFrameworkRuntimeState {
   return index as ZLinkFrameworkRuntimeState;
 }
 
-function encodeAuthorityRecord(record: AuthorityRecord): Uint8Array {
-  const snapshot = record.snapshot;
-  const allocation = snapshot.allocation;
-  const envelope: Record<string, unknown> = {
-    recordVersion: LOCATION_RECORD_VERSION,
-    payload: Buffer.from(snapshot.payload).toString('base64'),
-    objectGeneration: snapshot.objectGeneration.toString(),
-    authorityOwnerGeneration: snapshot.authorityOwnerGeneration.toString(),
-    ownerId: snapshot.ownerId,
-    ownerLeaseGeneration: snapshot.ownerLeaseGeneration.toString(),
-    allocation: {
-      state: allocation.state,
-      objectKind: canonicalPlacementObjectKind(allocation.objectKind),
-      stableType: allocation.stableType,
-      descriptor: {
-        meshName: allocation.descriptor.meshName,
-        routingIdHex: encodeRoutingIdStorageHex(allocation.descriptor.rid)
-      },
-      descriptorLifecycleGeneration: allocation.descriptorLifecycleGeneration.toString(),
-      capacity: canonicalAuthorityCapacity(allocation.capacity)
-    },
-    pendingCreation:
-      snapshot.pendingCreation === undefined
-        ? null
-        : {
-            reservationId: snapshot.pendingCreation.reservationId,
-            requestContentReference: snapshot.pendingCreation.requestContentReference,
-            requestSha256: Buffer.from(snapshot.pendingCreation.requestSha256).toString('hex'),
-            requestEncodedSize: Number(snapshot.pendingCreation.requestEncodedSize)
-          }
-  };
-  // Aggregate progress shares the authority envelope across languages
-  // (Location runtime §3.4). Normal authority records omit both progress fields.
-  if (record.terminal !== undefined) envelope.terminal = record.terminal;
-  const aggregate = encodeAuthorityAggregate(record.aggregate, snapshot.relocation);
-  if (aggregate !== undefined) envelope.aggregate = aggregate;
-  if (record.visibleStoreVersion !== undefined)
-    envelope.visibleStoreVersion = record.visibleStoreVersion;
-  const encoded = Buffer.from(JSON.stringify(envelope), 'utf8');
-  // The one place that decides the full encoded record size, before any write
-  // (spec 01-location-runtime §3.2 "encoded size of the whole authority record", PM 결정 12-11 #19-2).
-  if (encoded.byteLength > ZLINK_PROVIDER_MAX_VALUE_BYTES) {
-    throw new RangeError(
-      `Authority record must not exceed ${ZLINK_PROVIDER_MAX_VALUE_BYTES} bytes encoded.`
-    );
-  }
-  return encoded;
-}
-
 function decodeAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
   const value = JSON.parse(decodeText(bytes)) as Record<string, unknown>;
   requireRecordVersion(value, 'authority');
@@ -4983,17 +4912,6 @@ function decodeAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
   };
 }
 
-function canonicalPlacementObjectKind(kind: ZLinkPlacementAllocation['objectKind']): string {
-  switch (kind) {
-    case 'actor':
-      return 'actor';
-    case 'user_spot':
-      return 'userSpot';
-    case 'instance_spot':
-      return 'instanceSpot';
-  }
-}
-
 function runtimePlacementObjectKind(kind: string): ZLinkPlacementAllocation['objectKind'] {
   switch (kind) {
     case 'actor':
@@ -5007,21 +4925,6 @@ function runtimePlacementObjectKind(kind: string): ZLinkPlacementAllocation['obj
         `Location Store authority record has an invalid allocation objectKind '${kind}'.`
       );
   }
-}
-
-function canonicalAuthorityCapacity(capacity: ZLinkCapacityVector): Record<string, unknown> {
-  return {
-    actors: capacity.actors,
-    spots: capacity.spots,
-    spotType:
-      capacity.spotType === undefined
-        ? null
-        : {
-            objectKind: canonicalPlacementObjectKind(capacity.spotType.objectKind),
-            stableType: capacity.spotType.stableType,
-            count: capacity.spotType.count
-          }
-  };
 }
 
 function decodeAuthoritySpotType(value: unknown): ZLinkCapacityVector['spotType'] {
@@ -5064,9 +4967,6 @@ function createTerminalRecord(
     throw new RangeError(
       'Creation terminal expiry must be the live operation deadline plus five minutes.'
     );
-  }
-  if (request.completion.kind === 'created') {
-    validatePayloadSize(request.completion.readyPayload, 'Actor ready payload');
   }
   return {
     operation: {
@@ -5123,14 +5023,6 @@ function validateCreationOperation(operation: ZLinkCreationOperationIdentity): v
     (operation.operationId.high === 0n && operation.operationId.low === 0n)
   ) {
     throw new RangeError('Creation terminal source generation and operation ID are invalid.');
-  }
-}
-
-function validatePayloadSize(value: Uint8Array, name: string): void {
-  if (value.byteLength > AUTHORITY_ENVELOPE_MAX_BYTES) {
-    throw new RangeError(
-      `${name} must not exceed ${AUTHORITY_ENVELOPE_MAX_BYTES / (1024 * 1024)} MiB.`
-    );
   }
 }
 

@@ -1,3 +1,4 @@
+import { isCreationPreparationError } from '../creation-preparation-error';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -150,6 +151,7 @@ export class ZLinkActorCreationCoordinator {
     let meshName: string;
     let nodeRid: RoutingId | undefined;
     try {
+      signal?.throwIfAborted();
       if (actor.context !== context || actor.context.actorId !== context.actorId) {
         throw new ZLinkConfigurationException(
           `Actor factory '${actorType}' must return an Actor bound to the exact supplied context.`
@@ -183,6 +185,7 @@ export class ZLinkActorCreationCoordinator {
             )) ?? { accepted: true });
     } catch (error) {
       await this.discardStagingActor(state, nativeActorNode);
+      if (isCreationPreparationError(error)) throw error;
       return { status: 'failed', error };
     }
     if (!response.accepted) {
@@ -191,6 +194,7 @@ export class ZLinkActorCreationCoordinator {
     }
 
     try {
+      signal?.throwIfAborted();
       this.options.admission?.requireActorCreate(actorId, state.meshName);
       state.bindActor(actor, context);
       if (nativeActorNode !== undefined) {

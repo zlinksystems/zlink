@@ -152,6 +152,7 @@ import type {
 import type { ZLinkRuntimeAdmissionGate, ZLinkMeshDispatchAdmission } from '../admission';
 import type { ZLinkActivationAdmission } from '../activation-admission';
 import type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
+import { creationPreparationError } from '../creation-preparation-error';
 import type { ZLinkLocalSpotCreateResult } from './spot-manager-internal-contracts';
 export type { ZLinkLocalSpotCreateResult } from './spot-manager-internal-contracts';
 export type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
@@ -1160,25 +1161,41 @@ export class DefaultZLinkSpotManager {
   ): Promise<ZLinkLocalSpotCreateResult> {
     requireMeshName(meshName);
     const args = normalizeSpotCreateArgs(requestOrSignal, signal);
-    throwIfAborted(args.signal);
-    this.options.admission?.requireRequest('SPOT create', meshName);
+    try {
+      throwIfAborted(args.signal);
+      this.options.admission?.requireRequest('SPOT create', meshName);
+    } catch (error) {
+      if (authority === undefined) throw error;
+      throw creationPreparationError(error);
+    }
     const operation = this.activations.getOrBegin(meshName, spotType, spotId, async () => {
-      const release = await this.options.activationAdmission?.acquire(meshName, args.signal);
-      const ownedRequest =
-        args.request === undefined
-          ? RuntimeMessage.from(Buffer.alloc(0))
-          : encodeFrameworkPayloadMessage(args.request, this.options.messageSerializers);
+      let release: (() => void) | undefined;
+      let ownedRequest: Message | undefined;
+      const creation = { factoryStarted: false };
       try {
+        release = await this.options.activationAdmission?.acquire(meshName, args.signal);
+        ownedRequest =
+          args.request === undefined
+            ? RuntimeMessage.from(Buffer.alloc(0))
+            : encodeFrameworkPayloadMessage(args.request, this.options.messageSerializers);
         return await this.createActivation(
           meshName,
           spotType,
           spotId,
           ownedRequest,
-          undefined,
-          authority
+          authority === undefined ? undefined : args.signal,
+          authority,
+          authority === undefined
+            ? undefined
+            : () => {
+                creation.factoryStarted = true;
+              }
         );
+      } catch (error) {
+        if (authority === undefined || creation.factoryStarted) throw error;
+        throw creationPreparationError(error);
       } finally {
-        ownedRequest.close();
+        ownedRequest?.close();
         release?.();
       }
     });
@@ -3302,7 +3319,8 @@ export class DefaultZLinkSpotManager {
     spotId: RoutingId,
     request: Message,
     signal?: AbortSignal,
-    authority?: ZLinkNativeSpotAuthority
+    authority?: ZLinkNativeSpotAuthority,
+    onFactoryStart?: () => void
   ): Promise<ZLinkLocalSpotCreateResult> {
     this.requireRegisteredFactory(spotType);
     return await this.activationLifecycle.create(
@@ -3311,7 +3329,8 @@ export class DefaultZLinkSpotManager {
       spotId,
       request,
       signal,
-      authority
+      authority,
+      onFactoryStart
     );
   }
 

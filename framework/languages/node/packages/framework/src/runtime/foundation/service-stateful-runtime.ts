@@ -146,7 +146,6 @@ import {
   type ServiceApplicationPayload
 } from './service-wire-m6a-codec';
 
-const SPOT_MOVING = 34;
 const USER_SPOT_OPERATION_CAPACITY = 65_536;
 const USER_SPOT_OPERATION_REPLAY_RETENTION_MS = 5 * 60_000;
 const ACTOR_ROUTE_NOT_FOUND = 1;
@@ -618,6 +617,7 @@ export class ServiceStatefulRuntime {
     }>
   >();
   private closed = false;
+  private readonly creationShutdown = new AbortController();
 
   constructor(
     private readonly raw: RawServiceMeshRuntime,
@@ -2550,6 +2550,12 @@ export class ServiceStatefulRuntime {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.creationShutdown.abort(
+      createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        'The target stopped before creation completed.'
+      )
+    );
     this.operations.close();
     this.sessionDeliveries.clear();
     this.retiredSessionDeliveries.clear();
@@ -2571,6 +2577,7 @@ export class ServiceStatefulRuntime {
   }
 
   cancelPendingOperations(reason: unknown): void {
+    this.creationShutdown.abort(reason);
     this.operations.failAll(reason);
   }
 
@@ -5055,7 +5062,12 @@ export class ServiceStatefulRuntime {
       target.targetNodeRid !== this.nodeRid ||
       target.targetNodeGeneration !== this.nodeGeneration
     ) {
-      this.replyWire(ingress, record.correlation, RequestResult.Conflict, SPOT_MOVING);
+      const stale = internalFrameworkWireReply(
+        record.kind === 'actorCreate'
+          ? ZLinkFrameworkInternalErrorKind.ActorLocationStale
+          : ZLinkFrameworkInternalErrorKind.SpotMoving
+      );
+      this.replyWire(ingress, record.correlation, stale.terminalResult, stale.failureCode);
       return 'infrastructure';
     }
     const operationKey = [
@@ -5074,7 +5086,7 @@ export class ServiceStatefulRuntime {
       return 'protocolError';
     }
     if (admitted === undefined) {
-      if (record.deadlineUnixMs < BigInt(Date.now())) {
+      if (record.kind === 'userSpotClose' && record.deadlineUnixMs < BigInt(Date.now())) {
         this.replyWire(ingress, record.correlation, RequestResult.TimedOut, 0);
         return 'infrastructure';
       }
@@ -5146,10 +5158,14 @@ export class ServiceStatefulRuntime {
     record: ServiceUserSpotCreateRecord | ServiceUserSpotCloseRecord | ServiceActorCreateRecord
   ): Promise<ServiceUserSpotOperationResult> {
     const deadline = operationDeadline(record.deadlineUnixMs);
+    const creationSignal =
+      record.kind === 'userSpotClose'
+        ? deadline.signal
+        : AbortSignal.any([deadline.signal, this.creationShutdown.signal]);
     try {
       const result =
         record.kind === 'userSpotCreate'
-          ? await handler.create(record, deadline.signal)
+          ? await handler.create(record, creationSignal)
           : record.kind === 'userSpotClose'
             ? await handler.close(record, deadline.signal)
             : handler.createActor === undefined
@@ -5157,7 +5173,7 @@ export class ServiceStatefulRuntime {
                   terminalResult: RequestResult.InvalidState,
                   failureCode: 0
                 }
-              : await handler.createActor(record, deadline.signal);
+              : await handler.createActor(record, creationSignal);
       if (
         result.terminalResult === RequestResult.Ok &&
         (result.tail === undefined || result.tail.kind !== record.kind)

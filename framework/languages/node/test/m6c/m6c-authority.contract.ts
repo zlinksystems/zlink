@@ -1,3 +1,4 @@
+import { creationPreparationError } from '../../packages/framework/src/runtime/creation-preparation-error';
 import { createHash } from 'node:crypto';
 import {
   createActive,
@@ -3234,6 +3235,7 @@ test('User Spot rejection is terminal and aborts the Location reservation withou
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    encodeRemoteReply: (reply) => Buffer.from(JSON.stringify(reply)),
     target: async () => ({
       meshName: 'mesh',
       nodeRid: 'node-a',
@@ -3325,7 +3327,7 @@ test('User Spot reconciliation and abort cleanup stop at their bounded cleanup d
           timeoutMs: 1_000
         },
         async () => {
-          throw new Error('factory failed');
+          throw creationPreparationError(new Error('target retired before the factory'));
         }
       ),
     AggregateError
@@ -3547,7 +3549,13 @@ test('User Spot creation reserves at the source and materializes exact Pending c
     }),
     remoteCreate: async (_meshName, _targetNodeRid, record) => {
       const coordinated = await targetCoordinator.handleRemoteCreate(
-        { kind: 'userSpotCreate', correlation: 1n, operation: { high: 1n, low: 1n }, ...record },
+        {
+          kind: 'userSpotCreate',
+          meshName: _meshName,
+          correlation: 1n,
+          operation: { high: 1n, low: 1n },
+          ...record
+        },
         async (requestPayload) => {
           materializations++;
           assert.deepEqual(requestPayload, Buffer.from('create'));
@@ -3606,7 +3614,7 @@ test('User Spot creation reserves at the source and materializes exact Pending c
   if (ready.kind === 'snapshot') assert.equal(ready.allocation.state, 'active');
 });
 
-test('remote User Spot target aborts the exact reservation when materialization fails', async () => {
+test('remote User Spot target records Failed and releases the exact reservation when materialization fails', async () => {
   const store = authority(new Set(['mesh:node-b:2:owner-b:2']));
   const targetCoordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
@@ -3624,22 +3632,35 @@ test('remote User Spot target aborts the exact reservation when materialization 
       isLocal: false
     }),
     remoteCreate: async (_meshName, _targetNodeRid, record) => {
+      const operation = {
+        sourceNodeRid: 'source-node',
+        sourceNodeGeneration: 1n,
+        operationId: { high: 1n, low: 1n }
+      };
       await assert.rejects(
         () =>
           targetCoordinator.handleRemoteCreate(
             {
               kind: 'userSpotCreate',
+              meshName: _meshName,
               correlation: 1n,
-              operation: { high: 1n, low: 1n },
-              ...record
+              ...record,
+              operation: operation.operationId,
+              sourceNodeRid: operation.sourceNodeRid,
+              sourceNodeGeneration: operation.sourceNodeGeneration
             },
             async () => {
               throw new Error('factory failed');
             }
           ),
-        /factory failed/
+        (error) =>
+          error instanceof ZLinkFrameworkException &&
+          /factory failed/.test(error.message) &&
+          internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.SpotCreateFailed
       );
       assert.equal((await store.readAuthority(authorityKey(record.spotId))).kind, 'missing');
+      assert.equal((await store.readCreationTerminal(operation)).kind, 'found');
+      assert.equal(await store.readCreationRequest(record.reservation.reservationId), undefined);
       throw new Error('remote target rejected creation');
     }
   });
