@@ -203,7 +203,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
                             }
                         });
         byte[] root =
-                ServiceWirePilotCodec.encodeRelocationEnvelopeV1(
+                systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.encode(
                         new ServiceWirePilotCodec.RelocationEnvelopeV1(
                                 id.getMostSignificantBits(),
                                 id.getLeastSignificantBits(),

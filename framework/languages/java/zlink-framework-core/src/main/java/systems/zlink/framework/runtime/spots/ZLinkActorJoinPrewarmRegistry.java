@@ -238,7 +238,7 @@ final class ZLinkActorJoinPrewarmRegistry {
         Instant deadline = preparationDeadline.get();
         // Ordinary Actor relocation shares PREPARE (relocation flow §4.3)
         // and has no command-28 preparation. After assembly, claimRecovery
-        // requires an approval for any Join identified by ZLJR.
+        // requires an approval for any Join identified by Join saved work.
         if (current == null && deadline == null) return false;
         if (current == null || deadline == null || !arrivedAt.isBefore(deadline)) {
             throw new ZLinkFrameworkException(

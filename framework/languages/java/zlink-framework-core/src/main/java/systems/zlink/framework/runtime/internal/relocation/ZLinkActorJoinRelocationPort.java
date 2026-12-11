@@ -60,7 +60,8 @@ public interface ZLinkActorJoinRelocationPort {
             long advertisedReceiveChunkLimitBytes,
             String requestContentType,
             byte[] rawRequest,
-            String replyContentType) {
+            String replyContentType,
+            boolean completionRequested) {
         public Goal {
             Objects.requireNonNull(relocationId, "relocationId");
             Objects.requireNonNull(operationId, "operationId");
@@ -165,7 +166,8 @@ public interface ZLinkActorJoinRelocationPort {
             Object targetSpot,
             Function<ZLinkActor, CompletionStage<Void>> joined,
             ZLinkMessage reply,
-            Instant preparationDeadline) {
+            Instant preparationDeadline,
+            boolean completionRequested) {
         public Admission {
             Objects.requireNonNull(relocationId, "relocationId");
             Objects.requireNonNull(operationId, "operationId");

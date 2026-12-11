@@ -435,6 +435,7 @@ public final class ZLinkDirectJoinRelocationAuthority {
                             }
                             List<ZLinkSerialExecutionQueue.QueuedRecord> journal =
                                     root.savedWork().stream()
+                                            .filter(value -> value.joinRecovery() == null)
                                             .map(
                                                     value -> {
                                                         if (value.participantId() != 1) {

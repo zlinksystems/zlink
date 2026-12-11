@@ -5,6 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.CodedInputStream;
+import com.google.protobuf.CodedOutputStream;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
@@ -26,7 +30,7 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
     void sharedGoldenRoundTripsByteIdentically() throws IOException {
         byte[] encoded = golden();
         var envelope = ZLinkServiceRelocationEnvelopeCodec.decode(encoded);
-        var generated = ServiceWirePilotCodec.decodeRelocationEnvelopeV1(List.of(encoded));
+        var oldGolden = ServiceWirePilotCodec.decodeRelocationEnvelopeV1(List.of(legacyGolden()));
 
         assertEquals(0, envelope.relocationHigh());
         assertEquals(9, envelope.relocationLow());
@@ -44,18 +48,26 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
         assertEquals(3, envelope.pendingTimerTicks().getFirst().participantId());
         assertEquals(2, envelope.pendingTimerTicks().getFirst().sequence());
         assertArrayEquals(encoded, envelope.canonicalBytes());
-        assertArrayEquals(encoded, ServiceWirePilotCodec.encodeRelocationEnvelopeV1(generated));
+        assertArrayEquals(encoded, ZLinkServiceRelocationEnvelopeCodec.encode(oldGolden));
     }
 
     @Test
     void handAndGeneratedDecodersRejectCrossSectionReferenceMutations() throws IOException {
-        byte[] membershipMutation = golden();
-        membershipMutation[132] = 4;
-        assertRejectedByBoth(membershipMutation);
+        byte[] membershipMutation = mutateGolden(header -> header.hasSavedWork()
+                ? header.toBuilder().setSavedWork(header.getSavedWork().toBuilder().setParticipantId(4)).build()
+                : header);
+        assertThrows(IllegalArgumentException.class, () -> ZLinkServiceRelocationEnvelopeCodec.decode(membershipMutation));
+        byte[] legacyMembershipMutation = legacyGolden();
+        legacyMembershipMutation[132] = 4;
+        assertThrows(IOException.class, () -> ServiceWirePilotCodec.decodeRelocationEnvelopeV1(List.of(legacyMembershipMutation)));
 
-        byte[] timerNameMutation = golden();
-        timerNameMutation[402] = 'x';
-        assertRejectedByBoth(timerNameMutation);
+        byte[] timerNameMutation = mutateGolden(header -> header.hasPendingTimerTick()
+                ? header.toBuilder().setPendingTimerTick(header.getPendingTimerTick().toBuilder().setTimerName("x")).build()
+                : header);
+        assertThrows(IllegalArgumentException.class, () -> ZLinkServiceRelocationEnvelopeCodec.decode(timerNameMutation));
+        byte[] legacyTimerNameMutation = legacyGolden();
+        legacyTimerNameMutation[402] = 'x';
+        assertThrows(IOException.class, () -> ServiceWirePilotCodec.decodeRelocationEnvelopeV1(List.of(legacyTimerNameMutation)));
     }
 
     @Test
@@ -67,16 +79,28 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
                 () -> ZLinkServiceRelocationEnvelopeCodec.decode(trailing));
     }
 
-    private static void assertRejectedByBoth(byte[] encoded) {
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> ZLinkServiceRelocationEnvelopeCodec.decode(encoded));
-        assertThrows(
-                IOException.class,
-                () -> ServiceWirePilotCodec.decodeRelocationEnvelopeV1(List.of(encoded)));
+    private static byte[] mutateGolden(java.util.function.UnaryOperator<ServiceWireV1.RelocationRecordHeader> mutation)
+            throws IOException {
+        var input = CodedInputStream.newInstance(golden());
+        var bytes = new java.io.ByteArrayOutputStream();
+        var output = CodedOutputStream.newInstance(bytes);
+        while (!input.isAtEnd()) {
+            var header = ServiceWireV1.RelocationRecordHeader.parseFrom(input.readByteArray());
+            byte[] payload = input.readRawBytes((int) header.getPayloadLength());
+            output.writeMessageNoTag(mutation.apply(header));
+            output.writeRawBytes(payload);
+        }
+        output.flush();
+        return bytes.toByteArray();
     }
 
     private static byte[] golden() throws IOException {
+        var path = ZLinkWireFiles.golden("relocation-envelope-v2.json");
+        var fixture = new ObjectMapper().readTree(Files.readString(path));
+        return HexFormat.of().parseHex(fixture.path("canonical").get(0).path("streamHex").asText());
+    }
+
+    private static byte[] legacyGolden() throws IOException {
         String json = Files.readString(sharedFixturePath());
         var match = LOGICAL_HEX.matcher(json);
         if (!match.find()) {

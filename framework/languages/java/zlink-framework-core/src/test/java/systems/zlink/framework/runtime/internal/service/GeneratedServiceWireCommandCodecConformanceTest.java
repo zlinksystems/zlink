@@ -476,42 +476,67 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
 
     @Test
     void zljrRuntimeAndGeneratedCodecsMatchCanonicalGolden() throws Exception {
-        byte[] bytes = canonicalObject("zljr-v1.json");
-        var runtime = ZLinkActorJoinRecoveryCodec.decodeSavedWork(bytes).orElseThrow();
-        var generated = ServiceWirePilotCodec.decodeZljrRecordV1(bytes);
-
-        assertArrayEquals(bytes, ZLinkActorJoinRecoveryCodec.encodeSavedWork(runtime));
-        assertArrayEquals(bytes, ServiceWirePilotCodec.encodeZljrRecordV1(generated));
+        for (int index : new int[] {0, 1}) {
+            var frames = ZLinkActorJoinRecoveryCodecTest.goldenCase(index);
+            var header = ServiceWireV1.RelocationRecordHeader.parseFrom(frames[0]);
+            var generated = ServiceWireV1.JoinRelocationSavedWorkPayload.parseFrom(frames[1]);
+            var runtime = ZLinkActorJoinRecoveryCodecTest.decode(new ZLinkServiceFrozenRecordCodec.WireRecord(
+                    header.getSavedWork().getRecord(), frames[1]));
+            var rebuilt = ZLinkActorJoinRecoveryCodec.encodeSavedWork(runtime);
+            assertArrayEquals(frames[0], header.toBuilder().setSavedWork(
+                    header.getSavedWork().toBuilder().setRecord(rebuilt.header())).build().toByteArray());
+            assertArrayEquals(frames[1], rebuilt.payload());
+            assertArrayEquals(frames[1], generated.toByteArray());
+        }
     }
 
     @Test
     void zljrGeneratedCodecRoundTripsRequestAndReplyAboveOneMib() throws Exception {
-        var canonical = ServiceWirePilotCodec.decodeZljrRecordV1(canonicalObject("zljr-v1.json"));
+        var frames = ZLinkActorJoinRecoveryCodecTest.goldenCase(0);
+        var header = ServiceWireV1.RelocationRecordHeader.parseFrom(frames[0]);
+        var record = header.getSavedWork().getRecord();
+        var payload = ServiceWireV1.JoinRelocationSavedWorkPayload.parseFrom(frames[1]);
         byte[] request = new byte[1024 * 1024 + 1];
         byte[] reply = new byte[1024 * 1024 + 1];
         Arrays.fill(request, (byte) 0x5a);
         Arrays.fill(reply, (byte) 0xa5);
-        var large =
-                new ServiceWirePilotCodec.ZljrRecordV1(
-                        canonical.source(),
-                        canonical.operation(),
-                        canonical.metadata(),
-                        request,
-                        reply);
-
-        var restored =
-                ServiceWirePilotCodec.decodeZljrRecordV1(
-                        ServiceWirePilotCodec.encodeZljrRecordV1(large));
-
-        assertArrayEquals(request, restored.request());
-        assertArrayEquals(reply, restored.reply());
+        var large = payload.toBuilder()
+                .setRequest(com.google.protobuf.ByteString.copyFrom(request))
+                .setReply(com.google.protobuf.ByteString.copyFrom(reply))
+                .setMetadata(payload.getMetadata().toBuilder().setReservedPayloadBytes(
+                        ZLinkActorJoinRecoveryCodec.reservedPayloadBytes(
+                                request.length, payload.getMetadata().getRelocationContentType())))
+                .build().toByteArray();
+        var runtime = ZLinkActorJoinRecoveryCodecTest.decode(
+                new ZLinkServiceFrozenRecordCodec.WireRecord(record, large));
+        var restored = ServiceWireV1.JoinRelocationSavedWorkPayload.parseFrom(
+                ZLinkActorJoinRecoveryCodec.encodeSavedWork(runtime).payload());
+        assertArrayEquals(request, restored.getRequest().toByteArray());
+        assertArrayEquals(reply, restored.getReply().toByteArray());
     }
 
     @Test
     void zljrRuntimeAndGeneratedCodecsRejectTheSameMalformedGoldens() throws Exception {
-        for (byte[] bytes : array("zljr-v1.json", "malformed")) {
-            assertTrue(runtimeZljrRejects(bytes));
-            assertThrows(Exception.class, () -> ServiceWirePilotCodec.decodeZljrRecordV1(bytes));
+        var frames = ZLinkActorJoinRecoveryCodecTest.goldenCase(0);
+        var header = ServiceWireV1.RelocationRecordHeader.parseFrom(frames[0]);
+        var record = header.getSavedWork().getRecord();
+        var join = record.getBody().getJoinRelocationSavedWork();
+        var wrongProfile = record.toBuilder().setBody(record.getBody().toBuilder()
+                .setJoinRelocationSavedWork(join.toBuilder().setPayloadDescriptor(
+                        join.getPayloadDescriptor().toBuilder().setContentType("application/x-wrong")))).build();
+        var missingRequest = ServiceWireV1.JoinRelocationSavedWorkPayload.parseFrom(frames[1])
+                .toBuilder().clearRequest().build().toByteArray();
+        List<ZLinkServiceFrozenRecordCodec.WireRecord> invalid = List.of(
+                new ZLinkServiceFrozenRecordCodec.WireRecord(wrongProfile, frames[1]),
+                new ZLinkServiceFrozenRecordCodec.WireRecord(record, missingRequest),
+                new ZLinkServiceFrozenRecordCodec.WireRecord(record, Arrays.copyOf(frames[1], frames[1].length - 1)),
+                new ZLinkServiceFrozenRecordCodec.WireRecord(record, Arrays.copyOf(frames[1], frames[1].length + 1)));
+        for (var malformed : invalid) {
+            assertThrows(IllegalArgumentException.class, () -> ZLinkActorJoinRecoveryCodecTest.decode(malformed));
+            var malformedHeader = header.toBuilder().setSavedWork(
+                    header.getSavedWork().toBuilder().setRecord(malformed.header())).build();
+            assertNotNull(RelocationStreamValidator.validateRecordPayload(malformedHeader,
+                    malformed.payload(), 0, malformed.payload().length, ServiceWireValidator.ValidatorContext.EMPTY, null));
         }
     }
 
@@ -597,14 +622,6 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
         try {
             runtimeCommandRoundTrip(bytes);
             return false;
-        } catch (Exception expected) {
-            return true;
-        }
-    }
-
-    private static boolean runtimeZljrRejects(byte[] bytes) {
-        try {
-            return ZLinkActorJoinRecoveryCodec.decodeSavedWork(bytes).isEmpty();
         } catch (Exception expected) {
             return true;
         }

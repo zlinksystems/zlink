@@ -18,7 +18,7 @@ final class ZLinkCanonicalRelocationProtocol {
     private static final int ROLE_TARGET = 2;
     //  Schema bounds relocationLogicalBytes / relocationChunkCount /
     //  relocationChunkBytes (service-wire-v1.schema.json).
-    static final long PAYLOAD_TOTAL_LENGTH_BOUND = 274_877_906_944L;
+    static final long PAYLOAD_TOTAL_LENGTH_BOUND = ServiceWireValidator.BOUNDS.relocationEnvelopeBytes;
     static final int PAYLOAD_CHUNK_COUNT_BOUND = (int) ServiceWireValidator.BOUNDS.relocationChunkCount;
     static final int CHUNK_DATA_BYTES_BOUND = (int) ServiceWireValidator.BOUNDS.relocationChunkBytes;
 
