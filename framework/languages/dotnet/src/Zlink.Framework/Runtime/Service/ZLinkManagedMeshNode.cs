@@ -7005,10 +7005,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var head = parts[0].AsReadOnlySpan();
         if (!HasLegacyServiceMagic(head))
         {
-            if (!TryReadRelocationPrepare(head, parts.Count, out _))
+            if (head.Length > MaxInfrastructureControlBytes
+                || !ZLinkServiceWireCodec.TryDecodeServiceRecord(head, parts.Count, out var wire, out _))
                 return false;
-            command = ServiceWireConstants.Command.RelocationPrepare;
-            return true;
+            command = (ServiceWireConstants.Command)wire.CommandCase;
+            return wire.RelocationPrepare is not null
+                || ZLinkServiceWireCodec.TryProjectRouteAdmission(wire, out _);
         }
         return parts.Count <= MaxInfrastructureControlParts
             && ZLinkServiceWireCodec.TryDecodePrefix(
@@ -7061,17 +7063,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         head.Length >= 2
         && head[0] == ServiceWireConstants.Magic0
         && head[1] == ServiceWireConstants.Magic1;
-
-    private static bool TryReadRelocationPrepare(
-        ReadOnlySpan<byte> head,
-        int frameCount,
-        out ZLinkServiceWireCodec.RelocationPrepareRecord prepare
-    )
-    {
-        prepare = null!;
-        return head.Length <= MaxInfrastructureControlBytes
-            && ZLinkServiceWireCodec.TryDecodeRelocationPrepare(head, frameCount, out prepare, out _);
-    }
 
     private static bool TryGetInfrastructureControlCommand(
         IReadOnlyList<ReadOnlyMemory<byte>> parts,
@@ -7196,9 +7187,25 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         IReadOnlyList<Message> parts,
         ReadOnlySpan<byte> head,
         Func<ReplyOperation> captureNativeReply,
-        Func<SendOperation> captureSourceSend
+        Func<SendOperation> captureSourceSend,
+        Pb.ServiceRecord? wire = null
     )
     {
+        if (wire is not null)
+        {
+            if (!ZLinkServiceWireCodec.TryProjectRouteAdmission(wire, out var admission))
+                return false;
+            var command = (ServiceWireConstants.Command)wire.CommandCase;
+            ProcessAdmission(
+                sourceRid,
+                routeGeneration,
+                command,
+                admission,
+                command == ServiceWireConstants.Command.Hello ? captureSourceSend() : null
+            );
+            return true;
+        }
+
         if (head[3] == (byte)ServiceWireConstants.Command.Reject)
         {
             if (parts.Count != 1)
@@ -7340,24 +7347,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (ZLinkServiceWireCodec.TryDecodeLiveness(head, out var liveness, out _))
         {
             ProcessLiveness(sourceRid, replyToken, liveness);
-            return true;
-        }
-        if (
-            ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                head,
-                out var admissionCommand,
-                out var admission,
-                out _
-            )
-        )
-        {
-            ProcessAdmission(
-                sourceRid,
-                routeGeneration,
-                admissionCommand,
-                admission,
-                admissionCommand == ServiceWireConstants.Command.Hello ? captureSourceSend() : null
-            );
             return true;
         }
         if (ZLinkServiceWireCodec.TryDecodeReply(head, out var reply, out _))
@@ -7561,21 +7550,44 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var head = received.Parts[0].AsReadOnlySpan();
         if (!HasLegacyServiceMagic(head))
         {
-            if (!TryClaimIngressSource(
-                    sourceRid,
-                    received.RouteGeneration,
-                    ServiceWireConstants.Command.RelocationPrepare,
-                    out var prepareSourceGeneration
-                ))
-                return false;
-            if (received.MessageType != ReceivedMessageType.Request
-                || received.ReplyToken is null
-                || !TryReadRelocationPrepare(head, received.Parts.Count, out var prepare))
+            if (head.Length > MaxInfrastructureControlBytes)
             {
-                RejectProtocolRecord(received, sourceRid);
+                if (TryClaimIngressSource(sourceRid, received.RouteGeneration, default, out _))
+                    RejectProtocolRecord(received, sourceRid);
                 return false;
             }
-            ProcessRelocationPrepare(sourceRid, prepareSourceGeneration, received.Reply(), prepare);
+            if (!ZLinkServiceWireCodec.TryDecodeServiceRecord(head, received.Parts.Count, out var wire, out _))
+            {
+                if (TryClaimIngressSource(sourceRid, received.RouteGeneration,
+                    (ServiceWireConstants.Command)(wire?.CommandCase ?? default), out _))
+                    RejectProtocolRecord(received, sourceRid);
+                return false;
+            }
+
+            var command = (ServiceWireConstants.Command)wire.CommandCase;
+            if (!TryClaimIngressSource(sourceRid, received.RouteGeneration, command, out var generation))
+                return false;
+
+            if (wire.RelocationPrepare is { } prepare
+                && received.MessageType == ReceivedMessageType.Request
+                && received.ReplyToken is not null)
+            {
+                ProcessRelocationPrepare(
+                    sourceRid, generation, received.Reply(), ZLinkServiceWireCodec.ProjectRelocationPrepare(prepare)
+                );
+            }
+            else if (!ProcessInfrastructureControl(
+                sourceRid,
+                received.RouteGeneration,
+                generation,
+                received.ReplyToken,
+                received.Parts,
+                head,
+                received.Reply,
+                received.Send,
+                wire
+            ))
+                RejectProtocolRecord(received, sourceRid);
             return false;
         }
         var validPrefix = ZLinkServiceWireCodec.TryDecodePrefix(
@@ -14195,10 +14207,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             && !_peersByRid.ContainsKey(target);
 
     private static bool IsValidControlHead(ServiceWireConstants.Command command, byte[] head) =>
-        TryGetInfrastructureControlCommand([head], out var encodedCommand)
-        && encodedCommand == command
-        && IsInfrastructureControlFrameShape(command, 1)
-        && IsWithinInfrastructureControlBounds([head], command);
+        command is ServiceWireConstants.Command.Hello or ServiceWireConstants.Command.Admit or ServiceWireConstants.Command.Update
+            ? head.Length > 0 && head.Length <= MaxInfrastructureControlBytes
+            : TryGetInfrastructureControlCommand([head], out var encodedCommand)
+                && encodedCommand == command
+                && IsInfrastructureControlFrameShape(command, 1)
+                && IsWithinInfrastructureControlBounds([head], command);
 
     private void RetireHelloSubmissions(RoutingId target, ulong? routeGeneration = null) =>
         RunInboundOperationState(() =>

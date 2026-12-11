@@ -1,4 +1,5 @@
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Service;
 
@@ -17,17 +18,6 @@ internal enum ZLinkServiceConnectionDirection
 
 internal static class ZLinkServiceAdmissionGuard
 {
-    private static readonly HashSet<byte> MutableExtensionFields =
-    [
-        (byte)ServiceWireConstants.DescriptorExtensionField.RuntimeState,
-        (byte)ServiceWireConstants.DescriptorExtensionField.MaintenanceWave,
-        (byte)ServiceWireConstants.DescriptorExtensionField.PlacementWeight,
-        (byte)ServiceWireConstants.DescriptorExtensionField.ActiveCapacityLimit,
-        (byte)ServiceWireConstants.DescriptorExtensionField.PendingCapacityLimit,
-        (byte)ServiceWireConstants.DescriptorExtensionField.ActiveCapacityUsed,
-        (byte)ServiceWireConstants.DescriptorExtensionField.PendingCapacityUsed,
-    ];
-
     internal static ZLinkServiceAdmissionDecision Evaluate(
         ZLinkServiceWireCodec.AdmissionRecord? current,
         ServiceWireConstants.Command command,
@@ -48,7 +38,7 @@ internal static class ZLinkServiceAdmissionGuard
         if (incoming.DescriptorRevision < existing.DescriptorRevision)
             return ZLinkServiceAdmissionDecision.Reject;
         if (incoming.DescriptorRevision == existing.DescriptorRevision)
-            return incoming.DescriptorBytes.AsSpan().SequenceEqual(existing.DescriptorBytes)
+            return Equals(incoming.Descriptor, existing.Descriptor)
                 ? ZLinkServiceAdmissionDecision.Idempotent
                 : ZLinkServiceAdmissionDecision.Reject;
         if (command != ServiceWireConstants.Command.Update)
@@ -115,7 +105,6 @@ internal static class ZLinkServiceAdmissionGuard
             || existing.ObjectRole != incoming.ObjectRole
             || existing.ApplicationVersion != incoming.ApplicationVersion
             || existing.Channels.Count != incoming.Channels.Count
-            || existing.ExtensionFields.Count != incoming.ExtensionFields.Count
         )
             return false;
 
@@ -123,19 +112,25 @@ internal static class ZLinkServiceAdmissionGuard
             if (!incoming.Channels.ContainsKey(channel))
                 return false;
 
-        foreach (var (id, value) in existing.ExtensionFields)
-        {
-            if (MutableExtensionFields.Contains(id))
-                continue;
-            if (
-                !incoming.ExtensionFields.TryGetValue(id, out var candidate)
-                || !value.AsSpan().SequenceEqual(candidate)
-            )
-                return false;
-        }
-
-        return incoming.ExtensionFields.Keys.All(id =>
-            MutableExtensionFields.Contains(id) || existing.ExtensionFields.ContainsKey(id)
+        return Equals(
+            ImmutableExtension(existing.Descriptor?.Extension),
+            ImmutableExtension(incoming.Descriptor?.Extension)
         );
+    }
+
+    private static Pb.DescriptorExtension? ImmutableExtension(Pb.DescriptorExtension? source)
+    {
+        if (source is null)
+            return null;
+
+        var result = source.Clone();
+        result.RuntimeState = Pb.RuntimeState.Unspecified;
+        result.ClearMaintenanceWave();
+        result.ClearPlacementWeight();
+        result.ActiveCapacityLimit = 0;
+        result.ClearPendingCapacityLimit();
+        result.ClearActiveCapacityUsed();
+        result.ClearPendingCapacityUsed();
+        return result;
     }
 }

@@ -41,8 +41,7 @@ public sealed class MeshChannelSelectionHotPathTests
             0,
             0,
             0,
-            new Dictionary<byte, byte[]>(),
-            []
+            null
         );
         Action<
             RoutingId,

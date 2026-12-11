@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
@@ -17,6 +18,8 @@ using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -653,9 +656,10 @@ public sealed class ServiceRuntimeFoundationTests
             channels
         );
 
-        var lifecycleOffset =
-            10 + 1 + "orders"u8.Length + 1 + ZLinkServiceSecurityIdentity.Plaintext.Length;
-        Assert.Equal(17UL, BinaryPrimitives.ReadUInt64BigEndian(encoded.AsSpan(lifecycleOffset)));
+        var wire = Pb.ServiceRecord.Parser.ParseFrom(encoded);
+        Assert.Equal(2U, wire.Hello.WireMajor);
+        Assert.Equal(17UL, wire.Hello.Admission.Case1.RouteMesh.LifecycleGeneration);
+        Assert.Equal(encoded, wire.ToByteArray());
 
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeRouteAdmission(
@@ -682,7 +686,15 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.Equal(128U, admission.PendingCapacityLimit);
         Assert.Equal(0U, admission.ActiveCapacityUsed);
         Assert.Equal(0U, admission.PendingCapacityUsed);
-        Assert.Equal(new byte[] { 1, 2, 6, 7, 8, 9, 10, 11, 12 }, admission.ExtensionFields.Keys);
+        var extension = admission.Descriptor!.Extension;
+        Assert.True(extension.HasApplicationVersion);
+        Assert.Empty(extension.SpotTypes.Items);
+        Assert.Empty(extension.StatefulCapabilities.Items);
+        Assert.Equal("framework-service-v15", Assert.Single(extension.ProtocolCapabilities.Items));
+        Assert.True(extension.HasPlacementWeight);
+        Assert.True(extension.HasPendingCapacityLimit);
+        Assert.True(extension.HasActiveCapacityUsed);
+        Assert.True(extension.HasPendingCapacityUsed);
         Assert.Equal(
             encoded,
             ZLinkServiceWireCodec.EncodeRouteAdmission(
@@ -710,7 +722,12 @@ public sealed class ServiceRuntimeFoundationTests
             23,
             new Dictionary<string, uint>(StringComparer.Ordinal) { ["worker"] = 75 }
         );
-        var extended = AppendDescriptorExtension(encoded, 13, [0xaa, 0xbb]);
+        var original = Pb.ServiceRecord.Parser.ParseFrom(encoded);
+        var descriptor = original.Hello.Admission.Case1.RouteMesh;
+        // Field 13 is unknown to DescriptorExtension. Its wire type is length-delimited.
+        var extendedBytes = descriptor.Extension.ToByteArray().Concat(new byte[] { 0x6a, 2, 0xaa, 0xbb }).ToArray();
+        descriptor.Extension = Pb.DescriptorExtension.Parser.ParseFrom(extendedBytes);
+        var extended = original.ToByteArray();
 
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeRouteAdmission(
@@ -721,8 +738,9 @@ public sealed class ServiceRuntimeFoundationTests
             )
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
-        Assert.Equal(new byte[] { 0xaa, 0xbb }, admission.ExtensionFields[13]);
-        Assert.Equal(extended.AsSpan(10).ToArray(), admission.DescriptorBytes);
+        Assert.Equal(extendedBytes, admission.Descriptor!.Extension.ToByteArray());
+        Assert.Equal(descriptor.ToByteArray(), admission.Descriptor.ToByteArray());
+        Assert.Equal(extended, ZLinkServiceWireCodec.EncodeRouteAdmission(ServiceWireConstants.Command.Hello, admission));
     }
 
     [Fact]
@@ -4223,44 +4241,6 @@ public sealed class ServiceRuntimeFoundationTests
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
         return admission;
-    }
-
-    private static byte[] AppendDescriptorExtension(
-        byte[] encoded,
-        byte id,
-        ReadOnlySpan<byte> value
-    )
-    {
-        var offset = 10;
-        offset += 1 + encoded[offset];
-        offset += 1 + encoded[offset];
-        offset += sizeof(ulong) + sizeof(ulong);
-        var endpointLength = BinaryPrimitives.ReadUInt16BigEndian(encoded.AsSpan(offset));
-        offset += sizeof(ushort) + endpointLength;
-        var channelCount = BinaryPrimitives.ReadUInt16BigEndian(encoded.AsSpan(offset));
-        offset += sizeof(ushort);
-        for (var index = 0; index < channelCount; index++)
-        {
-            offset += 1 + encoded[offset];
-            offset += sizeof(uint);
-        }
-
-        var previousLength = BinaryPrimitives.ReadUInt32BigEndian(encoded.AsSpan(offset));
-        var result = new byte[encoded.Length + 1 + sizeof(uint) + value.Length];
-        encoded.CopyTo(result, 0);
-        BinaryPrimitives.WriteUInt32BigEndian(
-            result.AsSpan(offset),
-            checked(previousLength + (uint)(1 + sizeof(uint) + value.Length))
-        );
-        var tail = encoded.Length;
-        result[tail] = id;
-        BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(tail + 1), checked((uint)value.Length));
-        value.CopyTo(result.AsSpan(tail + 1 + sizeof(uint)));
-        BinaryPrimitives.WriteUInt32BigEndian(
-            result.AsSpan(6),
-            checked((uint)(result.Length - 10))
-        );
-        return result;
     }
 
     private static int FindSequence(byte[] bytes, ReadOnlySpan<byte> sequence)

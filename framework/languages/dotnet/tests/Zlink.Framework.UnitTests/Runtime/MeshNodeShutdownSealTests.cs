@@ -2270,8 +2270,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             0,
             0,
             0,
-            new Dictionary<byte, byte[]>(),
-            []
+            null
         );
         node.ApplySelectedRoutes([new RouterRoute(rid, 12)]);
         node.ProcessAdmissionCore(rid, 12UL, ServiceWireConstants.Command.Hello, wrongMesh, null);
