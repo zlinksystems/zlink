@@ -565,7 +565,7 @@ public sealed class PostgresqlStoreTests : PostgresqlTestBase
         await VerifyReadOnlyOperations(options);
     }
 
-    private static async Task VerifyReadOnlyOperations(ZLinkPostgresqlLocationOptions options)
+    internal static async Task VerifyReadOnlyOperations(ZLinkPostgresqlLocationOptions options)
     {
         await using var store = new ZLinkPostgresqlLocationStore(options);
         await using var relocation = new ZLinkPostgresqlRelocationStore(options);

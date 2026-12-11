@@ -153,31 +153,6 @@ public sealed class PostgresqlAdminProcessTests
         Assert.Equal(0L, (await ReadNamespaceAsync(scope)).ClockRows);
     }
 
-    // 08-location-store-postgresql.ko.md:197,321-324.
-    [SkippableTheory]
-    [InlineData("init")]
-    [InlineData("cleanup")]
-    [InlineData("run")]
-    public async Task StandbyInRecoveryExitsFour(string command)
-    {
-        var standby = Environment.GetEnvironmentVariable(
-            "ZLINK_POSTGRESQL_STANDBY_CONNECTION_STRING"
-        );
-        Skip.If(
-            string.IsNullOrWhiteSpace(standby),
-            "A PostgreSQL standby in recovery is required."
-        );
-        await using var standbyConnection = new NpgsqlConnection(standby);
-        await standbyConnection.OpenAsync();
-        await using var check = new NpgsqlCommand("SELECT pg_is_in_recovery()", standbyConnection);
-        Assert.Equal(true, await check.ExecuteScalarAsync());
-        await using var scope = await NewScope();
-        await scope.WriteConfigAsync(standby);
-        using var timeout = new CancellationTokenSource(ProcessWait);
-        var result = await scope.RunAsync(command, cancellationToken: timeout.Token);
-        Assert.Equal(4, result.ExitCode);
-    }
-
     // 08-location-store-postgresql.ko.md:187-189.
     [SkippableFact]
     public async Task RunReportsDatabaseDisconnectAndResumesClockUpdates()

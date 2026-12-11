@@ -1,201 +1,284 @@
+using System.Diagnostics;
+using System.Globalization;
+using Npgsql;
 using Xunit;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Locations.Postgresql;
+using Zlink.Framework.Tests;
 
 namespace Zlink.Framework.Locations.Postgresql.Tests;
 
 [Collection("postgresql")]
-public sealed class PostgresqlFailoverTests : PostgresqlTestBase
+[Trait("Category", "PostgresqlFailover")]
+public sealed class PostgresqlFailoverTests
 {
-    protected override string? ConnectionString =>
-        Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_FAILOVER_TEST") == "1"
-            ? Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_PRIMARY_CONNECTION_STRING")
-            : null;
-
-    private ZLinkPostgresqlLocationOptions Options(string name, int timeout = 5000) =>
-        new()
-        {
-            ConnectionString = Environment.GetEnvironmentVariable(name)!,
-            Schema = Database.Schema,
-            Namespace = Database.Namespace,
-            OperationTimeout = TimeSpan.FromMilliseconds(timeout),
-        };
-
-    private static void RequireCluster() =>
-        Skip.If(
-            Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_FAILOVER_TEST") != "1",
-            "The synchronous PostgreSQL test cluster is not configured."
-        );
-
     [SkippableFact]
-    public async Task StandbyRejectsReadsAndWrites()
+    public async Task PromotionRetainsAcknowledgedVersionAndSequence()
     {
-        RequireCluster();
-        await using var standby = new ZLinkPostgresqlLocationStore(
-            Options("ZLINK_POSTGRESQL_STANDBY_CONNECTION_STRING")
-        );
-        await Assert.ThrowsAsync<IOException>(() =>
-            standby.ReadAsync(new("failover/committed")).AsTask()
-        );
-        await Assert.ThrowsAsync<IOException>(() => standby.WriteAsync(new([], [])).AsTask());
-        await Assert.ThrowsAsync<IOException>(() =>
-            standby.ScanAsync(new("failover/", null, 1)).AsTask()
-        );
-        await using var relocation = new ZLinkPostgresqlRelocationStore(
-            Options("ZLINK_POSTGRESQL_STANDBY_CONNECTION_STRING")
-        );
-        await Assert.ThrowsAsync<IOException>(() =>
-            relocation.ReadAsync(new("failover/blob")).AsTask()
-        );
-        await Assert.ThrowsAsync<IOException>(() =>
-            relocation
-                .PutAsync(new("failover/blob"), "x"u8.ToArray(), TimeSpan.FromMinutes(1))
-                .AsTask()
-        );
-        await Assert.ThrowsAsync<IOException>(() =>
-            relocation.RenewAsync(new("failover/blob"), TimeSpan.FromMinutes(1)).AsTask()
-        );
-        await Assert.ThrowsAsync<IOException>(() =>
-            relocation.DeleteAsync(new("failover/blob")).AsTask()
-        );
-    }
-
-    [SkippableFact]
-    public async Task DisconnectedSynchronousStandbyTimesOut()
-    {
-        RequireCluster();
-        await using var primary = new ZLinkPostgresqlLocationStore(
-            Options("ZLINK_POSTGRESQL_PRIMARY_CONNECTION_STRING", 2000)
-        );
-        await Assert.ThrowsAsync<IOException>(() =>
-            primary
-                .WriteAsync(
-                    new(
-                        [],
-                        [new ZLinkStoreMutation.Put(new("failover/timeout"), "x"u8.ToArray(), null)]
-                    )
-                )
-                .AsTask()
-        );
-    }
-
-    [SkippableFact]
-    public async Task TimedOutCommitIsReconstructedByRead()
-    {
-        RequireCluster();
-        await using var primary = new ZLinkPostgresqlLocationStore(
-            Options("ZLINK_POSTGRESQL_PRIMARY_CONNECTION_STRING")
-        );
-        var read = Assert.IsType<ZLinkStoreReadResult.Found>(
-            await primary.ReadAsync(new("failover/timeout"))
-        );
-        Assert.Equal("x"u8.ToArray(), read.Value.Bytes.ToArray());
-        Assert.StartsWith("p1:", read.Value.Version.Value);
-    }
-
-    [SkippableFact]
-    public async Task PrimaryCommitsToSynchronousStandby()
-    {
-        RequireCluster();
-        await using var primary = new ZLinkPostgresqlLocationStore(
-            Options("ZLINK_POSTGRESQL_PRIMARY_CONNECTION_STRING")
-        );
-        var applied = Assert.IsType<ZLinkStoreWriteResult.Applied>(
-            await primary.WriteAsync(
-                new(
-                    [],
-                    [
-                        new ZLinkStoreMutation.Put(
-                            new("failover/committed"),
-                            "committed"u8.ToArray(),
-                            null
-                        ),
-                    ]
+        await using var cluster = await FailoverCluster.StartAsync();
+        await using var database = await cluster.CreateDatabaseAsync();
+        await using var primary = new ZLinkPostgresqlLocationStore(database.Options());
+        var key = new ZLinkStoreKey("failover/committed");
+        var version = Assert
+            .IsType<ZLinkStoreWriteResult.Applied>(
+                await primary.WriteAsync(
+                    new([], [new ZLinkStoreMutation.Put(key, "committed"u8.ToArray(), null)])
                 )
             )
+            .PutVersions[key];
+
+        await cluster.ControlAsync("stop-primary");
+        await cluster.ControlAsync("promote-standby");
+
+        await using var promoted = new ZLinkPostgresqlLocationStore(
+            cluster.StandbyOptions(database)
         );
-        Assert.Equal(
-            applied.PutVersions[new("failover/committed")],
-            Assert
-                .IsType<ZLinkStoreReadResult.Found>(
-                    await primary.ReadAsync(new("failover/committed"))
+        var found = Assert.IsType<ZLinkStoreReadResult.Found>(await promoted.ReadAsync(key));
+        Assert.Equal("committed"u8.ToArray(), found.Value.Bytes.ToArray());
+        Assert.Equal(version, found.Value.Version);
+
+        var nextKey = new ZLinkStoreKey("failover/after-promotion");
+        var nextVersion = Assert
+            .IsType<ZLinkStoreWriteResult.Applied>(
+                await promoted.WriteAsync(
+                    new([], [new ZLinkStoreMutation.Put(nextKey, "new"u8.ToArray(), null)])
                 )
-                .Value.Version
-        );
+            )
+            .PutVersions[nextKey];
+        Assert.True(VersionNumber(nextVersion) > VersionNumber(version));
     }
 
     [SkippableFact]
     public async Task PrimaryKilledWhileCommitAwaitsApplyReturnsUnknown()
     {
-        RequireCluster();
-        await using var primary = new ZLinkPostgresqlLocationStore(
-            Options("ZLINK_POSTGRESQL_PRIMARY_CONNECTION_STRING", 15000)
-        );
-        await Assert.ThrowsAsync<IOException>(() =>
-            primary
-                .WriteAsync(
-                    new(
-                        [],
-                        [
-                            new ZLinkStoreMutation.Put(
-                                new("failover/unknown"),
-                                "unknown"u8.ToArray(),
-                                null
-                            ),
-                        ]
-                    )
-                )
-                .AsTask()
-        );
-    }
+        await using var cluster = await FailoverCluster.StartAsync();
+        await using var database = await cluster.CreateDatabaseAsync();
+        await cluster.ControlAsync("pause-standby");
 
-    [SkippableFact]
-    public async Task PromotedStoreReconstructsUnknownCommitByRead()
-    {
-        RequireCluster();
-        await using var promoted = new ZLinkPostgresqlLocationStore(
-            Options("ZLINK_POSTGRESQL_STANDBY_CONNECTION_STRING")
-        );
-        var result = await promoted.ReadAsync(new("failover/unknown"));
-        if (result is ZLinkStoreReadResult.Found found)
+        var options = database.Options();
+        options.OperationTimeout = TimeSpan.FromSeconds(15);
+        const string application = "zlink-failover-pending-commit";
+        options.ConnectionString = new NpgsqlConnectionStringBuilder(options.ConnectionString)
         {
-            Assert.Equal("unknown"u8.ToArray(), found.Value.Bytes.ToArray());
-            Assert.StartsWith("p1:", found.Value.Version.Value);
+            ApplicationName = application,
+        }.ConnectionString;
+        await using var primary = new ZLinkPostgresqlLocationStore(options);
+        await using var observer = new NpgsqlConnection(cluster.Primary);
+        await observer.OpenAsync();
+        await using var waiting = new NpgsqlCommand(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=@app AND wait_event='SyncRep' AND query='COMMIT')",
+            observer
+        );
+        waiting.Parameters.AddWithValue("app", application);
+        await using var sequence = new NpgsqlCommand(
+            $"SELECT last_value FROM \"{database.Schema}\".zlink_location_version",
+            observer
+        );
+
+        var key = new ZLinkStoreKey("failover/unknown");
+        var payload = "unknown"u8.ToArray();
+        var started = Stopwatch.StartNew();
+        var write = primary
+            .WriteAsync(new([], [new ZLinkStoreMutation.Put(key, payload, null)]))
+            .AsTask();
+        using var deadline = new CancellationTokenSource(options.OperationTimeout);
+        while (await waiting.ExecuteScalarAsync(deadline.Token) is not true)
+        {
+            Assert.False(
+                write.IsCompleted,
+                "The write ended before COMMIT waited for synchronous apply."
+            );
+            await Task.Delay(20, deadline.Token);
+        }
+        var candidate = new ZLinkStoreVersion(
+            "p1:"
+                + ((long)(await sequence.ExecuteScalarAsync(deadline.Token))!).ToString(
+                    CultureInfo.InvariantCulture
+                )
+        );
+        Assert.False(write.IsCompleted);
+
+        await cluster.ControlAsync("stop-primary");
+        await Assert.ThrowsAsync<IOException>(() => write);
+        Assert.True(
+            started.Elapsed < options.OperationTimeout,
+            "The failure must follow primary loss before the deadline."
+        );
+        await cluster.ControlAsync("promote-standby");
+
+        await using var promoted = new ZLinkPostgresqlLocationStore(
+            cluster.StandbyOptions(database)
+        );
+        var observed = await promoted.ReadAsync(key);
+        var condition = new ZLinkStoreCondition.Version(key, candidate);
+        var replacement = new ZLinkStoreMutation.Put(key, "verified"u8.ToArray(), null);
+        if (observed is ZLinkStoreReadResult.Found found)
+        {
+            Assert.Equal(payload, found.Value.Bytes.ToArray());
+            Assert.Equal(candidate, found.Value.Version);
+            var updated = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                await promoted.WriteAsync(new([condition], [replacement]))
+            );
+            var verified = Assert.IsType<ZLinkStoreReadResult.Found>(await promoted.ReadAsync(key));
+            Assert.Equal("verified"u8.ToArray(), verified.Value.Bytes.ToArray());
+            Assert.Equal(updated.PutVersions[key], verified.Value.Version);
         }
         else
-            Assert.IsType<ZLinkStoreReadResult.Missing>(result);
+        {
+            Assert.IsType<ZLinkStoreReadResult.Missing>(observed);
+            Assert.IsType<ZLinkStoreWriteResult.Conflict>(
+                await promoted.WriteAsync(new([condition], [replacement]))
+            );
+            Assert.IsType<ZLinkStoreReadResult.Missing>(await promoted.ReadAsync(key));
+        }
     }
 
     [SkippableFact]
-    public async Task PromotionRetainsAcknowledgedVersionAndSequence()
+    public async Task StandbyAndReadOnlyServerRejectAllOperations()
     {
-        RequireCluster();
-        var expected = Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_EXPECTED_VERSION")!;
-        await using var promoted = new ZLinkPostgresqlLocationStore(
-            Options("ZLINK_POSTGRESQL_STANDBY_CONNECTION_STRING")
-        );
-        var found = Assert.IsType<ZLinkStoreReadResult.Found>(
-            await promoted.ReadAsync(new("failover/committed"))
-        );
-        Assert.Equal(expected, found.Value.Version.Value);
-        Assert.Equal("committed"u8.ToArray(), found.Value.Bytes.ToArray());
-        var applied = Assert.IsType<ZLinkStoreWriteResult.Applied>(
-            await promoted.WriteAsync(
-                new(
-                    [],
-                    [
-                        new ZLinkStoreMutation.Put(
-                            new("failover/after-promotion"),
-                            "new"u8.ToArray(),
-                            null
-                        ),
-                    ]
-                )
-            )
+        await using var cluster = await FailoverCluster.StartAsync();
+        await using var database = await cluster.CreateDatabaseAsync();
+        await using var standby = new NpgsqlConnection(cluster.Standby);
+        await standby.OpenAsync();
+        await using var recovery = new NpgsqlCommand("SELECT pg_is_in_recovery()", standby);
+        Assert.Equal(true, await recovery.ExecuteScalarAsync());
+        await PostgresqlStoreTests.VerifyReadOnlyOperations(cluster.StandbyOptions(database));
+
+        var readOnly = database.Options();
+        readOnly.ConnectionString = new NpgsqlConnectionStringBuilder(readOnly.ConnectionString)
+        {
+            Options = "-c default_transaction_read_only=on",
+        }.ConnectionString;
+        await PostgresqlStoreTests.VerifyReadOnlyOperations(readOnly);
+
+        await database.WriteConfigAsync(cluster.Standby);
+        foreach (var command in new[] { "init", "cleanup", "run" })
+        {
+            using var timeout = new CancellationTokenSource(PostgresqlAdminProcess.WaitTimeout);
+            var result = await database.RunAsync(command, cancellationToken: timeout.Token);
+            Assert.Equal(4, result.ExitCode);
+        }
+    }
+
+    [SkippableFact]
+    public async Task DisconnectedSynchronousStandbyTimesOut()
+    {
+        await using var cluster = await FailoverCluster.StartAsync();
+        await using var database = await cluster.CreateDatabaseAsync();
+        await cluster.ControlAsync("disconnect-standby");
+
+        var options = database.Options();
+        options.OperationTimeout = TimeSpan.FromSeconds(2);
+        options.ConnectionString = new NpgsqlConnectionStringBuilder(options.ConnectionString)
+        {
+            CommandTimeout = 1,
+        }.ConnectionString;
+        await using var primary = new ZLinkPostgresqlLocationStore(options);
+        var key = new ZLinkStoreKey("failover/timeout");
+        var elapsed = Stopwatch.StartNew();
+        await Assert.ThrowsAsync<IOException>(() =>
+            primary
+                .WriteAsync(new([], [new ZLinkStoreMutation.Put(key, "x"u8.ToArray(), null)]))
+                .AsTask()
         );
         Assert.True(
-            long.Parse(applied.PutVersions[new("failover/after-promotion")].Value.AsSpan(3))
-                > long.Parse(expected.AsSpan(3))
+            elapsed.Elapsed >= options.OperationTimeout,
+            "The write must wait for synchronous apply until the deadline."
         );
+        var found = Assert.IsType<ZLinkStoreReadResult.Found>(await primary.ReadAsync(key));
+        Assert.Equal("x"u8.ToArray(), found.Value.Bytes.ToArray());
+        Assert.True(VersionNumber(found.Value.Version) > 0);
+    }
+
+    private static long VersionNumber(ZLinkStoreVersion version)
+    {
+        Assert.StartsWith("p1:", version.Value);
+        return long.Parse(version.Value.AsSpan(3), CultureInfo.InvariantCulture);
+    }
+
+    private sealed class FailoverCluster(string control, string name) : IAsyncDisposable
+    {
+        private const string ClusterVariable = "ZLINK_POSTGRESQL_FAILOVER_CLUSTER";
+        private static readonly TimeSpan ControlTimeout = TimeSpan.FromMinutes(1);
+        internal string Primary { get; private set; } = null!;
+        internal string Standby { get; private set; } = null!;
+
+        internal static async Task<FailoverCluster> StartAsync()
+        {
+            var control = Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_FAILOVER_CONTROL");
+            Skip.If(
+                string.IsNullOrWhiteSpace(control),
+                "No PostgreSQL failover control command configured."
+            );
+            var prefix = Environment.GetEnvironmentVariable(ClusterVariable) ?? "zlink-pg-failover";
+            var cluster = new FailoverCluster(
+                control!,
+                prefix + "-" + Guid.NewGuid().ToString("N")
+            );
+            try
+            {
+                var connections = await cluster.ControlAsync("reset");
+                var endpoints = connections.Split(
+                    '\n',
+                    StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries
+                );
+                Assert.Equal(2, endpoints.Length);
+                cluster.Primary = endpoints[0];
+                cluster.Standby = endpoints[1];
+                return cluster;
+            }
+            catch
+            {
+                await cluster.DisposeAsync();
+                throw;
+            }
+        }
+
+        internal Task<PostgresqlTestDatabase> CreateDatabaseAsync() =>
+            // Cluster teardown removes data even when the original primary is gone.
+            PostgresqlTestDatabase.CreateAsync(Primary, dropSchemaOnDispose: false);
+
+        internal ZLinkPostgresqlLocationOptions StandbyOptions(PostgresqlTestDatabase database)
+        {
+            var options = database.Options();
+            options.ConnectionString = Standby;
+            return options;
+        }
+
+        internal async Task<string> ControlAsync(string command)
+        {
+            var start = new ProcessStartInfo(control)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                ArgumentList = { command },
+            };
+            start.Environment[ClusterVariable] = name;
+            using var process =
+                Process.Start(start)
+                ?? throw new InvalidOperationException("Could not start failover control.");
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            try
+            {
+                await process.WaitForExitAsync().WaitAsync(ControlTimeout);
+                Assert.True(
+                    process.ExitCode == 0,
+                    $"Failover control {command} exited {process.ExitCode}: {await stderr}"
+                );
+                return await stdout;
+            }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync();
+                }
+            }
+        }
+
+        public async ValueTask DisposeAsync() => await ControlAsync("destroy");
     }
 }

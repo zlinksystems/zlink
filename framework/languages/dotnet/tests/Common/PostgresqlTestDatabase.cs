@@ -9,6 +9,7 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
 {
     private readonly string _connectionString;
     private readonly string _directoryPath;
+    private readonly bool _dropSchemaOnDispose;
     private readonly HashSet<string> _schemas = [];
 
     public string Schema { get; } = "test_" + Guid.NewGuid().ToString("N");
@@ -17,9 +18,10 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
     public string DirectoryPath => _directoryPath;
     public string ConfigPath => Path.Combine(_directoryPath, "config.json");
 
-    private PostgresqlTestDatabase(string connectionString)
+    private PostgresqlTestDatabase(string connectionString, bool dropSchemaOnDispose)
     {
         _connectionString = connectionString;
+        _dropSchemaOnDispose = dropSchemaOnDispose;
         _schemas.Add(Schema);
         _directoryPath = Path.Combine(
             Path.GetTempPath(),
@@ -30,7 +32,8 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
 
     public static async Task<PostgresqlTestDatabase> CreateAsync(
         string? connectionString = null,
-        bool initialize = true
+        bool initialize = true,
+        bool dropSchemaOnDispose = true
     )
     {
         connectionString ??= Environment.GetEnvironmentVariable(
@@ -39,7 +42,7 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new InvalidOperationException("ZLINK_POSTGRESQL_CONNECTION_STRING is required.");
 
-        var database = new PostgresqlTestDatabase(connectionString);
+        var database = new PostgresqlTestDatabase(connectionString, dropSchemaOnDispose);
         if (initialize)
         {
             await database.WriteConfigAsync();
@@ -152,6 +155,8 @@ public sealed class PostgresqlTestDatabase : IAsyncDisposable
     {
         try
         {
+            if (!_dropSchemaOnDispose)
+                return;
             // Dropping the schema needs one short-lived session. Close it before the next test.
             var cleanupConnectionString = new NpgsqlConnectionStringBuilder(_connectionString)
             {
