@@ -210,6 +210,10 @@ void test_disabled_udp_option_set ()
 {
     void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
     for (auto option : udp_options) {
+#ifdef ZLINK_WITH_QUIC_SERVER
+        if (option == ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY)
+            continue; // Readable in a QUIC build (08-stream.ko.md:182).
+#endif
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_NOT_SUPPORTED,
                                zlink_set_stream_option (stream, option, key, sizeof key));
         TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
@@ -217,10 +221,28 @@ void test_disabled_udp_option_set ()
     test_context_socket_close_zero_linger (stream);
 }
 
+#ifdef ZLINK_WITH_QUIC_SERVER
+//  08-stream.ko.md:182: a QUIC server build reports the public maximum, 890.
+void test_quic_max_unreliable_body ()
+{
+    void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
+    uint32_t max_body = 0;
+    size_t size = sizeof max_body;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_get_stream_option (
+      stream, ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY, &max_body, &size));
+    TEST_ASSERT_EQUAL_UINT32 (890, max_body);
+    test_context_socket_close_zero_linger (stream);
+}
+#endif
+
 void test_disabled_udp_option_get ()
 {
     void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
     for (auto option : udp_options) {
+#ifdef ZLINK_WITH_QUIC_SERVER
+        if (option == ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY)
+            continue;
+#endif
         uint8_t output[sizeof key] = {};
         size_t size = sizeof output;
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_NOT_SUPPORTED,
@@ -254,6 +276,9 @@ int main ()
     RUN_TEST (test_disabled_udp_send);
     RUN_TEST (test_disabled_udp_option_set);
     RUN_TEST (test_disabled_udp_option_get);
+#ifdef ZLINK_WITH_QUIC_SERVER
+    RUN_TEST (test_quic_max_unreliable_body);
+#endif
 #endif
     return UNITY_END ();
 }
