@@ -10,10 +10,11 @@ import type {
 import { untilAbort } from './connection';
 import type { Session, StoreConnection } from './connection';
 import { framework } from './framework-internal';
-import { date, failure, readRecord, recordValue } from './storage-format';
+import { date, failure, readRecord, recordValue, repeatableReadOnly } from './storage-format';
 import type { DatabaseRecord } from './storage-format';
 
 const snapshotLifetime = 5 * 60 * 1000;
+const maxSnapshots = 4;
 const expired = { kind: 'expired' } as const;
 
 interface Snapshot {
@@ -52,7 +53,7 @@ export class Snapshots {
         if (entry.expires <= performance.now() || entry.session?.isClosed() === true)
           this.closeEntry(id);
       }
-      if (this.entries.size >= 4) throw failure();
+      if (this.entries.size >= maxSnapshots) throw failure();
       const id = randomUUID().replaceAll('-', '');
       const expires = started + snapshotLifetime;
       const timer = setTimeout(() => this.closeEntry(id), Math.max(0, expires - performance.now()));
@@ -67,8 +68,7 @@ export class Snapshots {
         }
         entry.session = session;
         await this.store.checkPrimary(session, signal);
-        await session.query(signal, 'BEGIN ISOLATION LEVEL REPEATABLE READ');
-        await session.query(signal, 'SET TRANSACTION READ ONLY');
+        await session.query(signal, repeatableReadOnly);
         entry.now = await this.store.now(session, signal);
         return await this.page(id, entry, bytes, Buffer.alloc(0), limit, signal);
       } catch (error) {

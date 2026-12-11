@@ -3,6 +3,7 @@ import { framework } from './framework-internal';
 import { createHash } from 'node:crypto';
 
 export const readCommitted = 'BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED';
+export const repeatableReadOnly = 'BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY';
 export const primaryPredicate =
   "NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'";
 export const acquireLocks =

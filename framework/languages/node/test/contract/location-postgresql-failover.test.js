@@ -176,9 +176,12 @@ test(
 
     await t.test('a timed-out commit can be reconstructed by reading the primary', async () => {
       const observed = await read(f.location, 'timed-out');
-      assert.equal(observed.kind, 'found');
-      assert.equal(Buffer.from(observed.value.bytes).toString(), 'payload');
-      assert.match(observed.value.version.value, /^p1:[1-9][0-9]*$/);
+      // Spec 08 section 11: the timed-out commit outcome is unknown, so the read must be definitive either way.
+      assert.ok(['found', 'missing'].includes(observed.kind), observed.kind);
+      if (observed.kind === 'found') {
+        assert.equal(Buffer.from(observed.value.bytes).toString(), 'payload');
+        assert.match(observed.value.version.value, /^p1:[1-9][0-9]*$/);
+      }
       await f.restoreStandby();
     });
 

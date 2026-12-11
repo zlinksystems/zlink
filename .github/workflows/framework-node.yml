@@ -242,6 +242,11 @@ jobs:
         if: startsWith(matrix.target.name, 'linux-')
         uses: ./.github/actions/test-redis
 
+      # PostgreSQL-backed contract tests fail instead of skipping once the job provides PostgreSQL.
+      - name: Start PostgreSQL for PostgreSQL-backed tests
+        if: startsWith(matrix.target.name, 'linux-')
+        uses: ./.github/actions/test-postgres
+
       # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
       # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared;
       # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the
@@ -267,6 +272,8 @@ jobs:
       # The C++ nightly job owns the live etcd conformance matrix.
       - name: Run Node framework release gate
         working-directory: framework/languages/node
+        env:
+          ZLINK_REQUIRE_PG: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '' }}
         run: npm run verify:ci
 
       # The release gate reports a skipped suite as a pass, so run the connect token tests,
@@ -364,6 +371,11 @@ jobs:
         uses: ./.github/actions/test-redis-cleanup
         with:
           job-status: ${{ job.status }}
+
+      - name: Stop PostgreSQL test container
+        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
+        shell: bash
+        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
 
   framework-node-cross-language:
     if: ${{ !inputs.skip_tests }}

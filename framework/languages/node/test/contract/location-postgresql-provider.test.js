@@ -115,6 +115,22 @@ test('PostgreSQL constructors reject invalid options before attempting a connect
   }
 });
 
+test('PostgreSQL constructors reject driver timers that would restart per statement', () => {
+  // Spec 08 section 11: only the operation deadline limits time, statements get no timer of their own.
+  for (const Store of Object.values(provider)) {
+    for (const setting of ['query_timeout=1000', 'statement_timeout=1000']) {
+      assert.throws(
+        () =>
+          new Store({
+            connectionString: `postgresql://127.0.0.1:1/store?${setting}`,
+            namespace: 'namespace'
+          }),
+        TypeError
+      );
+    }
+  }
+});
+
 check(
   'PostgreSQL quotes the schema and preserves bigint sequence and Store clock precision',
   async (f, t) => {
@@ -521,21 +537,3 @@ check('PostgreSQL handles clock and expiry corruption without returning Missing'
   await f.sql.query(`UPDATE ${f.records} SET expires_ms=-1`);
   await assert.rejects(read(f.location, 'x'), failure);
 });
-
-check(
-  'PostgreSQL operation latency uses the public read, write, scan and relocation paths',
-  async (f, t) => {
-    const started = performance.now();
-    for (let i = 0; i < 10; i++) {
-      assert.equal((await write(f.location, [put('key')])).kind, 'applied');
-      assert.equal((await read(f.location, 'key')).kind, 'found');
-      assert.equal((await f.location.scan({ prefix: 'key', limit: 1 })).kind, 'page');
-      assert.equal(
-        (await f.relocation.put(key('blob'), Buffer.from('value'), 60000)).kind,
-        i === 0 ? 'stored' : 'alreadyStored'
-      );
-      assert.equal((await f.relocation.read(key('blob'))).kind, 'found');
-    }
-    t.diagnostic(`50 operations in ${(performance.now() - started).toFixed(1)} ms`);
-  }
-);

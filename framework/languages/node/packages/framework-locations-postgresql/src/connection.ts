@@ -201,6 +201,15 @@ export class StoreConnection {
         client.host.includes('\0')
       )
         throw new Error();
+      // Spec 08 section 11: only the operation deadline limits time; the driver must not add a timer per statement.
+      const { query_timeout: queryTimeout, statement_timeout: statementTimeout } = (
+        client as unknown as {
+          connectionParameters: { query_timeout?: unknown; statement_timeout?: unknown };
+        }
+      ).connectionParameters;
+      for (const timeout of [queryTimeout, statementTimeout]) {
+        if (timeout !== undefined && timeout !== false) throw new Error();
+      }
     } catch {
       throw new TypeError('Invalid PostgreSQL connection string.');
     }

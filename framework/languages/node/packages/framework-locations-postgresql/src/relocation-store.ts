@@ -46,8 +46,8 @@ export class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStore {
   async read(reference: ZLinkBlobReference, signal?: AbortSignal): Promise<ZLinkBlobReadResult> {
     const key = referenceBytes(reference);
     const store = this.#store;
-    return await this.#run(signal, (session, deadline) =>
-      session.transaction<ZLinkBlobReadResult>(deadline, readCommitted, async () => {
+    return await store.run(signal, (deadline) =>
+      store.withSession(deadline, async (session) => {
         const { rows } = await session.query<{
           now_ms: string;
           payload: Buffer | null;
@@ -63,10 +63,10 @@ export class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStore {
         const now = time(row.now_ms);
         const expires = row.expires_ms === null ? undefined : time(row.expires_ms);
         if (row.payload === null || expires === undefined || expires <= now) {
-          return rollback({ kind: 'missing', storeNow: date(now) });
+          return { kind: 'missing', storeNow: date(now) };
         }
         if (row.payload.length > framework.ZLINK_RELOCATION_MAX_ENCODED_BLOB_BYTES) throw failure();
-        return rollback({ kind: 'found', bytes: row.payload, ...storeTimes(now, expires) });
+        return { kind: 'found', bytes: row.payload, ...storeTimes(now, expires) };
       })
     );
   }

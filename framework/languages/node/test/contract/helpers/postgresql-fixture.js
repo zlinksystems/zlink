@@ -39,6 +39,17 @@ function parseConnectionString(value) {
   return url.toString();
 }
 
+// ZLINK_REQUIRE_PG=1 (CI) turns a missing connection into a failure; without it local runs skip.
+function hasConnection(t, endpoint) {
+  if (endpoint) return true;
+  const reason = 'ZLINK_POSTGRESQL_CONNECTION_STRING is required for PostgreSQL tests';
+  if (process.env.ZLINK_REQUIRE_PG === '1') {
+    throw new Error(`${reason} when ZLINK_REQUIRE_PG=1`);
+  }
+  t.skip(reason);
+  return false;
+}
+
 function uniqueName(purpose) {
   const label = purpose
     .toLowerCase()
@@ -51,10 +62,7 @@ async function postgresqlFixture(
   t,
   { schema = uniqueName(t.name), endpoint = connectionString, dropSchema = true } = {}
 ) {
-  if (!endpoint) {
-    t.skip('ZLINK_POSTGRESQL_CONNECTION_STRING is required for PostgreSQL SPI tests');
-    return;
-  }
+  if (!hasConnection(t, endpoint)) return;
   const sql = new Pool({ connectionString: endpoint });
   const namespace = uniqueName(t.name);
   const identifier = `"${schema.replaceAll('"', '""')}"`;

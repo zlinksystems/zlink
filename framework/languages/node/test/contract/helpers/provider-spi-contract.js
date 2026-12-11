@@ -33,7 +33,7 @@ const write = (store, mutations, conditions = [], signal) =>
   store.write({ mutations, conditions }, signal);
 const version = (name, expected) => ({ kind: 'version', key: key(name), expected });
 const scan = (store, limit, cursor, prefix = '') => store.scan({ prefix, limit, cursor });
-const failure = Error;
+const failure = (error) => error instanceof Error && isStoreFailure(error);
 const expiryRetentionMs = 1000;
 const liveRetentionMs = 10000;
 const maximumStoreTime = Number(MAX_TIME_MS);
