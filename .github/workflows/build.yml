@@ -553,9 +553,14 @@ jobs:
           path: core/dist/linux-arm64/
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
-  build-macos-arm64:
-    name: Build macOS ARM64 (Apple Silicon)
-    runs-on: macos-15
+  # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel label
+  # (macos-15-intel, x86_64, Xcode 16.4) is assigned and cannot execute arm64 binaries. So the macOS code paths
+  # are tested here on x86_64, and the arm64 package is cross built on the Intel runner (build-macos-arm64
+  # below) and only checked by architecture and symbols. arm64 execution tests (memory ordering etc.) stay with
+  # build-linux-arm64 (Linux ARM64). Return both jobs to macos-15 (arm64 build + tests) once it is assigned again.
+  test-macos-x86_64:
+    name: Test macOS x86_64 (Intel runner)
+    runs-on: macos-15-intel
     needs: read-versions
     steps:
       - name: Checkout repository
@@ -570,8 +575,8 @@ jobs:
 
       - name: Build libzlink and the UDP client, then test libzlink
         run: |
-          # Use ARM64 Homebrew for Apple Silicon
-          export OPENSSL_ROOT_DIR=$(/opt/homebrew/bin/brew --prefix openssl@3)
+          # Intel Homebrew (x86_64) lives under /usr/local
+          export OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)
           echo "Using OpenSSL from $OPENSSL_ROOT_DIR"
           export CMAKE_PREFIX_PATH=$OPENSSL_ROOT_DIR
           export LDFLAGS="-L$OPENSSL_ROOT_DIR/lib"
@@ -580,8 +585,81 @@ jobs:
           export ZLINK_CTEST_EXCLUDE_REGEX='^(test_multi_dealer_dealer_benchmark_process|test_multi_pubsub_benchmark_process|test_multi_spot_benchmark_process|test_multi_stream_benchmark_process|test_single_pair_benchmark_process|test_single_spot_benchmark_process|test_reconnect_options|test_zmp_request_reply|test_stream_send_blocking_wakeup|test_stream_socket_recv_multiclient_ready_regression|test_stream_threadsafe_callback_queue_load|test_stream_threadsafe_recv_queue_load|test_stream_threadsafe_recv_queue_timed_window)$'
           chmod +x ./core/builds/macos/build.sh
           ./core/builds/macos/build.sh \
-            arm64 \
+            x86_64 \
             "ON"
+
+  build-macos-arm64:
+    name: Build macOS ARM64 (Apple Silicon, cross build on the Intel runner)
+    # See test-macos-x86_64 above for why this runs on macos-15-intel; return to macos-15 once it is assigned again.
+    runs-on: macos-15-intel
+    needs: read-versions
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        run: |
+          brew install \
+            cmake \
+            pkg-config
+
+      # The arm64 package links and bundles OpenSSL, which must be arm64; the
+      # Intel Homebrew OpenSSL (/usr/local) is x86_64 and cannot be linked into it.
+      # Take the arm64 Homebrew bottle (a relocatable tarball; brew fetch only
+      # downloads it, nothing is run), unpack it, and point its install names at the
+      # unpacked copy so the linker resolves libssl -> libcrypto. build.sh then
+      # copies both into lib/ and rewrites them to @loader_path, as for x86_64.
+      - name: Fetch arm64 OpenSSL 3
+        run: |
+          set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew fetch --force --bottle-tag=arm64_sequoia openssl@3
+          bottle="$(brew --cache --bottle-tag=arm64_sequoia openssl@3)"
+          root="$RUNNER_TEMP/openssl-arm64"
+          rm -rf "$root"
+          mkdir -p "$root"
+          tar -xzf "$bottle" -C "$root"
+          prefix="$(echo "$root"/openssl@3/*)"
+          test -f "$prefix/lib/libssl.3.dylib" && test -f "$prefix/lib/libcrypto.3.dylib"
+          for lib in "$prefix"/lib/libssl.3.dylib "$prefix"/lib/libcrypto.3.dylib; do
+            install_name_tool -id "$lib" "$lib"
+            while IFS= read -r dep; do
+              case "$dep" in
+                @@HOMEBREW_PREFIX@@/*) install_name_tool -change "$dep" "$prefix/lib/$(basename "$dep")" "$lib" ;;
+              esac
+            done < <(otool -L "$lib" | tail -n +2 | sed 's/^[[:space:]]*//' | cut -d' ' -f1)
+            codesign --force --sign - "$lib"
+          done
+          lipo -archs "$prefix/lib/libssl.3.dylib" "$prefix/lib/libcrypto.3.dylib"
+          echo "ZLINK_ARM64_OPENSSL_ROOT=$prefix" >> "$GITHUB_ENV"
+
+      - name: Cross build libzlink and the UDP client for arm64 (not run)
+        run: |
+          # build.sh refuses an OpenSSL whose arch is not arm64, and skips the
+          # tests and the clean-consumer run (an Intel host cannot execute arm64).
+          export OPENSSL_ROOT_DIR="$ZLINK_ARM64_OPENSSL_ROOT"
+          echo "Using arm64 OpenSSL from $OPENSSL_ROOT_DIR"
+          export CMAKE_PREFIX_PATH=$OPENSSL_ROOT_DIR
+          chmod +x ./core/builds/macos/build.sh
+          ./core/builds/macos/build.sh \
+            arm64 \
+            "OFF"
+
+      - name: Verify the packaged libraries are arm64
+        run: |
+          set -euo pipefail
+          test -f core/dist/macos-arm64/lib/libzlink.a
+          test -f core/dist/macos-arm64/lib/libzlink_udp_client.dylib
+          count=0
+          while IFS= read -r lib; do
+            archs="$(lipo -archs "$lib")"
+            echo "$lib: $archs"
+            [ "$archs" = "arm64" ] || { echo "::error::$lib is '$archs', expected arm64" >&2; exit 1; }
+            count=$((count + 1))
+          done < <(find core/dist/macos-arm64/lib -type f \( -name '*.dylib' -o -name 'libzlink.a' \))
+          # libzlink, libzlink_udp_client, libssl, libcrypto, libzlink.a
+          [ "$count" -ge 5 ] || { echo "::error::expected at least 5 arm64 libraries, found $count" >&2; exit 1; }
+          lipo -info core/dist/macos-arm64/libzlink.dylib
 
       # Same class of problem as build-linux's check, and the same lesson
       # from CI run 34967905036: check for bytecode being present at all,
@@ -707,6 +785,7 @@ jobs:
       - build-windows
       - build-linux
       - build-linux-arm64
+      - test-macos-x86_64
       - build-macos-arm64
       - build-ios
       - build-android
