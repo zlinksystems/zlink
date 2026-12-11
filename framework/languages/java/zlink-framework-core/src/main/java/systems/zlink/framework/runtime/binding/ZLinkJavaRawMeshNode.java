@@ -5579,8 +5579,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         if (!sessionOwnerRouteReady(
                 binding.sessionOwnerNodeRid(), binding.sessionOwnerNodeGeneration())) {
             return CompletableFuture.failedFuture(
-                    new ZlinkSubmitException(
-                            channel < 0 ? SubmitResult.NOT_CONNECTED : SubmitResult.NOT_SUPPORTED));
+                    new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
         }
         List<byte[]> frames =
                 ZLinkBoundSessionPushCodec.encode(
