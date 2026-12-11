@@ -144,28 +144,11 @@ template <typename Buffer> void append_u32 (Buffer &bytes, std::uint32_t value)
     bytes.push_back (static_cast<std::uint8_t> (value & 0xffu));
 }
 
-template <typename Buffer> void append_u16 (Buffer &bytes, std::uint16_t value)
-{
-    bytes.push_back (static_cast<std::uint8_t> ((value >> 8u) & 0xffu));
-    bytes.push_back (static_cast<std::uint8_t> (value & 0xffu));
-}
-
 template <typename Buffer> void append_u64 (Buffer &bytes, std::uint64_t value)
 {
     for (std::size_t index = 0; index < 8; ++index) {
         bytes.push_back (static_cast<std::uint8_t> ((value >> ((7 - index) * 8)) & 0xffu));
     }
-}
-
-std::uint16_t read_u16 (std::span<const std::uint8_t> bytes, std::size_t &offset)
-{
-    if (bytes.size () - offset < 2) {
-        throw service_wire_error_t ("truncated u16 field");
-    }
-    const auto value = static_cast<std::uint16_t> (
-      (static_cast<std::uint16_t> (bytes[offset]) << 8u) | bytes[offset + 1]);
-    offset += 2;
-    return value;
 }
 
 std::uint32_t read_u32 (std::span<const std::uint8_t> bytes, std::size_t &offset)
@@ -254,38 +237,6 @@ read_bytes8 (std::span<const std::uint8_t> bytes, std::size_t &offset, const cha
                                        + static_cast<std::ptrdiff_t> (offset + length));
     offset += length;
     return value;
-}
-
-void append_text16 (std::vector<std::uint8_t> &bytes,
-                    const std::string &value,
-                    const char *field,
-                    std::uint64_t maximum_bytes = blobBytes)
-{
-    if (value.empty () || value.size () > maximum_bytes
-        || !zlink::framework::detail::is_valid_non_nul_utf8 (value)) {
-        throw service_wire_error_t (std::string (field)
-                                    + " must be nonempty bounded UTF-8 without NUL");
-    }
-    append_u16 (bytes, static_cast<std::uint16_t> (value.size ()));
-    bytes.insert (bytes.end (), value.begin (), value.end ());
-}
-
-std::string read_text16 (std::span<const std::uint8_t> bytes,
-                         std::size_t &offset,
-                         const char *field,
-                         std::uint64_t maximum_bytes = blobBytes)
-{
-    const auto length = read_u16 (bytes, offset);
-    if (length == 0 || length > maximum_bytes || bytes.size () - offset < length) {
-        throw service_wire_error_t (std::string ("invalid ") + field);
-    }
-    const auto value_bytes = bytes.subspan (offset, length);
-    if (!zlink::framework::detail::is_valid_non_nul_utf8 (std::string_view (
-          reinterpret_cast<const char *> (value_bytes.data ()), value_bytes.size ()))) {
-        throw service_wire_error_t (std::string ("invalid UTF-8 in ") + field);
-    }
-    offset += length;
-    return std::string (reinterpret_cast<const char *> (value_bytes.data ()), value_bytes.size ());
 }
 
 constexpr std::array descriptor_runtime_states{
@@ -943,20 +894,6 @@ instance_activation_recovery_t decode_instance_activation_recovery (
           recovery.payload_descriptor ().packet_name (),
           recovery.payload_descriptor ().content_type (), copy_bytes (recovery.payload ())};
     return result;
-}
-
-service_wire_header_t decode_header (std::span<const std::uint8_t> bytes)
-{
-    if (bytes.size () < prefix_size) {
-        throw service_wire_error_t ("truncated service wire prefix");
-    }
-    if (bytes[0] != magic[0] || bytes[1] != magic[1]) {
-        throw service_wire_error_t ("invalid service wire magic");
-    }
-    if (bytes[2] != wire_major) {
-        throw service_wire_error_t ("unsupported service wire major");
-    }
-    return service_wire_header_t{static_cast<command> (bytes[3]), bytes[4]};
 }
 
 namespace
@@ -2272,6 +2209,21 @@ zlink::message_t encode_route_mesh_send (std::optional<std::string_view> channel
 }
 namespace
 {
+void write_reply_status (pb::Reply &wire, const reply_header_t &reply)
+{
+    wire.set_correlation (reply.correlation);
+    wire.set_terminal_result (static_cast<pb::RequestTerminalResult> (reply.terminal_result + 1));
+    if (reply.failure_code)
+        wire.set_failure_code (static_cast<pb::FrameworkErrorCode> (reply.failure_code + 1));
+    (void) wire.mutable_tail ()->mutable_otherwise_case ();
+}
+
+reply_header_t read_reply_status (const pb::Reply &wire)
+{
+    return {wire.correlation (), static_cast<std::uint32_t> (wire.terminal_result ()) - 1,
+            wire.has_failure_code () ? static_cast<std::uint32_t> (wire.failure_code ()) - 1 : 0u};
+}
+
 void validate_application_reply (const pb::ServiceRecord &record, command request,
                                  std::size_t frames, std::optional<std::size_t> payload_size,
                                  bool active_binding = true)
@@ -2328,11 +2280,7 @@ std::vector<std::uint8_t> encode_route_mesh_reply (
 {
     pb::ServiceRecord record;
     auto &reply = *record.mutable_reply ();
-    reply.set_correlation (header.correlation);
-    reply.set_terminal_result (static_cast<pb::RequestTerminalResult> (header.terminal_result + 1));
-    if (header.failure_code)
-        reply.set_failure_code (static_cast<pb::FrameworkErrorCode> (header.failure_code + 1));
-    (void) reply.mutable_tail ()->mutable_otherwise_case ();
+    write_reply_status (reply, header);
     if (application) {
         auto &descriptor = *reply.mutable_payload_descriptor ();
         descriptor.set_packet_name (application->packet_name ());
@@ -2347,21 +2295,6 @@ std::vector<std::uint8_t> encode_route_mesh_reply (
 
 namespace
 {
-void write_reply_status (pb::Reply &wire, const reply_header_t &reply)
-{
-    wire.set_correlation (reply.correlation);
-    wire.set_terminal_result (static_cast<pb::RequestTerminalResult> (reply.terminal_result + 1));
-    if (reply.failure_code)
-        wire.set_failure_code (static_cast<pb::FrameworkErrorCode> (reply.failure_code + 1));
-    (void) wire.mutable_tail ()->mutable_otherwise_case ();
-}
-
-reply_header_t read_reply_status (const pb::Reply &wire)
-{
-    return {wire.correlation (), static_cast<std::uint32_t> (wire.terminal_result ()) - 1,
-            wire.has_failure_code () ? static_cast<std::uint32_t> (wire.failure_code ()) - 1 : 0u};
-}
-
 std::vector<std::vector<std::uint8_t>> write_infrastructure_reply_frames (
   pb::ServiceRecord &record, command request, const application_payload_t *payload)
 {
@@ -2451,9 +2384,9 @@ std::vector<std::uint8_t> encode_service_binding_reply (
     return {bytes.begin (), bytes.end ()};
 }
 
-operation_reply_t::operation_reply_t (
-  zlink::message_t reply_head, std::optional<application_payload_t> reply_application) :
-    head (std::move (reply_head)),
+operation_reply_t::operation_reply_t (operation_reply_value_t reply_value,
+                                      std::optional<application_payload_t> reply_application) :
+    value (std::move (reply_value)),
     application (reply_application
                    ? std::make_shared<application_payload_t> (std::move (*reply_application))
                    : nullptr)
@@ -2475,11 +2408,11 @@ operation_reply_t complete_service_infrastructure_reply (
     const auto reply = read_reply_status (wire);
     if (reply.correlation != correlation)
         throw service_wire_error_t ("infrastructure reply correlation does not match");
-    std::vector<std::uint8_t> head;
+    operation_reply_value_t projected = reply;
     switch (request) {
         case command::boundSessionBind: {
             if (!active_binding)
-                return {encode_reply_header_message (correlation, reply.terminal_result, reply.failure_code), {}};
+                break;
             std::optional<stream_bind_reply_tail_t> binding;
             if (wire.tail ().has_case_3 ()) {
                 const auto &tail = wire.tail ().case_3 ();
@@ -2488,46 +2421,40 @@ operation_reply_t complete_service_infrastructure_reply (
             } else if (wire.tail ().has_case_4 ()) {
                 binding = stream_bind_reply_tail_t{0, 0, wire.tail ().case_4 ().rejection_message ()};
             }
-            return {zlink::message_t::from (encode_stream_bind_reply (
-              correlation, reply.terminal_result, reply.failure_code, std::move (binding))), {}};
+            projected = stream_bind_reply_t{reply, std::move (binding)};
+            break;
         }
         case command::boundSessionClose:
-            head = encode_reply_header (correlation, reply.terminal_result, reply.failure_code);
             break;
         case command::userSpotCreate: {
             const auto &tail = wire.tail ().case_5 ();
             const auto result = reply.terminal_result == 0
               ? static_cast<user_spot_create_result_t> (static_cast<int> (tail.create_result ()) - 1)
               : user_spot_create_result_t::rejected;
-            head = encode_user_spot_create_reply (
-              correlation, reply.terminal_result, reply.failure_code,
-              result, tail.spot_id (), tail.spot_object_generation ());
+            projected = user_spot_create_reply_t{reply, result, tail.spot_id (),
+                                                 tail.spot_object_generation ()};
             break;
         }
         case command::userSpotClose:
-            head = encode_user_spot_close_reply (
-              correlation, reply.terminal_result, reply.failure_code, wire.tail ().case_6 ().closed ());
+            projected = user_spot_close_reply_t{reply, wire.tail ().case_6 ().closed ()};
             break;
         case command::actorCreate: {
             const auto &tail = wire.tail ().case_7 ().creation ();
-            auto result = actor_create_result_t::rejected;
-            std::string actor_id;
-            std::uint64_t generation = 0;
+            actor_create_reply_t created{};
+            created.header = reply;
             if (tail.has_case_1 ()) {
-                result = actor_create_result_t::existing;
-                actor_id = tail.case_1 ().actor_id ();
-                generation = tail.case_1 ().actor_object_generation ();
+                created.result = actor_create_result_t::existing;
+                created.actor_id = tail.case_1 ().actor_id ();
+                created.object_generation = tail.case_1 ().actor_object_generation ();
             } else if (tail.has_case_2 ()) {
-                result = actor_create_result_t::created;
-                actor_id = tail.case_2 ().actor_id ();
-                generation = tail.case_2 ().actor_object_generation ();
+                created.result = actor_create_result_t::created;
+                created.actor_id = tail.case_2 ().actor_id ();
+                created.object_generation = tail.case_2 ().actor_object_generation ();
             }
-            head = encode_actor_create_reply (
-              correlation, reply.terminal_result, reply.failure_code, result,
-              result == actor_create_result_t::rejected
-                ? std::vector<std::uint8_t>{}
-                : std::vector<std::uint8_t>{actor_create_node.begin (), actor_create_node.end ()},
-              actor_id, generation);
+            if (created.result != actor_create_result_t::rejected)
+                created.node_routing_id.assign (actor_create_node.begin (),
+                                                actor_create_node.end ());
+            projected = std::move (created);
             break;
         }
         default:
@@ -2539,7 +2466,7 @@ operation_reply_t complete_service_infrastructure_reply (
         application = application_payload_t::from_service_frame (
           descriptor.packet_name (), descriptor.content_type (), std::move (frames[1]));
     }
-    return {zlink::message_t::from (head), std::move (application)};
+    return {std::move (projected), std::move (application)};
 }
 
 zlink::message_t encode_actor_join_service_reply (
@@ -2641,8 +2568,7 @@ static reply_header_t decode_application_service_reply (command request, std::ui
         throw service_wire_error_t ("successful request reply requires a payload");
     if (descriptor && reply.has_payload_descriptor ())
         *descriptor = {reply.payload_descriptor ().packet_name (), reply.payload_descriptor ().content_type ()};
-    return {reply.correlation (), static_cast<std::uint32_t> (reply.terminal_result ()) - 1,
-            reply.has_failure_code () ? static_cast<std::uint32_t> (reply.failure_code ()) - 1 : 0u};
+    return read_reply_status (reply);
 }
 
 reply_header_t decode_route_mesh_reply (command request, std::uint64_t correlation,
@@ -3320,271 +3246,6 @@ std::uint32_t decode_reject (std::span<const std::uint8_t> bytes)
 {
     const auto record = read_service_control (bytes, command::reject);
     return static_cast<std::uint32_t> (record.reject ().reason ()) - 1;
-}
-
-template <typename Buffer>
-Buffer encode_reply_header_into (std::uint64_t correlation,
-                                 std::uint32_t terminal_result,
-                                 std::uint32_t failure_code)
-{
-    if (correlation == 0) {
-        throw service_wire_error_t ("reply correlation must be nonzero");
-    }
-    if (!valid_terminal_failure (terminal_result,
-                                 static_cast<framework_error_code> (failure_code))) {
-        throw service_wire_error_t ("invalid reply terminal fields: terminal="
-                                    + std::to_string (terminal_result)
-                                    + ", failure=" + std::to_string (failure_code));
-    }
-    auto result = allocate_wire_buffer<Buffer> (reply_header_t::encoded_size);
-    result.insert (result.end (),
-                   {magic[0], magic[1], wire_major, static_cast<std::uint8_t> (command::reply), 0});
-    append_u64 (result, correlation);
-    append_u32 (result, terminal_result);
-    append_u32 (result, failure_code);
-    return result;
-}
-
-std::vector<std::uint8_t> encode_reply_header (std::uint64_t correlation,
-                                               std::uint32_t terminal_result,
-                                               std::uint32_t failure_code)
-{
-    return encode_reply_header_into<std::vector<std::uint8_t>> (correlation, terminal_result,
-                                                                failure_code);
-}
-
-zlink::message_t encode_reply_header_message (std::uint64_t correlation,
-                                              std::uint32_t terminal_result,
-                                              std::uint32_t failure_code)
-{
-    return encode_reply_header_into<native_wire_writer_t> (correlation, terminal_result,
-                                                           failure_code)
-      .take ();
-}
-
-reply_header_t decode_reply_header (std::span<const std::uint8_t> bytes)
-{
-    const auto header = decode_header (bytes);
-    if (header.kind != command::reply || header.flags != 0
-        || bytes.size () < reply_header_t::encoded_size) {
-        throw service_wire_error_t ("invalid reply header");
-    }
-    //  service-wire-v1.schema.json: reply(20).tail -> `request-specific-tail`,
-    //  a conditional-union with NO `bodyLengthType`, so any inline tail bytes
-    //  for the selected case (keyed on the original operation kind, which is
-    //  not recoverable from this generic header) follow immediately after
-    //  failureCode. This generic decoder therefore only requires AT LEAST
-    //  the fixed 16-byte body; trailing bytes belong to the tail and are
-    //  validated by the operation-specific reply decoder, matching
-    //  Node/.NET's decodeReplyHeader semantics.
-    std::size_t offset = prefix_size;
-    const auto correlation = read_u64 (bytes, offset);
-    const auto terminal = read_u32 (bytes, offset);
-    const auto failure = read_u32 (bytes, offset);
-    if (correlation == 0
-        || !valid_terminal_failure (terminal, static_cast<framework_error_code> (failure))) {
-        throw service_wire_error_t (
-          "invalid reply terminal fields: correlation=" + std::to_string (correlation)
-          + ", terminal=" + std::to_string (terminal) + ", failure=" + std::to_string (failure));
-    }
-    return {correlation, terminal, failure};
-}
-
-std::vector<std::uint8_t> encode_stream_bind_reply (std::uint64_t correlation,
-                                                    std::uint32_t terminal_result,
-                                                    std::uint32_t failure_code,
-                                                    std::optional<stream_bind_reply_tail_t> binding)
-{
-    auto bytes = encode_reply_header (correlation, terminal_result, failure_code);
-    if (terminal_result == 0) {
-        if (!binding || binding->rejection_message || binding->binding_generation == 0
-            || binding->authority_owner_generation == 0)
-            throw service_wire_error_t ("stream bind success requires accepted binding fence");
-        append_u64 (bytes, binding->binding_generation);
-        append_u64 (bytes, binding->authority_owner_generation);
-    } else if (terminal_result == static_cast<std::uint32_t> (request_terminal_result::rejected)) {
-        if (!binding || !binding->rejection_message || binding->binding_generation != 0
-            || binding->authority_owner_generation != 0)
-            throw service_wire_error_t ("stream bind rejection requires a content message");
-        append_text16 (bytes, *binding->rejection_message, "stream bind rejection message",
-                       0xffffu);
-    } else if (binding) {
-        throw service_wire_error_t ("stream bind failure cannot contain a success tail");
-    }
-    return bytes;
-}
-
-stream_bind_reply_t decode_stream_bind_reply (std::span<const std::uint8_t> bytes)
-{
-    stream_bind_reply_t reply{decode_reply_header (bytes), std::nullopt};
-    std::size_t offset = reply_header_t::encoded_size;
-    if (reply.header.terminal_result == 0) {
-        const auto generation = read_u64 (bytes, offset);
-        const auto authority = read_u64 (bytes, offset);
-        if (generation == 0 || authority == 0)
-            throw service_wire_error_t ("stream bind success fence must be nonzero");
-        reply.binding = stream_bind_reply_tail_t{generation, authority};
-    } else if (reply.header.terminal_result
-               == static_cast<std::uint32_t> (request_terminal_result::rejected)) {
-        reply.binding = stream_bind_reply_tail_t{
-          0, 0, read_text16 (bytes, offset, "stream bind rejection message", 0xffffu)};
-    }
-    if (offset != bytes.size ())
-        throw service_wire_error_t ("stream bind reply has unexpected tail bytes");
-    return reply;
-}
-
-std::vector<std::uint8_t> encode_user_spot_create_reply (std::uint64_t correlation,
-                                                         std::uint32_t terminal_result,
-                                                         std::uint32_t failure_code,
-                                                         user_spot_create_result_t result,
-                                                         const std::string &spot_id,
-                                                         std::uint64_t object_generation)
-{
-    auto bytes = encode_reply_header (correlation, terminal_result, failure_code);
-    if (terminal_result != 0) {
-        return bytes;
-    }
-    const auto result_value = static_cast<std::uint8_t> (result);
-    if (result_value < static_cast<std::uint8_t> (user_spot_create_result_t::existing)
-        || result_value > static_cast<std::uint8_t> (user_spot_create_result_t::rejected)
-        || object_generation == 0) {
-        throw service_wire_error_t ("invalid User Spot create success reply");
-    }
-    bytes.push_back (result_value);
-    append_text8 (bytes, spot_id, "spot ID");
-    append_u64 (bytes, object_generation);
-    return bytes;
-}
-
-user_spot_create_reply_t decode_user_spot_create_reply (std::span<const std::uint8_t> bytes)
-{
-    if (bytes.size () < prefix_size + 16) {
-        throw service_wire_error_t ("truncated User Spot create reply");
-    }
-    const auto header = decode_reply_header (bytes.first (prefix_size + 16));
-    user_spot_create_reply_t reply;
-    reply.header = header;
-    if (header.terminal_result != 0) {
-        if (bytes.size () != prefix_size + 16) {
-            throw service_wire_error_t ("failed User Spot create reply has a tail");
-        }
-        return reply;
-    }
-    std::size_t offset = prefix_size + 16;
-    if (offset >= bytes.size ()
-        || bytes[offset] < static_cast<std::uint8_t> (user_spot_create_result_t::existing)
-        || bytes[offset] > static_cast<std::uint8_t> (user_spot_create_result_t::rejected)) {
-        throw service_wire_error_t ("invalid User Spot create result");
-    }
-    reply.result = static_cast<user_spot_create_result_t> (bytes[offset++]);
-    reply.spot_id = read_text8 (bytes, offset, "spot ID");
-    reply.object_generation = read_u64 (bytes, offset);
-    if (reply.object_generation == 0 || offset != bytes.size ()) {
-        throw service_wire_error_t ("invalid User Spot create success reply");
-    }
-    return reply;
-}
-
-std::vector<std::uint8_t>
-encode_actor_create_reply (std::uint64_t correlation,
-                           std::uint32_t terminal_result,
-                           std::uint32_t failure_code,
-                           actor_create_result_t result,
-                           const std::vector<std::uint8_t> &node_routing_id,
-                           const std::string &actor_id,
-                           std::uint64_t object_generation)
-{
-    auto bytes = encode_reply_header (correlation, terminal_result, failure_code);
-    if (terminal_result != 0)
-        return bytes;
-    const auto encoded = static_cast<std::uint8_t> (result);
-    if (encoded < static_cast<std::uint8_t> (actor_create_result_t::existing)
-        || encoded > static_cast<std::uint8_t> (actor_create_result_t::rejected))
-        throw service_wire_error_t ("invalid Actor create result");
-    std::vector<std::uint8_t> selected;
-    if (result != actor_create_result_t::rejected) {
-        if (node_routing_id.empty () || actor_id.empty () || object_generation == 0)
-            throw service_wire_error_t ("invalid Actor create success reply");
-        append_bytes8 (selected, node_routing_id, "Actor node RID");
-        append_text8 (selected, actor_id, "actor ID");
-        append_u64 (selected, object_generation);
-    }
-    bytes.push_back (encoded);
-    append_u16 (bytes, static_cast<std::uint16_t> (selected.size ()));
-    bytes.insert (bytes.end (), selected.begin (), selected.end ());
-    return bytes;
-}
-
-actor_create_reply_t decode_actor_create_reply (std::span<const std::uint8_t> bytes)
-{
-    if (bytes.size () < prefix_size + 16)
-        throw service_wire_error_t ("truncated Actor create reply");
-    actor_create_reply_t reply;
-    reply.header = decode_reply_header (bytes.first (prefix_size + 16));
-    if (reply.header.terminal_result != 0) {
-        if (bytes.size () != prefix_size + 16)
-            throw service_wire_error_t ("failed Actor create reply has a tail");
-        return reply;
-    }
-    std::size_t offset = prefix_size + 16;
-    if (offset >= bytes.size ()
-        || bytes[offset] < static_cast<std::uint8_t> (actor_create_result_t::existing)
-        || bytes[offset] > static_cast<std::uint8_t> (actor_create_result_t::rejected))
-        throw service_wire_error_t ("invalid Actor create result");
-    reply.result = static_cast<actor_create_result_t> (bytes[offset++]);
-    const auto selected_length = read_u16 (bytes, offset);
-    if (bytes.size () - offset < selected_length)
-        throw service_wire_error_t ("truncated Actor create selected body");
-    const auto selected = bytes.subspan (offset, selected_length);
-    offset += selected_length;
-    if (offset != bytes.size ())
-        throw service_wire_error_t ("Actor create reply has trailing bytes");
-    std::size_t selected_offset = 0;
-    if (reply.result != actor_create_result_t::rejected) {
-        reply.node_routing_id = read_bytes8 (selected, selected_offset, "Actor node RID");
-        reply.actor_id = read_text8 (selected, selected_offset, "actor ID");
-        reply.object_generation = read_u64 (selected, selected_offset);
-        if (reply.node_routing_id.empty () || reply.actor_id.empty ()
-            || reply.object_generation == 0)
-            throw service_wire_error_t ("invalid Actor create success reply");
-    }
-    if (selected_offset != selected.size ())
-        throw service_wire_error_t ("Actor create selected body has trailing bytes");
-    return reply;
-}
-
-std::vector<std::uint8_t> encode_user_spot_close_reply (std::uint64_t correlation,
-                                                        std::uint32_t terminal_result,
-                                                        std::uint32_t failure_code,
-                                                        bool closed)
-{
-    auto bytes = encode_reply_header (correlation, terminal_result, failure_code);
-    if (terminal_result == 0) {
-        bytes.push_back (closed ? 1 : 0);
-    }
-    return bytes;
-}
-
-user_spot_close_reply_t decode_user_spot_close_reply (std::span<const std::uint8_t> bytes)
-{
-    if (bytes.size () < prefix_size + 16) {
-        throw service_wire_error_t ("truncated User Spot close reply");
-    }
-    const auto header = decode_reply_header (bytes.first (prefix_size + 16));
-    user_spot_close_reply_t reply;
-    reply.header = header;
-    if (header.terminal_result != 0) {
-        if (bytes.size () != prefix_size + 16) {
-            throw service_wire_error_t ("failed User Spot close reply has a tail");
-        }
-        return reply;
-    }
-    if (bytes.size () != prefix_size + 17 || (bytes.back () != 0 && bytes.back () != 1)) {
-        throw service_wire_error_t ("invalid User Spot close success reply");
-    }
-    reply.closed = bytes.back () == 1;
-    return reply;
 }
 
 } // namespace zlink::framework::runtime::protocol

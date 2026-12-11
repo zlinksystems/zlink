@@ -606,10 +606,9 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
              "instance activation reply changed its callback terminal");
     require (!failed_activation_result.second.application,
              "failed instance activation reply carried an invalid payload");
-    const auto failed_activation_header = protocol::decode_reply_header (
-      protocol::message_bytes (failed_activation_result.second.frame.value ()));
-    require (failed_activation_header.terminal_result == 104
-               && failed_activation_header.failure_code == 16,
+    const auto *failed_activation_header = failed_activation_result.second.reply_status ();
+    require (failed_activation_header && failed_activation_header->terminal_result == 104
+               && failed_activation_header->failure_code == 16,
              "failed instance activation reply lost its wire failure");
     require_metric (provider, "zlink.mesh_node.requests.inflight", "updown", "{request}",
                     {{"mesh_name", "metrics-requests"}, {"surface", "instance_spot"}}, 0);
@@ -714,17 +713,16 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
 
     // The following terminal reply on the same route is the ordering barrier
     // for the asynchronously consumed late reply above.
-    std::promise<request_result_t> wire_timeout_promise;
+    std::promise<std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>>
+      wire_timeout_promise;
     auto wire_timeout = wire_timeout_promise.get_future ();
     require (await_task (source.request_to_node (
                remote.node_routing_id, request_payload, 2s,
-               [&wire_timeout_promise] (
-                 foundation::operation_terminal_t terminal,
-                 ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-                   auto native_payload = std::move (completion_payload.value ());
-                   auto payload = native_payload.to_bytes ();
-                   wire_timeout_promise.set_value ({terminal, std::move (payload)});
-               })),
+               foundation::completion_sink_t::with_reply (
+                 [&wire_timeout_promise] (foundation::operation_terminal_t terminal,
+                                          foundation::completion_payload_t payload) {
+                     wire_timeout_promise.set_value ({terminal, std::move (payload)});
+                 }))),
              "wire timeout request was not submitted");
     auto wire_timeout_claim = claim_request (target, mesh::service_mailbox_domain_t::application);
     require (wire_timeout_claim && wire_timeout_claim->records.size () == 1,
@@ -747,8 +745,8 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
     const auto wire_timeout_result = wire_timeout.get ();
     require (wire_timeout_result.first == foundation::operation_terminal_t::transport_failed,
              "wire timeout changed its callback terminal");
-    const auto wire_timeout_header = protocol::decode_reply_header (wire_timeout_result.second);
-    require (wire_timeout_header.terminal_result == 101,
+    const auto *wire_timeout_header = wire_timeout_result.second.reply_status ();
+    require (wire_timeout_header && wire_timeout_header->terminal_result == 101,
              "wire timeout reply lost its terminal result");
     require_metric (provider, "zlink.mesh_node.requests.inflight", "updown", "{request}",
                     {{"mesh_name", "metrics-requests"}, {"surface", "node"}}, 0);

@@ -383,11 +383,9 @@ public_host_runtime_t::request_to_spot_from (std::string source_spot_id,
           [host, operation, completion = std::move (completion), direct_completion] (
             foundation::operation_terminal_t terminal,
             foundation::completion_payload_t completion_payload) mutable {
-              auto payload = std::move (completion_payload.frame.value ());
               if (!direct_completion) {
                   operation.completion->complete (host->decode_operation_completion (
-                    operation, operation_kind_t::none, terminal, std::move (payload), false,
-                    std::move (completion_payload.application)));
+                    operation, operation_kind_t::none, terminal, std::move (completion_payload)));
                   return;
               }
               result_t<std::vector<zlink::message_t>> decoded =
@@ -660,16 +658,11 @@ task_t<void> public_host_runtime_t::register_actor_request (pending_operation_t 
     auto host = shared_from_this ();
     if (!_transport->register_prepared_local_operation (
           *reservation, deadline,
-          foundation::completion_sink_t::with_reply ([host, operation] (auto terminal, foundation::completion_payload_t payload) {
-              if (!payload.frame)
-                  operation.completion->complete (
-                    detail::result_access_t::failure<operation_completion_t> (
-                      payload.frame.exception ()));
-              else
-                  operation.completion->complete (host->decode_operation_completion (
-                    operation, operation_kind_t::none, terminal, std::move (payload.frame.value ()),
-                    false, std::move (payload.application)));
-          }),
+          foundation::completion_sink_t::with_reply (
+            [host, operation] (auto terminal, foundation::completion_payload_t payload) {
+                operation.completion->complete (host->decode_operation_completion (
+                  operation, operation_kind_t::none, terminal, std::move (payload)));
+            }),
           mesh_request_surface_t::actor))
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "Actor request registry is closed");
@@ -723,28 +716,25 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
     public_operation.receiver = {};
     foundation::operation_registry_t::callback_t complete_public;
     if (operation.receiver) {
-        complete_public = [host, public_operation] (auto terminal, auto payload) {
-            // The prepared receiver owns application decoding. This task publishes only
-            // the registry's terminal, including a timeout whose dispatcher ran later.
-            auto record =
-              payload ? host->decode_operation_record (public_operation.id, operation_kind_t::none,
-                                                       terminal, payload.value ())
-                      : detail::result_access_t::failure<receive_record_t> (payload.exception ());
-            public_operation.completion->complete (
-              record
-                ? result_t<operation_completion_t>::success ({record.value (), {}})
-                : detail::result_access_t::failure<operation_completion_t> (record.exception ()));
-        };
+        complete_public = foundation::completion_sink_t::with_reply (
+          [host, public_operation] (auto terminal, auto payload) {
+              // The prepared receiver owns application decoding. This task publishes only
+              // the registry's terminal, including a timeout whose dispatcher ran later.
+              auto record =
+                payload.frame
+                  ? host->decode_operation_record (public_operation.id, operation_kind_t::none,
+                                                   terminal, payload.reply_status ())
+                  : detail::result_access_t::failure<receive_record_t> (payload.frame.exception ());
+              public_operation.completion->complete (
+                record
+                  ? result_t<operation_completion_t>::success ({record.value (), {}})
+                  : detail::result_access_t::failure<operation_completion_t> (record.exception ()));
+          });
     } else {
         complete_public = foundation::completion_sink_t::with_reply (
           [host, public_operation] (auto terminal, foundation::completion_payload_t payload) {
-              public_operation.completion->complete (
-                payload.frame
-                  ? host->decode_operation_completion (
-                      public_operation, operation_kind_t::none, terminal,
-                      std::move (payload.frame.value ()), false, std::move (payload.application))
-                  : detail::result_access_t::failure<operation_completion_t> (
-                      payload.frame.exception ()));
+              public_operation.completion->complete (host->decode_operation_completion (
+                public_operation, operation_kind_t::none, terminal, std::move (payload)));
           });
     }
     auto submission = _transport->request_to_actor (
@@ -761,14 +751,10 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
         ? mesh::raw_mesh_node_owner_t::physical_receiver_t{[host, operation] (auto terminal,
                                                                               auto payload,
                                                                               bool claimed) {
-              operation.receive (
-                payload.frame
-                  ? host->decode_operation_completion (
-                      operation, operation_kind_t::none, terminal, std::move (payload.frame.value ()),
-                      false, std::move (payload.application))
-                  : detail::result_access_t::failure<operation_completion_t> (
-                      payload.frame.exception ()),
-                claimed);
+              operation.receive (host->decode_operation_completion (operation,
+                                                                    operation_kind_t::none,
+                                                                    terminal, std::move (payload)),
+                                 claimed);
           }}
         : mesh::raw_mesh_node_owner_t::physical_receiver_t{},
       operation.registry, deadline);
@@ -821,11 +807,12 @@ try {
     const auto host = shared_from_this ();
     return request_to_node (
       target, std::move (parts), timeout,
-      [host, operation] (foundation::operation_terminal_t terminal,
-                         result_t<zlink::message_t> completion_payload) mutable {
-          host->complete_operation (operation, operation_kind_t::none, terminal,
-                                    std::move (completion_payload.value ()), true);
-      });
+      foundation::completion_sink_t::with_reply (
+        [host, operation] (foundation::operation_terminal_t terminal,
+                           foundation::completion_payload_t payload) {
+            operation.completion->complete (host->decode_operation_completion (
+              operation, operation_kind_t::none, terminal, std::move (payload), true));
+        }));
 }
 catch (...) {
     return task_t<zlink::submit_result_t> (
@@ -880,13 +867,12 @@ public_host_runtime_t::request_to_channel (const std::string &channel_name,
     const auto host = shared_from_this ();
     const auto accepted = co_await _transport->request_to_channel (
       channel_name, encode_application (parts), timeout,
-      [host,
-       operation] (foundation::operation_terminal_t terminal,
-                   ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto payload = std::move (completion_payload.value ());
-          host->complete_operation (operation, operation_kind_t::none, terminal,
-                                    std::move (payload), true);
-      });
+      foundation::completion_sink_t::with_reply (
+        [host, operation] (foundation::operation_terminal_t terminal,
+                           foundation::completion_payload_t payload) {
+            operation.completion->complete (host->decode_operation_completion (
+              operation, operation_kind_t::none, terminal, std::move (payload), true));
+        }));
     co_return submitted (accepted);
 }
 
@@ -1603,10 +1589,10 @@ result_t<receive_record_t>
 public_host_runtime_t::decode_operation_record (call_id_t operation,
                                                 operation_kind_t kind,
                                                 foundation::operation_terminal_t terminal,
-                                                const zlink::message_t &payload) const
+                                                const protocol::reply_header_t *reply) const
 {
     const auto status =
-      messaging::request_failure_mapper_t{}.operation_reply_status (terminal, payload);
+      messaging::request_failure_mapper_t{}.operation_reply_status (terminal, reply);
     if (!status)
         return detail::result_access_t::failure<receive_record_t> (status.exception ());
     receive_record_t record;
@@ -1624,12 +1610,15 @@ result_t<operation_completion_t>
 public_host_runtime_t::decode_operation_completion (const pending_operation_t &operation,
                                                     operation_kind_t kind,
                                                     foundation::operation_terminal_t terminal,
-                                                    zlink::message_t payload,
-                                                    bool service_multipart,
-                                                    std::shared_ptr<const protocol::application_payload_t> application)
+                                                    foundation::completion_payload_t payload,
+                                                    bool service_multipart)
 {
     try {
-        auto decoded_record = decode_operation_record (operation.id, kind, terminal, payload);
+        if (!payload.frame)
+            return detail::result_access_t::failure<operation_completion_t> (
+              payload.frame.exception ());
+        auto decoded_record =
+          decode_operation_record (operation.id, kind, terminal, payload.reply_status ());
         if (!decoded_record) {
             return detail::result_access_t::failure<operation_completion_t> (
               decoded_record.exception ());
@@ -1638,12 +1627,15 @@ public_host_runtime_t::decode_operation_completion (const pending_operation_t &o
         std::vector<zlink::message_t> parts;
         if (record.terminal_result == 0) {
             try {
-                if (application)
-                    parts = protocol::decode_application_parts (*application);
-                else
-                    parts = service_multipart
-                              ? protocol::decode_service_multipart (std::move (payload))
-                              : protocol::decode_application_parts (std::move (payload), capture_flow ());
+                if (payload.application) {
+                    parts = protocol::decode_application_parts (*payload.application);
+                } else {
+                    auto frame = std::move (payload.frame.value ());
+                    parts =
+                      service_multipart
+                        ? protocol::decode_service_multipart (std::move (frame))
+                        : protocol::decode_application_parts (std::move (frame), capture_flow ());
+                }
             }
             catch (const protocol::service_wire_error_t &) {
                 record.terminal_result = static_cast<int> (zlink::request_result_t::protocol_error);
@@ -1656,16 +1648,6 @@ public_host_runtime_t::decode_operation_completion (const pending_operation_t &o
         return result_t<operation_completion_t>::failure (framework_error_kind_t::internal_failure,
                                                           error.what ());
     }
-}
-
-void public_host_runtime_t::complete_operation (const pending_operation_t &operation,
-                                                operation_kind_t kind,
-                                                foundation::operation_terminal_t terminal,
-                                                zlink::message_t payload,
-                                                bool service_multipart)
-{
-    operation.completion->complete (
-      decode_operation_completion (operation, kind, terminal, std::move (payload), service_multipart));
 }
 
 task_t<bool> actor_transfer_token_t::commit (std::uint64_t membership_epoch)

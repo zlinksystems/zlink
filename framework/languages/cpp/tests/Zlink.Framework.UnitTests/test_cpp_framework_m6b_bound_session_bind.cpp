@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/service_record_codec.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/m6b_cases.hpp"
 #include "../support/m6b_host_access.hpp"
@@ -138,9 +139,7 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
                 auto claim = target.native_node ().transport ().mailbox ().try_claim (
                   mesh::service_mailbox_domain_t::infrastructure, 1, 4096);
                 if (claim && claim->records.size () == 1) {
-                    assert (protocol::decode_header (
-                              protocol::message_bytes (claim->records.front ()->parts ().front ()))
-                              .kind
+                    assert (claim->records.front ()->service_header ().kind
                             == protocol::command::boundSessionBind);
                     assert (target.native_node ().transport ().reply_bound_session_bind (
                       (*claim->records.front ()), static_cast<std::uint32_t> (terminal),
@@ -164,27 +163,35 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
     assert (accepted.value ().binding_generation == 19);
     assert (accepted.value ().authority_owner_generation == 11);
     assert (route_resolutions - initial_route_resolutions == 0);
-    const auto success_bytes =
-      protocol::encode_stream_bind_reply (9, 0, 0, protocol::stream_bind_reply_tail_t{19, 11});
-    assert (protocol::decode_stream_bind_reply (success_bytes).binding
-            == (protocol::stream_bind_reply_tail_t{19, 11}));
-    const auto expect_invalid_reply = [] (const auto &bytes) {
+    const auto decode = [] (const std::vector<std::uint8_t> &bytes) {
+        std::vector<zlink::message_t> frames;
+        frames.push_back (zlink::message_t::from (bytes));
+        return std::get<protocol::stream_bind_reply_t> (
+          protocol::complete_service_infrastructure_reply (protocol::command::boundSessionBind, 9,
+                                                           std::move (frames))
+            .value);
+    };
+    const auto success_bytes = protocol::encode_service_binding_reply (
+      {9, 0, 0}, protocol::stream_bind_reply_tail_t{19, 11}, true);
+    assert (decode (success_bytes).binding == (protocol::stream_bind_reply_tail_t{19, 11}));
+    const auto expect_invalid_reply = [&decode] (const auto &bytes) {
         bool rejected = false;
         try {
-            (void) protocol::decode_stream_bind_reply (bytes);
+            (void) decode (bytes);
         }
         catch (const protocol::service_wire_error_t &) {
             rejected = true;
         }
         assert (rejected);
     };
-    expect_invalid_reply (protocol::encode_reply_header (9, 0, 0));
+    expect_invalid_reply (protocol::encode_service_binding_reply ({9, 0, 0}, std::nullopt, false));
     auto extra = success_bytes;
     extra.push_back (0);
     expect_invalid_reply (extra);
-    auto failure_tail = protocol::encode_reply_header (
-      9, static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-      static_cast<std::uint32_t> (protocol::framework_error_code::routeNotConnected));
+    auto failure_tail = protocol::encode_service_binding_reply (
+      {9, static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
+       static_cast<std::uint32_t> (protocol::framework_error_code::routeNotConnected)},
+      std::nullopt, true);
     failure_tail.push_back (0);
     expect_invalid_reply (failure_tail);
 
@@ -283,9 +290,7 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
             auto claim = target.native_node ().transport ().mailbox ().try_claim (
               mesh::service_mailbox_domain_t::infrastructure, 1, 4096);
             if (claim && claim->records.size () == 1) {
-                assert (protocol::decode_header (
-                          protocol::message_bytes (claim->records.front ()->parts ().front ()))
-                          .kind
+                assert (claim->records.front ()->service_header ().kind
                         == protocol::command::boundSessionBind);
                 assert (target.native_node ().transport ().mailbox ().release (*claim));
                 admitted_without_reply = true;
@@ -464,11 +469,11 @@ void verify_bind_handler_rejects_missing_session_owner_descriptor (bool test_sea
       {protocol::bound_session_binding_state_t::active, 17}};
     assert (await_task (source->transport ().request_bound_session_bind (
       local.routing_id ().to_bytes (), bind, 2s,
-      [&] (foundation::operation_terminal_t,
-           ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-          auto payload = std::move (completion_payload.value ());
-          reply = protocol::decode_reply_header (protocol::message_bytes (payload));
-      })));
+      foundation::completion_sink_t::with_reply (
+        [&] (foundation::operation_terminal_t, foundation::completion_payload_t payload) {
+            if (const auto *status = payload.reply_status ())
+                reply = *status;
+        }))));
     while (!reply && std::chrono::steady_clock::now () < deadline) {
         await_task (target->dispatch_ready (discard));
         await_task (source->dispatch_ready (discard));

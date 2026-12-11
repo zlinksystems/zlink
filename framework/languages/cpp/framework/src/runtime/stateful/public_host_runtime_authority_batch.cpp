@@ -967,7 +967,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 co_await _user_spot_terminal_lane.run_task ([&] {
                     const auto now = unix_milliseconds_now ();
                     std::erase_if (_user_spot_terminals, [this, now] (const auto &entry) {
-                        return (!entry.second.header || !entry.second.header.value ().empty ())
+                        return (!entry.second.reply
+                                || !std::holds_alternative<std::monostate> (
+                                  entry.second.reply.value ()))
                                && user_spot_operation_replay_expired (
                                  entry.second.deadline_unix_ms, now,
                                  _options.user_spot_operation_replay_retention);
@@ -981,15 +983,16 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         || cached->request_fingerprint != request_fingerprint)
                         throw protocol::service_wire_error_t (
                           "user spot operation identity was reused with a different request");
-                    if (!cached->header) {
+                    if (!cached->reply) {
                         (void) _transport->reply_user_spot_create (
                           mailbox_record,
                           detail::propagate_failure<protocol::user_spot_create_reply_t> (
-                            cached->header, "User Spot creation failed"),
+                            cached->reply, "User Spot creation failed"),
                           std::nullopt);
                         continue;
                     }
-                    auto reply = protocol::decode_user_spot_create_reply (cached->header.value ());
+                    auto reply =
+                      std::get<protocol::user_spot_create_reply_t> (cached->reply.value ());
                     reply.header.correlation = request.correlation;
                     (void) _transport->reply_user_spot_create (mailbox_record, reply,
                                                                cached->application_reply);
@@ -1019,11 +1022,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       user_spot_terminal_record_t stored{
                         protocol::command::userSpotCreate, request.deadline_unix_ms,
                         request_fingerprint,
-                        outcome ? result_t<std::vector<std::uint8_t>>::success (
-                                    protocol::encode_user_spot_create_reply (
-                                      request.correlation, terminal_result, failure_code, result,
-                                      spot, generation))
-                                : detail::propagate_failure<std::vector<std::uint8_t>> (
+                        outcome ? result_t<user_spot_terminal_record_t::reply_t>::success (reply)
+                                : detail::propagate_failure<user_spot_terminal_record_t::reply_t> (
                                     outcome, "User Spot creation failed"),
                         application_reply};
                       _user_spot_terminal_lane.run_sync ([&] {
@@ -1260,7 +1260,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
             const auto admission = co_await _user_spot_terminal_lane.run_task ([&] {
                 const auto now = unix_milliseconds_now ();
                 std::erase_if (_user_spot_terminals, [this, now] (const auto &entry) {
-                    return (!entry.second.header || !entry.second.header.value ().empty ())
+                    return (!entry.second.reply
+                            || !std::holds_alternative<std::monostate> (
+                              entry.second.reply.value ()))
                            && user_spot_operation_replay_expired (
                              entry.second.deadline_unix_ms, now,
                              _options.user_spot_operation_replay_retention);
@@ -1272,7 +1274,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         throw protocol::service_wire_error_t (
                           "user spot operation identity was reused with a different "
                           "request");
-                    if (found->second.header && found->second.header.value ().empty ()) {
+                    if (found->second.reply
+                        && std::holds_alternative<std::monostate> (found->second.reply.value ())) {
                         found->second.waiting.emplace_back (mailbox_record.reply_source (),
                                                             request.correlation);
                         return admission_t::joined;
@@ -1284,18 +1287,17 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     return admission_t::expired;
                 _user_spot_terminals.insert_or_assign (
                   operation_key,
-                  user_spot_terminal_record_t{protocol::command::userSpotClose,
-                                              request.deadline_unix_ms,
-                                              request_fingerprint,
-                                              result_t<std::vector<std::uint8_t>>::success ({}),
-                                              std::nullopt,
-                                              {}});
+                  user_spot_terminal_record_t{.kind = protocol::command::userSpotClose,
+                                              .deadline_unix_ms = request.deadline_unix_ms,
+                                              .request_fingerprint = request_fingerprint,
+                                              .application_reply = std::nullopt,
+                                              .waiting = {}});
                 return admission_t::start;
             });
             if (admission == admission_t::joined)
                 continue;
             if (admission == admission_t::replay) {
-                auto reply = protocol::decode_user_spot_close_reply (cached->header.value ());
+                auto reply = std::get<protocol::user_spot_close_reply_t> (cached->reply.value ());
                 reply.header.correlation = request.correlation;
                 (void) _transport->reply_user_spot_close (mailbox_record, reply);
                 continue;
@@ -1315,9 +1317,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   waiting;
                 _user_spot_terminal_lane.run_sync ([&] {
                     auto &stored = _user_spot_terminals[operation_key];
-                    stored.header = result_t<std::vector<std::uint8_t>>::success (
-                      protocol::encode_user_spot_close_reply (correlation, terminal_result,
-                                                              failure_code, closed));
+                    stored.reply = result_t<user_spot_terminal_record_t::reply_t>::success (
+                      protocol::user_spot_close_reply_t{
+                        {correlation, terminal_result, failure_code}, closed});
                     waiting = std::exchange (stored.waiting, {});
                 });
                 waiting.emplace (waiting.begin (), reply_source, correlation);

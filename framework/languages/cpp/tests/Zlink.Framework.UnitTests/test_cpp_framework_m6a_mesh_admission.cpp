@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/service_record_codec.hpp"
 #include "../support/m6a_actor_join_request.hpp"
 #include "../support/m6a_actor_create_request.hpp"
 #include "../support/m6a_bound_session_fixture.hpp"
@@ -465,14 +466,14 @@ void verify_durable_attempt_waits_for_admit (protocol::command kind)
         assert (completed.get () == completion_t::timed_out);
     }
     // A new operation on the same unobserved route starts at the ADMIT transition.
-    std::promise<std::pair<completion_t, std::vector<std::uint8_t>>> ready_promise;
+    std::promise<std::pair<completion_t, foundation::completion_payload_t>> ready_promise;
     auto ready_completion = ready_promise.get_future ();
     assert (await_task (source.request_bound_session_bind (
       remote.node_routing_id, bound_session_bind_request (remote, "after-admit"), 2s,
-      [&ready_promise] (completion_t terminal,
-                        ::zlink::framework::result_t<zlink::message_t> payload) {
-          ready_promise.set_value ({terminal, payload.value ().to_bytes ()});
-      })));
+      foundation::completion_sink_t::with_reply (
+        [&ready_promise] (completion_t terminal, foundation::completion_payload_t payload) {
+            ready_promise.set_value ({terminal, std::move (payload)});
+        }))));
     admit_pair (source, target, remote);
     complete_bound_session_bind (source, target, ready_completion, "after-admit");
     source.close ();
@@ -604,15 +605,19 @@ void verify_unadmitted_route (bool repeat_hello)
     while (source.routes_snapshot ().empty () && std::chrono::steady_clock::now () < deadline)
         (void) port.poll (0ms);
     assert (!source.routes_snapshot ().empty ());
+    const auto wire_kind = [] (const zlink::received_t &received) {
+        service::v1::ServiceRecord record;
+        assert (!received.parts ().empty ());
+        assert (protocol::parse_service_record_head (
+          protocol::message_bytes (received.parts ().front ()), record));
+        return static_cast<protocol::command> (record.command_case ());
+    };
     if (repeat_hello) {
         const auto receive_hello = [&] {
             while (std::chrono::steady_clock::now () < deadline) {
                 (void) target.observe_routes ();
                 if (auto record = port.try_receive ()) {
-                    assert (
-                      protocol::decode_header (protocol::message_bytes (record->parts ().front ()))
-                        .kind
-                      == protocol::command::hello);
+                    assert (wire_kind (*record) == protocol::command::hello);
                     return true;
                 }
             }
@@ -660,9 +665,7 @@ void verify_unadmitted_route (bool repeat_hello)
         bool admit_received = false;
         while (!admit_received && std::chrono::steady_clock::now () < deadline)
             if (auto record = port.try_receive ()) {
-                assert (
-                  protocol::decode_header (protocol::message_bytes (record->parts ().front ())).kind
-                  == protocol::command::admit);
+                assert (wire_kind (*record) == protocol::command::admit);
                 admit_received = true;
             }
         assert (admit_received);
@@ -684,9 +687,7 @@ void verify_unadmitted_route (bool repeat_hello)
         bool data_received = false;
         while (!data_received && std::chrono::steady_clock::now () < deadline)
             if (auto record = port.try_receive ()) {
-                const auto kind =
-                  protocol::decode_header (protocol::message_bytes (record->parts ().front ()))
-                    .kind;
+                const auto kind = wire_kind (*record);
                 assert (kind == protocol::command::nodeSend
                         || kind == protocol::command::livenessProbe);
                 data_received = kind == protocol::command::nodeSend;

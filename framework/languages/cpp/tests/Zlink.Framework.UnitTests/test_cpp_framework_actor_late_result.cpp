@@ -134,10 +134,10 @@ struct public_host_runtime_test_access_t
     static void complete (public_host_runtime_t &host,
                           const pending_operation_t &operation,
                           foundation::operation_terminal_t terminal,
-                          result_t<zlink::message_t> payload)
+                          foundation::completion_payload_t payload)
     {
         auto record = host.decode_operation_record (operation.id, operation_kind_t::none, terminal,
-                                                    payload.value ());
+                                                    payload.reply_status ());
         operation.completion->complete (
           record ? result_t<operation_completion_t>::success ({record.value (), {}})
                  : detail::result_access_t::failure<operation_completion_t> (record.exception ()));
@@ -145,11 +145,11 @@ struct public_host_runtime_test_access_t
     static void receive (public_host_runtime_t &host,
                          const pending_operation_t &operation,
                          foundation::operation_terminal_t terminal,
-                         result_t<zlink::message_t> payload,
+                         foundation::completion_payload_t payload,
                          bool claimed)
     {
         operation.receive (host.decode_operation_completion (operation, operation_kind_t::none,
-                                                             terminal, payload.value ()),
+                                                             terminal, std::move (payload)),
                            claimed);
     }
 };
@@ -414,15 +414,16 @@ class late_actor_fixture_t : public testing::Test
             });
         auto public_operation = operation;
         public_operation.receiver = {};
-        auto complete = [this, host = host, operation = std::move (public_operation),
-                         released] (auto terminal, auto payload) {
-            if (released.valid ()) {
-                public_callback_entered.set_value ();
-                released.wait ();
-            }
-            rt::host::public_host_runtime_test_access_t::complete (*host, operation, terminal,
-                                                                   std::move (payload));
-        };
+        auto complete = fd::completion_sink_t::with_reply (
+          [this, host = host, operation = std::move (public_operation), released] (auto terminal,
+                                                                                   auto payload) {
+              if (released.valid ()) {
+                  public_callback_entered.set_value ();
+                  released.wait ();
+              }
+              rt::host::public_host_runtime_test_access_t::complete (*host, operation, terminal,
+                                                                     std::move (payload));
+          });
         if (unadmitted) {
             auto submitting = rt::mesh::raw_mesh_node_owner_test_access_t::submit_unadmitted (
               *unadmitted, registry, std::move (complete), std::move (binding_receiver),

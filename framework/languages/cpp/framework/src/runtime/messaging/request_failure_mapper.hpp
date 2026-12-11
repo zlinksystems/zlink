@@ -14,6 +14,11 @@ namespace zlink
 class message_t;
 }
 
+namespace zlink::framework::runtime::protocol
+{
+struct reply_header_t;
+}
+
 namespace zlink::framework::runtime::messaging
 {
 
@@ -52,7 +57,7 @@ class request_failure_mapper_t
                                                   const std::string &operation_name) const;
     result_t<request_wire_failure_t>
     operation_reply_status (foundation::operation_terminal_t terminal,
-                            const zlink::message_t &payload) const;
+                            const protocol::reply_header_t *reply) const;
     framework_exception_t reply_header_exception (std::uint32_t terminal_result,
                                                   std::uint32_t failure_code,
                                                   const std::string &operation_name) const;
