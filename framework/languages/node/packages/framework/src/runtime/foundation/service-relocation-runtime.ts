@@ -24,13 +24,13 @@ const MAX_RELOCATION_GENERATION = BOUNDS.signed64Max;
 const { RelocationPhase, TimerOverrunPolicyKind } = zlink.framework.service.v1;
 // ZLAU's durable phase ordinals precede the protobuf enum numbering.
 const RELOCATION_PREPARING_PHASE = serviceWireEnumOrdinal(
-  RelocationPhase.RELOCATION_PHASE_PREPARING, 'fromWire', RelocationPhase.RELOCATION_PHASE_PREPARING
+  RelocationPhase.RELOCATION_PHASE_PREPARING, 'fromWire'
 );
 export const RELOCATION_CAPTURED_PHASE = serviceWireEnumOrdinal(
-  RelocationPhase.RELOCATION_PHASE_CAPTURED, 'fromWire', RelocationPhase.RELOCATION_PHASE_PREPARING
+  RelocationPhase.RELOCATION_PHASE_CAPTURED, 'fromWire'
 );
 const RELOCATION_LAST_PHASE = serviceWireEnumOrdinal(
-  RelocationPhase.RELOCATION_PHASE_ABORTED, 'fromWire', RelocationPhase.RELOCATION_PHASE_PREPARING
+  RelocationPhase.RELOCATION_PHASE_ABORTED, 'fromWire'
 );
 
 type RelocationTimerRegistration = RequiredServiceWireFields<

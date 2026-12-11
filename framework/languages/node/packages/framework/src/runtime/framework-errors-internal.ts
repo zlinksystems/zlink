@@ -277,7 +277,7 @@ const FAILURE_MAPPINGS: readonly FailureMapping[] = [
     internalKind: ZLinkFrameworkInternalErrorKind.ActorRouteUnavailable,
     publicKind: ZLinkFrameworkErrorKind.Unavailable,
     internalValue: serviceWireEnumOrdinal(
-      ServiceWireFrameworkErrorCode.routeNotConnected, 'fromWire', ServiceWireFrameworkErrorCode.actorRouteNotFound
+      ServiceWireFrameworkErrorCode.routeNotConnected, 'fromWire'
     )
   },
   {
@@ -366,7 +366,7 @@ export const ZLINK_FRAMEWORK_INTERNAL_ERROR_KIND_VALUES = Object.freeze(
   Object.fromEntries([...INTERNAL_MAPPING].map(([kind, row]) => [
     kind,
     row.internalValue ?? serviceWireEnumOrdinal(
-      row.send!, 'fromWire', ServiceWireFrameworkErrorCode.actorRouteNotFound
+      row.send!, 'fromWire'
     )
   ]))
 ) as Readonly<Record<ZLinkFrameworkInternalErrorKind, number>>;
