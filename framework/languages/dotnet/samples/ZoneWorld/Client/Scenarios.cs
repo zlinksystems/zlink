@@ -2241,7 +2241,7 @@ public static class Scenarios
     private static string Unique(string prefix) => $"{prefix}-{Guid.NewGuid().ToString("n")[..6]}";
 
     private static async ValueTask WaitForRunnerFileAsync(
-        string path,
+        string? path,
         string failure,
         CancellationToken ct
     )
