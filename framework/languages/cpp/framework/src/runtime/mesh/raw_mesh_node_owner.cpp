@@ -1986,6 +1986,22 @@ task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_bound_session_result 
         || record.actor.target_node_generation != local.lifecycle_generation) {
         throw std::invalid_argument ("bound Session send Actor authority source is inconsistent");
     }
+    if (session_owner_routing_id == local.node_routing_id) {
+        // A node is never its own peer; admit the record as the Session owner would on receipt.
+        std::vector<zlink::message_t> parts;
+        parts.push_back (protocol::encode_bound_session_send_message (record));
+        parts.push_back (protocol::encode_application_payload_message (application_payload));
+        const auto admitted = enqueue_received (
+          service_mailbox_record_t::from_parts (
+            "bound-session:" + record.actor.actor_id, service_mailbox_domain_t::application,
+            std::move (parts), local.node_routing_id, std::nullopt, local.lifecycle_generation),
+          raw_mesh_pump_result_t::application);
+        if (admitted == raw_mesh_pump_result_t::application)
+            signal_activity ();
+        co_return admitted == raw_mesh_pump_result_t::application
+          ? zlink::submit_result_t::ok
+          : zlink::submit_result_t::backpressured;
+    }
     co_return co_await send_with_header_result (
       session_owner_routing_id, protocol::encode_bound_session_send_message (record),
       std::move (application_payload), std::move (trace));
