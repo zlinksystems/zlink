@@ -25,7 +25,6 @@ public final class ZLinkCanonicalActorJoinReplyCodec {
     //  relocationStorageProfile.chunkDataMaximumBytes
     //  (service-wire-v1.schema.json:1336) - the application-level bound the
     //  golden fixture notes every runtime reuses for receiveChunkLimitBytes.
-    private static final long CHUNK_DATA_BYTES_BOUND = 67_108_864L;
     public static final int JOIN_RESULT_ACCEPTED = 0;
     public static final int JOIN_RESULT_REJECTED = 1;
 
@@ -107,7 +106,7 @@ public final class ZLinkCanonicalActorJoinReplyCodec {
             SpotRef spot = spotRef(body);
             long membershipEpoch = body.nonzero64("membershipEpoch");
             long receiveChunkLimitBytes = body.u32Unsigned();
-            if (receiveChunkLimitBytes > CHUNK_DATA_BYTES_BOUND) {
+            if (receiveChunkLimitBytes > ServiceWireValidator.BOUNDS.relocationChunkBytes) {
                 throw invalid("receiveChunkLimitBytes bound");
             }
             body.end();
@@ -163,7 +162,7 @@ public final class ZLinkCanonicalActorJoinReplyCodec {
             long receiveChunkLimitBytes =
                     Objects.requireNonNull(tail.receiveChunkLimitBytes(), "receiveChunkLimitBytes");
             if (membershipEpoch == 0) throw invalid("membershipEpoch");
-            if (receiveChunkLimitBytes < 0 || receiveChunkLimitBytes > CHUNK_DATA_BYTES_BOUND) {
+            if (receiveChunkLimitBytes < 0 || receiveChunkLimitBytes > ServiceWireValidator.BOUNDS.relocationChunkBytes) {
                 throw invalid("receiveChunkLimitBytes bound");
             }
             Writer w = new Writer();

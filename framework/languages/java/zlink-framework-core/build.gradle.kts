@@ -75,10 +75,11 @@ val zlinkWireDir = rootProject.extra["zlinkWireDir"] as File
 sourceSets {
     val main by getting {
         java.srcDir(File(zlinkWireDir, "generated/jvm"))
+        java.srcDir(File(zlinkWireDir, "generated/validators/java"))
         resources.srcDir(prepareUdpIssuerResources)
         proto {
             srcDir(File(zlinkWireDir, "schema"))
-            include("channel-header-v1.proto")
+            include("channel-header-v1.proto", "service-wire-v1.proto")
         }
     }
     test {

@@ -71,14 +71,14 @@ public final class ZLinkActorJoinRecoveryCodec {
     private static final String FIELD_TARGET_SPOT_ID = "TargetSpotId";
     private static final String RELOCATION_REFERENCE_PENDING = "pending";
 
-    public static final String PACKET_NAME = "__zlink.actor.routed_join.recovery";
+    public static final String PACKET_NAME = ServiceWireValidator.CONSTANTS.joinRecoveryPacketName;
     public static final String CONTENT_TYPE = "application/x-zlink-actor-routed-join-recovery-v1";
     public static final String RECREATE_CONTENT_TYPE =
-            "application/vnd.zlink.actor-relocation.recreate";
+            ServiceWireValidator.CONSTANTS.joinRelocationRecreateContentType;
     public static final String SNAPSHOT_CONTENT_TYPE =
-            "application/vnd.zlink.actor-relocation.snapshot";
+            ServiceWireValidator.CONSTANTS.joinRelocationSnapshotContentType;
 
-    private static final int MAXIMUM_METADATA_BYTES = 256 * 1024;
+    private static final int MAXIMUM_METADATA_BYTES = (int) ServiceWireValidator.BOUNDS.joinRelocationMetadataBytes;
     private static final long FRAMEWORK_METADATA_RESERVATION_BYTES = 64L * 1024;
     private static final long ACCEPTED_JOURNAL_RESERVATION_BYTES = 16L * 1024 * 1024;
     private static final long SNAPSHOT_STATE_RESERVATION_BYTES = 64L * 1024 * 1024;
