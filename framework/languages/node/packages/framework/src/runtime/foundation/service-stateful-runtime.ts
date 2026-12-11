@@ -2538,17 +2538,20 @@ export class ServiceStatefulRuntime {
           this.replyWire(record, correlation, result.terminalResult, result.failureCode);
           return 'infrastructure';
         }
+        const kind = error instanceof ZLinkFrameworkException
+          ? internalFrameworkErrorKind(error)
+          : undefined;
         if (
           decoded.kind === 'actorSend' &&
           (error instanceof ServiceStaleGenerationError ||
-            (error instanceof ZLinkFrameworkException &&
-              internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.RequestTargetNotFound))
+            kind === ZLinkFrameworkInternalErrorKind.RequestTargetNotFound ||
+            kind === ZLinkFrameworkInternalErrorKind.ActorLocationStale)
         ) {
           this.reportActorIngressRejection(record, decoded, payloadFrame!, error);
+          if (kind === ZLinkFrameworkInternalErrorKind.ActorLocationStale) return 'dropped';
         }
         if (error instanceof ServiceStaleGenerationError) return 'protocolError';
         if (error instanceof ZLinkFrameworkException) {
-          const kind = internalFrameworkErrorKind(error);
           if (
             kind === ZLinkFrameworkInternalErrorKind.RequestTargetNotFound ||
             kind === ZLinkFrameworkInternalErrorKind.SpotMoving ||
@@ -2648,21 +2651,11 @@ export class ServiceStatefulRuntime {
             : this.validateActorFence(record.target);
         if (actor === undefined) return 'infrastructure';
         if (record.boundSession !== undefined) {
-          const binding = this.registry.validateBoundSession(
-            record.target.actor,
-            record.boundSession.bindingGeneration
-          );
-          if (
-            !routingIdsEqual(binding.sessionRid, record.boundSession.sessionRid) ||
-            binding.sessionOwnerNodeRid !== ingress.sourceRoutingId
-          ) {
-            throw new ServiceStaleGenerationError('binding', record.target.actor.actorId);
-          }
           if (
             !this.registry.acceptBoundSessionSequence(
               record.target.actor,
-              record.boundSession.bindingGeneration,
-              record.boundSession.sequence
+              record.boundSession,
+              record.messageFollowHopCount === 0 ? ingress.sourceRoutingId : undefined
             )
           ) {
             const error = new ZLinkFrameworkException(

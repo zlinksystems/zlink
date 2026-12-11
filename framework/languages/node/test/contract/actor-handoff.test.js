@@ -2544,7 +2544,8 @@ test('Java bound ActorSend golden enters the native Actor mailbox once', async (
   const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
   const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
   const { ReceiveKind } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
-  // Produced by Java protobuf ServiceRecord and Java STREAM and multipart codecs.
+  // Java protobuf, STREAM and multipart codecs produced the direct vector
+  // (zlink-wire 334c3ea37d63). protoc encoded the variants from the same schema.
   const parts = [
     Buffer.from('c2016d0a0b090900000000000000100a100022190a056163746f7210031a016e210500000000000000280730082a070a0173100218033a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274', 'hex'),
     Buffer.from('0000000200000010f2010120094163746f72507573680201000000027b7d', 'hex')
@@ -2562,13 +2563,18 @@ test('Java bound ActorSend golden enters the native Actor mailbox once', async (
     actor: target, sessionRid: 's', bindingGeneration: 2n, membershipEpoch: 1n,
     sessionOwnerNodeRid: 'session-owner', sessionOwnerNodeGeneration: 9n
   });
-  const submit = (sourceRoutingId) => ingress({
-    ...decodeRouteMeshIngress(parts, false), sourceRoutingId, parts,
-    applicationJobOwner: { takeInitial: () => ({ close() {} }) }
-  });
+  const submit = (sourceRoutingId, head = parts[0]) => {
+    const frames = [head, parts[1]];
+    return ingress({
+      ...decodeRouteMeshIngress(frames, false), sourceRoutingId, parts: frames,
+      applicationJobOwner: { takeInitial: () => ({ close() {} }) }
+    });
+  };
   assert.equal(await submit('wrong-session-owner'), 'protocolError');
   assert.equal(await submit('session-owner'), 'application');
-  await submit('session-owner');
+  assert.equal(await submit('session-owner'), 'application');
+  const reversed = Buffer.from('c2016d0a0b090900000000000000100a100022190a056163746f7210031a016e210500000000000000280730082a070a0173100218023a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274', 'hex');
+  assert.equal(await submit('session-owner', reversed), 'application');
   assert.equal(mailbox.length, 1);
   const [delivery] = mailbox;
   assert.equal(delivery.stateful.receiveKind, ReceiveKind.ActorSend);
@@ -2583,6 +2589,27 @@ test('Java bound ActorSend golden enters the native Actor mailbox once', async (
   assert.equal(stream.name, 'ActorPush');
   assert.equal(stream.actorSlot, 513);
   assert.equal(payload.toString(), '{}');
+
+  const reports = [];
+  runtime.setDispatchErrorReporter({
+    captureEnabled: () => true,
+    flow: { flowCreationEnabled: () => false },
+    report: (value) => reports.push(value)
+  }, 'mesh');
+  const forwarded = Buffer.from('c2016d0a0b090900000000000000100a100122190a056163746f7210031a016e210500000000000000280730082a070a0173100218043a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274', 'hex');
+  assert.equal(await submit('previous-actor-owner', forwarded), 'application');
+  assert.equal(mailbox.length, 2);
+  assert.deepEqual(mailbox[1].stateful.messageFollowOrigin.boundSession, {
+    sessionRid: 's', bindingGeneration: 2n, sequence: 4n
+  });
+
+  const stale = Buffer.from('c2016d0a0b090900000000000000100a100122190a056163746f7210031a016e210500000000000000280730082a070a0173100118053a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274', 'hex');
+  const otherSession = Buffer.from('c2016d0a0b090900000000000000100a100122190a056163746f7210031a016e210500000000000000280730082a070a0178100218053a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274', 'hex');
+  for (const head of [stale, otherSession]) {
+    assert.equal(await submit('previous-actor-owner', head), 'dropped');
+    assert.equal(reports.at(-1).error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
+    assert.equal(mailbox.length, 2);
+  }
 });
 
 test('positive Message Follow request returns one correlated reply and preserves typed errors', async () => {

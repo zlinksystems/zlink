@@ -1,3 +1,4 @@
+import { createInternalFrameworkException, ZLinkFrameworkInternalErrorKind } from '../framework-errors-internal';
 import {
   ZLINK_MAX_IDENTITY_TEXT_BYTES,
   ZLINK_MAX_ROUTING_ID_BYTES
@@ -459,18 +460,29 @@ export class ServiceStatefulRegistry {
   /** The Actor owner admits each relayed Session sequence once per binding. */
   acceptBoundSessionSequence(
     actor: ServiceActorRef,
-    expectedBindingGeneration: bigint,
-    sequence: bigint
+    tail: {
+      readonly sessionRid: string;
+      readonly bindingGeneration: bigint;
+      readonly sequence: bigint;
+    },
+    directSessionOwner: string | undefined
   ): boolean {
     const entry = this.bindings.get(actorKey(actor));
     if (
       entry === undefined ||
-      entry.binding.actor.generation !== actor.generation ||
-      entry.binding.bindingGeneration !== expectedBindingGeneration ||
-      sequence <= entry.lastAcceptedSequence
+      entry.binding.bindingGeneration !== tail.bindingGeneration ||
+      !routingIdsEqual(entry.binding.sessionRid, tail.sessionRid)
     ) {
-      return false;
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.ActorLocationStale,
+        `Actor '${actor.actorId}' has no current binding for this Session relay.`
+      );
     }
+    if (directSessionOwner !== undefined && entry.binding.sessionOwnerNodeRid !== directSessionOwner) {
+      throw new ServiceStaleGenerationError('binding', actor.actorId);
+    }
+    const { sequence } = tail;
+    if (sequence <= entry.lastAcceptedSequence) return false;
     entry.lastAcceptedSequence = sequence;
     return true;
   }
