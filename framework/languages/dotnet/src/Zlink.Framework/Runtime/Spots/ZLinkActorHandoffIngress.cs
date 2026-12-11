@@ -300,13 +300,13 @@ internal static class ZLinkActorHandoffIngress
             return true;
         }
 
-        var error = matchesBinding
-            ? new ZLinkFrameworkException(ZLinkFrameworkErrorKind.InvalidOperation,
-                $"Actor '{frame.Actor.ActorId}' session relay sequence is stale.")
-            : new ZLinkFrameworkException(ZLinkFrameworkErrorKind.NotFound,
-                $"Actor '{frame.Actor.ActorId}' session relay authority identity is stale.");
+        var errorKind = matchesBinding ? ZLinkFrameworkErrorKind.InvalidOperation
+            : followed ? ZLinkFrameworkErrorKind.Unavailable : ZLinkFrameworkErrorKind.NotFound;
         if (frame.DirectReply is { } reply)
         {
+            var error = new ZLinkFrameworkException(errorKind, matchesBinding
+                ? $"Actor '{frame.Actor.ActorId}' session relay sequence is stale."
+                : $"Actor '{frame.Actor.ActorId}' session relay authority identity is stale.");
             if (matchesBinding && runtime.Flow.DispatchErrorsEnabled)
                 runtime.Flow.TraceDispatchError(new ZLinkDispatchFailure(
                     ZLinkDispatchErrorSurface.StreamSession,
@@ -323,7 +323,7 @@ internal static class ZLinkActorHandoffIngress
             using var message = Message.From(ZLinkActorReply.FromError(error).ToFrame(frame.Header));
             _ = reply([message]);
         }
-        else if (matchesBinding && runtime.Flow.Enabled(ZLinkMessageFlowOutcome.Dropped))
+        else if ((matchesBinding || followed) && runtime.Flow.Enabled(ZLinkMessageFlowOutcome.Dropped))
             runtime.Flow.Trace(new ZLinkMessageFlowEvent(
                 ZLinkMessageFlowOutcome.Dropped,
                 ZLinkDispatchErrorSurface.StreamSession,
@@ -334,7 +334,13 @@ internal static class ZLinkActorHandoffIngress
                 ActorId: frame.Actor.ActorId,
                 Result: ZLinkMessageFlowResult.Dropped,
                 Reason: ZLinkMessageFlowReason.StaleTarget
-            ) { StreamSessionId = frame.SourceSessionRid.ToHex() });
+            )
+            {
+                StreamSessionId = frame.SourceSessionRid.ToHex(),
+                Detail = matchesBinding ? null : errorKind.ToString(),
+                ErrorType = matchesBinding ? null : nameof(ZLinkFrameworkException),
+                ErrorMessage = matchesBinding ? null : $"Actor '{frame.Actor.ActorId}' session relay authority identity is stale.",
+            });
         return false;
     }
 

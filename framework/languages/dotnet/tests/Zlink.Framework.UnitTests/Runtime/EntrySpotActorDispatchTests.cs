@@ -4512,6 +4512,38 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Empty(node.NoBindReplies);
             Assert.Empty(node.ActorSends);
 
+            await DispatchActorPacketAsync(runtime,
+                actorRef.ActorId,
+                actorRef.Generation,
+                actorRef.NodeRid,
+                targetNodeGeneration: 1,
+                authorityOwnerGeneration: 3,
+                ownerLeaseGeneration: 4,
+                authenticatedRelayNodeRid: relayNode,
+                relayNodeRid: relayNode,
+                relayNodeGeneration: 1,
+                sourceNodeRid: relayNode,
+                sourceNodeGeneration: 1,
+                sourceSessionRid: sessionRid,
+                requestSource,
+                staleMetadata,
+                new MeshOperationId(81, 89),
+                messageFollowHopCount: 1,
+                replyRequestId: 0,
+                replyFlags: 0,
+                replyCapability: null,
+                deadlineUnixMs: ulong.MaxValue,
+                ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("followed-stale-bound-send")).ToArray(),
+                Encoding.UTF8.GetBytes("send-body"),
+                CancellationToken.None
+            );
+            var followedDrop = Assert.Single(observer.Events.Where(flow =>
+                flow.PacketName == "followed-stale-bound-send" && flow.Outcome == "dropped"
+            ));
+            Assert.Equal(nameof(ZLinkFrameworkErrorKind.Unavailable), followedDrop.Detail);
+            Assert.Empty(node.NoBindReplies);
+            Assert.Empty(node.ActorSends);
+
             var duplicateSequenceMetadata = ZLinkActorBoundSessionHandoffMetadata.Encode(
                 new ZLinkActorBoundSessionHandoffFence(
                     actorRef.ActorId,
@@ -17607,7 +17639,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 Tag("stream_session_id"),
                 Tag("error_type"),
                 Tag("error_message"),
-                Tag("mesh_name")
+                Tag("mesh_name"),
+                Tag("detail")
             );
             _events.Enqueue(flow);
             _onObserved?.Invoke(flow);
@@ -17650,7 +17683,8 @@ public sealed partial class EntrySpotActorDispatchTests
         string? StreamSessionId,
         string? ErrorType,
         string? ErrorMessage,
-        string? MeshName
+        string? MeshName,
+        string? Detail
     );
 
     private sealed class ThrowingBackendAdapterFactory : IZLinkBackendAdapterFactory
