@@ -466,7 +466,16 @@ public sealed class ServiceWireRelocationCodecTests
         Assert.False(
             ZLinkServiceWireCodec.TryDecodeReplyRelay([.. encoded, 0], out _, out var trailing)
         );
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.TrailingByte, trailing);
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailing);
+
+        var successful = expected with { TerminalResult = 0 };
+        var payload = new byte[] { 0, 0, 0, 1, 0, 0, 0, 1, 9 };
+        var withPayload = ZLinkServiceWireCodec.EncodeReplyRelay(successful, payload.Length);
+        Assert.True(ZLinkServiceWireCodec.TryDecodeReplyRelay(withPayload, out var decoded, out _, payload.Length));
+        Assert.Equal(successful, decoded);
+        Assert.False(ZLinkServiceWireCodec.TryDecodeReplyRelay(withPayload, out _, out var missing));
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, missing);
+        Assert.Throws<ArgumentOutOfRangeException>(() => ZLinkServiceWireCodec.EncodeReplyRelay(expected, payload.Length));
     }
 
     [Fact]
@@ -501,10 +510,10 @@ public sealed class ServiceWireRelocationCodecTests
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
         Assert.Equal(expected, actual);
 
-        var invalid = encoded.ToArray();
-        invalid[^1] = 0;
+        var invalid = Pb.ServiceRecord.Parser.ParseFrom(encoded);
+        invalid.ReplyRelayAck.Status = (Pb.ReplyRelayAckStatus)0;
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeReplyRelayAck(invalid, out _, out var invalidStatus)
+            ZLinkServiceWireCodec.TryDecodeReplyRelayAck(invalid.ToByteArray(), out _, out var invalidStatus)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, invalidStatus);
     }
@@ -574,11 +583,14 @@ public sealed class ServiceWireRelocationCodecTests
         new(2, string.Empty, "spot-1", 9, 10);
 
     private static byte[] ReadReplyRelayGolden(string name) =>
-        ReadGolden("reply-relay-v1.json", name);
+        ReadServiceFramesGolden("reply-relay-v2.json", "canonical", name)[0];
 
-    private static byte[][] ReadRelocationControlV2(string section, string name)
+    private static byte[][] ReadRelocationControlV2(string section, string name) =>
+        ReadServiceFramesGolden("relocation-control-v2.json", section, name);
+
+    private static byte[][] ReadServiceFramesGolden(string file, string section, string name)
     {
-        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/relocation-control-v2.json");
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath($"golden/{file}");
         using var document = JsonDocument.Parse(File.ReadAllText(fixturePath));
         return document.RootElement.GetProperty(section).EnumerateArray()
             .Single(item => item.GetProperty("name").GetString() == name)

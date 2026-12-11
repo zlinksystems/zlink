@@ -1,4 +1,7 @@
+using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Service;
 
@@ -61,100 +64,102 @@ internal static partial class ZLinkServiceWireCodec
         byte Status
     );
 
-    internal static byte[] EncodeReplyRelay(ReplyRelayRecord record)
+    internal static byte[] EncodeReplyRelay(ReplyRelayRecord record, long? payloadBytes = null)
     {
-        ValidateOperation(record.OperationId);
-        if (
-            record.ReplyRouteId == 0
-            || record.RelocationId.IsEmpty
-            || record.TargetAttemptGeneration == 0
-            || record.ParticipantId == 0
-            || record.Sequence == 0
-            || !IsTerminalFailureValid(record.TerminalResult, record.FailureCode)
-        )
-            throw new ArgumentOutOfRangeException(nameof(record));
-        ValidateCoordinator(record.Coordinator);
+        var relay = new Pb.ReplyRelay
+        {
+            Operation = new() { High = record.OperationId.High, Low = record.OperationId.Low },
+            ReplyRouteId = record.ReplyRouteId,
+            Context = new()
+            {
+                Case2 = new()
+                {
+                    Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
+                    TargetAttemptGeneration = record.TargetAttemptGeneration,
+                    Coordinator = ToWireRelocationCoordinator(record.Coordinator),
+                    ParticipantId = record.ParticipantId,
+                    Sequence = record.Sequence,
+                },
+            },
+            TerminalResult = (Pb.RequestTerminalResult)(record.TerminalResult + 1),
+            PayloadDescriptor = payloadBytes.HasValue ? FrameworkMultipartDescriptor() : null,
+        };
+        if (record.FailureCode != ServiceWireConstants.FrameworkErrorCode.None)
+            relay.FailureCode = (Pb.FrameworkErrorCode)((uint)record.FailureCode + 1);
 
-        return ServiceWirePilotCodec
-            .EncodeReplyRelay33(
-                new(
-                    ToGenerated(record.OperationId),
-                    record.ReplyRouteId,
-                    new ServiceWirePilotCodec.MaintenanceRelocationReplyContext(
-                        ToGenerated(record.RelocationId),
-                        record.TargetAttemptGeneration,
-                        ToGenerated(record.Coordinator),
-                        record.ParticipantId,
-                        record.Sequence
-                    ),
-                    record.TerminalResult,
-                    (uint)record.FailureCode
-                )
-            )
-            .Single();
+        var wire = new Pb.ServiceRecord { ReplyRelay = relay };
+        var context = new ValidatorContext
+        {
+            FrameCount = payloadBytes.HasValue ? 2 : 1,
+            PayloadBytes = payloadBytes,
+        };
+        if (ServiceWireValidator.Validate(wire, context) is { } error)
+            throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
+        return wire.ToByteArray();
     }
 
     internal static bool TryDecodeReplyRelay(
         ReadOnlySpan<byte> bytes,
         out ReplyRelayRecord record,
-        out DecodeError error
+        out DecodeError error,
+        long? payloadBytes = null
     )
     {
         record = default;
-        if (
-            !TryDecodeGenerated(
-                bytes,
-                ServiceWireConstants.Command.ReplyRelay,
-                static value => ServiceWirePilotCodec.DecodeReplyRelay33([value]),
-                out var generated,
-                out error
-            )
-        )
+        if (!TryDecodeServiceRecord(bytes, payloadBytes.HasValue ? 2 : 1, out var wire, out error, payloadBytes))
             return false;
-        if (
-            generated.Context is not ServiceWirePilotCodec.MaintenanceRelocationReplyContext context
-            || generated.Payload is not null
-        )
+        if (wire.ReplyRelay is not { } relay || !TryProjectReplyRelay(relay, out record))
         {
             error = DecodeError.InvalidField;
             return false;
         }
-        record = new ReplyRelayRecord(
-            FromGenerated(generated.Operation),
-            generated.ReplyRouteId,
-            FromGenerated(context.Relocation),
+        return true;
+    }
+
+    internal static bool TryProjectReplyRelay(Pb.ReplyRelay relay, out ReplyRelayRecord record)
+    {
+        record = default;
+        if (relay.Context.Case2 is not { } context
+            || (relay.PayloadDescriptor is { } descriptor && !IsFrameworkMultipartDescriptor(descriptor)))
+            return false;
+
+        record = new(
+            new(relay.Operation.High, relay.Operation.Low),
+            relay.ReplyRouteId,
+            new(context.Relocation.High, context.Relocation.Low),
             context.TargetAttemptGeneration,
-            FromGenerated(context.Coordinator),
+            ProjectRelocationCoordinator(context.Coordinator),
             context.ParticipantId,
             context.Sequence,
-            generated.TerminalResult,
-            (ServiceWireConstants.FrameworkErrorCode)generated.FailureCode
+            (uint)relay.TerminalResult - 1,
+            relay.HasFailureCode ? (ServiceWireConstants.FrameworkErrorCode)((uint)relay.FailureCode - 1) : default
         );
         return true;
     }
 
     internal static byte[] EncodeReplyRelayAck(ReplyRelayAckRecord record)
     {
-        if (
-            record.RelocationId.IsEmpty
-            || record.ReplyRouteId == 0
-            || record.Status is not (1 or 2)
-        )
-            throw new ArgumentOutOfRangeException(nameof(record));
-        ValidateCoordinator(record.Coordinator);
-        ValidateOperation(record.OperationId);
-        ValidateRequestSource(record.RequestSource);
-
-        return ServiceWirePilotCodec.EncodeReplyRelayAck46(
-            new(
-                ToGenerated(record.RelocationId),
-                ToGenerated(record.Coordinator),
-                ToGenerated(record.OperationId),
-                record.ReplyRouteId,
-                ToGenerated(record.RequestSource),
-                record.Status
-            )
-        );
+        var wire = new Pb.ServiceRecord
+        {
+            ReplyRelayAck = new()
+            {
+                Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
+                Coordinator = ToWireRelocationCoordinator(record.Coordinator),
+                Operation = new() { High = record.OperationId.High, Low = record.OperationId.Low },
+                ReplyRouteId = record.ReplyRouteId,
+                RequestSource = new()
+                {
+                    SourceOwnerId = record.RequestSource.OwnerId,
+                    SourceOwnerLeaseGeneration = record.RequestSource.LeaseGeneration,
+                    SourceNodeRid = ByteString.CopyFrom(record.RequestSource.NodeRid.ToBytes()),
+                    SourceNodeGeneration = record.RequestSource.NodeGeneration,
+                },
+                Status = (Pb.ReplyRelayAckStatus)(record.Status + 1),
+            },
+        };
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
+            throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
+        return wire.ToByteArray();
     }
 
     internal static bool TryDecodeReplyRelayAck(
@@ -164,26 +169,31 @@ internal static partial class ZLinkServiceWireCodec
     )
     {
         record = default;
-        if (
-            !TryDecodeGenerated(
-                bytes,
-                ServiceWireConstants.Command.ReplyRelayAck,
-                ServiceWirePilotCodec.DecodeReplyRelayAck46,
-                out var generated,
-                out error
-            )
-        )
+        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
             return false;
-        record = new ReplyRelayAckRecord(
-            FromGenerated(generated.Relocation),
-            FromGenerated(generated.Coordinator),
-            FromGenerated(generated.Operation),
-            generated.ReplyRouteId,
-            FromGenerated(generated.RequestSource),
-            generated.Status
-        );
+        if (wire.ReplyRelayAck is not { } ack)
+        {
+            error = DecodeError.UnknownCommand;
+            return false;
+        }
+        record = ProjectReplyRelayAck(ack);
         return true;
     }
+
+    internal static ReplyRelayAckRecord ProjectReplyRelayAck(Pb.ReplyRelayAck ack) =>
+        new(
+            new(ack.Relocation.High, ack.Relocation.Low),
+            ProjectRelocationCoordinator(ack.Coordinator),
+            new(ack.Operation.High, ack.Operation.Low),
+            ack.ReplyRouteId,
+            new(
+                ack.RequestSource.SourceOwnerId,
+                ack.RequestSource.SourceOwnerLeaseGeneration,
+                RoutingId.From(ack.RequestSource.SourceNodeRid.Span),
+                ack.RequestSource.SourceNodeGeneration
+            ),
+            (byte)((int)ack.Status - 1)
+        );
 
     private static ServiceWirePilotCodec.OperationId ToGenerated(MeshOperationId value) =>
         new(value.High, value.Low);
