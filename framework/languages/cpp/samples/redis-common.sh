@@ -117,10 +117,14 @@ ZLINK_CPP_SAMPLE_REDIS_PORT_MIN=20000
 ZLINK_CPP_SAMPLE_REDIS_PORT_MAX=20099
 ZLINK_CPP_SAMPLE_APP_PORT_MIN=20100
 ZLINK_CPP_SAMPLE_APP_PORT_MAX=21999
+# Runner setting, not an environment interface (sample-e2e-configuration-policy §5): every
+# docker create/start/rm of a sample Redis container waits at most this many seconds.
+readonly ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS=10
 declare -n zlink_cpp_sample_redis_port_min=ZLINK_CPP_SAMPLE_REDIS_PORT_MIN
 declare -n zlink_cpp_sample_redis_port_max=ZLINK_CPP_SAMPLE_REDIS_PORT_MAX
 declare -n zlink_cpp_sample_app_port_min=ZLINK_CPP_SAMPLE_APP_PORT_MIN
 declare -n zlink_cpp_sample_app_port_max=ZLINK_CPP_SAMPLE_APP_PORT_MAX
+declare -n zlink_runner_redis_docker_timeout_seconds=ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS
 
 # A free port refuses the connect; a port with a listener answers it. Bash's
 # /dev/tcp is the whole toolchain this needs, so the runner has no runtime
@@ -225,16 +229,9 @@ zlink_redis_is_bind_conflict() {
      "${details}" == *"bind for"*"failed"* ]]
 }
 
-# Every docker create/start/rm of a sample Redis container uses this one
-# deadline. A loaded host can need longer than the default; raise it with
-# ZLINK_REDIS_DOCKER_TIMEOUT_SECONDS.
-zlink_redis_docker_timeout_seconds() {
-  printf '%s\n' "${ZLINK_REDIS_DOCKER_TIMEOUT_SECONDS:-10}"
-}
-
 zlink_redis_remove_by_id() {
   local container_id="$1"
-  local docker_timeout_seconds="$(zlink_redis_docker_timeout_seconds)"
+  local docker_timeout_seconds="${zlink_runner_redis_docker_timeout_seconds}"
 
   [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || return 1
   timeout -k 2s "${docker_timeout_seconds}s" docker rm -fv "${container_id}" \
@@ -257,7 +254,7 @@ zlink_redis_remove_attempt() {
 zlink_redis_start_scoped() {
   local scope="$1"
   local image="${2:-redis:7-alpine}"
-  local docker_timeout_seconds="$(zlink_redis_docker_timeout_seconds)"
+  local docker_timeout_seconds="${zlink_runner_redis_docker_timeout_seconds}"
   local run_id="${3:-$$}"
   local range_size=$((zlink_cpp_sample_redis_port_max - zlink_cpp_sample_redis_port_min + 1))
   local start_offset=$(((BASHPID + RANDOM) % range_size))
