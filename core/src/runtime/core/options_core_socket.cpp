@@ -5,6 +5,9 @@
 #include "transports/udp/udp_stream_peer.hpp"
 #include "issuer/secure_zero.h"
 #endif
+#if defined ZLINK_HAVE_UDP || defined ZLINK_WITH_QUIC_SERVER
+#include "sockets/stream/unreliable_channel_queue.hpp"
+#endif
 
 #include <limits.h>
 
@@ -357,10 +360,10 @@ int zlink::options_getsockopt_core_socket (
                 return 0;
             }
             break;
-#ifdef ZLINK_HAVE_UDP
+#if defined ZLINK_HAVE_UDP || defined ZLINK_WITH_QUIC_SERVER
         case ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_UNRELIABLE_BODY:
             if (optval_ && *optvallen_ == sizeof (uint32_t)) {
-                const uint32_t value = udp_stream_peer_t::max_unreliable_body;
+                const uint32_t value = unreliable::MaxUnreliableBodyBytes;
                 memcpy (optval_, &value, sizeof value);
                 return 0;
             }

@@ -144,7 +144,12 @@ int map_stream_option (zlink_stream_option_t option_)
 #endif
 #ifndef ZLINK_HAVE_UDP
     if (option_ >= ZLINK_STREAM_OPT_UDP_PRIVATE_KEY
-        && option_ <= ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS) {
+        && option_ <= ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS
+#ifdef ZLINK_WITH_QUIC_SERVER
+        // A QUIC server build reports the public limit (08-stream.ko.md:182).
+        && option_ != ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY
+#endif
+    ) {
         errno = ENOTSUP;
         return -1;
     }
