@@ -3,6 +3,7 @@
 #include "runtime/protocol/relocation_envelope_codec.hpp"
 
 #include "runtime/protocol/actor_join_recovery_record.hpp"
+#include "runtime/protocol/instance_spot_service_record.hpp"
 #include "runtime/protocol/relocation_stream_record.hpp"
 
 #include <algorithm>
@@ -175,64 +176,6 @@ frozen_target_identity_t read_target_fence (relocation_object_kind_t kind, std::
             wire.expected_owner_lease_generation ()};
 }
 
-void write_instance_route (const instance_spot_activation_target_t &target, pb::InstanceRouteV1 &wire)
-{
-    const auto set_route = [&] (auto &route) {
-        route.set_target_node_rid (target.target_node_routing_id.data (),
-                                   target.target_node_routing_id.size ());
-        route.set_target_node_generation (target.target_node_generation);
-        route.set_target_spot_id (target.spot_id);
-    };
-    if (target.authority_owner_generation != 0) {
-        auto &ready = *wire.mutable_case_1 ();
-        set_route (ready);
-        auto &fence = *ready.mutable_authority ();
-        fence.set_object_generation (target.object_generation);
-        fence.set_owner_id (target.owner_id);
-        fence.set_authority_owner_generation (target.authority_owner_generation);
-        fence.set_lease_generation (target.owner_lease_generation);
-        fence.set_store_version (target.store_version);
-        ready.set_instance_intent (target.instance_intent);
-    } else {
-        auto &cold = *wire.mutable_case_2 ();
-        set_route (cold);
-        cold.set_target_mesh_name (target.mesh_name);
-        cold.set_stable_type (target.stable_type);
-        cold.set_target_descriptor_version (target.descriptor_version);
-        cold.set_deadline_unix_ms (target.deadline_unix_ms);
-    }
-}
-
-instance_spot_activation_target_t read_instance_route (const pb::InstanceRouteV1 &wire)
-{
-    instance_spot_activation_target_t target;
-    const auto get_route = [&] (const auto &route) {
-        target.target_node_routing_id.assign (route.target_node_rid ().begin (),
-                                              route.target_node_rid ().end ());
-        target.target_node_generation = route.target_node_generation ();
-        target.spot_id = route.target_spot_id ();
-    };
-    if (wire.has_case_1 ()) {
-        const auto &ready = wire.case_1 ();
-        get_route (ready);
-        const auto &fence = ready.authority ();
-        target.object_generation = fence.object_generation ();
-        target.owner_id = fence.owner_id ();
-        target.authority_owner_generation = fence.authority_owner_generation ();
-        target.owner_lease_generation = fence.lease_generation ();
-        target.store_version = fence.store_version ();
-        target.instance_intent = ready.instance_intent ();
-    } else {
-        const auto &cold = wire.case_2 ();
-        get_route (cold);
-        target.mesh_name = cold.target_mesh_name ();
-        target.stable_type = cold.stable_type ();
-        target.descriptor_version = cold.target_descriptor_version ();
-        target.deadline_unix_ms = cold.deadline_unix_ms ();
-    }
-    return target;
-}
-
 void write_metadata (const frozen_record_t &record, pb::FrozenRecord &wire)
 {
     auto add = [&] (std::string_view key, const std::string &value) {
@@ -376,7 +319,7 @@ pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::Froz
         case frozen_record_kind_t::instance_spot_activation: {
             auto &body = *wire.mutable_case_14 ();
             const auto &route = record.instance_route.value ();
-            write_instance_route (route.target, *body.mutable_route ());
+            instance_spot_wire::write_instance_route (route.target, *body.mutable_route ());
             body.set_source_node_generation (route.source_node_generation);
             body.set_operation_kind (record.operation_kind == 0 ? pb::INSTANCE_OPERATION_KIND_SEND
                                                                  : pb::INSTANCE_OPERATION_KIND_REQUEST);
@@ -439,7 +382,7 @@ const pb::PayloadDescriptor *read_saved_body (const pb::FrozenRecordBody &wire, 
         case pb::FrozenRecordBody::kCase14: {
             const auto &body = wire.case_14 ();
             record.instance_route = frozen_instance_spot_route_t{
-              read_instance_route (body.route ()), body.source_node_generation ()};
+              instance_spot_wire::read_instance_route (body.route ()), body.source_node_generation ()};
             const auto &target = record.instance_route->target;
             if (target.authority_owner_generation != 0)
                 record.target = frozen_target_identity_t{

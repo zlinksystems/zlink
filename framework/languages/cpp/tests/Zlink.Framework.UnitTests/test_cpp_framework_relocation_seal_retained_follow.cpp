@@ -493,7 +493,7 @@ TEST (FrameworkRelocationSealContract, ReadyInstanceOneWayKeepsTheOriginalSender
                      first,
                      {owner.key, owner.object_generation, old.node_routing_id,
                       old.lifecycle_generation, owner.authority_owner_generation, lease},
-                     8, metadata, protocol::encode_application_payload_message (payload))
+                     8, metadata, payload)
                    .result ()
                    .value ());
     drop_once ();
