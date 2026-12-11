@@ -3331,7 +3331,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
 
         // The protobuf reader allocates the head and probe. Rejected payload bytes stay borrowed.
         var allocated = PerCallAllocation.MinWindow(
-            _ => ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out _), 16
+            _iteration => ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out _), 16
         );
         Assert.True(allocated < payload.Size, $"Unexpected allocation of {allocated} bytes.");
     }

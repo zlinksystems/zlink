@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Locations;
@@ -118,7 +119,9 @@ internal static class ZLinkClientServerControlProtocol
             },
         };
 
-    internal static bool TryDecodeRecord(IReadOnlyList<Message> parts, out Pb.ServiceRecord? record)
+    internal static bool TryDecodeRecord(
+        IReadOnlyList<Message> parts, [NotNullWhen(true)] out Pb.ServiceRecord? record
+    )
     {
         record = null;
         if (parts.Count == 0 || parts[0].Size > ServiceWireValidator.BOUNDS.descriptorEnvelopeBytes)
@@ -131,8 +134,9 @@ internal static class ZLinkClientServerControlProtocol
         {
             return false;
         }
-        return record.CommandCase != Pb.ServiceRecord.CommandOneofCase.None
-            && ServiceWireValidator.Validate(record, new ValidatorContext { FrameCount = parts.Count }) is null;
+        return ServiceWireValidator.Validate(
+            record, new ValidatorContext { FrameCount = parts.Count }
+        ) is null;
     }
 
     internal static Hello? ReadHello(Pb.ServiceRecord? record) =>
