@@ -2445,37 +2445,45 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 || currentOwnerLease != header.target().ownerLeaseGeneration()) {
             return null;
         }
-        if (header.boundSession() != null) {
+        var tail = header.boundSession();
+        if (tail != null) {
             BindingEntry current = actorBindings.get(actor.actorId());
+            // 02-session-actor-binding.ko.md:69–71,339. Only hop 0 comes from the Session owner.
+            boolean forwarded = header.messageFollowHopCount() != 0;
+            ZLinkFrameworkException rejection = null;
             if (!currentActor.equals(actor)
                     || current == null
-                    || !current.binding()
-                            .identifies(
-                                    actor,
-                                    sourceNodeRid,
-                                    header.boundSession().sourceSessionRid(),
-                                    header.boundSession().sourceBindingGeneration())
-                    || current.binding().sessionOwnerNodeGeneration() != sourceNodeGeneration) {
-                return null;
+                    || !current.binding().identifies(actor, tail.sourceSessionRid(), tail.sourceBindingGeneration())
+                    || (!forwarded && (!current.binding().sessionOwnerNodeRid().equals(sourceNodeRid)
+                            || current.binding().sessionOwnerNodeGeneration() != sourceNodeGeneration))) {
+                if (!forwarded) return null;
+                rejection = ZLinkRequestFailureMapping.receivedFailure(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "Actor bound-session relay binding is stale",
+                        (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                        Map.of());
+            } else if (!current.accept(tail.sourceSessionSequence())) {
+                rejection = new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                        "Actor bound-session relay sequence is stale");
             }
-            if (!current.accept(header.boundSession().sourceSessionSequence())) {
-                var staleSequence =
-                        new ZLinkFrameworkException(
-                                ZLinkFrameworkErrorKind.INVALID_OPERATION,
-                                "Actor bound-session relay sequence is stale");
+            if (rejection != null) {
                 owner.reportStaleBoundSessionRelay(
                         actor.actorId(),
                         sourceNodeRid,
-                        header.boundSession().sourceSessionRid(),
+                        tail.sourceSessionRid(),
                         packetName,
                         header.correlation() == null
                                 ? null
                                 : Long.toUnsignedString(header.correlation()),
                         header.request(),
-                        staleSequence);
+                        rejection);
                 parts.forEach(Message::close);
                 if (terminalRelease != null) terminalRelease.run();
-                if (header.request() && failure != null) failure.accept(staleSequence);
+                if (failure != null && (header.request()
+                        || rejection.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE)) {
+                    failure.accept(rejection);
+                }
                 return CompletableFuture.completedFuture(null);
             }
         }
@@ -4259,8 +4267,12 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 RoutingId sessionOwnerNodeRid,
                 RoutingId sessionRid,
                 long bindingGeneration) {
+            return this.sessionOwnerNodeRid.equals(sessionOwnerNodeRid)
+                    && identifies(actor, sessionRid, bindingGeneration);
+        }
+
+        boolean identifies(ZLinkBackendActorRef actor, RoutingId sessionRid, long bindingGeneration) {
             return this.actor.equals(actor)
-                    && this.sessionOwnerNodeRid.equals(sessionOwnerNodeRid)
                     && this.sessionRid.equals(sessionRid)
                     && this.bindingGeneration == bindingGeneration;
         }
