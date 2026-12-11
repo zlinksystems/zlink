@@ -39,6 +39,18 @@ typedef bool (*pipe_write_observer_fn) (pipe_t *pipe_,
                                         pipe_write_observer_phase_t phase_,
                                         command_t *command_);
 #ifdef ZLINK_BUILD_TESTS
+enum pipe_decoder_credit_test_point_t
+{
+    pipe_decoder_before_waiter,
+    pipe_decoder_after_waiter,
+    pipe_decoder_read_ledger_published,
+    pipe_decoder_before_activate_write
+};
+typedef void (*pipe_decoder_credit_test_hook_fn) (
+  pipe_t *, pipe_decoder_credit_test_point_t, void *);
+void test_set_pipe_decoder_credit_hook (pipe_decoder_credit_test_hook_fn hook_,
+                                        void *userdata_);
+
 typedef void (*pipe_write_commit_test_hook_fn) (pipe_t *pipe_, bool more_,
                                                 void *userdata_);
 void test_set_pipe_write_commit_hook (pipe_write_commit_test_hook_fn hook_,
