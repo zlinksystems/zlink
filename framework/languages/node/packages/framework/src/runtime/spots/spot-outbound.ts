@@ -1,4 +1,3 @@
-import type { ZLinkReplyDecodeContext } from '../channels/channel-envelope';
 import { isRequestReplyType } from '../messaging/request-call-arguments';
 import type { Type } from '../../contracts/Common/CoreTypes';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
@@ -253,7 +252,8 @@ export interface ZLinkSpotRoutedSendOptions {
 
 export interface ZLinkSpotRoutedRequestOptions<
   TReply = unknown
-> extends ZLinkSpotRoutedSendOptions, ZLinkReplyDecodeContext<TReply> {
+> extends ZLinkSpotRoutedSendOptions {
+  readonly replyType?: Type<TReply>;
   readonly deadlineMs?: number;
   readonly onAdmitted?: () => void;
   readonly timeoutMs?: number;
@@ -726,7 +726,8 @@ function rejectSameSpotAsyncRequest(
   );
 }
 
-export interface ZLinkSpotHandleCallOptions<TReply = unknown> extends ZLinkReplyDecodeContext<TReply> {
+export interface ZLinkSpotHandleCallOptions<TReply = unknown> {
+  readonly replyType?: Type<TReply>;
   readonly onAdmitted?: () => void;
   readonly metadata?: ReadonlyMap<string, string>;
   readonly timeoutMs?: number;

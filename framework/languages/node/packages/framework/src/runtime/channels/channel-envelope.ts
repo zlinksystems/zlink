@@ -363,15 +363,11 @@ export function encodeChannelErrorReplyParts(
   );
 }
 
-export interface ZLinkReplyDecodeContext<TReply> {
-  readonly codecs?: ZLinkChannelEnvelopeCodecRegistry;
-  readonly requestName?: string;
-  readonly replyType?: Type<TReply>;
-}
-
 export function decodeChannelReply<TReply>(
   parts: readonly Message[],
-  context?: ZLinkReplyDecodeContext<TReply>
+  codecs?: ZLinkChannelEnvelopeCodecRegistry,
+  replyType?: Type<unknown>,
+  requestName?: string
 ): TReply {
   const header = decodeChannelHeader(parts);
   if (header.kind === ZLinkChannelMessageKind.Error) {
@@ -380,7 +376,7 @@ export function decodeChannelReply<TReply>(
   if (header.kind !== ZLinkChannelMessageKind.Response) {
     throw new ZLinkConfigurationException(`Channel reply kind '${header.kind}' is not a response.`);
   }
-  const expectedReplyName = admissionQueueReplyName(context?.requestName);
+  const expectedReplyName = admissionQueueReplyName(requestName);
   if (expectedReplyName !== undefined && header.messageName !== expectedReplyName) {
     throw new ZLinkFrameworkException(
       ZLinkFrameworkErrorKind.ProtocolError,
@@ -390,8 +386,8 @@ export function decodeChannelReply<TReply>(
   requireAdmissionQueueJson(header);
   return decodeFrameworkPayloadMessage(
     parts[1]?.data(),
-    context?.codecs,
-    context?.replyType,
+    codecs,
+    replyType as Type<TReply> | undefined,
     header.contentType,
     header.messageName,
     'reply',

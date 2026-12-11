@@ -6,10 +6,11 @@ import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import { throwIfAborted } from '../abort';
 import {
   closeMessages,
+  decodeChannelReply,
   ZLinkChannelMessageKind,
-  type ZLinkReplyDecodeContext
+  type ZLinkChannelEnvelopeCodecRegistry
 } from './channel-envelope';
-import { decodeSpotDirectReply, encodeSpotDirectEnvelope } from './spot-direct-envelope';
+import { encodeSpotDirectEnvelope } from './spot-direct-envelope';
 
 export class ZLinkSourceSpotRouter {
   constructor(
@@ -27,7 +28,7 @@ export class ZLinkSourceSpotRouter {
     onAdmitted?: () => void,
     existing?: PendingOperation<unknown>,
     destination?: OperationObserver<unknown, unknown>,
-    replyDecode?: ZLinkReplyDecodeContext<TReply>
+    codecs?: ZLinkChannelEnvelopeCodecRegistry
   ): Promise<TReply> {
     let parts: readonly Message[];
     const operation = this.requests.begin(
@@ -60,7 +61,7 @@ export class ZLinkSourceSpotRouter {
       (value) => {
         const replyParts = value as readonly Message[];
         try {
-          return decodeSpotDirectReply(replyParts, replyDecode);
+          return decodeChannelReply<TReply>(replyParts, codecs, operation.replyType);
         } finally {
           closeMessages(replyParts);
           closeMessages(parts);

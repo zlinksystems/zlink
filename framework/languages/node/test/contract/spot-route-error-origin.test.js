@@ -188,75 +188,114 @@ test('D5 route requester decode classifies an unmarked (application) error reply
 });
 
 
-test('Spot handler receives a typed protobuf reply from another Spot', async () => {
-  const framework = require('../../packages/framework/dist/internal');
-  const { root } = require('protobufjs').parse(
-    'syntax = "proto3"; message Reply { string value = 1; }'
-  );
-  const Reply = root.lookupType('Reply').ctor;
-  const { DefaultZLinkSpotOutbound } = require('../../packages/framework/dist/runtime/spots/spot-outbound');
-  const { ZLinkSpotSerialTurnExecutor } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
-  const registration = framework.createFrameworkRegistration({});
-  const manager = new framework.ZLinkChannelRuntimeManager(registration, {}, {});
-  const transport = new framework.ZLinkRuntimeRouteTransport(() => manager);
-  const target = {
-    meshName: 'mesh',
-    nodeRid: 'target-node',
-    spotId: 'target-spot'
-  };
-  const handle = framework.createSpotHandle(target.spotId, target, async () => target);
-  const serial = new ZLinkSpotSerialTurnExecutor(true, 'source-spot');
-
-  class Query {}
-  class ReplyHandler {
-    handle() { return Reply.create({ value: 'spot' }); }
-  }
-  const targetDispatch = new ZLinkSpotRoutePacketDispatch({
-    packetHandlers: new Map([['Query', [{ handlerType: ReplyHandler }]]]),
-    nativeSpotId: target.spotId,
-    serial: new ZLinkSpotSerialTurnExecutor(true, target.spotId),
-    getTarget: () => ({}),
-    messageSerializers: registration.messageSerializers
-  });
-  const outbound = new DefaultZLinkSpotOutbound({
-    serial,
-    routedTransport: transport,
-    sourceSpotProvider: () => ({
-      requestToSpot(nodeRid, spotId, parts, _timeout, onAdmitted, operation, receiver) {
-        assert.equal(String(nodeRid), target.nodeRid);
-        assert.equal(String(spotId), target.spotId);
-        const { received, replies } = createReceived(parts.map((part) => fakePart(part)));
-        onAdmitted?.();
-        targetDispatch.dispatch(received).then(
-          () => receiver.operationCompleted(
-            operation.id,
-            replies.map((part) => typeof part.data === 'function' ? part : fakePart(part))
-          ),
-          (error) => receiver.operationFailed(operation.id, error)
-        );
-      }
-    })
-  });
-  class ForwardHandler {
-    async handle() {
-      const reply = await outbound.requestToSpot(handle, new Query()).submit(Reply);
-      return { typed: reply instanceof Reply, value: reply.value };
-    }
-  }
-  const sourceDispatch = new ZLinkSpotRoutePacketDispatch({
-    packetHandlers: new Map([['Forward', [{ handlerType: ForwardHandler }]]]),
-    nativeSpotId: 'source-spot',
-    serial,
-    getTarget: () => ({})
-  });
-  try {
-    const { received, replies } = createReceived(encodeRequestParts('Forward', {}));
-    assert.equal(await sourceDispatch.dispatch(received), true);
-    assert.deepEqual(
-      channelEnvelope.decodeChannelReply(replies.map((part) => typeof part.data === 'function' ? part : fakePart(part))),
-      { typed: true, value: 'spot' }
+for (const scenario of [
+  { name: 'typed protobuf reply', protobuf: true, typed: true },
+  { name: 'JSON reply with a protobuf class', protobuf: false, typed: true },
+  { name: 'protobuf reply without a class', protobuf: true, typed: false },
+  { name: 'missing handler error', missing: true },
+  { name: 'application handler error', failing: true }
+]) {
+  test(`Spot handler receives ${scenario.name} from another Spot`, async () => {
+    const framework = require('../../packages/framework/dist/internal');
+    const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+    const { root } = require('protobufjs').parse(
+      'syntax = "proto3"; message Reply { string value = 1; }'
     );
-  } finally {
-    serial.closeAdmission();
-  }
-});
+    const Reply = root.lookupType('Reply').ctor;
+    const { DefaultZLinkSpotOutbound } = require('../../packages/framework/dist/runtime/spots/spot-outbound');
+    const { ZLinkSpotSerialTurnExecutor } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
+    const registration = framework.createFrameworkRegistration({});
+    const manager = new framework.ZLinkChannelRuntimeManager(registration, {}, {});
+    const transport = new framework.ZLinkRuntimeRouteTransport(() => manager);
+    const target = {
+      meshName: 'mesh',
+      nodeRid: 'target-node',
+      spotId: 'target-spot'
+    };
+    const handle = framework.createSpotHandle(target.spotId, target, async () => target);
+    const serial = new ZLinkSpotSerialTurnExecutor(true, 'source-spot');
+
+    class Query {}
+    class ReplyHandler {
+      handle() {
+        if (scenario.failing) throw new Error('application spot failure');
+        return scenario.protobuf ? Reply.create({ value: 'spot' }) : { value: 'spot' };
+      }
+    }
+    const targetDispatch = new ZLinkSpotRoutePacketDispatch({
+      packetHandlers: new Map(scenario.missing ? [] : [['Query', [{ handlerType: ReplyHandler }]]]),
+      nativeSpotId: target.spotId,
+      serial: new ZLinkSpotSerialTurnExecutor(true, target.spotId),
+      getTarget: () => ({}),
+      messageSerializers: registration.messageSerializers
+    });
+    const outbound = new DefaultZLinkSpotOutbound({
+      serial,
+      routedTransport: transport,
+      sourceSpotProvider: () => ({
+        requestToSpot(nodeRid, spotId, parts, _timeout, onAdmitted, operation, receiver) {
+          assert.equal(String(nodeRid), target.nodeRid);
+          assert.equal(String(spotId), target.spotId);
+          const { received, replies } = createReceived(parts.map((part) => fakePart(part)));
+          onAdmitted?.();
+          targetDispatch.dispatch(received).then(() => {
+            const header = decodeReplyHeader(replies);
+            assert.equal(replies.length, 2);
+            assert.equal(header.correlationId, JSON.parse(received.parts[0].data()).correlationId);
+            if (scenario.missing || scenario.failing) {
+              assert.equal(header.kind, 5);
+              assert.equal(header.metadata?.[ORIGIN_KEY], scenario.missing ? 'framework' : undefined);
+            } else {
+              assert.equal(header.kind, 2);
+            }
+            receiver.operationCompleted(
+              operation.id,
+              replies.map((part) => typeof part.data === 'function' ? part : fakePart(part))
+            );
+          }).catch((error) => receiver.operationFailed(operation.id, error));
+        }
+      })
+    });
+    class ForwardHandler {
+      async handle() {
+        const call = outbound.requestToSpot(handle, new Query());
+        try {
+          const reply = await (scenario.typed ? call.submit(Reply) : call.submit());
+          return { typed: reply instanceof Reply, value: reply.value };
+        } catch (error) {
+          return { error: error.message, kind: error.kind, origin: error.origin };
+        }
+      }
+    }
+    const sourceDispatch = new ZLinkSpotRoutePacketDispatch({
+      packetHandlers: new Map([['Forward', [{ handlerType: ForwardHandler }]]]),
+      nativeSpotId: 'source-spot',
+      serial,
+      getTarget: () => ({})
+    });
+    try {
+      const { received, replies } = createReceived(encodeRequestParts('Forward', {}));
+      assert.equal(await sourceDispatch.dispatch(received), true);
+      const reply = channelEnvelope.decodeChannelReply(replies.map((part) => typeof part.data === 'function' ? part : fakePart(part)));
+      if (scenario.missing) {
+        assert.deepEqual(reply, {
+          error: 'SPOT route handler not found: Query',
+          kind: ZLinkFrameworkErrorKind.InternalFailure,
+          origin: 'framework'
+        });
+      } else if (scenario.failing) {
+        assert.deepEqual(reply, {
+          error: 'application spot failure',
+          kind: ZLinkFrameworkErrorKind.InternalFailure,
+          origin: 'application'
+        });
+      } else if (scenario.protobuf && !scenario.typed) {
+        assert.equal(reply.kind, ZLinkFrameworkErrorKind.TypeMismatch);
+      } else {
+        assert.deepEqual(reply, { typed: scenario.protobuf, value: 'spot' });
+      }
+    } finally {
+      serial.closeAdmission();
+    }
+  });
+}

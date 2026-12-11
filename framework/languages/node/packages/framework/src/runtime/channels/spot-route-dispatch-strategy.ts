@@ -13,7 +13,6 @@ import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import {
   encodeChannelEnvelopeParts,
   type ZLinkChannelEnvelopeCodecRegistry,
-  type ZLinkReplyDecodeContext,
   ZLinkChannelMessageKind
 } from './channel-envelope';
 import { codecsForFrameworkPacket } from './channel-framework-packets';
@@ -185,8 +184,7 @@ export class ZLinkSpotRouteDispatchStrategy {
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
-    destination?: OperationObserver<unknown, unknown>,
-    replyDecode?: ZLinkReplyDecodeContext<TReply>
+    destination?: OperationObserver<unknown, unknown>
   ): Promise<TReply> {
     return runWithOutboundFlow(this.options.flowCreationEnabled?.() ?? true, () => {
       if (requestOperation !== undefined) {
@@ -202,8 +200,7 @@ export class ZLinkSpotRouteDispatchStrategy {
               metadata,
               onAdmitted,
               requestOperation,
-              receiver,
-              replyDecode
+              receiver
             );
           },
           (value) => value as TReply,
@@ -221,8 +218,7 @@ export class ZLinkSpotRouteDispatchStrategy {
           metadata,
           onAdmitted,
           requestOperation,
-          destination,
-          replyDecode
+          destination
         );
       } catch (error) {
         return Promise.reject(error);
@@ -239,8 +235,7 @@ export class ZLinkSpotRouteDispatchStrategy {
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
-    receiver?: OperationObserver<unknown, unknown>,
-    replyDecode?: ZLinkReplyDecodeContext<TReply>
+    receiver?: OperationObserver<unknown, unknown>
   ): Promise<TReply> {
     throwIfAborted(signal);
     const localSpotRouteNode = this.targets.localRouteNode(spotRouteTarget);
@@ -258,7 +253,6 @@ export class ZLinkSpotRouteDispatchStrategy {
       );
     }
     const codecs = codecsForFrameworkPacket(packetName, this.options.codecs);
-    const decodeContext = { codecs, replyType: replyDecode?.replyType };
     const parts = encodeChannelEnvelopeParts(
       ZLinkChannelMessageKind.Request,
       spotRouteTarget.routerChannelId,
@@ -275,7 +269,7 @@ export class ZLinkSpotRouteDispatchStrategy {
       const namedSpotNodeRequest = this.spotNodeTransport.request<TReply>(
         spotRouteTarget,
         parts,
-        decodeContext,
+        codecs,
         timeoutMs,
         signal,
         onAdmitted,
@@ -288,7 +282,7 @@ export class ZLinkSpotRouteDispatchStrategy {
       return this.bridgeTransport.request<TReply>(
         spotRouteTarget,
         parts,
-        decodeContext,
+        codecs,
         timeoutMs,
         signal,
         onAdmitted,
@@ -300,7 +294,7 @@ export class ZLinkSpotRouteDispatchStrategy {
       return this.routerSocketTransport.request<TReply>(
         spotRouteTarget,
         parts,
-        decodeContext,
+        codecs,
         ZLINK_SEND_DONT_WAIT,
         timeoutMs,
         signal,
@@ -312,7 +306,7 @@ export class ZLinkSpotRouteDispatchStrategy {
     const spotNodeRequest = this.spotNodeTransport.request<TReply>(
       spotRouteTarget,
       parts,
-      decodeContext,
+      codecs,
       timeoutMs,
       signal,
       onAdmitted,
@@ -325,7 +319,7 @@ export class ZLinkSpotRouteDispatchStrategy {
     return this.routerSocketTransport.request<TReply>(
       spotRouteTarget,
       parts,
-      decodeContext,
+      codecs,
       0,
       timeoutMs,
       signal,
@@ -344,8 +338,7 @@ export class ZLinkSpotRouteDispatchStrategy {
     signal?: AbortSignal,
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
-    destination?: OperationObserver<unknown, unknown>,
-    replyDecode?: ZLinkReplyDecodeContext<TReply>
+    destination?: OperationObserver<unknown, unknown>
   ): Promise<TReply> {
     return this.sourceSpotRouter.request<TReply>(
       sourceSpot,
@@ -357,7 +350,7 @@ export class ZLinkSpotRouteDispatchStrategy {
       onAdmitted,
       requestOperation,
       destination,
-      { codecs: this.options.codecs, replyType: replyDecode?.replyType }
+      this.options.codecs
     );
   }
 

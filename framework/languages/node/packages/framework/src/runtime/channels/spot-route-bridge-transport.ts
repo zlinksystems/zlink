@@ -7,7 +7,7 @@ import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import {
   closeMessages,
   decodeChannelReply,
-  type ZLinkReplyDecodeContext
+  type ZLinkChannelEnvelopeCodecRegistry
 } from './channel-envelope';
 import { appendParts } from './channel-multipart';
 
@@ -37,7 +37,7 @@ export class ZLinkSpotRouteBridgeTransport {
   request<TReply>(
     target: ZLinkSpotRouteTarget,
     parts: readonly Message[],
-    replyDecode: ZLinkReplyDecodeContext<TReply> | undefined,
+    codecs: ZLinkChannelEnvelopeCodecRegistry | undefined,
     timeoutMs: number | undefined,
     signal?: AbortSignal,
     onAdmitted?: () => void,
@@ -64,7 +64,7 @@ export class ZLinkSpotRouteBridgeTransport {
         (value) => {
           const replyParts = value as readonly Message[];
           try {
-            return decodeChannelReply(replyParts, replyDecode);
+            return decodeChannelReply<TReply>(replyParts, codecs, operation.replyType);
           } finally {
             closeMessages(replyParts);
             closeMessages(parts);

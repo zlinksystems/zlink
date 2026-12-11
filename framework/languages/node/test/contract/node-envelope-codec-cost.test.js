@@ -258,7 +258,7 @@ test('reply decode borrows its body once for JSON, registered codecs and raw byt
           }
         }
       ],
-      { codecs: { serializers: new Map([['application/x-test', serializer]]) } }
+      { serializers: new Map([['application/x-test', serializer]]) }
     );
     assert.equal(reads, 1);
     if (contentType === 'application/json') assert.deepEqual(result, { body: 'reply' });

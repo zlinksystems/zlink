@@ -28,7 +28,6 @@ import {
   encodeChannelEnvelopePartsAtDeadline,
   newChannelCorrelationId,
   type ZLinkChannelEnvelopeCodecRegistry,
-  type ZLinkReplyDecodeContext,
   ZLinkChannelMessageKind
 } from './channel-envelope';
 import { requirePublicFanoutTopic } from './fanout-service-wire';
@@ -130,8 +129,7 @@ export class ZLinkChannelOutboundOperations {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>,
-    replyDecode?: ZLinkReplyDecodeContext<TReply>
+    requestOperation?: PendingOperation<unknown>
   ): Promise<TReply> {
     return runWithOutboundFlow(this.dispatchServices.flowCreationEnabled(), () =>
       this.requestScoped<TReply>(
@@ -142,8 +140,7 @@ export class ZLinkChannelOutboundOperations {
         signal,
         metadata,
         onAdmitted,
-        requestOperation,
-        replyDecode
+        requestOperation
       )
     );
   }
@@ -156,8 +153,7 @@ export class ZLinkChannelOutboundOperations {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    existing?: PendingOperation<unknown>,
-    replyDecode?: ZLinkReplyDecodeContext<TReply>
+    existing?: PendingOperation<unknown>
   ): Promise<TReply> {
     let correlationId: string | undefined;
     let selectedServerRid: string | undefined;
@@ -247,7 +243,7 @@ export class ZLinkChannelOutboundOperations {
         (raw) => {
           const replyParts = raw as readonly Message[];
           try {
-            return decodeChannelReply(replyParts, { codecs: this.codecs, ...replyDecode });
+            return decodeChannelReply<TReply>(replyParts, this.codecs, operation.replyType);
           } finally {
             closeMessages(replyParts);
           }
@@ -427,8 +423,7 @@ export class ZLinkChannelOutboundOperations {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>,
-    replyDecode?: ZLinkReplyDecodeContext<TReply>
+    requestOperation?: PendingOperation<unknown>
   ): Promise<TReply> {
     return runWithOutboundFlow(this.dispatchServices.flowCreationEnabled(), () =>
       this.routeRequestScoped<TReply>(
@@ -440,8 +435,7 @@ export class ZLinkChannelOutboundOperations {
         signal,
         metadata,
         onAdmitted,
-        requestOperation,
-        replyDecode
+        requestOperation
       )
     );
   }
@@ -455,8 +449,7 @@ export class ZLinkChannelOutboundOperations {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    existing?: PendingOperation<unknown>,
-    replyDecode?: ZLinkReplyDecodeContext<TReply>
+    existing?: PendingOperation<unknown>
   ): Promise<TReply> {
     let correlationId: string | undefined;
     const traceTerminal = (result: ZLinkRuntimeMessageFlowResult): void => {
@@ -525,7 +518,7 @@ export class ZLinkChannelOutboundOperations {
         (raw) => {
           const replyParts = raw as readonly Message[];
           try {
-            return decodeChannelReply(replyParts, { codecs: this.codecs, ...replyDecode });
+            return decodeChannelReply<TReply>(replyParts, this.codecs, operation.replyType);
           } finally {
             closeMessages(replyParts);
           }

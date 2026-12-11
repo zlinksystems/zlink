@@ -111,7 +111,7 @@ for (const {
         assert.equal(frame.header.contentType, envelope.JSON_CONTENT_TYPE);
         assert.deepEqual(JSON.parse(frame.payload.toString()), response);
         assert.deepEqual(
-          readReply(envelope.decodeChannelReply(messages, { codecs, requestName: packetName })),
+          readReply(envelope.decodeChannelReply(messages, codecs, undefined, packetName)),
           response
         );
       });
@@ -139,7 +139,7 @@ for (const wrongName of [
       '0123456789abcdef0123456789abcdef'
     );
     readParts(parts, (messages) => {
-      assert.throws(() => envelope.decodeChannelReply(messages, { codecs, requestName: enqueue.packetName }), {
+      assert.throws(() => envelope.decodeChannelReply(messages, codecs, undefined, enqueue.packetName), {
         name: 'ZLinkFrameworkException',
         kind: ZLinkFrameworkErrorKind.ProtocolError
       });
