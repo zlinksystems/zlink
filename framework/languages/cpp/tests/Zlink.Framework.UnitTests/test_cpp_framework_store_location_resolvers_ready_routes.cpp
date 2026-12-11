@@ -222,6 +222,53 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ResolvesSpotAddressFromStore)
     EXPECT_EQ ("spot-a", address->spot_id);
 }
 
+TEST (ZLinkFrameworkStoreLocationResolvers, CorruptActiveSpotAuthorityIsDataLost)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::runtime;
+    for (const auto kind : {placement_object_kind_t::user_spot,
+                            placement_object_kind_t::instance_spot}) {
+        SCOPED_TRACE (static_cast<int> (kind));
+        test_location_repository_t store;
+        const auto owner = claim_test_owner (store, "owner-spot");
+        const auto node = node_rid_t::from_string ("node-spot");
+        const auto generation = static_cast<std::uint64_t> (owner.lease_generation);
+        auto payload =
+          kind == placement_object_kind_t::user_spot
+            ? encode_user_spot_authority_payload (
+                {user_spot_authority_state_t::ready, "room", "spot-a", owner.owner_id,
+                 generation, "mesh-a", node, 1})
+            : encode_instance_spot_authority_payload (
+                {instance_spot_authority_state_t::ready, "room", "spot-a", owner.owner_id,
+                 generation, "mesh-a", node, 1, std::nullopt});
+        const auto key = spot_authority_key ("spot-a");
+        authority_snapshot_t snapshot{
+          .store_version = "1",
+          .payload = std::move (payload),
+          .object_generation = 1,
+          .authority_owner_generation = 1,
+          .owner = owner,
+          .allocation = {.state = placement_allocation_state_t::active,
+                         .object_kind = kind,
+                         .stable_type = "room",
+                         .target = {"mesh-a", node, 1, owner}}};
+        store.set_authority (key.value, snapshot);
+        store_location_resolvers_t resolver (store);
+        ASSERT_TRUE (resolver.resolve_spot_address ({}, "spot-a").result ().value ());
+        snapshot.payload.back () ^= std::byte{1};
+        store.set_authority (key.value, snapshot);
+        resolver.invalidate_spot_address ("spot-a");
+        const auto projected = resolver.resolve_spot_address ({}, "spot-a").result ();
+        EXPECT_FALSE (projected) << "corrupt payload resolved to an ordinary successful result";
+        if (!projected)
+            EXPECT_EQ (framework_error_kind_t::data_lost, projected.error_kind ());
+        const auto observed = store.read_authority (key).result ().value ();
+        const auto &unchanged = std::get<authority_snapshot_t> (observed);
+        EXPECT_EQ (snapshot.payload, unchanged.payload);
+        EXPECT_EQ (snapshot.store_version, unchanged.store_version);
+    }
+}
+
 TEST (ZLinkFrameworkStoreLocationResolvers,
       DirectSendAndRequestResolveCanonicalInstanceSpotAuthority)
 {
