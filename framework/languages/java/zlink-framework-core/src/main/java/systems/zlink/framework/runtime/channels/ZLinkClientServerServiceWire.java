@@ -88,11 +88,7 @@ final class ZLinkClientServerServiceWire {
 
     private static ServiceWireV1.ServiceRecord parse(ByteBuffer head) {
         try {
-            var record = ServiceWireV1.ServiceRecord.parseFrom(head);
-            if (record.getCommandCase() == ServiceWireV1.ServiceRecord.CommandCase.COMMAND_NOT_SET) {
-                throw new MissingCommand("ClientServer record has no command", null);
-            }
-            return record;
+            return ServiceWireV1.ServiceRecord.parseFrom(head);
         } catch (InvalidProtocolBufferException failure) {
             throw new MissingCommand("Invalid ClientServer record", failure);
         }
@@ -126,9 +122,16 @@ final class ZLinkClientServerServiceWire {
     private static void validate(ServiceWireV1.ServiceRecord record,
                                  ServiceWireValidator.ValidatorContext context) {
         var error = ServiceWireValidator.validate(record, context);
-        if (error != null) {
-            throw new IllegalArgumentException(error.rule() + " " + error.field());
+        if (error == null) {
+            return;
         }
+        if (record.getCommandCase() == ServiceWireV1.ServiceRecord.CommandCase.COMMAND_NOT_SET) {
+            throw new MissingCommand("ClientServer record has no command", null);
+        }
+        if (record.hasHello() && error.rule().equals("wire-major")) {
+            throw new UnsupportedVersion(error.field());
+        }
+        throw new IllegalArgumentException(error.rule() + " " + error.field());
     }
 
     private static ServiceWireV1.ClientServerAdmission clientServer(
@@ -218,6 +221,12 @@ final class ZLinkClientServerServiceWire {
     record Reject(ServiceWireV1.RejectReason reason) implements Control {}
     record LivenessProbe(long probeId) implements Control {}
     record LivenessAck(long probeId) implements Control {}
+
+    static final class UnsupportedVersion extends IllegalArgumentException {
+        private UnsupportedVersion(String field) {
+            super("Unsupported ClientServer " + field);
+        }
+    }
 
     static final class MissingCommand extends IllegalArgumentException {
         private MissingCommand(String message, Throwable cause) {
