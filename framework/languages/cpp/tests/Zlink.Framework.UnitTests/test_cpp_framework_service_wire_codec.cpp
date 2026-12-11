@@ -2504,147 +2504,67 @@ int main (int argc, char **argv)
         assert (rejected);
     }
 
-    // GOLDEN - service-wire-v1.schema.json: actor-join-reply-tail (reply(20)
-    // tail for originalOperationKind actorJoin). Read the shared
-    // cross-language fixture directly rather than copying hex vectors —
-    // see the golden file's "notes" block for the receiveChunkLimitBytes
-    // bound (relocationChunkBytes) and nonzero-u64 conventions.
-    {
-        std::ifstream fixture (ZLINK_ACTOR_JOIN_REPLY_GOLDEN_PATH);
-        assert (fixture.good ());
-        const auto vectors = nlohmann::json::parse (fixture);
-
-        for (const auto &vector : vectors.at ("canonical")) {
-            const auto bytes = from_hex (vector.at ("hex").template get<std::string> ());
-            const auto decoded = protocol::decode_actor_join_reply (bytes);
-            const auto &expected = vector.at ("decoded");
-            assert (decoded.header.correlation
-                    == std::stoull (vector.at ("correlation").get<std::string> ()));
-            assert (decoded.header.terminal_result == 0);
-            assert (decoded.header.failure_code == 0);
-            std::optional<protocol::actor_join_reply_spot_ref_t> spot;
-            if (expected.contains ("spot")) {
-                spot = protocol::actor_join_reply_spot_ref_t{
-                  expected.at ("spot").at ("spotId").get<std::string> (),
-                  std::stoull (expected.at ("spot").at ("generation").get<std::string> ())};
-            }
-            const auto join_result_name = expected.at ("joinResult").get<std::string> ();
-            if (join_result_name == "accepted") {
-                assert (decoded.join_result == protocol::actor_join_result_t::accepted);
-                assert (spot.has_value ());
-                assert (decoded.spot.has_value ());
-                assert (decoded.spot->spot_id == spot->spot_id);
-                assert (decoded.spot->object_generation == spot->object_generation);
-                assert (decoded.membership_epoch
-                        == std::stoull (expected.at ("membershipEpoch").get<std::string> ()));
-                assert (decoded.receive_chunk_limit_bytes
-                        == expected.at ("receiveChunkLimitBytes").get<std::uint32_t> ());
-                const auto reencoded = protocol::encode_actor_join_reply (
-                  decoded.header.correlation, 0, 0, protocol::actor_join_result_t::accepted,
-                  decoded.spot, decoded.membership_epoch, decoded.receive_chunk_limit_bytes);
-                assert (reencoded == bytes);
+    for (const bool reply : {false, true}) {
+        const auto fixture = load_fixture ((std::string (ZLINK_SERVICE_CONTROL_V2_GOLDEN_DIR)
+                                            + (reply ? "/actor-join-reply-v2.json"
+                                                     : "/actor-join-request-v2.json")).c_str ());
+        const auto decode_frames = [] (const auto &test) {
+            std::vector<zlink::message_t> frames;
+            for (const auto &hex : test.at ("framesHex"))
+                frames.push_back (zlink::framework::detail::backend::materialize_binding_part (
+                  from_hex (hex.template get<std::string> ())));
+            return frames;
+        };
+        const auto read_request = [] (const auto &frames) {
+            protocol::route_mesh_ingress_t ingress;
+            if (frames.empty ())
+                throw protocol::service_wire_error_t ("Actor Join fixture is missing its head");
+            protocol::read_route_mesh_ingress (
+              protocol::message_bytes (frames.front ()), frames.size (),
+              frames.size () == 2 ? std::optional{frames[1].size ()} : std::nullopt, true, ingress);
+            return protocol::read_actor_join_service_record (
+              ingress.record.actor_join (), frames.size () == 2 ? &frames[1] : nullptr);
+        };
+        for (const auto &row : fixture.at ("canonical")) {
+            auto frames = decode_frames (row);
+            const auto head = frames.front ().to_bytes ();
+            if (reply) {
+                zlink::framework::service::v1::ServiceRecord wire;
+                assert (protocol::parse_service_record_head (head, wire));
+                auto [result, payload] = protocol::decode_actor_join_service_reply (
+                  wire.reply ().correlation (), std::move (frames));
+                assert (!payload);
+                assert (protocol::encode_actor_join_service_reply (result, nullptr, std::nullopt)
+                          .to_bytes () == head);
             } else {
-                assert (join_result_name == "rejected");
-                assert (decoded.join_result == protocol::actor_join_result_t::rejected);
-                assert (decoded.spot.has_value () == spot.has_value ());
-                if (spot) {
-                    assert (decoded.spot->spot_id == spot->spot_id);
-                    assert (decoded.spot->object_generation == spot->object_generation);
-                }
-                const auto reencoded = protocol::encode_actor_join_reply (
-                  decoded.header.correlation, 0, 0, protocol::actor_join_result_t::rejected,
-                  decoded.spot, 0, 0);
-                assert (reencoded == bytes);
+                const auto join = read_request (frames);
+                assert (join.payload.has_value () == (frames.size () == 2));
+                if (join.payload)
+                    assert (join.payload->payload_view ().data ()
+                            == protocol::message_bytes (frames[1]).data ());
+                assert (protocol::encode_actor_join_service_record (
+                          join.request, join.payload ? &*join.payload : nullptr,
+                          join.payload ? std::optional{frames[1].size ()} : std::nullopt)
+                          .to_bytes () == head);
             }
         }
-
-        for (const auto &malformed : vectors.at ("malformed")) {
-            const auto bytes = from_hex (malformed.at ("hex").template get<std::string> ());
+        for (const auto &row : fixture.at ("reject")) {
+            auto frames = decode_frames (row);
             bool rejected = false;
             try {
-                static_cast<void> (protocol::decode_actor_join_reply (bytes));
+                if (reply) {
+                    zlink::framework::service::v1::ServiceRecord wire;
+                    if (frames.empty () || !protocol::parse_service_record_head (
+                                             protocol::message_bytes (frames.front ()), wire))
+                        throw protocol::service_wire_error_t ("Actor Join reply fixture cannot be parsed");
+                    (void) protocol::decode_actor_join_service_reply (
+                      wire.reply ().correlation (), std::move (frames));
+                } else {
+                    (void) read_request (frames);
+                }
             }
             catch (const protocol::service_wire_error_t &) {
                 rejected = true;
-            }
-            assert (rejected);
-        }
-    }
-
-    // actorJoin(28) is generated code's sole encode/decode responsibility.
-    // The shared fixture pins the generated multipart output to the legacy
-    // wire bytes and keeps malformed input rejection typed at this boundary.
-    {
-        std::ifstream fixture (ZLINK_ACTOR_JOIN_REQUEST_GOLDEN_PATH);
-        assert (fixture.good ());
-        const auto vectors = nlohmann::json::parse (fixture);
-        const auto parse_fence = [] (const nlohmann::json &value) {
-            return protocol::service_wire_pilot_fence{
-              value.at ("id").get<std::string> (),
-              std::stoull (value.at ("generation").get<std::string> ()),
-              from_hex (value.at ("targetNodeRidHex").get<std::string> ()),
-              std::stoull (value.at ("targetNodeGeneration").get<std::string> ()),
-              std::stoull (value.at ("expectedAuthorityOwnerGeneration").get<std::string> ()),
-              std::stoull (value.at ("expectedOwnerLeaseGeneration").get<std::string> ())};
-        };
-        for (const auto &vector : vectors.at ("valid")) {
-            const auto &input = vector.at ("input");
-            protocol::service_wire_pilot_actor_join_28 request{
-              std::stoull (input.at ("correlation").get<std::string> ()),
-              parse_fence (input.at ("actor")), input.at ("entry").get<bool> (),
-              parse_fence (input.at ("targetSpot")), std::nullopt};
-            if (input.contains ("payload")) {
-                const auto &payload = input.at ("payload");
-                request.payload = protocol::service_wire_pilot_application_payload_envelope_v1{
-                  payload.at ("packetName").get<std::string> (),
-                  payload.at ("contentType").get<std::string> (),
-                  from_hex (payload.at ("payloadHex").get<std::string> ())};
-            }
-            std::vector<std::vector<std::uint8_t>> expected;
-            for (const auto &frame : vector.at ("framesHex"))
-                expected.push_back (from_hex (frame.get<std::string> ()));
-            const auto encoded = protocol::encode_actor_join_28 (request);
-            assert (encoded == expected);
-            const auto decoded = protocol::decode_actor_join_28 (encoded);
-            assert (decoded.correlation == request.correlation);
-            assert (decoded.actor.id == request.actor.id);
-            assert (decoded.actor.generation == request.actor.generation);
-            assert (decoded.actor.target_node_rid == request.actor.target_node_rid);
-            assert (decoded.actor.target_node_generation == request.actor.target_node_generation);
-            assert (decoded.actor.expected_authority_owner_generation
-                    == request.actor.expected_authority_owner_generation);
-            assert (decoded.actor.expected_owner_lease_generation
-                    == request.actor.expected_owner_lease_generation);
-            assert (decoded.entry == request.entry);
-            assert (decoded.target_spot.id == request.target_spot.id);
-            assert (decoded.target_spot.generation == request.target_spot.generation);
-            assert (decoded.target_spot.target_node_rid == request.target_spot.target_node_rid);
-            assert (decoded.target_spot.target_node_generation
-                    == request.target_spot.target_node_generation);
-            assert (decoded.target_spot.expected_authority_owner_generation
-                    == request.target_spot.expected_authority_owner_generation);
-            assert (decoded.target_spot.expected_owner_lease_generation
-                    == request.target_spot.expected_owner_lease_generation);
-            assert (decoded.payload.has_value () == request.payload.has_value ());
-            if (request.payload) {
-                assert (decoded.payload->packet_name == request.payload->packet_name);
-                assert (decoded.payload->content_type == request.payload->content_type);
-                assert (decoded.payload->payload == request.payload->payload);
-            }
-        }
-        for (const auto &malformed : vectors.at ("invalid")) {
-            std::vector<std::vector<std::uint8_t>> frames;
-            for (const auto &frame : malformed.at ("framesHex"))
-                frames.push_back (from_hex (frame.get<std::string> ()));
-            bool rejected = false;
-            try {
-                static_cast<void> (protocol::decode_actor_join_28 (frames));
-            }
-            catch (const std::invalid_argument &error) {
-                rejected = true;
-                assert (
-                  std::string_view (error.what ()).find (malformed.at ("error").get<std::string> ())
-                  != std::string_view::npos);
             }
             assert (rejected);
         }

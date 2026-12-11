@@ -111,6 +111,15 @@ int main ()
     auto closing_row = valid;
     closing_row["allocation"]["objectKind"] = "instanceSpot";
     closing_row["allocation"]["capacity"]["spotType"]["objectKind"] = "instanceSpot";
+    auto canonical_closing = encode_instance_spot_authority_payload (
+      {instance_spot_authority_state_t::closing, "room", "spot", "owner", 2, "mesh",
+       node_rid_t::from_string ("node"), 3});
+    closing_row["payload"] = base64_encode (canonical_closing);
+    if (read (closing_row).payload != canonical_closing)
+        return 2;
+    canonical_closing.back () ^= std::byte{1};
+    closing_row["payload"] = base64_encode (canonical_closing);
+    rejected &= reject (closing_row, "Instance Spot Closing ZLAU checksum");
     auto legacy_closing = encode_instance_closing_state ({"room", "spot", 1, 2});
     closing_row["payload"] = base64_encode (legacy_closing);
     if (read (closing_row).payload != legacy_closing)
