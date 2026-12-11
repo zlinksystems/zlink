@@ -607,10 +607,10 @@ test('bound session losing its slot inside the egress FIFO completes with Unavai
   const sendUnreliable = t.mock.fn(() => true);
   const stream = new ZLinkManagedStream({ sendUnreliable }, 'session');
   stream.updateAddresses('udp://127.0.0.1:1', 'peer');
-  t.mock.method(stream, 'boundActorEgress', () => async (submit) => {
+  t.mock.method(stream, 'captureBoundActorSubmission', (_actorId, submit) => async (frame) => {
     entered.resolve();
     await resume.promise;
-    return submit();
+    return submit(frame);
   });
   let generation = 1;
   const context = {
