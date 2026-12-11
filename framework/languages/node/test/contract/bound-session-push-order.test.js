@@ -25,6 +25,23 @@ const {
   ZLinkSubmitStatus
 } = require('../../packages/framework/dist/runtime/messaging/submission-result');
 
+const {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException
+} = require('../../packages/framework/dist/contracts');
+const {
+  ServiceStatefulRuntime
+} = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
+const {
+  meshActorSessionNodeAdapter
+} = require('../../packages/framework/dist/runtime/backend/mesh-actor-session-node-adapter');
+const {
+  ZLinkNativeFallbackBoundSession
+} = require('../../packages/framework/dist/runtime/streams/native-fallback-bound-session');
+const {
+  DefaultZLinkBoundSessionSendCall
+} = require('../../packages/framework/dist/runtime/streams/session-calls');
+
 const operations = {
   submit: (service) => service.submitLocalBoundSession('actor', {}, 'push', new Map()),
   send: (service) => service.sendLocalBoundSession('actor', {}, 'push', new Map()),
@@ -77,6 +94,72 @@ async function fixture(onSubmit = () => Promise.resolve()) {
   return { registry, context, factory, service, frames, slot };
 }
 
+for (const generation of [1n, 2n]) {
+  test(`public local native push rejects a missing delivery for generation ${generation}`, async () => {
+    const nodeRid = 'local-owner';
+    const mesh = new ServiceStatefulRuntime({ setServiceIngress() {} }, nodeRid, 1n);
+    try {
+      const actor = mesh.createActor('actor').ref;
+      // Keep the Actor owner's selection while the local Session delivery is absent.
+      mesh.registry.installSessionBinding({
+        actor,
+        sessionRid: 'retired-session',
+        sessionOwnerNodeRid: nodeRid,
+        sessionOwnerNodeGeneration: 1n,
+        sessionOwnerId: 'owner',
+        sessionOwnerLeaseGeneration: 1n,
+        bindingGeneration: 1n,
+        membershipEpoch: 1n
+      });
+      const node = meshActorSessionNodeAdapter({
+        sendActorBoundSession: (target, expected, parts) =>
+          mesh.sendBoundSession(target, expected, parts)
+      });
+      const service = new ZLinkBoundSessionService(
+        new ZLinkActorSessionBindingRegistry(),
+        new ZLinkStreamFrameMessageFactory({ flowCreationEnabled: () => false }),
+        {}
+      );
+      const bound = new ZLinkNativeFallbackBoundSession({
+        actorId: actor.actorId,
+        runtime: service,
+        localActorProvider: () => true,
+        nativeActorNodeProvider: () => node,
+        targetProvider: () => ({
+          actorRef: { ...actor, objectGeneration: actor.generation, bindingGeneration: generation }
+        })
+      });
+      await assert.rejects(bound.send({}).packetName('push').submit(), {
+        name: ZLinkFrameworkException.name,
+        kind: ZLinkFrameworkErrorKind.Rejected
+      });
+    } finally {
+      mesh.close();
+    }
+  });
+}
+
+test('public local unreliable push rejects a binding retired before admission', async () => {
+  const { registry, context, factory, service, frames } = await fixture();
+  const create = factory.createJsonFrameMessage.bind(factory);
+  let unbind;
+  factory.createJsonFrameMessage = (...args) => {
+    const frame = create(...args);
+    unbind = registry.unbind('actor', context, 'token');
+    return frame;
+  };
+
+  const call = new DefaultZLinkBoundSessionSendCall(service, 'actor', {})
+    .packetName('push')
+    .unreliable(0);
+  await assert.rejects(call.submit(), {
+    name: ZLinkFrameworkException.name,
+    kind: ZLinkFrameworkErrorKind.Rejected
+  });
+  await unbind;
+  assert.deepEqual(frames.map((header) => header.name), ['$zlink.actor.unbound']);
+});
+
 for (const [name, send] of Object.entries(operations)) {
   test(`${name}: current check and slotted submission precede concurrent unbound`, async () => {
     const { registry, context, factory, service, frames, slot } = await fixture();
@@ -110,11 +193,14 @@ for (const [name, send] of Object.entries(operations)) {
       unbind = registry.unbind('actor', context, 'token');
       return frame;
     };
-    const result = await send(service);
+    const result = await send(service).catch((error) => {
+      if (name !== 'submit' || !(error instanceof ZLinkFrameworkException)) throw error;
+      return error;
+    });
     await unbind;
     assert.equal(
-      name === 'submit' ? result.status : result,
-      name === 'submit' ? ZLinkSubmitStatus.TargetNotFound : false
+      name === 'submit' ? result.kind : result,
+      name === 'submit' ? ZLinkFrameworkErrorKind.Rejected : false
     );
     assert.deepEqual(
       frames.map((header) => header.name),

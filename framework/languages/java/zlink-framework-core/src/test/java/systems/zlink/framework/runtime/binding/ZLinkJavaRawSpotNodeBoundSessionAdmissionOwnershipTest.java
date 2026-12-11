@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.binding;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 
@@ -10,7 +11,15 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
+import systems.zlink.framework.actors.ZLinkActor;
+import systems.zlink.framework.actors.ZLinkActorContext;
+import systems.zlink.framework.actors.ZLinkActorFactory;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
@@ -18,17 +27,57 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkJavaRawSpotNodeBoundSessionAdmissionOwnershipTest {
+    @Test
+    @SuppressWarnings("unchecked")
+    void publicPushRejectsWhenLocalBindingIsGoneAtAdmission() {
+        try (var context = Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            RoutingId owner = RoutingId.from("local-push-owner");
+            node.setRoutingId(owner);
+            var spot = node.spotNode();
+            var actors = new ZLinkActorRuntime(
+                    spot,
+                    Map.of("probe", ProbeFactory.class),
+                    Duration.ofSeconds(1),
+                    new ZLinkJsonMessageSerializer());
+            var actor = actors.getOrCreateLocalActor("retired-push", ZLinkActor.class)
+                    .toCompletableFuture().join().orElseThrow();
+            var ref = new ZLinkBackendActorRef(owner, "retired-push", 1);
+            // Model a binding retired after local route selection, before owner admission.
+            var selected = (ZLinkInternalSpotNode) Proxy.newProxyInstance(
+                    ZLinkInternalSpotNode.class.getClassLoader(),
+                    new Class<?>[] {ZLinkInternalSpotNode.class},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "routingId" -> owner;
+                        case "hasRemoteActorBoundSessionRoute" -> false;
+                        case "hasLocalActorBoundSessionRoute" -> true;
+                        case "sendLocalActorBoundSessionAsync" ->
+                                spot.sendLocalActorBoundSessionAsync(ref, (List<Message>) args[1]);
+                        default -> throw new AssertionError(method.getName());
+                    });
+            actors.bindNativeSession(actor, selected, ref, owner, RoutingId.from("retired-session"))
+                    .toCompletableFuture().join();
+
+            var failure = assertThrows(CompletionException.class, () ->
+                    actor.context().boundSession().send("payload").submit().toCompletableFuture().join());
+            assertEquals(ZLinkFrameworkErrorKind.REJECTED,
+                    ((ZLinkFrameworkException) failure.getCause()).kind());
+        }
+    }
+
     @Test
     void localActorAsyncPushCarriesItsPublishedSlot() throws Exception {
         AdmissionSink sink = new AdmissionSink();
@@ -128,6 +177,15 @@ final class ZLinkJavaRawSpotNodeBoundSessionAdmissionOwnershipTest {
             sink.terminal.get(1, TimeUnit.SECONDS);
         }
     }
+
+    public static final class ProbeFactory implements ZLinkActorFactory {
+        @Override
+        public CompletionStage<ZLinkActor> create(ZLinkActorContext context) {
+            return CompletableFuture.completedFuture(new ProbeActor(context));
+        }
+    }
+
+    private record ProbeActor(ZLinkActorContext context) implements ZLinkActor {}
 
     private static ZLinkStreamHeader requestHeader(long requestSequence) {
         return new ZLinkStreamHeader("BoundSessionRequest", Map.of(), Optional.of(requestSequence));

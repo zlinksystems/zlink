@@ -823,7 +823,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkBackendActorRef actor, List<Message> parts, int channel) {
         StreamBinding binding = streamBindings.get(actor.actorId());
         if (binding == null || !binding.actor().equals(actor)) {
-            return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_FOUND));
+            return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_ADMITTED));
         }
         return binding.stream()
                 .sendBoundSessionPushAsync(

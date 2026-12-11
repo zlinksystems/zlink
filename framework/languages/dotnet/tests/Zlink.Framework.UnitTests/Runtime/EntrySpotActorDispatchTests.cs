@@ -10492,6 +10492,45 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
+    public async Task BoundSession_Rejects_When_Local_Session_Owner_Has_No_Current_Binding()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            runtime.GetOrCreateActorState(actor.ActorId).BindNativeActorRef(actor);
+            // The Actor still projects the local binding after the Session owner retired it.
+            var sessionRid = RoutingId.From("retired-session");
+            var ownerRid = RoutingId.From("entry-node");
+            runtime.BindActorSession(
+                actor.ActorId,
+                ownerRid,
+                sessionRid,
+                ZLinkActorBoundSessionBindingToken.Canonical(ownerRid, 1, "owner", 1, sessionRid, 1),
+                bindingGeneration: 1,
+                objectGeneration: actor.Generation,
+                authorityOwnerGeneration: 1,
+                meshName: "entry",
+                targetNodeGeneration: 1,
+                ownerLeaseGeneration: 1,
+                sessionOwnerNodeGeneration: 1
+            );
+            var boundSession = new ZLinkBoundSessionService(runtime).Create(actor.ActorId);
+
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await boundSession.Send(new ProbeRouteMessage("push")).Async()
+            );
+
+            Assert.Equal(ZLinkFrameworkErrorKind.Rejected, error.Kind);
+            Assert.Empty(node.BoundSessionReplies);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task BoundSession_Uses_BindingOwned_Async_Admission_Without_Framework_Retry()
     {
         var node = new CapturingSpotNode { BoundSessionSendAccepted = false };

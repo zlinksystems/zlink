@@ -2503,7 +2503,11 @@ export class ServiceStatefulRuntime {
     try {
       binding = this.registry.validateBoundSession(actor, expectedBindingGeneration);
     } catch (error) {
-      if (error instanceof ServiceStaleGenerationError) return SubmitResult.NotFound;
+      if (error instanceof ServiceStaleGenerationError) {
+        return this.registry.binding(actor)?.sessionOwnerNodeRid === this.nodeRid
+          ? SubmitResult.NotAdmitted
+          : SubmitResult.NotFound;
+      }
       throw error;
     }
     const actorFence = this.tryActorFence(actor);
@@ -2514,13 +2518,13 @@ export class ServiceStatefulRuntime {
         delivery === undefined ||
         delivery.binding.bindingGeneration !== expectedBindingGeneration
       ) {
-        return SubmitResult.NotFound;
+        return SubmitResult.NotAdmitted;
       }
       try {
         const delivered = await this.enqueueSessionDelivery(delivery, () =>
           delivery.deliver(delivery.binding.sessionRid, encodeApplicationPayload(payload))
         );
-        return delivered ? SubmitResult.Ok : SubmitResult.NotFound;
+        return delivered ? SubmitResult.Ok : SubmitResult.NotAdmitted;
       } catch (error) {
         return localSubmitFailure(error);
       }
