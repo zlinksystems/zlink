@@ -26,6 +26,7 @@ set(unittests
     unittest_complete_record_admission
     unittest_router_pipe_contract
     unittest_router_probe_progress
+    unittest_router_probe_real_listener
     unittest_xsub_pipe_termination
     unittest_router_peer_weight
     unittest_recv_admission
@@ -172,6 +173,14 @@ set(router_probe_progress_cases
     test_handover_before_ready_release
     test_handover_after_ready_release)
 
+set(router_probe_real_listener_cases
+    test_tcp_dealer_before_ready
+    test_tcp_dealer_after_ready
+    test_tcp_router_before_ready
+    test_tcp_router_after_ready
+    test_ws_router_before_ready
+    test_ws_router_after_ready)
+
 foreach(test ${unittests})
   # target_sources not supported before CMake 3.1
   add_executable(${test} ${test}.cpp "unittest_resolver_common.hpp")
@@ -215,6 +224,9 @@ foreach(test ${unittests})
     set(split_cases ${flow_state_socket_cases})
   elseif(test STREQUAL "unittest_router_probe_progress")
     set(split_cases ${router_probe_progress_cases})
+    set(test_timeout 40)
+  elseif(test STREQUAL "unittest_router_probe_real_listener")
+    set(split_cases ${router_probe_real_listener_cases})
     set(test_timeout 40)
   endif()
 
