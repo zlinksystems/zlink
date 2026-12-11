@@ -1389,20 +1389,12 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             ReplyFlags: ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
             ReplyCapability: replyRoute.Capability,
             DeadlineUnixMs: deadline,
-            IsBoundSessionRoute: true
-        );
-        var applicationMetadata = ZLinkActorBoundSessionHandoffMetadata.Encode(
-            new ZLinkActorBoundSessionHandoffFence(
-                actorRef.ActorId,
-                actorRef.Generation,
+            IsBoundSessionRoute: true,
+            BoundSession: ZLinkServiceWireCodec.CreateActorBoundSessionTail(
                 sourceSessionRid,
-                binding.BindingToken,
                 binding.BindingGeneration,
-                //  The fence rejects a zero sequence, and a disconnect carries
-                //  no frame of its own, so it names the last one it accepted.
-                binding.AcceptedHighWater == 0
-                    ? 1
-                    : binding.AcceptedHighWater
+                // Disconnect carries the last accepted sequence rather than a new one.
+                binding.AcceptedHighWater == 0 ? 1 : binding.AcceptedHighWater
             )
         );
         Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -1426,7 +1418,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 routeContext,
                 localRequestSource.NodeGeneration,
                 localRequestSource,
-                applicationMetadata,
+                default,
                 headerBytes,
                 bodyBytes,
                 cancellationToken

@@ -1367,6 +1367,20 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         return _node.SendToActor(ToNativeActor(actor), parts, flags);
     }
 
+    public ValueTask SubmitActorPacketAsync(
+        RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
+        byte[] head,
+        IReadOnlyList<Message> parts,
+        ulong correlation,
+        TimeSpan timeout,
+        Func<byte[]?, Exception?, ValueTask>? complete,
+        CancellationToken cancellationToken
+    ) => _node.SubmitActorPacketAsync(
+        targetNodeRid, targetNodeGeneration, head, parts, correlation, timeout, complete,
+        cancellationToken
+    );
+
     public ValueTask SendToActorAsync(
         ZLinkBackendActorRef actor,
         IReadOnlyList<Message> parts,
@@ -1629,14 +1643,16 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 ingress.OwnerLeaseGeneration,
                 ingress.ReplyRouteId,
                 flags,
-                DeadlineUnixMs: ingress.DeadlineUnixMs
+                DeadlineUnixMs: ingress.DeadlineUnixMs,
+                IsBoundSessionRoute: ingress.BoundSession is not null,
+                BoundSession: ingress.BoundSession
             );
             var backendParts = new ZLinkBackendActorPart[parts.Count];
             for (var index = 0; index < backendParts.Length; index++)
                 backendParts[index] = new ZLinkBackendActorPart(
                     actor,
                     ingress.SourceNodeRid,
-                    default,
+                    ingress.BoundSession is { } bound ? RoutingId.From(bound.SourceSessionRid.Span) : default,
                     ingress.ReplyRouteId,
                     flags,
                     parts[index],

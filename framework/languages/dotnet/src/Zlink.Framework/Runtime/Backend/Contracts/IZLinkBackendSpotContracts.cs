@@ -302,6 +302,17 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
     );
 
     /// <summary>Consumes the original parts on success and failure.</summary>
+    ValueTask SubmitActorPacketAsync(
+        RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
+        byte[] head,
+        IReadOnlyList<Message> parts,
+        ulong correlation,
+        TimeSpan timeout,
+        Func<byte[]?, Exception?, ValueTask>? complete,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("The backend does not support Actor packet submission.");
+
     ValueTask SendToActorAsync(
         ZLinkBackendActorRef actor,
         IReadOnlyList<Message> parts,

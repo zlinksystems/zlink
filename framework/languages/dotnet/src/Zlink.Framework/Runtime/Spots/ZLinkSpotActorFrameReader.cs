@@ -28,7 +28,7 @@ internal sealed class ZLinkSpotActorFrame(
 
     public ZLinkBackendActorRef ReplyActor { get; } = replyActor;
 
-    public RoutingId SourceNodeRid { get; } = sourceNodeRid;
+    public RoutingId SourceNodeRid { get; private set; } = sourceNodeRid;
 
     public RoutingId SourceSessionRid { get; } = sourceSessionRid;
 
@@ -38,14 +38,14 @@ internal sealed class ZLinkSpotActorFrame(
 
     public ZLinkBackendActorRouteContext RouteContext { get; private set; } = routeContext;
 
-    public ulong SourceNodeGeneration { get; } = sourceNodeGeneration;
+    public ulong SourceNodeGeneration { get; private set; } = sourceNodeGeneration;
 
-    public ZLinkServiceWireCodec.RequestSourceFence? RequestSource { get; } = requestSource;
+    public ZLinkServiceWireCodec.RequestSourceFence? RequestSource { get; private set; } = requestSource;
 
     public Func<IReadOnlyList<Message>, SubmitResult>? DirectReply { get; private set; } =
         directReply;
 
-    public ReadOnlyMemory<byte> ApplicationMetadata { get; } = applicationMetadata;
+    public ReadOnlyMemory<byte> ApplicationMetadata { get; private set; } = applicationMetadata;
 
     // A restored handoff frame must acknowledge the exact journal entry that
     // produced it. Live ingress frames do not have this identity.
@@ -53,6 +53,23 @@ internal sealed class ZLinkSpotActorFrame(
 
     internal ZLinkActorRuntimeState? AcceptedState { get; set; }
     internal Task<bool>? TargetAdmission { get; set; }
+
+    internal void BindSessionIngress(ZLinkActorBoundSession binding, ulong sequence)
+    {
+        SourceNodeRid = binding.SessionNodeRid ?? Actor.NodeRid;
+        SourceNodeGeneration = binding.SessionOwnerNodeGeneration;
+        if (RequestSource is not { } source
+            || source.NodeRid != SourceNodeRid
+            || source.NodeGeneration != SourceNodeGeneration)
+            RequestSource = new(
+                binding.SessionOwnerId, binding.SessionOwnerLeaseGeneration,
+                SourceNodeRid, SourceNodeGeneration
+            );
+        ApplicationMetadata = ZLinkActorBoundSessionHandoffMetadata.Encode(
+            new(Actor.ActorId, Actor.Generation, SourceSessionRid, binding.BindingToken,
+                binding.BindingGeneration, sequence)
+        );
+    }
 
     public ulong RelocationReplyRouteId { get; private set; }
 

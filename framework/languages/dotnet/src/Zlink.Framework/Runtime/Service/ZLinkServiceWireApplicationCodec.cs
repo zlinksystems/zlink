@@ -140,9 +140,19 @@ internal static partial class ZLinkServiceWireCodec
         return checked(head.LongLength + payloadBytes);
     }
 
+    internal static Pb.BoundSessionTail CreateActorBoundSessionTail(
+        RoutingId sessionRid, ulong bindingGeneration, ulong sessionSequence
+    ) => new()
+    {
+        SourceSessionRid = ByteString.CopyFrom(sessionRid.ToBytes()),
+        SourceBindingGeneration = bindingGeneration,
+        SourceSessionSequence = sessionSequence,
+    };
+
     internal static byte[] EncodeActorRecord(
         bool request, ulong correlation, MeshOperationId operation, ActorRef actor,
-        ulong targetGeneration, ulong authorityGeneration, ulong leaseGeneration, long payloadBytes
+        ulong targetGeneration, ulong authorityGeneration, ulong leaseGeneration, long payloadBytes,
+        byte hop = 0, Pb.BoundSessionTail? boundSession = null, ReadOnlyMemory<byte> metadata = default
     )
     {
         var fence = new Pb.ActorRouteFence
@@ -156,21 +166,24 @@ internal static partial class ZLinkServiceWireCodec
         };
         var id = new Pb.OperationId { High = operation.High, Low = operation.Low };
         var descriptor = FrameworkMultipartDescriptor();
+        var wireMetadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata);
         var wire = request
             ? new Pb.ServiceRecord
             {
                 ActorRequest = new()
                 {
-                    Correlation = correlation, Operation = id, MessageFollowHopCount = 0,
-                    TargetActor = fence, PayloadDescriptor = descriptor,
+                    Correlation = correlation, Operation = id, MessageFollowHopCount = hop,
+                    TargetActor = fence, BoundSessionTail = boundSession,
+                    Metadata = wireMetadata, PayloadDescriptor = descriptor,
                 },
             }
             : new Pb.ServiceRecord
             {
                 ActorSend = new()
                 {
-                    Operation = id, MessageFollowHopCount = 0,
-                    TargetActor = fence, PayloadDescriptor = descriptor,
+                    Operation = id, MessageFollowHopCount = hop,
+                    TargetActor = fence, BoundSessionTail = boundSession,
+                    Metadata = wireMetadata, PayloadDescriptor = descriptor,
                 },
             };
         return EncodeApplicationRecord(wire, payloadBytes);
@@ -203,7 +216,8 @@ internal static partial class ZLinkServiceWireCodec
             node, actor.TargetNodeGeneration,
             actor.ExpectedAuthorityOwnerGeneration, actor.ExpectedOwnerLeaseGeneration,
             checked((byte)hop), wire.ActorSend?.Metadata is not null || wire.ActorRequest?.Metadata is not null,
-            SourceActor: source is null ? null : (source.ActorId, source.Generation)
+            SourceActor: source is null ? null : (source.ActorId, source.Generation),
+            BoundSession: wire.ActorSend?.BoundSessionTail ?? wire.ActorRequest?.BoundSessionTail
         );
     }
 }
