@@ -384,54 +384,6 @@ session_disconnected_identity_t decode_session_disconnected (std::span<const std
     return identity;
 }
 
-std::vector<std::uint8_t>
-pack_infrastructure_reply (const std::vector<std::vector<std::uint8_t>> &parts)
-{
-    std::size_t size = 1;
-    for (const auto &part : parts) {
-        if (part.size () > std::numeric_limits<std::uint32_t>::max ())
-            throw service_wire_error_t ("infrastructure reply part is too large");
-        size += 4 + part.size ();
-    }
-    std::vector<std::uint8_t> packed;
-    packed.reserve (size);
-    packed.push_back (static_cast<std::uint8_t> (parts.size ()));
-    for (const auto &part : parts) {
-        const auto length = static_cast<std::uint32_t> (part.size ());
-        packed.push_back (static_cast<std::uint8_t> ((length >> 24u) & 0xffu));
-        packed.push_back (static_cast<std::uint8_t> ((length >> 16u) & 0xffu));
-        packed.push_back (static_cast<std::uint8_t> ((length >> 8u) & 0xffu));
-        packed.push_back (static_cast<std::uint8_t> (length & 0xffu));
-        packed.insert (packed.end (), part.begin (), part.end ());
-    }
-    return packed;
-}
-
-std::vector<std::vector<std::uint8_t>>
-unpack_infrastructure_reply (std::span<const std::uint8_t> packed)
-{
-    if (packed.empty () || packed.front () == 0 || packed.front () > 2) {
-        throw service_wire_error_t ("invalid packed infrastructure reply");
-    }
-    std::size_t offset = 1;
-    std::vector<std::vector<std::uint8_t>> parts;
-    parts.reserve (packed.front ());
-    for (std::uint8_t index = 0; index < packed.front (); ++index) {
-        const auto length = read_u32 (packed, offset);
-        if (packed.size () - offset < length) {
-            throw service_wire_error_t ("truncated packed infrastructure reply");
-        }
-        parts.emplace_back (packed.begin () + static_cast<std::ptrdiff_t> (offset),
-                            packed.begin () + static_cast<std::ptrdiff_t> (offset + length));
-        offset += length;
-    }
-    if (offset != packed.size ()) {
-        throw service_wire_error_t ("packed infrastructure reply has trailing bytes");
-    }
-    return parts;
-}
-
-
 template <typename Buffer> Buffer encode_node_send_header_into ()
 {
     auto result = allocate_wire_buffer<Buffer> (prefix_size);
@@ -2689,13 +2641,22 @@ std::vector<std::uint8_t> encode_service_binding_reply (
     return {bytes.begin (), bytes.end ()};
 }
 
-std::vector<std::uint8_t> complete_service_infrastructure_reply (
+operation_reply_t::operation_reply_t (
+  zlink::message_t reply_head, std::optional<application_payload_t> reply_application) :
+    head (std::move (reply_head)),
+    application (reply_application
+                   ? std::make_shared<application_payload_t> (std::move (*reply_application))
+                   : nullptr)
+{
+}
+
+operation_reply_t complete_service_infrastructure_reply (
   command request, std::uint64_t correlation,
-  const std::vector<std::vector<std::uint8_t>> &frames,
+  std::vector<zlink::message_t> frames,
   std::span<const std::uint8_t> actor_create_node, bool active_binding)
 {
     pb::ServiceRecord record;
-    if (frames.empty () || !parse_service_record_head (frames.front (), record) || !record.has_reply ())
+    if (frames.empty () || !parse_service_record_head (message_bytes (frames.front ()), record) || !record.has_reply ())
         throw service_wire_error_t ("expected RouteMesh infrastructure reply");
     validate_application_reply (
       record, request, frames.size (),
@@ -2704,11 +2665,11 @@ std::vector<std::uint8_t> complete_service_infrastructure_reply (
     const auto reply = read_reply_status (wire);
     if (reply.correlation != correlation)
         throw service_wire_error_t ("infrastructure reply correlation does not match");
-    std::vector<std::vector<std::uint8_t>> local;
+    std::vector<std::uint8_t> head;
     switch (request) {
         case command::boundSessionBind: {
             if (!active_binding)
-                return encode_reply_header (correlation, reply.terminal_result, reply.failure_code);
+                return {encode_reply_header_message (correlation, reply.terminal_result, reply.failure_code), {}};
             std::optional<stream_bind_reply_tail_t> binding;
             if (wire.tail ().has_case_3 ()) {
                 const auto &tail = wire.tail ().case_3 ();
@@ -2717,25 +2678,25 @@ std::vector<std::uint8_t> complete_service_infrastructure_reply (
             } else if (wire.tail ().has_case_4 ()) {
                 binding = stream_bind_reply_tail_t{0, 0, wire.tail ().case_4 ().rejection_message ()};
             }
-            return encode_stream_bind_reply (correlation, reply.terminal_result, reply.failure_code,
-                                             std::move (binding));
+            return {zlink::message_t::from (encode_stream_bind_reply (
+              correlation, reply.terminal_result, reply.failure_code, std::move (binding))), {}};
         }
         case command::boundSessionClose:
-            local.push_back (encode_reply_header (correlation, reply.terminal_result, reply.failure_code));
+            head = encode_reply_header (correlation, reply.terminal_result, reply.failure_code);
             break;
         case command::userSpotCreate: {
             const auto &tail = wire.tail ().case_5 ();
             const auto result = reply.terminal_result == 0
               ? static_cast<user_spot_create_result_t> (static_cast<int> (tail.create_result ()) - 1)
               : user_spot_create_result_t::rejected;
-            local.push_back (encode_user_spot_create_reply (
+            head = encode_user_spot_create_reply (
               correlation, reply.terminal_result, reply.failure_code,
-              result, tail.spot_id (), tail.spot_object_generation ()));
+              result, tail.spot_id (), tail.spot_object_generation ());
             break;
         }
         case command::userSpotClose:
-            local.push_back (encode_user_spot_close_reply (
-              correlation, reply.terminal_result, reply.failure_code, wire.tail ().case_6 ().closed ()));
+            head = encode_user_spot_close_reply (
+              correlation, reply.terminal_result, reply.failure_code, wire.tail ().case_6 ().closed ());
             break;
         case command::actorCreate: {
             const auto &tail = wire.tail ().case_7 ().creation ();
@@ -2751,23 +2712,24 @@ std::vector<std::uint8_t> complete_service_infrastructure_reply (
                 actor_id = tail.case_2 ().actor_id ();
                 generation = tail.case_2 ().actor_object_generation ();
             }
-            local.push_back (encode_actor_create_reply (
+            head = encode_actor_create_reply (
               correlation, reply.terminal_result, reply.failure_code, result,
               result == actor_create_result_t::rejected
                 ? std::vector<std::uint8_t>{}
                 : std::vector<std::uint8_t>{actor_create_node.begin (), actor_create_node.end ()},
-              actor_id, generation));
+              actor_id, generation);
             break;
         }
         default:
             throw service_wire_error_t ("unsupported RouteMesh infrastructure terminal");
     }
+    std::optional<application_payload_t> application;
     if (wire.has_payload_descriptor ()) {
         const auto &descriptor = wire.payload_descriptor ();
-        local.push_back (encode_application_payload (
-          {descriptor.packet_name (), descriptor.content_type (), frames[1]}));
+        application = application_payload_t::from_service_frame (
+          descriptor.packet_name (), descriptor.content_type (), std::move (frames[1]));
     }
-    return pack_infrastructure_reply (local);
+    return {zlink::message_t::from (head), std::move (application)};
 }
 
 zlink::message_t encode_actor_join_service_reply (
