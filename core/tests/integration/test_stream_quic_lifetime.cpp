@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <string>
+#include <vector>
 
 #include <poll.h>
 #include <signal.h>
@@ -91,6 +93,21 @@ QUIC_STATUS QUIC_API client_t::on_connection (
     if (event_->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE)
         self.stopped = true;
     return QUIC_STATUS_SUCCESS;
+}
+
+void reset_client (client_t &client_)
+{
+    if (client_.stream)
+        quic->StreamClose (client_.stream);
+    if (client_.connection)
+        quic->ConnectionClose (client_.connection);
+    if (client_.configuration)
+        quic->ConfigurationClose (client_.configuration);
+    client_.stream = client_.connection = client_.configuration = nullptr;
+    client_.connected = client_.stopped = false;
+    client_.transport_error = QUIC_STATUS_SUCCESS;
+    client_.close_on_connect = false;
+    client_.acknowledged = 0;
 }
 
 void close_server ()
@@ -176,7 +193,7 @@ void bind_server (int linger_ = 0, int cap_ = 0, bool client_cert_ = false)
     TEST_ASSERT_NOT_EQUAL (0, port);
 }
 
-zlink_monitor_event_t expect_event (uint64_t type_)
+zlink_monitor_event_t next_event ()
 {
     zlink_monitor_event_t event = {};
     wait_until ([&] {
@@ -186,6 +203,12 @@ zlink_monitor_event_t expect_event (uint64_t type_)
         TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
         return true;
     });
+    return event;
+}
+
+zlink_monitor_event_t expect_event (uint64_t type_)
+{
+    const auto event = next_event ();
     TEST_ASSERT_EQUAL_UINT (type_, event.event);
     return event;
 }
@@ -294,41 +317,72 @@ void test_reject_non_v1 ()
     expect_quiet ();
 }
 
+// With a limit of one connection, a new client is admitted only after the
+// closed connection has released its slot. The listener releases it after it
+// queued the route's disconnect command, so every event of the closed
+// connection is already in the monitor when the probe becomes ready.
+void connect_when_slot_is_free (client_t &probe_)
+{
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+    do {
+        start_client (probe_);
+        wait_until ([&] { return probe_.stopped.load () || probe_.connected.load (); });
+        if (probe_.connected)
+            return;
+        reset_client (probe_);
+    } while (clock_type::now () < deadline);
+    TEST_FAIL_MESSAGE ("The closed QUIC connection never released its slot");
+}
+
+std::string local_endpoint (const client_t &client_)
+{
+    QUIC_ADDR address = {};
+    uint32_t size = sizeof address;
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, quic->GetParam (
+      client_.connection, QUIC_PARAM_CONN_LOCAL_ADDRESS, &size, &address));
+    return "udp://127.0.0.1:" + std::to_string (ntohs (address.Ipv4.sin_port));
+}
+
 void test_close_on_connect ()
 {
-    bind_server ();
+    bind_server (0, 1);
     clients[0].close_on_connect = true;
     start_client (clients[0]);
     wait_until ([] { return clients[0].stopped.load (); });
     TEST_ASSERT_TRUE (clients[0].connected);
 
-    // ACCEPTED precedes socket admission. A close before the socket assigns
-    // a RID has no READY or DISCONNECTED event.
-    zlink_monitor_event_t accepted = {};
-    const auto deadline = clock_type::now () + std::chrono::milliseconds (150);
-    do {
-        zlink_monitor_event_t event = {};
-        const auto result = zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
-        if (result == ZLINK_RECV_NO_DATA) {
-            msleep (1);
-            continue;
-        }
-        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, result);
-        if (!accepted.event) {
-            TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_ACCEPTED, event.event);
-            TEST_ASSERT_EQUAL_UINT (0, event.routing_id.size);
-            accepted = event;
-            continue;
-        }
+    auto &probe = clients[1];
+    connect_when_slot_is_free (probe);
+    const auto probe_endpoint = local_endpoint (probe);
+    std::vector<zlink_monitor_event_t> closed;
+    zlink_monitor_event_t probe_accepted = next_event ();
+    while (probe_accepted.event != ZLINK_EVENT_ACCEPTED
+           || probe_endpoint != probe_accepted.remote_addr) {
+        closed.push_back (probe_accepted);
+        probe_accepted = next_event ();
+    }
+    check_ready (probe_accepted, expect_event (ZLINK_EVENT_CONNECTION_READY));
+    expect_quiet ();
 
-        const auto rid = check_ready (accepted, event);
-        const auto disconnected = expect_event (ZLINK_EVENT_DISCONNECTED);
-        TEST_ASSERT_EQUAL_UINT (rid.size, disconnected.routing_id.size);
-        TEST_ASSERT_EQUAL_MEMORY (rid.data, disconnected.routing_id.data, rid.size);
-        expect_ready_count_zero ();
-        expect_quiet ();
+    // ACCEPTED precedes socket admission. A connection closed before the
+    // socket assigns a RID reports nothing more; one that got a RID reports
+    // READY, DISCONNECTED for the same RID and the ready count 0. A READY
+    // without the matching DISCONNECTED is a failure.
+    if (closed.empty ())
         return;
-    } while (clock_type::now () < deadline);
+    TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_ACCEPTED, closed[0].event);
+    TEST_ASSERT_EQUAL_UINT (0, closed[0].routing_id.size);
+    if (closed.size () == 1)
+        return;
+    TEST_ASSERT_EQUAL_UINT_MESSAGE (4, closed.size (),
+                                    "closed connection reported a partial event set");
+    const auto rid = check_ready (closed[0], closed[1]);
+    TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_DISCONNECTED, closed[2].event);
+    TEST_ASSERT_EQUAL_UINT (rid.size, closed[2].routing_id.size);
+    TEST_ASSERT_EQUAL_MEMORY (rid.data, closed[2].routing_id.data, rid.size);
+    TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_CONNECTION_READY, closed[3].event);
+    TEST_ASSERT_EQUAL_UINT64 (0, closed[3].value);
+    TEST_ASSERT_FALSE (closed[3].flags & ZLINK_MONITOR_EVENT_FLAG_CONNECTION_READY_EDGE);
 }
 
 void test_datagram_required ()
@@ -560,6 +614,11 @@ void test_exit_without_context_term ()
     TEST_FAIL_MESSAGE ("QUIC child did not exit within HANDSHAKE_IVL");
 }
 
+// The 128 KiB receive window is the #85 supervisor decision (design v3 §2.13,
+// issue #85 body of 12-11), not a spec number: the window must hold at least
+// two maximum frames of 65,536 B. The zero bytes below decode as empty PACKET
+// frames (header_size 0, body_size 0 are valid, 08-stream.ko.md:254-255), so
+// the server keeps the connection and only flow control is under test.
 void test_receive_window ()
 {
     bind_server ();
@@ -584,6 +643,7 @@ void test_receive_window ()
       client.stream, QUIC_PARAM_STREAM_STATISTICS, &size, &stats));
     TEST_ASSERT_EQUAL_UINT64 (0, stats.StreamBlockedByFlowControlUs);
     TEST_ASSERT_EQUAL_UINT64 (0, stats.ConnBlockedByFlowControlUs);
+    TEST_ASSERT_FALSE (client.stopped);
     expect_quiet ();
 }
 }
@@ -607,19 +667,8 @@ void tearDown ()
         close_server ();
     if (context)
         terminate_context ();
-    for (auto &client : clients) {
-        if (client.stream)
-            quic->StreamClose (client.stream);
-        if (client.connection)
-            quic->ConnectionClose (client.connection);
-        if (client.configuration)
-            quic->ConfigurationClose (client.configuration);
-        client.stream = client.connection = client.configuration = nullptr;
-        client.connected = client.stopped = false;
-        client.transport_error = QUIC_STATUS_SUCCESS;
-        client.close_on_connect = false;
-        client.acknowledged = 0;
-    }
+    for (auto &client : clients)
+        reset_client (client);
     if (registration)
         quic->RegistrationClose (registration);
     registration = nullptr;
