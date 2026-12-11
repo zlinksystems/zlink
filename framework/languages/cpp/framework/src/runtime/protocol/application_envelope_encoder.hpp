@@ -22,7 +22,11 @@ class application_envelope_encoder_t
     zlink::message_t operator() (const std::optional<std::string> &flow_id,
                                  std::optional<flow_origin_t> flow_origin) const;
 
+    zlink::message_t encode_service_payload () const;
+
   private:
+    zlink::message_t encode (const std::optional<std::string> &flow_id,
+                             std::optional<flow_origin_t> flow_origin, bool wrapped) const;
     friend class messaging::envelope_codec_t;
     struct state_t;
     explicit application_envelope_encoder_t (std::shared_ptr<const state_t> state) :

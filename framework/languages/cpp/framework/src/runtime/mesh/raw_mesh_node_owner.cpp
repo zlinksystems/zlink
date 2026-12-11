@@ -1247,7 +1247,7 @@ raw_mesh_node_owner_t::start_send_on_lane (std::span<const std::uint8_t> target_
 
 task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_with_header_result (
   std::span<const std::uint8_t> target_routing_id,
-  zlink::message_t header,
+  std::variant<zlink::message_t, std::optional<std::string_view>> header,
   std::variant<protocol::application_payload_t, zlink::message_t> payload,
   detail::backend::raw_send_stage_trace_t trace,
   bool target_claimed,
@@ -1273,15 +1273,22 @@ task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_with_header_result (
             std::array parts{std::move (messages)...};
             return submit_owned_send_result (target_routing_id, parts, std::move (trace));
         };
+        if (const auto *channel = std::get_if<std::optional<std::string_view>> (&header)) {
+            const auto &application = std::get<protocol::application_payload_t> (payload);
+            auto body = protocol::encode_service_payload_frame (application);
+            auto head = protocol::encode_route_mesh_send (*channel, application, body.size ());
+            return submit (std::move (head), std::move (body));
+        }
+        auto &head = std::get<zlink::message_t> (header);
         auto body = std::holds_alternative<zlink::message_t> (payload)
                       ? std::move (std::get<zlink::message_t> (payload))
                       : protocol::encode_application_payload_message (
                           std::get<protocol::application_payload_t> (payload));
         if (metadata) {
             auto metadata_part = detail::backend::materialize_binding_part (std::move (*metadata));
-            return submit (std::move (header), std::move (metadata_part), std::move (body));
+            return submit (std::move (head), std::move (metadata_part), std::move (body));
         }
-        return submit (std::move (header), std::move (body));
+        return submit (std::move (head), std::move (body));
     }
     catch (...) {
         return task_t<zlink::submit_result_t> (
@@ -1831,10 +1838,9 @@ raw_mesh_node_owner_t::send_to_channel_result (const std::string &channel_name,
     if (!selected) {
         throw *selected.error ();
     }
-    auto body = protocol::encode_service_payload_frame (application_payload);
-    auto head = protocol::encode_route_mesh_send (channel_name, application_payload, body.size ());
     co_return co_await send_with_header_result (
-      std::move (selected.value ()), std::move (head), std::move (body), {}, true);
+      std::move (selected.value ()), std::optional<std::string_view>{channel_name},
+      std::move (application_payload), {}, true);
 }
 
 task_t<bool>

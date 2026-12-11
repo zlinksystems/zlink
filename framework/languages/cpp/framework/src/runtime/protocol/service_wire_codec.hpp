@@ -1214,7 +1214,8 @@ encode_application_envelope_message (std::size_t header_size,
                                      const std::function<void (std::span<std::byte>)> &write_header,
                                      std::span<const std::byte> body,
                                      const std::optional<std::string> &flow_id = {},
-                                     std::optional<flow_origin_t> flow_origin = {});
+                                     std::optional<flow_origin_t> flow_origin = {},
+                                     bool wrapped = true);
 /* capture_flow gates the observation-only flow pair (flow-correlation §4):
  * false skips it structurally — no semantic validation, no materialization —
  * so malformed observation fields cannot fail a frame at Off or at pure

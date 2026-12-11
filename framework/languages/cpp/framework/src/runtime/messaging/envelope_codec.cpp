@@ -777,13 +777,24 @@ zlink::message_t
 application_envelope_encoder_t::operator() (const std::optional<std::string> &flow_id,
                                             std::optional<flow_origin_t> flow_origin) const
 {
+    return encode (flow_id, flow_origin, true);
+}
+
+zlink::message_t application_envelope_encoder_t::encode_service_payload () const
+{
+    return encode ({}, {}, false);
+}
+
+zlink::message_t application_envelope_encoder_t::encode (
+  const std::optional<std::string> &flow_id, std::optional<flow_origin_t> flow_origin, bool wrapped) const
+{
     using namespace messaging;
     return encode_application_envelope_message (
       serialized_header_size (_state->header, _state->fixed_fields),
       [plan = _state.get ()] (std::span<std::byte> destination) {
           serialize_header_into (plan->header, destination, plan->fixed_fields);
       },
-      _state->body.bytes (), flow_id, flow_origin);
+      _state->body.bytes (), flow_id, flow_origin, wrapped);
 }
 
 } // namespace zlink::framework::runtime::protocol
