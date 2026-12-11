@@ -475,12 +475,9 @@ stateful_error_t raw_stateful_dispatch_t::finish_accepted_ingress (
 
 void report_instance_spot_follow_drop (mesh::raw_mesh_node_owner_t &transport,
                                        const protocol::instance_spot_activation_header_t &header,
-                                       const zlink::message_t &wire_payload)
+                                       const protocol::application_payload_t &payload)
 {
     detail::dispatch_error_reporter_t (transport.dispatch_options ()).report_lazy ([&] {
-        const auto payload = protocol::decode_application_payload (
-          protocol::message_bytes (wire_payload),
-          detail::message_flow_tracer_t (transport.dispatch_options ()).capture_enabled ());
         return message_dispatch_error_event_t{
           .surface = dispatch_error_surface_t::instance_spot,
           .message_kind = dispatch_message_kind_t::send,
@@ -528,7 +525,7 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
               target_generation, *target_authority_generation, target_lease_generation};
             const auto submitted =
               co_await runtime::await_result (_transport->send_instance_spot_follow (
-                send.header, target, hop, send.metadata, send.payload.copy ()));
+                send.header, target, hop, send.metadata, send.payload));
             if (submitted && submitted.value ())
                 co_return true;
         }
@@ -561,7 +558,7 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
               target_generation, *target_authority_generation, target_lease_generation};
             co_return co_await _transport->send_instance_spot_follow (
               header, target, hop, std::move (metadata),
-              protocol::encode_application_payload_message (*application.application));
+              std::move (*application.application));
         }
         header.target.target_node_routing_id = std::move (target_routing_id);
         header.target.target_node_generation = target_generation;

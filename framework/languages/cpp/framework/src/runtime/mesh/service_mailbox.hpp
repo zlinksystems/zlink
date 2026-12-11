@@ -194,6 +194,7 @@ struct service_mailbox_record_t
     std::optional<application_job_queue_t::permit_t> application_permit;
     service_mailbox_application_t application;
     std::unique_ptr<const protocol::relocation_control_t> relocation_control;
+    std::unique_ptr<protocol::instance_spot_service_record_t> instance_spot;
     std::string service_channel;
     std::shared_ptr<const std::vector<std::uint8_t>> service_metadata;
     messaging::envelope_header_t envelope_header{.content_type = {}};

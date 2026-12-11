@@ -184,6 +184,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
         std::vector<zlink::message_t> parts;
         std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply;
         std::uint64_t peer_generation;
+        std::optional<protocol::instance_spot_service_record_t> instance;
     };
     using retained_input_t = std::variant<instance_input_t, mesh::service_mailbox_record_t *>;
     for (std::size_t index = 0; index < claim->claimed_messages; ++index) {
@@ -198,12 +199,15 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       return retained_input_t{&original};
                   if (kind != protocol::command::instanceSpot)
                       return std::nullopt;
-                  activation = protocol::decode_instance_spot_activation_header (
-                    protocol::message_bytes (original.parts ().front ()));
+                  activation = original.instance_spot
+                                 ? original.instance_spot->activation
+                                 : protocol::decode_instance_spot_activation_header (
+                                     protocol::message_bytes (original.parts ().front ()));
                   if (activation->target.authority_owner_generation == 0)
                       return std::nullopt;
                   instance_input_t input{
-                    {}, original.reply_source (), original.source_node_generation};
+                    {}, original.reply_source (), original.source_node_generation,
+                    original.instance_spot ? std::optional{*original.instance_spot} : std::nullopt};
                   input.parts.reserve (original.parts ().size ());
                   for (const auto &part : original.parts ())
                       input.parts.push_back (part.copy ());
@@ -236,23 +240,33 @@ public_host_runtime_t::dispatch_user_spot_batch (
               ready_input ? protocol::command::instanceSpot : original->service_header ().kind;
             if (kind == protocol::command::instanceSpot
                 || kind == protocol::command::instanceSpotFollow) {
-                const auto header = protocol::message_bytes (parts.front ());
                 const bool followed = kind == protocol::command::instanceSpotFollow;
+                const auto *instance = ready_input
+                                         ? (ready_input->instance ? &*ready_input->instance : nullptr)
+                                         : original->instance_spot.get ();
                 auto request = activation ? std::move (*activation)
-                               : followed
-                                 ? protocol::decode_instance_spot_follow_header (header)
-                                 : protocol::decode_instance_spot_activation_header (header);
-                if (parts.size () != (request.has_metadata ? 3u : 2u))
-                    throw protocol::service_wire_error_t (
-                      "Instance Spot activation has an invalid part count");
-                std::optional<std::vector<std::uint8_t>> metadata;
-                if (request.has_metadata)
+                               : instance ? instance->activation
+                                          : protocol::decode_instance_spot_activation_header (
+                                              protocol::message_bytes (parts.front ()));
+                auto metadata = instance ? instance->metadata : std::nullopt;
+                if (!instance && request.has_metadata)
                     metadata = parts[1].to_bytes ();
-                const auto &payload = parts.back ();
+                auto application = [&] {
+                    const auto &body = parts.back ();
+                    if (!instance)
+                        return protocol::decode_application_payload (
+                          protocol::message_bytes (body), capture_flow ());
+                    if (instance->packet_name == protocol::framework_multipart_packet_name
+                        && instance->content_type == protocol::framework_multipart_content_type)
+                        return protocol::application_payload_t::from_parts (
+                          protocol::decode_service_multipart (body.copy ()));
+                    return protocol::application_payload_t{
+                      instance->packet_name, instance->content_type, body.to_bytes ()};
+                } ();
                 if (ready_input && !request.request) {
                     const auto &peer = ready_input->reply->source_routing_id;
                     const auto peer_generation = ready_input->peer_generation;
-                    if (co_await accept_relocated_instance_spot_send (request, metadata, payload,
+                    if (co_await accept_relocated_instance_spot_send (request, metadata, application,
                                                                       peer, peer_generation)) {
                         (void) _transport->mailbox ().take (slot);
                         continue;
@@ -273,18 +287,16 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     auto route = stateful::stateful_error_t::conflict;
                     if (!invalid_follow)
                         route = co_await _objects.forward_committed_instance_spot (
-                          request, metadata, payload);
+                          request, metadata, application);
                     if (route != stateful::stateful_error_t::not_found) {
                         if (ready_input)
                             (void) _transport->mailbox ().take (slot);
                         if (route != stateful::stateful_error_t::none)
                             stateful::report_instance_spot_follow_drop (*_transport, request,
-                                                                        payload);
+                                                                        application);
                         continue;
                     }
                 }
-                auto application = protocol::decode_application_payload (
-                  protocol::message_bytes (payload), capture_flow ());
                 auto running = dispatch_instance_spot_activation (
                   {std::move (request), std::move (metadata), std::move (application)},
                   ready_input ? ready_input->reply : original->reply_source (), {},

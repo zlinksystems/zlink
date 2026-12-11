@@ -907,6 +907,14 @@ struct instance_spot_activation_header_t
                             const instance_spot_activation_header_t &) = default;
 };
 
+struct instance_spot_service_record_t
+{
+    instance_spot_activation_header_t activation;
+    std::optional<std::vector<std::uint8_t>> metadata;
+    std::string packet_name;
+    std::string content_type;
+};
+
 struct instance_activation_recovery_t
 {
     instance_spot_activation_header_t activation;
@@ -1069,6 +1077,9 @@ std::vector<std::uint8_t> encode_route_mesh_reply (
 reply_header_t decode_route_mesh_reply (command request, std::uint64_t correlation,
                                         std::span<const std::uint8_t> head,
                                         std::size_t frames, std::optional<std::size_t> payload_size);
+reply_header_t decode_instance_spot_service_reply (
+  std::uint64_t correlation, std::span<const std::uint8_t> head, std::size_t frames,
+  std::optional<std::size_t> payload_size, std::pair<std::string, std::string> &descriptor);
 std::vector<std::uint8_t> encode_node_send_header ();
 zlink::message_t encode_node_send_header_message ();
 std::vector<std::uint8_t> encode_node_request_header (std::uint64_t correlation);

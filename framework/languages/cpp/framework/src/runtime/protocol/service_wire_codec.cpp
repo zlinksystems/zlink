@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/protocol/instance_spot_service_record.hpp"
 #include "runtime/protocol/relocation_wire_object.hpp"
 #include "runtime/protocol/relocation_stream_record.hpp"
 
@@ -2798,18 +2799,7 @@ encode_instance_activation_recovery (const instance_activation_recovery_t &recor
         recovery.mutable_reply_route ()->set_reply_route_id (activation.reply_route_id);
     recovery.set_deadline_unix_ms (target.deadline_unix_ms);
 
-    if (record.metadata) {
-        // The caller still uses the in-process mesh metadata representation.
-        std::map<std::string, std::string> metadata;
-        if (!zlink::framework::detail::mesh_metadata_codec_t::decode (*record.metadata, metadata))
-            throw service_wire_error_t ("invalid Instance activation metadata");
-        auto &frame = *recovery.mutable_metadata ();
-        for (auto &[key, value] : metadata) {
-            auto &entry = *frame.add_items ();
-            entry.set_key (key);
-            entry.set_value (std::move (value));
-        }
-    }
+    instance_spot_wire::write_metadata (record.metadata, recovery);
 
     constexpr auto format = wire::DURABLE::InstanceActivationRecoveryV2;
     constexpr auto max_body = format.maxEnvelopeBytes - wire::DURABLE_OVERHEAD;
@@ -2873,13 +2863,8 @@ instance_activation_recovery_t decode_instance_activation_recovery (
     activation.request = recovery.operation_kind () == wire::pb::INSTANCE_OPERATION_KIND_REQUEST;
     activation.operation = {recovery.operation ().high (), recovery.operation ().low ()};
     activation.reply_route_id = recovery.reply_route ().reply_route_id ();
-    activation.has_metadata = recovery.has_metadata ();
-    if (recovery.has_metadata ()) {
-        std::map<std::string, std::string> metadata;
-        for (const auto &entry : recovery.metadata ().items ())
-            metadata.emplace (entry.key (), entry.value ());
-        result.metadata = zlink::framework::detail::mesh_metadata_codec_t::encode (metadata);
-    }
+    result.metadata = instance_spot_wire::read_metadata (recovery.metadata ());
+    activation.has_metadata = result.metadata.has_value ();
     if (recovery.has_payload ())
         result.application_payload = application_payload_t{
           recovery.payload_descriptor ().packet_name (),
@@ -3709,9 +3694,10 @@ void validate_application_reply (const pb::ServiceRecord &record, command reques
     service_wire::ValidatorContext context;
     context.frameCount = frames;
     context.payloadBytes = payload_size;
-    context.originalOperationKind = request == command::nodeRequest
-                                     ? pb::MESH_OPERATION_KIND_NODE_REQUEST
-                                     : pb::MESH_OPERATION_KIND_CHANNEL_REQUEST;
+    context.originalOperationKind =
+      request == command::nodeRequest ? pb::MESH_OPERATION_KIND_NODE_REQUEST
+      : request == command::channelRequest ? pb::MESH_OPERATION_KIND_CHANNEL_REQUEST
+                                            : pb::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST;
     if (const auto error = service_wire::validate (record, context))
         throw service_wire_validation_error_t (error->rule, error->field.view ());
 }
@@ -3740,9 +3726,10 @@ std::vector<std::uint8_t> encode_route_mesh_reply (
     return head;
 }
 
-reply_header_t decode_route_mesh_reply (command request, std::uint64_t correlation,
+static reply_header_t decode_application_service_reply (command request, std::uint64_t correlation,
                                         std::span<const std::uint8_t> head,
-                                        std::size_t frames, std::optional<std::size_t> payload_size)
+                                        std::size_t frames, std::optional<std::size_t> payload_size,
+                                        std::pair<std::string, std::string> *descriptor)
 {
     pb::ServiceRecord record;
     if (!parse_service_record_head (head, record) || !record.has_reply ())
@@ -3752,14 +3739,28 @@ reply_header_t decode_route_mesh_reply (command request, std::uint64_t correlati
     if (reply.correlation () != correlation)
         throw service_wire_error_t ("request reply correlation does not match");
     if (reply.terminal_result () == pb::REQUEST_TERMINAL_RESULT_OK
-        && (!reply.has_payload_descriptor ()
-            || reply.payload_descriptor ().packet_name () != framework_multipart_packet_name
-            || reply.payload_descriptor ().content_type () != framework_multipart_content_type))
-        throw service_wire_error_t ("successful request reply requires a multipart payload");
+        && !reply.has_payload_descriptor () && request != command::instanceSpot)
+        throw service_wire_error_t ("successful request reply requires a payload");
+    if (descriptor && reply.has_payload_descriptor ())
+        *descriptor = {reply.payload_descriptor ().packet_name (), reply.payload_descriptor ().content_type ()};
     return {reply.correlation (), static_cast<std::uint32_t> (reply.terminal_result ()) - 1,
             reply.has_failure_code () ? static_cast<std::uint32_t> (reply.failure_code ()) - 1 : 0u};
 }
 
+reply_header_t decode_route_mesh_reply (command request, std::uint64_t correlation,
+                                        std::span<const std::uint8_t> head,
+                                        std::size_t frames, std::optional<std::size_t> payload_size)
+{
+    return decode_application_service_reply (request, correlation, head, frames, payload_size, nullptr);
+}
+
+reply_header_t decode_instance_spot_service_reply (
+  std::uint64_t correlation, std::span<const std::uint8_t> head, std::size_t frames,
+  std::optional<std::size_t> payload_size, std::pair<std::string, std::string> &descriptor)
+{
+    return decode_application_service_reply (
+      command::instanceSpot, correlation, head, frames, payload_size, &descriptor);
+}
 
 namespace
 {

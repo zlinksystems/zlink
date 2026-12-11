@@ -6,6 +6,7 @@
 #include "runtime/locations/relocation_completion_store.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/protocol/instance_spot_service_record.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -107,13 +108,13 @@ class ready_request_peer_t
           .request = true,
           .operation = {17, 29},
           .reply_route_id = reply_route};
-        auto encoded =
-          zlink::message_t::from (wire::encode_instance_spot_activation_header (header));
-        auto body = wire::encode_application_payload_message (
-          messaging::encode_instance_spot_application ({.kind = messaging::message_kind_t::request,
-                                                        .message_name = request_t::packet_name,
-                                                        .content_type = "application/json"},
-                                                       zlink::message_t::from (R"({"value":0})")));
+        auto application = messaging::encode_instance_spot_application (
+          {.kind = messaging::message_kind_t::request,
+           .message_name = request_t::packet_name, .content_type = "application/json"},
+          zlink::message_t::from (R"({"value":0})"));
+        auto body = wire::encode_service_payload_frame (application);
+        auto encoded = zlink::message_t::from (wire::encode_instance_spot_service_record (
+          header, {}, application.packet_name (), application.content_type (), body.size ()));
         return _socket.request (peer)
           .message (encoded)
           .message (body)
@@ -221,7 +222,9 @@ void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit
     if (wire_retry) {
         const auto original = wire_retry->request (sealed);
         ASSERT_EQ (original.size (), 1u);
-        const auto terminal = wire::decode_reply_header (wire::message_bytes (original.front ()));
+        const auto terminal = wire::decode_route_mesh_reply (
+          wire::command::instanceSpot, ready_request_peer_t::reply_route,
+          wire::message_bytes (original.front ()), original.size (), {});
         EXPECT_EQ (terminal.correlation, ready_request_peer_t::reply_route);
         EXPECT_EQ (
           messaging::request_failure_mapper_t{}
@@ -272,7 +275,9 @@ void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit
         ASSERT_TRUE (wire_retry);
         const auto replay = wire_retry->request (current);
         ASSERT_EQ (replay.size (), 2u);
-        const auto terminal = wire::decode_reply_header (wire::message_bytes (replay.front ()));
+        const auto terminal = wire::decode_route_mesh_reply (
+          wire::command::instanceSpot, ready_request_peer_t::reply_route,
+          wire::message_bytes (replay.front ()), replay.size (), replay[1].size ());
         EXPECT_EQ (terminal.correlation, ready_request_peer_t::reply_route);
         EXPECT_EQ (terminal.terminal_result, 0u);
         EXPECT_EQ (target_spot->requests.load (), 3u);

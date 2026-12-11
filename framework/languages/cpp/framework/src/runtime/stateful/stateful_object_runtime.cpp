@@ -661,7 +661,7 @@ stateful_error_t match_relocation_follow_source (const object_ref_t &source,
 task_t<stateful_error_t> stateful_object_runtime_t::forward_committed_instance_spot (
   const protocol::instance_spot_activation_header_t &header,
   const std::optional<std::vector<std::uint8_t>> &metadata,
-  const zlink::message_t &payload)
+  const protocol::application_payload_t &payload)
 {
     std::function<void (const object_ref_t &, const turn_record_t &)> forward;
     object_ref_t owner;
@@ -691,7 +691,7 @@ task_t<stateful_error_t> stateful_object_runtime_t::forward_committed_instance_s
     if (forward)
         forward (owner, turn_record_t{.instance_follow =
                                         std::make_shared<const ready_instance_spot_send_t> (
-                                          header, metadata, payload.copy ())});
+                                          header, metadata, payload)});
     co_return result;
 }
 

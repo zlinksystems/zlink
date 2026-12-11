@@ -1785,6 +1785,17 @@ int main (int argc, char **argv)
             == golden_instance_recovery);
     assert (protocol::decode_instance_activation_recovery (golden_instance_recovery)
             == instance_recovery);
+    auto without_metadata = instance_recovery;
+    without_metadata.metadata.reset ();
+    without_metadata.activation.has_metadata = false;
+    auto with_empty_metadata = without_metadata;
+    with_empty_metadata.metadata.emplace ();
+    const auto normalized_instance_recovery =
+      protocol::encode_instance_activation_recovery (with_empty_metadata);
+    assert (normalized_instance_recovery
+            == protocol::encode_instance_activation_recovery (without_metadata));
+    assert (protocol::decode_instance_activation_recovery (normalized_instance_recovery)
+            == without_metadata);
     auto corrupt_instance_recovery = golden_instance_recovery;
     corrupt_instance_recovery.back () ^= 1;
     bool rejected_instance_recovery = false;
