@@ -41,8 +41,20 @@ final class ZLinkChannelMessageDispatcher {
         this.flow = flow;
     }
 
+    ZLinkChannelEnvelope.Header tryRequestHeader(ZLinkBackendReceived received) {
+        return received.parts().size() > 1
+                ? ZLinkChannelEnvelope.tryDecodeHeader(received.parts(), flow.captureEnabled())
+                : null;
+    }
+
     void dispatchRequest(
             String channelName, ZLinkBackendRouterSocket router, ZLinkBackendReceived received) {
+        dispatchRequest(channelName, router, received, null);
+    }
+
+    void dispatchRequest(
+            String channelName, ZLinkBackendRouterSocket router, ZLinkBackendReceived received,
+            ZLinkChannelEnvelope.Header envelope) {
         if (isProbeFrame(received.parts())) {
             received.close();
             return;
@@ -51,11 +63,12 @@ final class ZLinkChannelMessageDispatcher {
         //  flow) only while capture is enabled; at Off suppress flow state.
         boolean transferred = false;
         ZLinkFlowContext.State inboundFlow = null;
-        ZLinkChannelEnvelope.Header envelope = null;
         boolean captureFlow = flow.captureEnabled();
         if (captureFlow) {
             try {
-                envelope = ZLinkChannelEnvelope.decodeDispatchHeader(received.parts(), true);
+                if (envelope == null) {
+                    envelope = ZLinkChannelEnvelope.decodeDispatchHeader(received.parts(), true);
+                }
                 inboundFlow = ZLinkChannelFlowFrame.fromEnvelopeHeader(envelope);
             } catch (ZLinkFrameworkException invalidFlow) {
                 String packetName = null;

@@ -1736,14 +1736,16 @@ public final class ZLinkChannelRuntime
         receiveLoops.startRequest(
                 router,
                 received -> {
+                    var applicationHeader = messageDispatcher.tryRequestHeader(received);
                     if (sockets.tryHandleClientServerControl(
-                            channelName, router, received, serverPeers)) {
+                            channelName, router, received, serverPeers, applicationHeader != null)) {
                         return;
                     }
                     if (routeDispatcher.dispatchBridgePacket(channelName, received)) {
                         received.close();
                     } else {
-                        messageDispatcher.dispatchRequest(channelName, router, received);
+                        messageDispatcher.dispatchRequest(
+                                channelName, router, received, applicationHeader);
                     }
                 },
                 error ->

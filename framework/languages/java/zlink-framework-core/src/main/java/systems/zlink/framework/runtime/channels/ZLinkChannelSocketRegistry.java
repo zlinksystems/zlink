@@ -1237,22 +1237,21 @@ final class ZLinkChannelSocketRegistry {
     boolean tryHandleClientServerControl(
             String channelName, ZLinkBackendRouterSocket router, ZLinkBackendReceived received) {
         return tryHandleClientServerControl(
-                channelName, router, received, clientServerServerPeersForChannel(channelName));
+                channelName, router, received, clientServerServerPeersForChannel(channelName),
+                received.parts().size() > 1
+                        && ZLinkChannelEnvelope.tryDecodeHeader(received.parts(), false) != null);
     }
 
     boolean tryHandleClientServerControl(
             String channelName,
             ZLinkBackendRouterSocket router,
             ZLinkBackendReceived received,
-            Map<RoutingId, ClientServerServerPeer> peers) {
+            Map<RoutingId, ClientServerServerPeer> peers,
+            boolean hasApplicationHeader) {
         RoutingId source = received.routingId().orElse(null);
         ClientServerServerPeer peer = source == null ? null : peers.get(source);
         if (peer != null) peer.liveness.recordReceived(System.nanoTime());
-        if (received.parts().isEmpty()) {
-            return false;
-        }
-        if (received.parts().size() > 1
-                && ZLinkChannelEnvelope.tryDecodeHeader(received.parts(), false) != null) {
+        if (hasApplicationHeader || received.parts().isEmpty()) {
             return false;
         }
         byte[] reply = null;
