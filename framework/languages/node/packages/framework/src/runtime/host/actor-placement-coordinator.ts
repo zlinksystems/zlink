@@ -132,7 +132,7 @@ export class ZLinkActorPlacementCoordinator {
         if (
           observed.objectGeneration === current.objectGeneration &&
           observed.allocation.state === 'active' &&
-          decodeActorAuthorityIdentity(observed.payload, observed.objectGeneration)?.state ===
+          decodeActorAuthorityIdentity(observed.payload, observed.objectGeneration).state ===
             'closing' &&
           (await store.releaseEndedReservation?.(
             key,
@@ -178,7 +178,7 @@ export class ZLinkActorPlacementCoordinator {
         if (current.kind === 'snapshot' && current.allocation.state === 'active') {
           const identity = decodeActorAuthorityIdentity(current.payload, current.objectGeneration);
           if (
-            identity?.actor.actorId === actorId &&
+            identity.actor.actorId === actorId &&
             current.allocation.stableType === stableType &&
             (identity.state === 'closing' || (!createOnly && identity.state === 'ready')) &&
             (await this.options.leaseTracker.isOwnerTokenLive(
@@ -423,7 +423,7 @@ export class ZLinkActorPlacementCoordinator {
     }
     if (current.allocation.state === 'active') {
       const identity = decodeActorAuthorityIdentity(current.payload, current.objectGeneration);
-      if (identity?.state !== 'ready') {
+      if (identity.state !== 'ready') {
         throw createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
           `Actor '${record.actorId}' authority is not Ready.`

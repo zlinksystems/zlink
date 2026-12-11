@@ -1,9 +1,11 @@
 import { zlink } from '../protocol/generated/service-wire-v1';
-import { BOUNDS, validators } from '../protocol/generated/service_wire_validator.generated';
+import { BOUNDS, validators, type ValidationError } from '../protocol/generated/service_wire_validator.generated';
 
 const { MetadataFrame } = zlink.framework.service.v1;
 type MetadataItems = NonNullable<zlink.framework.service.v1.IMetadataFrame['items']>;
 export type ServiceMetadataWire = { readonly items: MetadataItems };
+const validateMetadataFrame: (value: { readonly items: Readonly<MetadataItems> }) =>
+  ValidationError | null = validators.MetadataFrame;
 
 export function createServiceMetadata(
   entries: ReadonlyMap<string, string>
@@ -17,7 +19,7 @@ export function createServiceMetadata(
 }
 
 export function applicationMetadataInvalid(items: Readonly<MetadataItems>): boolean {
-  return items.length !== 0 && validators.MetadataFrame({ items }, {}) !== null;
+  return items.length !== 0 && validateMetadataFrame({ items }) !== null;
 }
 
 export function serviceMetadataEncodedSize(metadata: ServiceMetadataWire): number {
