@@ -536,7 +536,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                 targetEndpoint.staged.get(),
                 "terminal duplicate PREPARE must not reuse the released target stage");
         var prepared = ZLinkCanonicalRelocationProtocol.decodePrepare(submittedPrepare.get());
-        byte[] terminalData =
+        List<byte[]> terminalData =
                 ZLinkCanonicalRelocationProtocol.encodeData(
                         new ZLinkCanonicalRelocationProtocol.Data(
                                 prepared.id(),
@@ -544,15 +544,12 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                 prepared.coordinator(),
                                 ZLinkCanonicalRelocationProtocol.SOURCE,
                                 prepared.object(),
-                                new byte[] {1}));
+                                ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {1})));
         assertThrows(
                 CompletionException.class,
                 () ->
-                        target.get()
-                                .apply(
-                                        sourceRid,
-                                        ServiceWireConstants.COMMAND_RELOCATION_DATA,
-                                        terminalData)
+                        ZLinkCanonicalRelocationProtocolTest.deliverControl(
+                                        target.get(), sourceRid, terminalData)
                                 .toCompletableFuture()
                                 .join(),
                 "terminal DATA must not enter a released target stage");
@@ -736,8 +733,9 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                                 ignored -> {});
                                     }
                                     case "sendCanonicalRelocationControl" -> {
-                                        byte[] encoded = (byte[]) args[1];
-                                        int command = Byte.toUnsignedInt(encoded[3]);
+                                        var frames = (List<byte[]>) args[1];
+                                        byte[] encoded = frames.getFirst();
+                                        int command = ZLinkCanonicalRelocationTransitionOwner.command(encoded);
                                         if (command
                                                 == ServiceWireConstants
                                                         .COMMAND_RELOCATION_PREPARE) {
@@ -761,7 +759,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                                             "CUTOVER transport rejected"));
                                         }
                                         var delivered =
-                                                peer.get().apply(localRid, command, encoded);
+                                                ZLinkCanonicalRelocationProtocolTest.deliverControl(peer.get(), localRid, frames);
                                         if (command == ServiceWireConstants.COMMAND_RELOCATION_READY
                                                 || command
                                                         == ServiceWireConstants
@@ -843,8 +841,9 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                                 ignored -> {});
                                     }
                                     case "sendCanonicalRelocationControl" -> {
-                                        byte[] encoded = (byte[]) args[1];
-                                        if (Byte.toUnsignedInt(encoded[3])
+                                        var frames = (List<byte[]>) args[1];
+                                        byte[] encoded = frames.getFirst();
+                                        if (ZLinkCanonicalRelocationTransitionOwner.command(encoded)
                                                 == ServiceWireConstants
                                                         .COMMAND_RELOCATION_PREPARE) {
                                             submittedPrepare.complete(encoded.clone());

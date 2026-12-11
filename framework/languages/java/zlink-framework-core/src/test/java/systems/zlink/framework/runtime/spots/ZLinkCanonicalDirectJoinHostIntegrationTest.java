@@ -2511,8 +2511,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                                 .apply(
                                                                         descriptor.rid(),
                                                                         1L,
-                                                                        Byte.toUnsignedInt(
-                                                                                command[3]),
+                                                                        ZLinkCanonicalRelocationTransitionOwner.command(command),
                                                                         command);
                                             } finally {
                                                 atArrival.remove();
@@ -2520,7 +2519,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                             ((CompletableFuture<Void>) arguments[3]).complete(null);
                                             yield reply.thenApply(
                                                     encoded -> {
-                                                        if (Byte.toUnsignedInt(encoded[3])
+                                                        if (ZLinkCanonicalRelocationTransitionOwner.command(encoded)
                                                                 == ServiceWireConstants
                                                                         .COMMAND_RELOCATION_READY) {
                                                             if (readyInjected.compareAndSet(
@@ -2536,8 +2535,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                     });
                                         }
                                         case "sendCanonicalRelocationControl" -> {
-                                            byte[] command = ((byte[]) arguments[1]).clone();
-                                            int code = Byte.toUnsignedInt(command[3]);
+                                            var frames = (List<byte[]>) arguments[1];
+                                            byte[] command = frames.getFirst();
+                                            int code = ZLinkCanonicalRelocationTransitionOwner.command(command);
                                             if (!sourceSide
                                                     && code
                                                             == ServiceWireConstants
@@ -2566,8 +2566,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                             }
                                             CompletionStage<Void> delivered;
                                             delivered =
-                                                    peer.get()
-                                                            .apply(descriptor.rid(), code, command);
+                                                    ZLinkCanonicalRelocationProtocolTest.deliverControl(peer.get(), descriptor.rid(), frames);
                                             if (!sourceSide
                                                     && code
                                                             == ServiceWireConstants

@@ -825,18 +825,14 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                                     .apply(
                                                             localRid,
                                                             1L,
-                                                            Byte.toUnsignedInt(encoded[3]),
+                                                            ZLinkCanonicalRelocationTransitionOwner.command(encoded),
                                                             encoded);
                                     ((CompletableFuture<Void>) arguments[3]).complete(null);
                                     yield reply;
                                 }
                                 case "sendCanonicalRelocationControl" ->
-                                        peer.get()
-                                                .apply(
-                                                        localRid,
-                                                        Byte.toUnsignedInt(
-                                                                ((byte[]) arguments[1])[3]),
-                                                        ((byte[]) arguments[1]).clone());
+                                        ZLinkCanonicalRelocationProtocolTest.deliverControl(
+                                                peer.get(), localRid, (List<byte[]>) arguments[1]);
                                 default ->
                                         throw new UnsupportedOperationException(method.getName());
                             };

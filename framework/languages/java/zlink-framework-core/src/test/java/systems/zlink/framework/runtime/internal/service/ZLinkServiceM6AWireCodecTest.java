@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import zlink.framework.service.v1.ServiceWireV1;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
@@ -565,27 +566,24 @@ final class ZLinkServiceM6AWireCodecTest {
     //  out of the peer's ready-peer set forever. These vectors are the
     //  descriptor extension's TLV 1 payload byte.
     @Test
-    void goldenRuntimeStatePinsTheSchemaWireValues() {
+    void goldenRuntimeStatePinsTheSchemaWireValues() throws Exception {
         record Case(ZLinkServiceNodeDescriptor.State state, int wire) {}
         for (Case expected :
                 List.of(
-                        new Case(ZLinkServiceNodeDescriptor.State.PREPARING, 0),
-                        new Case(ZLinkServiceNodeDescriptor.State.SERVING, 1),
-                        new Case(ZLinkServiceNodeDescriptor.State.RETIRING, 2),
-                        new Case(ZLinkServiceNodeDescriptor.State.DRAINING, 2),
-                        new Case(ZLinkServiceNodeDescriptor.State.STOPPED, 3),
-                        new Case(ZLinkServiceNodeDescriptor.State.ERROR, 4))) {
+                        new Case(ZLinkServiceNodeDescriptor.State.PREPARING, 1),
+                        new Case(ZLinkServiceNodeDescriptor.State.SERVING, 2),
+                        new Case(ZLinkServiceNodeDescriptor.State.RETIRING, 3),
+                        new Case(ZLinkServiceNodeDescriptor.State.DRAINING, 3),
+                        new Case(ZLinkServiceNodeDescriptor.State.STOPPED, 4),
+                        new Case(ZLinkServiceNodeDescriptor.State.ERROR, 5))) {
             var source = RoutingId.from("node-a");
             byte[] frame =
                     codec.encodeAdmission(
                             ServiceWireConstants.COMMAND_HELLO,
                             descriptor(source, expected.state()));
-            //  TLV 1 is the first descriptor-extension field: u8 id, u32
-            //  length, then the one-byte runtime state.
-            int stateIndex = indexOfExtensionTlv(frame, 1);
-            assertEquals(
-                    expected.wire(),
-                    Byte.toUnsignedInt(frame[stateIndex]),
+            var extension = ServiceWireV1.ServiceRecord.parseFrom(frame)
+                    .getHello().getAdmission().getCase1().getRouteMesh().getExtension();
+            assertEquals(expected.wire(), extension.getRuntimeStateValue(),
                     "runtime state wire value for " + expected.state());
         }
 
@@ -655,25 +653,6 @@ final class ZLinkServiceM6AWireCodecTest {
     @Test
     void plaintextSecurityIdentityIsTheSharedCrossLanguagePlaceholder() {
         assertEquals("default", ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY);
-    }
-
-    /** Offset of the value byte of the first descriptor-extension TLV `id`. */
-    private static int indexOfExtensionTlv(byte[] frame, int id) {
-        //  prefix(5) + topologyKind(1) + routeLength(4) then the route body;
-        //  the extension follows its own u32 length. Scanning for the TLV
-        //  header from the end of the frame is enough for this fixture: TLV
-        //  1 is the first extension field and the extension is the frame
-        //  tail.
-        for (int index = 10; index + 5 < frame.length; index++) {
-            if (Byte.toUnsignedInt(frame[index]) == id
-                    && frame[index + 1] == 0
-                    && frame[index + 2] == 0
-                    && frame[index + 3] == 0
-                    && frame[index + 4] == 1) {
-                return index + 5;
-            }
-        }
-        throw new AssertionError("descriptor extension TLV is missing: " + id);
     }
 
     @Test

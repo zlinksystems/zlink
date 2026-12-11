@@ -50,8 +50,8 @@ import java.util.logging.Logger;
  * Location Store, and a won source {@code Preserve} fence ends the target staging.
  */
 final class ZLinkCanonicalRelocationSettlementTest {
-    private static final byte[] R1 = {11, 1};
-    private static final byte[] R2 = {22, 2, 2};
+    private static final byte[] R1 = ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {11, 1});
+    private static final byte[] R2 = ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {22, 2, 2});
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({
@@ -584,8 +584,8 @@ final class ZLinkCanonicalRelocationSettlementTest {
         assertThrows(CompletionException.class, fixture::publish);
 
         //  The new connection carries the whole pre-boundary batch, then the cutover.
-        fixture.applyToTarget(ServiceWireConstants.COMMAND_RELOCATION_DATA, fixture.data.get(0));
-        fixture.applyToTarget(ServiceWireConstants.COMMAND_RELOCATION_DATA, fixture.data.get(1));
+        fixture.applyDataToTarget(fixture.data.get(0));
+        fixture.applyDataToTarget(fixture.data.get(1));
         fixture.applyToTarget(
                 ServiceWireConstants.COMMAND_RELOCATION_CUTOVER, fixture.cutover.get());
 

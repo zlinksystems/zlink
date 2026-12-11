@@ -30,7 +30,7 @@ final class ZLinkCanonicalRelocationTransitionOwnerTest {
                                                 .equals(entry.path("name").asText()))
                         .findFirst()
                         .orElseThrow();
-        byte[] prepare = HexFormat.of().parseHex(prepareFixture.path("hex").asText());
+        byte[] prepare = HexFormat.of().parseHex(prepareFixture.path("framesHex").get(0).asText());
         var owner =
                 new ZLinkCanonicalRelocationTransitionOwner(
                         ZLinkCanonicalRelocationTransitionOwner.unavailable());
@@ -62,11 +62,13 @@ final class ZLinkCanonicalRelocationTransitionOwnerTest {
 
         assertThrows(
                 IllegalArgumentException.class,
-                () -> owner.handle(RoutingId.from("node-a"), new byte[] {0x5a, 0x4d, 1, 39, 0}));
+                () -> owner.handle(RoutingId.from("node-a"), zlink.framework.service.v1.ServiceWireV1.ServiceRecord.newBuilder()
+                                .setInstanceSpot(zlink.framework.service.v1.ServiceWireV1.InstanceSpot.getDefaultInstance())
+                                .build().toByteArray()));
         assertEquals(0, calls[0]);
     }
 
     private static Path fixture() {
-        return ZLinkWireFiles.golden("relocation-control-v1.json");
+        return ZLinkWireFiles.golden("relocation-control-v2.json");
     }
 }

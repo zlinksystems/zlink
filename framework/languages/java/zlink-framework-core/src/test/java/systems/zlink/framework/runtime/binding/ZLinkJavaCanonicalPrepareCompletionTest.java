@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -258,10 +260,11 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
     }
 
     private static byte[] command(int command) throws Exception {
-        var file = ZLinkWireFiles.golden("relocation-control-v1.json");
+        var file = ZLinkWireFiles.golden("relocation-control-v2.json");
         for (var entry : new ObjectMapper().readTree(Files.readString(file)).path("canonical")) {
-            if (entry.path("command").asInt() == command)
-                return HexFormat.of().parseHex(entry.path("hex").asText());
+            byte[] head = HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
+            if (ServiceWireV1.ServiceRecord.parseFrom(head).getCommandCase().getNumber() == command)
+                return head;
         }
         throw new IllegalStateException("canonical relocation command was not found: " + command);
     }

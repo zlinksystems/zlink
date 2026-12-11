@@ -49,9 +49,7 @@ final class ZLinkJavaRawMeshNodeHandshakeTest {
                     continue;
                 }
                 int command =
-                        new ZLinkServiceM6AWireCodec()
-                                .decodeHeader(received.frames().getFirst())
-                                .command();
+                        ZLinkJavaRawMeshNodeTesting.observedCommand(received.frames().getFirst());
                 if (command == ServiceWireConstants.COMMAND_HELLO) {
                     return command;
                 }

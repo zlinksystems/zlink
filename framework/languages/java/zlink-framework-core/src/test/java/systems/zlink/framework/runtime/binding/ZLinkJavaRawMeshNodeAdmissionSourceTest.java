@@ -138,7 +138,7 @@ final class ZLinkJavaRawMeshNodeAdmissionSourceTest {
                                 assertEquals(generation, inbound.routeGeneration());
                                 assertEquals(
                                         ServiceWireConstants.COMMAND_HELLO,
-                                        wire.decodeHeader(inbound.frames().getFirst()).command());
+                                        ZLinkJavaRawMeshNodeTesting.observedCommand(inbound.frames().getFirst()));
                             } catch (Throwable failure) {
                                 inbound.close();
                                 throw failure;
@@ -160,7 +160,7 @@ final class ZLinkJavaRawMeshNodeAdmissionSourceTest {
                                 assertEquals(1, rejection.frames().size());
                                 assertEquals(
                                         ServiceWireConstants.COMMAND_REJECT,
-                                        wire.decodeHeader(rejection.frames().getFirst()).command());
+                                        ZLinkJavaRawMeshNodeTesting.observedCommand(rejection.frames().getFirst()));
                                 wire.decodeReject(rejection.frames().getFirst());
                                 break;
                             }

@@ -1,6 +1,10 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
+import zlink.framework.service.v1.ServiceWireV1;
+
+import static systems.zlink.framework.runtime.internal.service.ServiceWireCodec.*;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 
 import java.io.ByteArrayOutputStream;
@@ -23,6 +27,364 @@ public final class ZLinkServiceFrozenRecordCodec {
     private static final String MESSAGE_FOLLOW_HOP_METADATA_KEY = "__zlink.messageFollowHopCount";
 
     private ZLinkServiceFrozenRecordCodec() {}
+
+    public record WireRecord(ServiceWireV1.FrozenRecord header, byte[] payload) {}
+
+    /** Projects the in-process accepted record onto the relocation wire. */
+    public static WireRecord toWire(byte[] saved) {
+        try {
+            var value = ServiceWireCodec.decodeFrozenRecord(saved, ZLinkServiceM6BWireCodec.generatedContext());
+            var header = ServiceWireV1.FrozenRecord.newBuilder().setSource(toWire(value.source()));
+            if (value.hasMetadata() == Bool8.TRUE) {
+                var metadata = ServiceWireV1.MetadataFrame.newBuilder();
+                for (var entry : value.metadata().entries()) {
+                    metadata.addItems(ServiceWireV1.MetadataEntry.newBuilder()
+                            .setKey(entry.key().value()).setValue(entry.value().value()));
+                }
+                header.setMetadata(metadata);
+            }
+            var operation = value.operationId();
+            if (operation.high().value() != 0 || operation.low().value() != 0) {
+                header.setOperationId(ServiceWireV1.OperationId.newBuilder()
+                        .setHigh(operation.high().value()).setLow(operation.low().value()));
+            }
+            if (value.operationKind() != MeshOperationKind.NONE) {
+                header.setOperationKindValue((int) value.operationKind().wire + 1);
+                header.setReplyRoute(toWire(value.replyRoute()));
+            }
+            var body = ServiceWireV1.FrozenRecordBody.newBuilder();
+            var application = switch (value.body()) {
+                case FrozenRecordBodyNodeSend part -> {
+                    var payload = part.payload();
+                    body.setCase1(ServiceWireV1.FrozenRecordBody.Case1.newBuilder()
+                            .setPayloadDescriptor(descriptor(payload)));
+                    yield payload;
+                }
+                case FrozenRecordBodyNodeRequest part -> {
+                    var payload = part.payload();
+                    body.setCase2(ServiceWireV1.FrozenRecordBody.Case2.newBuilder()
+                            .setPayloadDescriptor(descriptor(payload)));
+                    yield payload;
+                }
+                case FrozenRecordBodyChannelSend part -> {
+                    var payload = part.payload();
+                    body.setCase3(ServiceWireV1.FrozenRecordBody.Case3.newBuilder()
+                            .setChannelName(part.channelName().value())
+                            .setPayloadDescriptor(descriptor(payload)));
+                    yield payload;
+                }
+                case FrozenRecordBodyChannelRequest part -> {
+                    var payload = part.payload();
+                    body.setCase4(ServiceWireV1.FrozenRecordBody.Case4.newBuilder()
+                            .setChannelName(part.channelName().value())
+                            .setPayloadDescriptor(descriptor(payload)));
+                    yield payload;
+                }
+                case FrozenRecordBodySpotSend part -> {
+                    var payload = part.payload();
+                    body.setCase5(ServiceWireV1.FrozenRecordBody.Case5.newBuilder()
+                            .setTargetSpot(toWire(part.targetSpot()))
+                            .setPayloadDescriptor(descriptor(payload)));
+                    yield payload;
+                }
+                case FrozenRecordBodySpotRequest part -> {
+                    var payload = part.payload();
+                    body.setCase6(ServiceWireV1.FrozenRecordBody.Case6.newBuilder()
+                            .setTargetSpot(toWire(part.targetSpot()))
+                            .setPayloadDescriptor(descriptor(payload)));
+                    yield payload;
+                }
+                case FrozenRecordBodySpotMulticast part -> {
+                    var payload = part.payload();
+                    body.setCase7(ServiceWireV1.FrozenRecordBody.Case7.newBuilder()
+                            .setChannelName(part.channelName().value())
+                            .setTopic(part.topic().value())
+                            .setPayloadDescriptor(descriptor(payload)));
+                    yield payload;
+                }
+                case FrozenRecordBodyActorSend part -> {
+                    var payload = part.payload();
+                    body.setCase9(ServiceWireV1.FrozenRecordBody.Case9.newBuilder()
+                            .setTargetActor(toWire(part.targetActor()))
+                            .setPayloadDescriptor(descriptor(payload)));
+                    yield payload;
+                }
+                case FrozenRecordBodyActorRequest part -> {
+                    var payload = part.payload();
+                    body.setCase10(ServiceWireV1.FrozenRecordBody.Case10.newBuilder()
+                            .setTargetActor(toWire(part.targetActor()))
+                            .setPayloadDescriptor(descriptor(payload)));
+                    yield payload;
+                }
+                case FrozenRecordBodyCompletion part -> {
+                    var completion = ServiceWireV1.FrozenRecordBody.Case11.newBuilder()
+                            .setTerminalResultValue((int) part.terminalResult().wire + 1);
+                    if (part.failureCode().wire != 0) {
+                        completion.setFailureCodeValue((int) part.failureCode().wire + 1);
+                    }
+                    if (part.hasPayload() == Bool8.TRUE) {
+                        completion.setPayloadDescriptor(descriptor(part.payload()));
+                    }
+                    body.setCase11(completion);
+                    yield part.hasPayload() == Bool8.TRUE ? part.payload() : null;
+                }
+                case FrozenRecordBodyInstanceSpotActivation part -> {
+                    var payload = part.payload();
+                    body.setCase14(ServiceWireV1.FrozenRecordBody.Case14.newBuilder()
+                            .setRoute(toWire(part.route())).setSourceNodeGeneration(part.sourceNodeGeneration().value())
+                            .setOperationKindValue((int) part.operationKind().wire + 1)
+                            .setPayloadDescriptor(descriptor(payload)));
+                    yield payload;
+                }
+                default -> throw new IllegalArgumentException("unsupported frozen operation " + value.recordKind());
+            };
+            return new WireRecord(header.setBody(body).build(), application == null ? null : application.payload().value());
+        } catch (IOException failure) {
+            throw new IllegalArgumentException("invalid accepted frozen record", failure);
+        }
+    }
+
+    /** Restores the accepted record consumed by the existing relocation and dispatch owners. */
+    public static byte[] fromWire(ServiceWireV1.FrozenRecord header, byte[] payload) {
+        var body = header.getBody();
+        FrozenRecordBody value = switch (body.getSelectedCaseCase()) {
+            case CASE_1 -> new FrozenRecordBodyNodeSend(
+                    payload(body.getCase1().getPayloadDescriptor(), payload));
+            case CASE_2 -> new FrozenRecordBodyNodeRequest(
+                    payload(body.getCase2().getPayloadDescriptor(), payload));
+            case CASE_3 -> new FrozenRecordBodyChannelSend(
+                    new Text8(body.getCase3().getChannelName()), payload(body.getCase3().getPayloadDescriptor(), payload));
+            case CASE_4 -> new FrozenRecordBodyChannelRequest(
+                    new Text8(body.getCase4().getChannelName()), payload(body.getCase4().getPayloadDescriptor(), payload));
+            case CASE_5 -> new FrozenRecordBodySpotSend(
+                    fromWire(body.getCase5().getTargetSpot()), payload(body.getCase5().getPayloadDescriptor(), payload));
+            case CASE_6 -> new FrozenRecordBodySpotRequest(
+                    fromWire(body.getCase6().getTargetSpot()), payload(body.getCase6().getPayloadDescriptor(), payload));
+            case CASE_7 -> new FrozenRecordBodySpotMulticast(
+                    new Text8(body.getCase7().getChannelName()), new Text8(body.getCase7().getTopic()), payload(body.getCase7().getPayloadDescriptor(), payload));
+            case CASE_9 -> new FrozenRecordBodyActorSend(
+                    fromWire(body.getCase9().getTargetActor()), payload(body.getCase9().getPayloadDescriptor(), payload));
+            case CASE_10 -> new FrozenRecordBodyActorRequest(
+                    fromWire(body.getCase10().getTargetActor()), payload(body.getCase10().getPayloadDescriptor(), payload));
+            case CASE_11 -> new FrozenRecordBodyCompletion(
+                    terminal(body.getCase11().getTerminalResultValue()),
+                    failure(body.getCase11().getFailureCodeValue()),
+                    body.getCase11().hasPayloadDescriptor() ? Bool8.TRUE : Bool8.FALSE,
+                    body.getCase11().hasPayloadDescriptor()
+                            ? payload(body.getCase11().getPayloadDescriptor(), payload) : null);
+            case CASE_14 -> new FrozenRecordBodyInstanceSpotActivation(
+                    fromWire(body.getCase14().getRoute()), new NonzeroU64(body.getCase14().getSourceNodeGeneration()),
+                    InstanceOperationKind.values()[body.getCase14().getOperationKindValue() - 2], payload(body.getCase14().getPayloadDescriptor(), payload));
+            default -> throw new IllegalArgumentException("unsupported frozen operation " + body.getSelectedCaseCase());
+        };
+        var operation = header.getOperationId();
+        var metadata = new MetadataFrame(header.getMetadata().getItemsList().stream()
+                .map(entry -> new MetadataEntry(new Text8(entry.getKey()), new MetadataValue(entry.getValue())))
+                .toList());
+        var record = new FrozenRecord(
+                MeshRecordKind.values()[body.getSelectedCaseCase().getNumber() - 1],
+                fromWire(header.getSource()), header.hasMetadata() ? Bool8.TRUE : Bool8.FALSE,
+                header.hasMetadata() ? metadata : null,
+                new OperationIdOrZero(new U64(operation.getHigh()), new U64(operation.getLow())),
+                header.hasOperationKind() ? MeshOperationKind.values()[header.getOperationKindValue() - 1]
+                        : MeshOperationKind.NONE,
+                fromWire(header.getReplyRoute()), value);
+        try {
+            return ServiceWireCodec.encodeFrozenRecord(record, ZLinkServiceM6BWireCodec.generatedContext());
+        } catch (IOException failure) {
+            throw new IllegalArgumentException("invalid received frozen record", failure);
+        }
+    }
+
+    private static RequestTerminalResult terminal(int value) {
+        return Arrays.stream(RequestTerminalResult.values()).filter(result -> result.wire + 1 == value)
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("unknown frozen terminal"));
+    }
+
+    private static FrameworkErrorCode failure(int value) {
+        int wire = value == 0 ? 0 : value - 1;
+        return Arrays.stream(FrameworkErrorCode.values()).filter(error -> error.wire == wire)
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("unknown frozen failure"));
+    }
+
+    private static ServiceWireV1.PayloadDescriptor descriptor(ApplicationPayloadEnvelopeV1 payload) {
+        return ServiceWireV1.PayloadDescriptor.newBuilder()
+                .setPacketName(payload.packetName().value()).setContentType(payload.contentType().value()).build();
+    }
+
+    private static ApplicationPayloadEnvelopeV1 payload(ServiceWireV1.PayloadDescriptor descriptor, byte[] bytes) {
+        return new ApplicationPayloadEnvelopeV1(new PacketName(descriptor.getPacketName()),
+                new ContentType(descriptor.getContentType()), new ApplicationPayloadBytes(bytes));
+    }
+
+    private static ServiceWireV1.FrozenSourceIdentity toWire(FrozenSourceIdentity source) {
+        var result = ServiceWireV1.FrozenSourceIdentity.newBuilder();
+        switch (source) {
+            case FrozenSourceIdentityNode value -> result.setCase1(
+                    ServiceWireV1.FrozenSourceIdentity.Case1.newBuilder()
+                            .setSourceNodeRid(ByteString.copyFrom(value.sourceNodeRid().value()))
+                            .setSourceNodeGeneration(value.sourceNodeGeneration().value())
+                            .setSourceOwnerId(value.sourceOwnerId().value())
+                            .setSourceOwnerLeaseGeneration(value.sourceOwnerLeaseGeneration().value()));
+            case FrozenSourceIdentitySpot value -> result.setCase2(
+                    ServiceWireV1.FrozenSourceIdentity.Case2.newBuilder()
+                            .setSourceNodeRid(ByteString.copyFrom(value.sourceNodeRid().value()))
+                            .setSourceNodeGeneration(value.sourceNodeGeneration().value())
+                            .setSourceOwnerId(value.sourceOwnerId().value())
+                            .setSourceOwnerLeaseGeneration(value.sourceOwnerLeaseGeneration().value())
+                            .setSourceSpotId(value.sourceSpotId().value()));
+            case FrozenSourceIdentityActor value -> result.setCase3(
+                    ServiceWireV1.FrozenSourceIdentity.Case3.newBuilder()
+                            .setSourceNodeRid(ByteString.copyFrom(value.sourceNodeRid().value()))
+                            .setSourceNodeGeneration(value.sourceNodeGeneration().value())
+                            .setSourceOwnerId(value.sourceOwnerId().value())
+                            .setSourceOwnerLeaseGeneration(value.sourceOwnerLeaseGeneration().value())
+                            .setSourceActorId(value.sourceActor().actorId().value())
+                            .setSourceActorObjectGeneration(value.sourceActor().objectGeneration().value()));
+            case FrozenSourceIdentityBoundSession value -> result.setCase4(
+                    ServiceWireV1.FrozenSourceIdentity.Case4.newBuilder()
+                            .setSourceNodeRid(ByteString.copyFrom(value.sourceNodeRid().value()))
+                            .setSourceNodeGeneration(value.sourceNodeGeneration().value())
+                            .setSourceOwnerId(value.sourceOwnerId().value())
+                            .setSourceOwnerLeaseGeneration(value.sourceOwnerLeaseGeneration().value())
+                            .setSourceActorId(value.sourceActor().actorId().value())
+                            .setSourceActorObjectGeneration(value.sourceActor().objectGeneration().value())
+                            .setSourceSessionRid(ByteString.copyFrom(value.sourceSessionRid().value()))
+                            .setSourceBindingGeneration(value.sourceBindingGeneration().value())
+                            .setSourceSessionSequence(value.sourceSessionSequence().value()));
+        }
+        return result.build();
+    }
+
+    private static FrozenSourceIdentity fromWire(ServiceWireV1.FrozenSourceIdentity source) {
+        return switch (source.getSelectedCaseCase()) {
+            case CASE_1 -> {
+                var value = source.getCase1();
+                yield new FrozenSourceIdentityNode(FrozenSourceKind.NODE,
+                        new Rid(value.getSourceNodeRid().toByteArray()), new NonzeroU64(value.getSourceNodeGeneration()),
+                        new Text8(value.getSourceOwnerId()), new NonzeroU64(value.getSourceOwnerLeaseGeneration()));
+            }
+            case CASE_2 -> {
+                var value = source.getCase2();
+                yield new FrozenSourceIdentitySpot(FrozenSourceKind.SPOT,
+                        new Rid(value.getSourceNodeRid().toByteArray()), new NonzeroU64(value.getSourceNodeGeneration()),
+                        new Text8(value.getSourceOwnerId()), new NonzeroU64(value.getSourceOwnerLeaseGeneration()),
+                        new Text8(value.getSourceSpotId()));
+            }
+            case CASE_3 -> {
+                var value = source.getCase3();
+                yield new FrozenSourceIdentityActor(FrozenSourceKind.ACTOR,
+                        new Rid(value.getSourceNodeRid().toByteArray()), new NonzeroU64(value.getSourceNodeGeneration()),
+                        new Text8(value.getSourceOwnerId()), new NonzeroU64(value.getSourceOwnerLeaseGeneration()),
+                        new ActorRef(new Text8(value.getSourceActorId()), new NonzeroU64(value.getSourceActorObjectGeneration())));
+            }
+            case CASE_4 -> {
+                var value = source.getCase4();
+                yield new FrozenSourceIdentityBoundSession(FrozenSourceKind.BOUND_SESSION,
+                        new Rid(value.getSourceNodeRid().toByteArray()), new NonzeroU64(value.getSourceNodeGeneration()),
+                        new Text8(value.getSourceOwnerId()), new NonzeroU64(value.getSourceOwnerLeaseGeneration()),
+                        new ActorRef(new Text8(value.getSourceActorId()), new NonzeroU64(value.getSourceActorObjectGeneration())),
+                        new Rid(value.getSourceSessionRid().toByteArray()),
+                        new NonzeroU64(value.getSourceBindingGeneration()), new NonzeroU64(value.getSourceSessionSequence()));
+            }
+            default -> throw new IllegalArgumentException("missing frozen source");
+        };
+    }
+
+    private static ServiceWireV1.FrozenReplyRoute toWire(FrozenReplyRoute route) {
+        var result = ServiceWireV1.FrozenReplyRoute.newBuilder();
+        switch (route) {
+            case FrozenReplyRouteNodeRequest value -> result.setCase1(
+                    ServiceWireV1.FrozenReplyRoute.Case1.newBuilder().setReplyRouteId(value.replyRouteId().value()));
+            case FrozenReplyRouteChannelRequest value -> result.setCase2(
+                    ServiceWireV1.FrozenReplyRoute.Case2.newBuilder().setReplyRouteId(value.replyRouteId().value()));
+            case FrozenReplyRouteSpotRequest value -> result.setCase3(
+                    ServiceWireV1.FrozenReplyRoute.Case3.newBuilder().setReplyRouteId(value.replyRouteId().value()));
+            case FrozenReplyRouteActorRequest value -> result.setCase4(
+                    ServiceWireV1.FrozenReplyRoute.Case4.newBuilder().setReplyRouteId(value.replyRouteId().value()));
+            case FrozenReplyRouteInstanceSpotRequest value -> result.setCase5(
+                    ServiceWireV1.FrozenReplyRoute.Case5.newBuilder().setReplyRouteId(value.replyRouteId().value()));
+            case FrozenReplyRouteOtherwise ignored -> result.setOtherwiseCase(
+                    ServiceWireV1.FrozenReplyRoute.OtherwiseCase.getDefaultInstance());
+        }
+        return result.build();
+    }
+
+    private static FrozenReplyRoute fromWire(ServiceWireV1.FrozenReplyRoute route) {
+        return switch (route.getSelectedCaseCase()) {
+            case CASE_1 -> new FrozenReplyRouteNodeRequest(new NonzeroU64(route.getCase1().getReplyRouteId()));
+            case CASE_2 -> new FrozenReplyRouteChannelRequest(new NonzeroU64(route.getCase2().getReplyRouteId()));
+            case CASE_3 -> new FrozenReplyRouteSpotRequest(new NonzeroU64(route.getCase3().getReplyRouteId()));
+            case CASE_4 -> new FrozenReplyRouteActorRequest(new NonzeroU64(route.getCase4().getReplyRouteId()));
+            case CASE_5 -> new FrozenReplyRouteInstanceSpotRequest(new NonzeroU64(route.getCase5().getReplyRouteId()));
+            case OTHERWISE_CASE, SELECTEDCASE_NOT_SET -> new FrozenReplyRouteOtherwise();
+        };
+    }
+
+    private static ServiceWireV1.SpotRouteFence toWire(SpotRouteFence fence) {
+        return ServiceWireV1.SpotRouteFence.newBuilder()
+                .setSpotId(fence.spot().spotId().value())
+                .setSpotObjectGeneration(fence.spot().objectGeneration().value())
+                .setTargetNodeRid(ByteString.copyFrom(fence.targetNodeRid().value()))
+                .setTargetNodeGeneration(fence.targetNodeGeneration().value())
+                .setExpectedAuthorityOwnerGeneration(fence.expectedAuthorityOwnerGeneration().value())
+                .setExpectedOwnerLeaseGeneration(fence.expectedOwnerLeaseGeneration().value()).build();
+    }
+
+    private static SpotRouteFence fromWire(ServiceWireV1.SpotRouteFence fence) {
+        return new SpotRouteFence(new SpotRef(new Text8(fence.getSpotId()), new NonzeroU64(fence.getSpotObjectGeneration())),
+                new Rid(fence.getTargetNodeRid().toByteArray()), new NonzeroU64(fence.getTargetNodeGeneration()),
+                new NonzeroU64(fence.getExpectedAuthorityOwnerGeneration()), new NonzeroU64(fence.getExpectedOwnerLeaseGeneration()));
+    }
+
+    private static ServiceWireV1.ActorRouteFence toWire(ActorRouteFence fence) {
+        return ServiceWireV1.ActorRouteFence.newBuilder()
+                .setActorId(fence.actor().actorId().value())
+                .setActorObjectGeneration(fence.actor().objectGeneration().value())
+                .setTargetNodeRid(ByteString.copyFrom(fence.targetNodeRid().value()))
+                .setTargetNodeGeneration(fence.targetNodeGeneration().value())
+                .setExpectedAuthorityOwnerGeneration(fence.expectedAuthorityOwnerGeneration().value())
+                .setExpectedOwnerLeaseGeneration(fence.expectedOwnerLeaseGeneration().value()).build();
+    }
+
+    private static ActorRouteFence fromWire(ServiceWireV1.ActorRouteFence fence) {
+        return new ActorRouteFence(new ActorRef(new Text8(fence.getActorId()), new NonzeroU64(fence.getActorObjectGeneration())),
+                new Rid(fence.getTargetNodeRid().toByteArray()), new NonzeroU64(fence.getTargetNodeGeneration()),
+                new NonzeroU64(fence.getExpectedAuthorityOwnerGeneration()), new NonzeroU64(fence.getExpectedOwnerLeaseGeneration()));
+    }
+
+    private static ServiceWireV1.InstanceRouteV1 toWire(InstanceRouteV1 route) {
+        if (!(route instanceof InstanceRouteV1Ready ready)) {
+            throw new IllegalArgumentException("frozen Instance Spot operation requires a Ready route");
+        }
+        var authority = ready.authority();
+        return ServiceWireV1.InstanceRouteV1.newBuilder()
+                .setCase1(ServiceWireV1.InstanceRouteV1.Case1.newBuilder()
+                        .setTargetNodeRid(ByteString.copyFrom(ready.targetNodeRid().value()))
+                        .setTargetNodeGeneration(ready.targetNodeGeneration().value())
+                        .setTargetSpotId(ready.targetSpotId().value())
+                        .setInstanceIntent(ready.instanceIntent() == Bool8.TRUE)
+                        .setAuthority(ServiceWireV1.AuthorityGenerationFence.newBuilder()
+                                .setObjectGeneration(authority.objectGeneration().value())
+                                .setOwnerId(authority.ownerId().value())
+                                .setAuthorityOwnerGeneration(authority.authorityOwnerGeneration().value())
+                                .setLeaseGeneration(authority.leaseGeneration().value())
+                                .setStoreVersion(authority.storeVersion().value()))).build();
+    }
+
+    private static InstanceRouteV1 fromWire(ServiceWireV1.InstanceRouteV1 route) {
+        if (!route.hasCase1()) {
+            throw new IllegalArgumentException("frozen Instance Spot operation requires a Ready route");
+        }
+        var ready = route.getCase1();
+        var authority = ready.getAuthority();
+        return new InstanceRouteV1Ready(InstanceRouteKind.READY, new Rid(ready.getTargetNodeRid().toByteArray()),
+                new NonzeroU64(ready.getTargetNodeGeneration()), new Text8(ready.getTargetSpotId()),
+                new AuthorityGenerationFence(new NonzeroU64(authority.getObjectGeneration()), new Text8(authority.getOwnerId()),
+                        new NonzeroU64(authority.getAuthorityOwnerGeneration()), new NonzeroU64(authority.getLeaseGeneration()),
+                        new AuthorityStoreVersion(authority.getStoreVersion())),
+                ready.getInstanceIntent() ? Bool8.TRUE : Bool8.FALSE);
+    }
 
     public static boolean isCanonical(byte[] encoded) {
         return encoded != null

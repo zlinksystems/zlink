@@ -437,7 +437,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                 assertTrue(local.peers().isEmpty());
                 assertEquals(
                         ServiceWireConstants.COMMAND_REJECT,
-                        wire.decodeHeader(receiveFrame(remotePort, remoteRouter)).command());
+                        ZLinkJavaRawMeshNodeTesting.observedCommand(receiveFrame(remotePort, remoteRouter)));
             }
         }
     }
@@ -591,7 +591,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                 first.submission().get(2, java.util.concurrent.TimeUnit.SECONDS);
             byte[] firstHello = receiveFrame(peerPort, peer);
             assertEquals(
-                    ServiceWireConstants.COMMAND_HELLO, wire.decodeHeader(firstHello).command());
+                    ServiceWireConstants.COMMAND_HELLO, ZLinkJavaRawMeshNodeTesting.observedCommand(firstHello));
             // The peer is known locally, but our outbound HELLO still awaits ADMIT.
             // Publication must not overtake that exchange with a higher revision UPDATE.
             peerPort.send(
@@ -799,7 +799,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
 
     private static int receive(
             ZLinkJavaRawServicePort port, RouterSocket router, ZLinkServiceM6AWireCodec wire) {
-        return wire.decodeHeader(receiveFrame(port, router)).command();
+        return ZLinkJavaRawMeshNodeTesting.observedCommand(receiveFrame(port, router));
     }
 
     // A HELLO tick may also emit a liveness probe; only admission order is checked.
@@ -807,7 +807,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
             ZLinkJavaRawServicePort port, RouterSocket router, ZLinkServiceM6AWireCodec wire) {
         while (true) {
             byte[] frame = receiveFrame(port, router);
-            if (wire.decodeHeader(frame).command() != ServiceWireConstants.COMMAND_LIVENESS_PROBE)
+            if (ZLinkJavaRawMeshNodeTesting.observedCommand(frame) != ServiceWireConstants.COMMAND_LIVENESS_PROBE)
                 return frame;
         }
     }
@@ -850,9 +850,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                 try {
                     assertEquals(
                             expectedCommand,
-                            new ZLinkServiceM6AWireCodec()
-                                    .decodeHeader(inbound.frames().getFirst())
-                                    .command());
+                            ZLinkJavaRawMeshNodeTesting.observedCommand(inbound.frames().getFirst()));
                 } catch (Throwable failure) {
                     inbound.close();
                     throw failure;

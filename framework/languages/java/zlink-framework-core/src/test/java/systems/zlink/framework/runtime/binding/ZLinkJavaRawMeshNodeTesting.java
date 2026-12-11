@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.sockets.RouterSocket;
@@ -55,5 +57,12 @@ final class ZLinkJavaRawMeshNodeTesting {
                 null,
                 Map.of(),
                 topologyFactory);
+    }
+    static int observedCommand(byte[] head) {
+        if (head.length >= 2 && head[0] == (byte) ServiceWireConstants.MAGIC_0
+                && head[1] == (byte) ServiceWireConstants.MAGIC_1) {
+            return new ZLinkServiceM6AWireCodec().decodeHeader(head).command();
+        }
+        return ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(head)).getCommandCase().getNumber();
     }
 }

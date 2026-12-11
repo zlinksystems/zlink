@@ -1,6 +1,8 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import com.google.protobuf.InvalidProtocolBufferException;
 import systems.zlink.contracts.core.RoutingId;
+import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
@@ -18,17 +20,6 @@ public final class ZLinkServiceM6AWireCodec {
             (int) ServiceWireCodec.RejectReason.IDENTITY_MISMATCH.wire;
     public static final String BINARY_CONTENT_TYPE = "application/octet-stream";
     private static final int MAX_ENDPOINT_BYTES = 4096;
-    private static final int FIELD_STATE = 1;
-    private static final int FIELD_APPLICATION_VERSION = 2;
-    private static final int FIELD_PROTOCOL_CAPABILITIES = 6;
-    private static final int FIELD_OBJECT_ROLE = 7;
-    private static final int FIELD_PLACEMENT_WEIGHT = 8;
-    private static final int FIELD_ACTIVE_CAPACITY_LIMIT = 9;
-    private static final int FIELD_PENDING_CAPACITY_LIMIT = 10;
-    private static final int FIELD_ACTIVE_CAPACITY_USED = 11;
-    private static final int FIELD_PENDING_CAPACITY_USED = 12;
-    private static final ZLinkServiceNodeDescriptor.ObjectRole[] ROLES =
-            ZLinkServiceNodeDescriptor.ObjectRole.values();
     private static final int APPLICATION_PREFIX_BYTES = 1 + Integer.BYTES;
     private static final byte[] FRAMEWORK_MULTIPART_PROFILE_FIELDS =
             applicationProfileFields(
@@ -58,175 +49,135 @@ public final class ZLinkServiceM6AWireCodec {
     }
 
     public byte[] encodeAdmission(int command, ZLinkServiceNodeDescriptor descriptor) {
-        requireAdmissionCommand(command);
-        Objects.requireNonNull(descriptor, "descriptor");
-        Writer route = new Writer();
-        route.text8(descriptor.meshName(), "meshName");
-        route.text8(descriptor.securityIdentity(), "securityIdentity");
-        //  lifecycleGeneration is an opaque equality token over the full
-        //  unsigned 64-bit range (spec 13 §7.1); descriptorRevision is
-        //  ordered and stays range-checked.
-        route.opaqueU64(descriptor.lifecycleGeneration());
-        route.u64(descriptor.descriptorRevision());
-        route.text16(descriptor.advertisedEndpoint(), "advertisedEndpoint");
-        route.u16(descriptor.channels().size());
-        for (ZLinkServiceNodeDescriptor.Channel channel : descriptor.channels()) {
-            route.text8(channel.name(), "channelName");
-            route.u32(channel.weight());
+        var channels = ServiceWireV1.ChannelVector.newBuilder();
+        for (var channel : descriptor.channels()) {
+            channels.addItems(ServiceWireV1.ChannelEntry.newBuilder()
+                    .setChannelName(channel.name()).setWeight(channel.weight()));
         }
-
-        Writer extension = new Writer();
-        extension.tlv(FIELD_STATE, new byte[] {(byte) stateToWire(descriptor.state())});
-        extension.tlv(
-                FIELD_APPLICATION_VERSION,
-                Writer.bytes(writer -> writer.u64(descriptor.applicationVersion())));
-        extension.tlv(
-                FIELD_PROTOCOL_CAPABILITIES,
-                Writer.bytes(
-                        writer -> {
-                            writer.u16(descriptor.protocolCapabilities().size());
-                            descriptor
-                                    .protocolCapabilities()
-                                    .forEach(
-                                            capability ->
-                                                    writer.text8(capability, "protocolCapability"));
-                        }));
-        extension.tlv(FIELD_OBJECT_ROLE, new byte[] {(byte) roleToWire(descriptor.objectRole())});
-        extension.tlv(
-                FIELD_PLACEMENT_WEIGHT,
-                Writer.bytes(writer -> writer.u32(descriptor.placementWeight())));
-        extension.tlv(
-                FIELD_ACTIVE_CAPACITY_LIMIT,
-                Writer.bytes(writer -> writer.u32(descriptor.activeCapacityLimit())));
-        extension.tlv(
-                FIELD_PENDING_CAPACITY_LIMIT,
-                Writer.bytes(writer -> writer.u32(descriptor.pendingCapacityLimit())));
-        extension.tlv(
-                FIELD_ACTIVE_CAPACITY_USED,
-                Writer.bytes(writer -> writer.u32(descriptor.activeCapacityUsed())));
-        extension.tlv(
-                FIELD_PENDING_CAPACITY_USED,
-                Writer.bytes(writer -> writer.u32(descriptor.pendingCapacityUsed())));
-        route.u32(extension.size());
-        route.raw(extension.toByteArray());
-
-        return prefix(command, 0, Byte.BYTES + Integer.BYTES + route.size())
-                .put((byte) 1)
-                .putInt(route.size())
-                .put(route.toByteArray())
-                .array();
+        var runtimeState = switch (descriptor.state()) {
+            case PREPARING -> ServiceWireV1.RuntimeState.RUNTIME_STATE_PREPARING;
+            case SERVING -> ServiceWireV1.RuntimeState.RUNTIME_STATE_SERVING;
+            case RETIRING, DRAINING -> ServiceWireV1.RuntimeState.RUNTIME_STATE_DRAINING;
+            case STOPPED -> ServiceWireV1.RuntimeState.RUNTIME_STATE_STOPPED;
+            case ERROR -> ServiceWireV1.RuntimeState.RUNTIME_STATE_ERROR;
+        };
+        var role = switch (descriptor.objectRole()) {
+            case NONE -> ServiceWireV1.ObjectRole.OBJECT_ROLE_NONE;
+            case CLIENT -> ServiceWireV1.ObjectRole.OBJECT_ROLE_CLIENT;
+            case SERVER -> ServiceWireV1.ObjectRole.OBJECT_ROLE_SERVER;
+        };
+        var extension = ServiceWireV1.DescriptorExtension.newBuilder()
+                .setRuntimeState(runtimeState)
+                .setApplicationVersion(descriptor.applicationVersion())
+                .setSpotTypes(ServiceWireV1.SortedText8Vector.getDefaultInstance())
+                .setStatefulCapabilities(ServiceWireV1.StatefulCapabilityVector.getDefaultInstance())
+                .setProtocolCapabilities(ServiceWireV1.SortedText8Vector.newBuilder()
+                        .addAllItems(descriptor.protocolCapabilities()))
+                .setObjectRole(role)
+                .setPlacementWeight(descriptor.placementWeight())
+                .setActiveCapacityLimit(descriptor.activeCapacityLimit())
+                .setPendingCapacityLimit(descriptor.pendingCapacityLimit())
+                .setActiveCapacityUsed(descriptor.activeCapacityUsed())
+                .setPendingCapacityUsed(descriptor.pendingCapacityUsed());
+        var admission = ServiceWireV1.ServiceAdmission.newBuilder()
+                .setCase1(ServiceWireV1.ServiceAdmission.Case1.newBuilder()
+                        .setRouteMesh(ServiceWireV1.RouteMeshAdmission.newBuilder()
+                                .setMeshName(descriptor.meshName())
+                                .setSecurityIdentity(descriptor.securityIdentity())
+                                .setLifecycleGeneration(descriptor.lifecycleGeneration())
+                                .setDescriptorRevision(descriptor.descriptorRevision())
+                                .setAdvertisedEndpoint(descriptor.advertisedEndpoint())
+                                .setChannels(channels)
+                                .setExtension(extension)));
+        var record = ServiceWireV1.ServiceRecord.newBuilder();
+        switch (command) {
+            case ServiceWireConstants.COMMAND_HELLO -> record.setHello(ServiceWireV1.Hello.newBuilder()
+                    .setWireMajor((int) ServiceWireValidator.CONSTANTS.wireMajor)
+                    .setAdmission(admission));
+            case ServiceWireConstants.COMMAND_ADMIT ->
+                    record.setAdmit(ServiceWireV1.Admit.newBuilder().setAdmission(admission));
+            case ServiceWireConstants.COMMAND_UPDATE ->
+                    record.setUpdate(ServiceWireV1.Update.newBuilder().setAdmission(admission));
+            default -> throw protocol("command is not an admission record");
+        }
+        return encodeRecord(record.build());
     }
 
     public ZLinkServiceNodeDescriptor decodeAdmission(
             byte[] frame, int expectedCommand, RoutingId sourceRoutingId) {
-        requireAdmissionCommand(expectedCommand);
-        int header = decodeHeaderFields(frame);
-        if ((header >>> Byte.SIZE) != expectedCommand || (header & 0xff) != 0) {
-            throw protocol("unexpected admission header");
+        var record = parseRecord(ByteBuffer.wrap(frame));
+        validateRecord(record, 1, -1);
+        if (record.getCommandCase().getNumber() != expectedCommand) {
+            throw protocol("unexpected admission command");
         }
-        ByteBuffer reader = Reader.view(frame, ZLinkServiceWireCodec.PREFIX_BYTES);
-        if (Reader.u8(reader, "topologyKind") != 1) {
+        return projectAdmission(record, sourceRoutingId);
+    }
+
+    public ZLinkServiceNodeDescriptor projectAdmission(
+            ServiceWireV1.ServiceRecord record, RoutingId sourceRoutingId) {
+        var admission = switch (record.getCommandCase()) {
+            case HELLO -> record.getHello().getAdmission();
+            case ADMIT -> record.getAdmit().getAdmission();
+            case UPDATE -> record.getUpdate().getAdmission();
+            default -> throw protocol("command is not an admission record");
+        };
+        if (!admission.hasCase1()) {
             throw protocol("admission is not RouteMesh topology");
         }
-        long routeLength = Reader.u32(reader, "routeLength");
-        if (routeLength != reader.remaining()) {
-            throw protocol("RouteMesh admission length mismatch");
-        }
-        String meshName = Reader.text8(reader, "meshName");
-        String securityIdentity = Reader.text8(reader, "securityIdentity");
-        //  spec 13 §7.1 / service-wire-v1.schema.json `nonzero-u64`: the
-        //  lifecycle generation is an OPAQUE equality token produced by a
-        //  CSPRNG -- "which lifecycle is newer isn't judged by numeric
-        //  magnitude". Every other language carries it as a full unsigned
-        //  64-bit value (C++ std::uint64_t, Node bigint, .NET ulong), so
-        //  roughly half of all generated tokens have bit 63 set. Rejecting
-        //  those as "out of JVM range" made admission against a peer fail
-        //  about half the time, at random, per process lifetime. Java keeps
-        //  the raw 64-bit pattern in a long and only ever compares it for
-        //  equality, which is exactly the contract.
-        long lifecycleGeneration = Reader.opaqueNonzeroU64(reader, "lifecycleGeneration");
-        long descriptorRevision = Reader.nonzeroU64(reader, "descriptorRevision");
-        String endpoint = Reader.text16(reader, "advertisedEndpoint");
-        int channelCount = Reader.u16(reader, "channelCount");
-        List<ZLinkServiceNodeDescriptor.Channel> channels = new ArrayList<>(channelCount);
-        for (int index = 0; index < channelCount; index++) {
-            channels.add(
-                    new ZLinkServiceNodeDescriptor.Channel(
-                            Reader.text8(reader, "channelName"),
-                            Reader.intU32(reader, "channelWeight")));
-        }
-        long extensionLength = Reader.u32(reader, "extensionLength");
-        if (extensionLength != reader.remaining()) {
-            throw protocol("descriptor extension length mismatch");
-        }
-
-        ZLinkServiceNodeDescriptor.State state = null;
-        Long applicationVersion = null;
-        List<String> capabilities = null;
-        ZLinkServiceNodeDescriptor.ObjectRole role = null;
-        int[] capacity = new int[5];
-        boolean[] capacityFound = new boolean[5];
-        int previousId = 0;
-        while (reader.remaining() > 0) {
-            int id = Reader.u8(reader, "extensionId");
-            int length = Reader.intU32(reader, "extensionFieldLength");
-            if (id <= previousId || length > reader.remaining()) {
-                throw protocol("invalid descriptor TLV");
-            }
-            previousId = id;
-            ByteBuffer value = Reader.view(Reader.bytes(reader, length, "extensionValue"));
-            switch (id) {
-                case FIELD_STATE -> state = stateFromWire(Reader.u8(value, "state"));
-                case FIELD_APPLICATION_VERSION ->
-                        applicationVersion = Reader.nonnegativeU64(value, "applicationVersion");
-                case FIELD_PROTOCOL_CAPABILITIES -> {
-                    int count = Reader.u16(value, "capabilityCount");
-                    List<String> found = new ArrayList<>(count);
-                    for (int index = 0; index < count; index++) {
-                        found.add(Reader.text8(value, "protocolCapability"));
-                    }
-                    capabilities = List.copyOf(found);
-                }
-                case FIELD_OBJECT_ROLE -> role = roleFromWire(Reader.u8(value, "objectRole"));
-                case FIELD_PLACEMENT_WEIGHT,
-                        FIELD_ACTIVE_CAPACITY_LIMIT,
-                        FIELD_PENDING_CAPACITY_LIMIT,
-                        FIELD_ACTIVE_CAPACITY_USED,
-                        FIELD_PENDING_CAPACITY_USED -> {
-                    int offset = id - FIELD_PLACEMENT_WEIGHT;
-                    capacity[offset] = Reader.intU32(value, "capacity");
-                    capacityFound[offset] = true;
-                }
-                default -> Reader.skipRemaining(value);
-            }
-            Reader.end(value);
-        }
-        Reader.end(reader);
-        if (state == null || applicationVersion == null || capabilities == null || role == null) {
-            throw protocol("descriptor extension omits a required field");
-        }
-        for (boolean found : capacityFound) {
-            if (!found) {
-                throw protocol("descriptor extension omits capacity");
-            }
-        }
+        var route = admission.getCase1().getRouteMesh();
+        var extension = route.getExtension();
+        var state = switch (extension.getRuntimeState()) {
+            case RUNTIME_STATE_PREPARING -> ZLinkServiceNodeDescriptor.State.PREPARING;
+            case RUNTIME_STATE_SERVING -> ZLinkServiceNodeDescriptor.State.SERVING;
+            case RUNTIME_STATE_DRAINING -> ZLinkServiceNodeDescriptor.State.DRAINING;
+            case RUNTIME_STATE_STOPPED -> ZLinkServiceNodeDescriptor.State.STOPPED;
+            case RUNTIME_STATE_ERROR -> ZLinkServiceNodeDescriptor.State.ERROR;
+            default -> throw protocol("invalid runtime state");
+        };
+        var role = switch (extension.getObjectRole()) {
+            case OBJECT_ROLE_NONE -> ZLinkServiceNodeDescriptor.ObjectRole.NONE;
+            case OBJECT_ROLE_CLIENT -> ZLinkServiceNodeDescriptor.ObjectRole.CLIENT;
+            case OBJECT_ROLE_SERVER -> ZLinkServiceNodeDescriptor.ObjectRole.SERVER;
+            default -> throw protocol("invalid object role");
+        };
         return new ZLinkServiceNodeDescriptor(
-                meshName,
-                Objects.requireNonNull(sourceRoutingId, "sourceRoutingId"),
-                lifecycleGeneration,
-                descriptorRevision,
-                endpoint,
-                channels,
-                state,
-                securityIdentity,
-                applicationVersion,
-                capabilities,
-                role,
-                capacity[0],
-                capacity[1],
-                capacity[2],
-                capacity[3],
-                capacity[4]);
+                route.getMeshName(), sourceRoutingId, route.getLifecycleGeneration(),
+                route.getDescriptorRevision(), route.getAdvertisedEndpoint(),
+                route.getChannels().getItemsList().stream()
+                        .map(channel -> new ZLinkServiceNodeDescriptor.Channel(
+                                channel.getChannelName(), channel.getWeight()))
+                        .toList(),
+                state, route.getSecurityIdentity(), extension.getApplicationVersion(),
+                extension.getProtocolCapabilities().getItemsList(), role,
+                extension.getPlacementWeight(), extension.getActiveCapacityLimit(),
+                extension.getPendingCapacityLimit(), extension.getActiveCapacityUsed(),
+                extension.getPendingCapacityUsed());
+    }
+
+    public static ServiceWireV1.ServiceRecord parseRecord(ByteBuffer head) {
+        try {
+            return ServiceWireV1.ServiceRecord.parseFrom(head);
+        } catch (InvalidProtocolBufferException invalid) {
+            throw protocol("invalid ServiceRecord: " + invalid.getMessage());
+        }
+    }
+
+    public static void validateRecord(ServiceWireV1.ServiceRecord record, int frameCount, long payloadBytes) {
+        validateRecord(record, frameCount, payloadBytes, ServiceWireValidator.NO_CONTEXT);
+    }
+
+    public static void validateRecord(
+            ServiceWireV1.ServiceRecord record, int frameCount, long payloadBytes, int operationKind) {
+        var violation = ServiceWireValidator.validate(record, new ServiceWireValidator.ValidatorContext(
+                frameCount, payloadBytes, false, 0, operationKind, ServiceWireValidator.NO_CONTEXT));
+        if (violation != null) {
+            throw protocol(violation.rule() + " " + violation.field());
+        }
+    }
+
+    public static byte[] encodeRecord(ServiceWireV1.ServiceRecord record) {
+        validateRecord(record, 1, -1);
+        return record.toByteArray();
     }
 
     public byte[] encodeNodeSendHeader(int flags) {
@@ -686,24 +637,18 @@ public final class ZLinkServiceM6AWireCodec {
     }
 
     public byte[] encodeReject(int reason) {
-        if (reason < 1 || reason > 12) {
-            throw protocol("invalid reject reason");
-        }
-        return prefix(ServiceWireConstants.COMMAND_REJECT, 0, Integer.BYTES).putInt(reason).array();
+        return encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
+                .setReject(ServiceWireV1.Reject.newBuilder().setReasonValue(reason + 1))
+                .build());
     }
 
     public int decodeReject(byte[] frame) {
-        int header = decodeHeaderFields(frame);
-        if ((header >>> Byte.SIZE) != ServiceWireConstants.COMMAND_REJECT || (header & 0xff) != 0) {
+        var record = parseRecord(ByteBuffer.wrap(frame));
+        validateRecord(record, 1, -1);
+        if (!record.hasReject()) {
             throw protocol("invalid reject record");
         }
-        ByteBuffer reader = Reader.view(frame, ZLinkServiceWireCodec.PREFIX_BYTES);
-        int reason = Reader.intU32(reader, "reason");
-        Reader.end(reader);
-        if (reason < 1 || reason > 12) {
-            throw protocol("invalid reject reason");
-        }
-        return reason;
+        return record.getReject().getReasonValue() - 1;
     }
 
     private static ByteBuffer prefix(int command, int flags, int bodySize) {
@@ -762,62 +707,6 @@ public final class ZLinkServiceM6AWireCodec {
         if (correlation == 0) {
             throw protocol("correlation must be non-zero");
         }
-    }
-
-    private static void requireAdmissionCommand(int command) {
-        if (command != ServiceWireConstants.COMMAND_HELLO
-                && command != ServiceWireConstants.COMMAND_ADMIT
-                && command != ServiceWireConstants.COMMAND_UPDATE) {
-            throw protocol("command is not an admission record");
-        }
-    }
-
-    //  service-wire-v1.schema.json `runtime-state` (u8): preparing=0,
-    //  serving=1, draining=2, stopped=3, error=4. The wire has no `retiring`
-    //  value -- it is a host-internal transition whose remote admission
-    //  meaning is `draining`, exactly as C++ (runtime_state_wire) and Node
-    //  (stateToWire) encode it. Deriving the value from the Java enum's
-    //  ordinal shifted every state by one and made a SERVING Java node
-    //  advertise itself as `draining` to every peer, which kept the peer out
-    //  of the remote ready-peer set forever.
-    private static int stateToWire(ZLinkServiceNodeDescriptor.State value) {
-        return switch (value) {
-            case PREPARING -> (int) ServiceWireCodec.RuntimeState.PREPARING.wire;
-            case SERVING -> (int) ServiceWireCodec.RuntimeState.SERVING.wire;
-            case RETIRING, DRAINING -> (int) ServiceWireCodec.RuntimeState.DRAINING.wire;
-            case STOPPED -> (int) ServiceWireCodec.RuntimeState.STOPPED.wire;
-            case ERROR -> (int) ServiceWireCodec.RuntimeState.ERROR.wire;
-        };
-    }
-
-    private static ZLinkServiceNodeDescriptor.State stateFromWire(int value) {
-        if (value == ServiceWireCodec.RuntimeState.PREPARING.wire) {
-            return ZLinkServiceNodeDescriptor.State.PREPARING;
-        }
-        if (value == ServiceWireCodec.RuntimeState.SERVING.wire) {
-            return ZLinkServiceNodeDescriptor.State.SERVING;
-        }
-        if (value == ServiceWireCodec.RuntimeState.DRAINING.wire) {
-            return ZLinkServiceNodeDescriptor.State.DRAINING;
-        }
-        if (value == ServiceWireCodec.RuntimeState.STOPPED.wire) {
-            return ZLinkServiceNodeDescriptor.State.STOPPED;
-        }
-        if (value == ServiceWireCodec.RuntimeState.ERROR.wire) {
-            return ZLinkServiceNodeDescriptor.State.ERROR;
-        }
-        throw protocol("invalid runtime state");
-    }
-
-    private static int roleToWire(ZLinkServiceNodeDescriptor.ObjectRole value) {
-        return value.ordinal();
-    }
-
-    private static ZLinkServiceNodeDescriptor.ObjectRole roleFromWire(int value) {
-        if (value < 0 || value >= ROLES.length) {
-            throw protocol("invalid object role");
-        }
-        return ROLES[value];
     }
 
     private static ZLinkServiceWireException protocol(String message) {
