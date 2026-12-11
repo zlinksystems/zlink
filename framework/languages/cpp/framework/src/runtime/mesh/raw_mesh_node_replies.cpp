@@ -208,17 +208,25 @@ bool raw_mesh_node_owner_t::reply_instance_spot_activation (
     // replay cannot create a new reply leg after that connection was lost.
     if (request.source_routing_id != local.node_routing_id && !request.reply_token ())
         return false;
-    detail::backend::raw_message_t parts{
-      protocol::encode_reply_header (*request.correlation, terminal_result, failure_code)};
-    if (application_reply) {
-        parts.push_back (protocol::encode_application_payload (*application_reply));
-    }
+    const protocol::reply_header_t terminal{*request.correlation, terminal_result, failure_code};
     if (request.source_routing_id == local.node_routing_id) {
+        detail::backend::raw_message_t parts{
+          protocol::encode_reply_header (terminal.correlation, terminal_result, failure_code)};
+        if (application_reply)
+            parts.push_back (protocol::encode_application_payload (*application_reply));
         return _operations->complete (
           operation_id (local.lifecycle_generation, *request.correlation),
           detail::backend::materialize_binding_part (protocol::pack_infrastructure_reply (parts)),
-          {}, request_metric_terminal ({*request.correlation, terminal_result, failure_code}));
+          {}, request_metric_terminal (terminal));
     }
+    std::optional<std::vector<std::uint8_t>> payload;
+    if (application_reply)
+        payload = protocol::encode_raw_application_payload (*application_reply);
+    detail::backend::raw_message_t parts{protocol::encode_route_mesh_reply (
+      protocol::command::instanceSpot, terminal, application_reply ? &*application_reply : nullptr,
+      payload ? std::optional{payload->size ()} : std::nullopt)};
+    if (payload)
+        parts.push_back (std::move (*payload));
     std::shared_ptr<detail::backend::raw_route_port_t> port;
     {
         std::lock_guard lifecycle_lock (_lifecycle_mutex);

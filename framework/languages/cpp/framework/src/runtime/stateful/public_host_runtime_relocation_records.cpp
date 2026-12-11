@@ -126,7 +126,7 @@ bool public_host_runtime_t::register_relocation_completion (
 task_t<bool> public_host_runtime_t::accept_relocated_instance_spot_send (
   const protocol::instance_spot_activation_header_t &header,
   const std::optional<std::vector<std::uint8_t>> &metadata,
-  const zlink::message_t &payload,
+  const protocol::application_payload_t &payload,
   const std::vector<std::uint8_t> &peer,
   std::uint64_t peer_generation)
 {
@@ -176,11 +176,9 @@ task_t<bool> public_host_runtime_t::accept_relocated_instance_spot_send (
         stateful::report_instance_spot_follow_drop (*_transport, header, payload);
         co_return true;
     }
-    auto application =
-      protocol::decode_application_payload (protocol::message_bytes (payload), capture_flow ());
     stateful::turn_record_t turn;
     turn.application_record = freeze_ready_instance_spot (
-      {header, metadata, std::move (application)},
+      {header, metadata, payload},
       {sender->owner_id, static_cast<std::uint64_t> (sender->lease_generation),
        header.source_node_routing_id, header.source_node_generation},
       capture_flow ());
