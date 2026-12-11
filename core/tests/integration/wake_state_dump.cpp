@@ -489,6 +489,48 @@ long collect_stacks (int index_)
     return child;
 }
 
+//  Per-I/O-thread phase slots (wake_trace.hpp), read without stopping the
+//  owners. snap 0 is taken at the failure verdict, 1 and 2 about 1 s and 2 s
+//  later. in_phase_ms / in_kevent_ms are relative to the snapshot time.
+std::atomic<uint64_t> phase_snap0_ns (0);
+
+void dump_phase_slots (int snap_)
+{
+    using namespace zlink::wake_trace;
+    const uint64_t now = now_ns ();
+    uint64_t zero = 0;
+    phase_snap0_ns.compare_exchange_strong (zero, now);
+    const uint32_t used = g_phase_next.load (std::memory_order_relaxed);
+    const size_t n = used < phase_slots ? used : phase_slots;
+    std::string out;
+    append (&out, "WAKE_PHASE_BEGIN snap=%d pid=%d pollers=%u t_ms=%.3f\n",
+            snap_, (int) getpid (), used,
+            (double) (now - phase_snap0_ns.load ()) / 1e6);
+    for (size_t i = 0; i < n; ++i) {
+        const phase_slot_t &s = g_phase[i];
+        if (!s.used.load (std::memory_order_acquire))
+            continue;
+        const uint32_t phase = s.phase.load (std::memory_order_relaxed);
+        const uint64_t phase_ns = s.phase_ns.load (std::memory_order_relaxed);
+        const uint64_t kenter = s.kevent_enter_ns.load (std::memory_order_relaxed);
+        append (&out,
+                "WAKE_PHASE snap=%d poller=%p thread=%x phase=%u "
+                "in_phase_ms=%.3f kevent_timeout_ns=%lld in_kevent_ms=%.3f "
+                "loop_turns=%llu last_ring_seq=%llu\n",
+                snap_, s.poller.load (std::memory_order_relaxed),
+                s.thread.load (std::memory_order_relaxed), phase,
+                (double) (int64_t) (now - phase_ns) / 1e6,
+                (long long) s.kevent_timeout_ns.load (std::memory_order_relaxed),
+                kenter ? (double) (int64_t) (now - kenter) / 1e6 : -1.0,
+                (unsigned long long) s.loop_turns.load (
+                  std::memory_order_relaxed),
+                (unsigned long long) s.last_ring_seq.load (
+                  std::memory_order_relaxed));
+    }
+    out.append ("WAKE_PHASE_END\n");
+    emit_text (out);
+}
+
 struct prev_t
 {
     prev_t () : bytes_read (0), peers (0), published (0), fionread (0)
@@ -505,6 +547,8 @@ void wake_followup (const wake_dump_input_t &in_)
     const follow_clock_t::time_point t0 = follow_clock_t::now ();
     const int samples = 10, interval_ms = 500, stack2_at = 4;
     long stack_child[2] = {-1, -1};
+    //  Snapshot 0 was taken at the verdict (wake_state_dump). 1 s and 2 s later:
+    //  k = 2 and k = 4 below (interval 500 ms from t0, taken just after).
     stack_child[0] = collect_stacks (1);
 
     socket_handle_t server_handle = as_socket_handle (in_.server);
@@ -513,6 +557,8 @@ void wake_followup (const wake_dump_input_t &in_)
     for (int k = 1; k <= samples; ++k) {
         std::this_thread::sleep_until (
           t0 + std::chrono::milliseconds (interval_ms * k));
+        if (k == 2 || k == 4)
+            dump_phase_slots (k / 2);
         if (k == stack2_at) {
 #ifndef _WIN32
             //  One tracer at a time: let the first collection finish.
@@ -715,6 +761,10 @@ void dump_wake_ring (const std::vector<const access_t::conn_view_t *> &conns_)
 
     std::vector<ring_rec_t> recs;
     const size_t size = zlink::wake_trace::ring_size;
+    //  Sequence continuity bookkeeping (over every readable ring slot).
+    uint64_t seq_min = 0, seq_max = 0, valid_slots = 0, owner_dropped = 0,
+             torn_skipped = 0;
+    std::map<uint32_t, uint64_t> thread_last_seq;
     for (size_t i = 0; i < size; ++i) {
         const zlink::wake_trace::slot_t &s = zlink::wake_trace::g_ring[i];
         const uint64_t seq1 = s.seq.load (std::memory_order_acquire);
@@ -731,13 +781,24 @@ void dump_wake_ring (const std::vector<const access_t::conn_view_t *> &conns_)
         r.event = s.event;
         r.thread = s.thread;
         std::atomic_thread_fence (std::memory_order_acquire);
-        if (s.seq.load (std::memory_order_relaxed) != seq1)
+        if (s.seq.load (std::memory_order_relaxed) != seq1) {
+            ++torn_skipped;
             continue;  //  being overwritten
+        }
+        ++valid_slots;
+        if (seq_min == 0 || seq1 < seq_min)
+            seq_min = seq1;
+        if (seq1 > seq_max)
+            seq_max = seq1;
+        if (thread_last_seq[r.thread] < seq1)
+            thread_last_seq[r.thread] = seq1;
         //  Loop/scheduler/reactor probe events (>= 20) are kept regardless of
         //  the connection owner filter.
         if (r.event < zlink::wake_trace::ev_loop_turn_begin
-            && owners.find (r.obj) == owners.end ())
+            && owners.find (r.obj) == owners.end ()) {
+            ++owner_dropped;
             continue;
+        }
         recs.push_back (r);
     }
     std::sort (recs.begin (), recs.end (), ring_rec_less);
@@ -753,6 +814,43 @@ void dump_wake_ring (const std::vector<const access_t::conn_view_t *> &conns_)
             (unsigned long long) zlink::wake_trace::g_next.load (
               std::memory_order_relaxed),
             conns_.size ());
+    {
+        //  Seq continuity: printed range, g_next, and why seqs are missing.
+        //  filtered = owner filter drops (counted over the whole ring),
+        //  overwritten = max(0, g_next - ring_size), trimmed = cut by the
+        //  max_lines limit above.
+        uint64_t pfirst = 0, plast = 0;
+        for (size_t i = first; i < recs.size (); ++i) {
+            if (pfirst == 0 || recs[i].seq < pfirst)
+                pfirst = recs[i].seq;
+            if (recs[i].seq > plast)
+                plast = recs[i].seq;
+        }
+        const uint64_t gnext = zlink::wake_trace::g_next.load (
+          std::memory_order_relaxed);
+        const uint64_t overwritten = gnext > size ? gnext - size : 0;
+        const uint64_t span = plast >= pfirst && plast ? plast - pfirst + 1 : 0;
+        append (&out,
+                "WAKE_RING_SEQ printed_first_seq=%llu printed_last_seq=%llu "
+                "g_next=%llu ring_min_seq=%llu ring_max_seq=%llu "
+                "valid_slots=%llu filtered_by_owner=%llu overwritten=%llu "
+                "trimmed_by_max_lines=%zu torn_skipped=%llu "
+                "empty_seq_in_printed_range=%llu\n",
+                (unsigned long long) pfirst, (unsigned long long) plast,
+                (unsigned long long) gnext, (unsigned long long) seq_min,
+                (unsigned long long) seq_max, (unsigned long long) valid_slots,
+                (unsigned long long) owner_dropped,
+                (unsigned long long) overwritten, first,
+                (unsigned long long) torn_skipped,
+                (unsigned long long) (span > recs.size () - first
+                                        ? span - (recs.size () - first)
+                                        : 0));
+        for (std::map<uint32_t, uint64_t>::const_iterator t =
+               thread_last_seq.begin ();
+             t != thread_last_seq.end (); ++t)
+            append (&out, "WAKE_RING_THREAD_LAST thread=%x last_seq=%llu\n",
+                    t->first, (unsigned long long) t->second);
+    }
     const uint64_t base = recs.size () > first ? recs[first].ns : 0;
     for (size_t i = first; i < recs.size (); ++i) {
         const ring_rec_t &r = recs[i];
@@ -837,6 +935,10 @@ void wake_state_dump (const wake_dump_input_t &in_)
       strcmp (in_.stage, "drain_eagain") == 0 ? dumped_drain : dumped_timeout;
     if (once.exchange (true))
         return;
+
+    //  First thing at the failure verdict, before any collection work.
+    if (strcmp (in_.stage, "drain_eagain") == 0)
+        dump_phase_slots (0);
 
     socket_handle_t server_handle = as_socket_handle (in_.server);
     std::vector<access_t::conn_view_t> server_conns;

@@ -35,10 +35,11 @@
 #include "utils/config.hpp"
 #include "core/i_poll_events.hpp"
 
+#include "core/wake_trace.hpp"
+
 #ifdef ZLINK_BUILD_TESTS
 //  Test build only: ring recorder behind the C-linkage hook that the vendored
 //  Asio scheduler/reactor call (boost/asio/detail/zlink_wake_probe.hpp).
-#include "core/wake_trace.hpp"
 #include <functional>
 #ifndef ZLINK_HAVE_WINDOWS
 #include <boost/asio/detail/scheduler.hpp>
@@ -56,6 +57,16 @@ extern "C" void zlink_wake_loop_record (unsigned event_,
         return;
     zlink::wake_trace::record (
       static_cast<zlink::wake_trace::event_t> (event_), obj_, gen_, a_, b_, c_);
+}
+
+extern "C" unsigned zlink_wake_phase (unsigned phase_,
+                                      long long kevent_timeout_ns_)
+{
+    if (phase_ == 4) {
+        zlink::wake_trace::phase_kevent_enter (kevent_timeout_ns_);
+        return 0;
+    }
+    return zlink::wake_trace::phase_set (phase_);
 }
 #endif
 
@@ -453,6 +464,7 @@ void zlink::asio_poller_t::loop ()
 
 #ifdef ZLINK_BUILD_TESTS
     uint64_t wake_turn = 0;
+    zlink::wake_trace::phase_register (this);
     {
         //  One-time map: poller, io_context, scheduler, reactor, I/O thread.
         const void *sched = NULL;
@@ -472,9 +484,13 @@ void zlink::asio_poller_t::loop ()
 #endif
 
     while (!_stopping) {
+        ZLINK_WAKE_PHASE (0);
+        ZLINK_WAKE_PHASE_TURN ();
         ZLINK_WAKE_LOOP (ev_loop_turn_begin, this, 0, ++wake_turn, 0, 0);
         //  Execute any due timers.
+        ZLINK_WAKE_PHASE (1);
         uint64_t timeout = execute_timers ();
+        ZLINK_WAKE_PHASE (0);
         ZLINK_WAKE_LOOP (ev_loop_timers_return, this, 0, timeout, 0, 0);
 
         //  Reset the io_context if it's stopped (e.g., after previous run completion)
@@ -493,7 +509,9 @@ void zlink::asio_poller_t::loop ()
         //  scenarios like ROUTER patterns where multiple messages arrive rapidly.
 
         //  Step 1: Process all ready events non-blocking
+        ZLINK_WAKE_PHASE (2);
         std::size_t events_processed = _io_context.poll ();
+        ZLINK_WAKE_PHASE (0);
         ZLINK_WAKE_LOOP (ev_loop_poll_return, this, 0, events_processed, 0, 0);
         ASIO_DBG ("loop: poll() processed %zu events", events_processed);
 
@@ -511,10 +529,12 @@ void zlink::asio_poller_t::loop ()
             ASIO_DBG ("loop: run_for %d ms (no ready events)", poll_timeout_ms);
             ZLINK_WAKE_LOOP (ev_loop_run_for_enter, this, 0, poll_timeout_ms,
                              0, 0);
+            ZLINK_WAKE_PHASE (3);
 #ifdef ZLINK_BUILD_TESTS
             const std::size_t wake_run_for_count =
 #endif
               _io_context.run_for (std::chrono::milliseconds (poll_timeout_ms));
+            ZLINK_WAKE_PHASE (0);
             ZLINK_WAKE_LOOP (ev_loop_run_for_return, this, 0,
                              wake_run_for_count, 0, 0);
         }

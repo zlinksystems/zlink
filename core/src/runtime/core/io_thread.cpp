@@ -57,6 +57,7 @@ void zlink::io_thread_t::process_mailbox ()
     //  Drain all currently queued commands so teardown and ownership handoff
     //  progress cannot be stranded behind an arbitrary per-tick limit.
 
+    ZLINK_WAKE_PHASE_SAVE (wake_phase_saved, 7);
     ZLINK_WAKE_TRACE (ev_io_callback_begin, &_mailbox, 0, 0, 0, 0);
     do {
         command_t cmd;
@@ -83,6 +84,7 @@ void zlink::io_thread_t::process_mailbox ()
 
         errno_assert (rc != 0 && errno == EAGAIN);
     } while (_mailbox.reschedule_if_needed ());
+    ZLINK_WAKE_PHASE_RESTORE (wake_phase_saved);
 }
 
 void zlink::io_thread_t::out_event ()

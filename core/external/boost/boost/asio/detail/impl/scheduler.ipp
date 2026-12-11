@@ -502,7 +502,9 @@ std::size_t scheduler::do_run_one(mutex::scoped_lock& lock,
         (void)on_exit;
 
         // Complete the operation. May throw an exception. Deletes the object.
+        ZLINK_ASIO_PHASE_SAVE(zlink_phase_saved, 6);
         o->complete(this, ec, task_result);
+        ZLINK_ASIO_PHASE_RESTORE(zlink_phase_saved);
         this_thread.rethrow_pending_exception();
 
         return 1;
@@ -593,7 +595,9 @@ std::size_t scheduler::do_wait_one(mutex::scoped_lock& lock,
   (void)on_exit;
 
   // Complete the operation. May throw an exception. Deletes the object.
+  ZLINK_ASIO_PHASE_SAVE(zlink_phase_saved, 6);
   o->complete(this, ec, task_result);
+  ZLINK_ASIO_PHASE_RESTORE(zlink_phase_saved);
   this_thread.rethrow_pending_exception();
 
   return 1;
@@ -655,7 +659,9 @@ std::size_t scheduler::do_poll_one(mutex::scoped_lock& lock,
   (void)on_exit;
 
   // Complete the operation. May throw an exception. Deletes the object.
+  ZLINK_ASIO_PHASE_SAVE(zlink_phase_saved, 6);
   o->complete(this, ec, task_result);
+  ZLINK_ASIO_PHASE_RESTORE(zlink_phase_saved);
   this_thread.rethrow_pending_exception();
 
   return 1;

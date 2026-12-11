@@ -20,6 +20,12 @@ extern "C" void zlink_wake_loop_record (unsigned event_,
                                         unsigned long long b_,
                                         unsigned long long c_);
 
+//  Phase slot of the calling I/O thread (no-op on threads without one).
+//  Returns the previous phase. kevent_timeout_ns is only used with phase 4
+//  (kevent entered; -1 = infinite).
+extern "C" unsigned zlink_wake_phase (unsigned phase_,
+                                      long long kevent_timeout_ns_);
+
 //  Event numbers mirror zlink::wake_trace::event_t (wake_trace.hpp).
 #define ZLINK_ASIO_PROBE_SCHED_POST 30
 #define ZLINK_ASIO_PROBE_SCHED_WAKE 31
@@ -40,7 +46,17 @@ extern "C" void zlink_wake_loop_record (unsigned event_,
                               (unsigned long long) (a_),           \
                               (unsigned long long) (b_),           \
                               (unsigned long long) (c_))
+#define ZLINK_ASIO_PHASE(phase_) ((void) ::zlink_wake_phase ((phase_), 0))
+#define ZLINK_ASIO_PHASE_KEVENT(timeout_ns_)                                  \
+    ((void) ::zlink_wake_phase (4, (timeout_ns_)))
+#define ZLINK_ASIO_PHASE_SAVE(var_, phase_)                                   \
+    const unsigned var_ = ::zlink_wake_phase ((phase_), 0)
+#define ZLINK_ASIO_PHASE_RESTORE(var_) ((void) ::zlink_wake_phase ((var_), 0))
 #else
+#define ZLINK_ASIO_PHASE(phase_) ((void) 0)
+#define ZLINK_ASIO_PHASE_KEVENT(timeout_ns_) ((void) 0)
+#define ZLINK_ASIO_PHASE_SAVE(var_, phase_) const unsigned var_ = 0
+#define ZLINK_ASIO_PHASE_RESTORE(var_) ((void) var_)
 #define ZLINK_ASIO_PROBE(event_, obj_, gen_, a_, b_, c_) ((void) 0)
 #endif
 

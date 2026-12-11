@@ -450,7 +450,11 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
   ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_KEVENT_ENTER, this, 0,
       timeout ? static_cast<long long>(timeout->tv_sec) : -1LL,
       timeout ? static_cast<long long>(timeout->tv_nsec) : -1LL, usec);
+  ZLINK_ASIO_PHASE_KEVENT(timeout
+      ? static_cast<long long>(timeout->tv_sec) * 1000000000LL + timeout->tv_nsec
+      : -1LL);
   int num_events = kevent(kqueue_fd_, 0, 0, events, 128, timeout);
+  ZLINK_ASIO_PHASE(5);
   ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_KEVENT_RETURN, this, 0, num_events,
       (num_events < 0 ? errno : 0), 0);
 

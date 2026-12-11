@@ -168,6 +168,106 @@ const size_t ring_size = 1u << 16;  //  64 Ki slots * 64 B = 4 MiB, fixed
 inline slot_t g_ring[ring_size];
 inline std::atomic<uint64_t> g_next (0);
 
+//  --- Per-I/O-thread phase slots (#110 probe 6) ---
+//  One slot per asio_poller_t (index taken at loop start). Always updated,
+//  whatever the ring level, so a dump can tell where each I/O thread is even
+//  when the level filter dropped its ring records. All fields are relaxed
+//  atomics written only by the owning thread; the dump thread only reads.
+//  phase: 0 idle top of loop, 1 execute_timers, 2 io_context.poll(),
+//  3 io_context.run_for (before/after kevent, incl. blocked on the wakeup
+//  event), 4 inside kevent, 5 after kevent returned (reactor processing),
+//  6 running a handler (scheduler completing an op), 7 mailbox callback.
+const size_t phase_slots = 64;
+
+struct alignas (64) phase_slot_t
+{
+    std::atomic<uint32_t> used;  //  1 once registered
+    std::atomic<uint32_t> thread;  //  same tag as slot_t::thread
+    std::atomic<const void *> poller;
+    std::atomic<uint32_t> phase;
+    std::atomic<uint64_t> phase_ns;
+    std::atomic<int64_t> kevent_timeout_ns;  //  -1 = infinite
+    std::atomic<uint64_t> kevent_enter_ns;
+    std::atomic<uint64_t> last_ring_seq;
+    std::atomic<uint64_t> loop_turns;
+};
+
+inline phase_slot_t g_phase[phase_slots];
+inline std::atomic<uint32_t> g_phase_next (0);
+
+inline uint32_t this_thread_tag ()
+{
+    static thread_local char thread_tag;
+    return static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&thread_tag)
+                                  >> 4);
+}
+
+inline phase_slot_t *&this_phase_slot ()
+{
+    static thread_local phase_slot_t *slot = NULL;
+    return slot;
+}
+
+inline uint64_t now_ns ()
+{
+    return static_cast<uint64_t> (
+      std::chrono::duration_cast<std::chrono::nanoseconds> (
+        std::chrono::steady_clock::now ().time_since_epoch ())
+        .count ());
+}
+
+//  Called once by the I/O thread at loop start (the loop_map spot).
+inline void phase_register (const void *poller_)
+{
+    const uint32_t i = g_phase_next.fetch_add (1, std::memory_order_relaxed);
+    if (i >= phase_slots)
+        return;
+    phase_slot_t &s = g_phase[i];
+    s.thread.store (this_thread_tag (), std::memory_order_relaxed);
+    s.poller.store (poller_, std::memory_order_relaxed);
+    s.phase.store (0, std::memory_order_relaxed);
+    s.phase_ns.store (now_ns (), std::memory_order_relaxed);
+    s.kevent_timeout_ns.store (-1, std::memory_order_relaxed);
+    s.kevent_enter_ns.store (0, std::memory_order_relaxed);
+    s.last_ring_seq.store (0, std::memory_order_relaxed);
+    s.loop_turns.store (0, std::memory_order_relaxed);
+    s.used.store (1, std::memory_order_release);
+    this_phase_slot () = &s;
+}
+
+//  Returns the previous phase (0 if this thread has no slot).
+inline uint32_t phase_set (uint32_t phase_)
+{
+    phase_slot_t *s = this_phase_slot ();
+    if (!s)
+        return 0;
+    const uint32_t old = s->phase.load (std::memory_order_relaxed);
+    s->phase.store (phase_, std::memory_order_relaxed);
+    s->phase_ns.store (now_ns (), std::memory_order_relaxed);
+    return old;
+}
+
+inline void phase_kevent_enter (int64_t timeout_ns_)
+{
+    phase_slot_t *s = this_phase_slot ();
+    if (!s)
+        return;
+    const uint64_t ns = now_ns ();
+    s->kevent_timeout_ns.store (timeout_ns_, std::memory_order_relaxed);
+    s->kevent_enter_ns.store (ns, std::memory_order_relaxed);
+    s->phase.store (4, std::memory_order_relaxed);
+    s->phase_ns.store (ns, std::memory_order_relaxed);
+}
+
+inline void phase_turn ()
+{
+    phase_slot_t *s = this_phase_slot ();
+    if (s)
+        s->loop_turns.store (
+          s->loop_turns.load (std::memory_order_relaxed) + 1,
+          std::memory_order_relaxed);
+}
+
 //  ZLINK_TEST_WAKE_LOOP_LEVEL=min keeps only the four loop/kevent boundary
 //  events (run_for enter/return, kevent enter/return) of the loop probe.
 //  Read once at process start; later checks are one relaxed load.
@@ -190,11 +290,7 @@ inline bool loop_event_kept (uint32_t event_)
 inline void record (event_t event_, const void *obj_, uint64_t gen_,
                     uint64_t a_, uint64_t b_, uint64_t c_)
 {
-    static thread_local char thread_tag;
-    const uint64_t ns = static_cast<uint64_t> (
-      std::chrono::duration_cast<std::chrono::nanoseconds> (
-        std::chrono::steady_clock::now ().time_since_epoch ())
-        .count ());
+    const uint64_t ns = now_ns ();
     const uint64_t n = g_next.fetch_add (1, std::memory_order_relaxed);
     slot_t &s = g_ring[n & (ring_size - 1)];
     s.seq.store (0, std::memory_order_relaxed);
@@ -205,9 +301,10 @@ inline void record (event_t event_, const void *obj_, uint64_t gen_,
     s.b = b_;
     s.c = c_;
     s.event = static_cast<uint32_t> (event_);
-    s.thread =
-      static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&thread_tag) >> 4);
+    s.thread = this_thread_tag ();
     s.seq.store (n + 1, std::memory_order_release);
+    if (phase_slot_t *ps = this_phase_slot ())
+        ps->last_ring_seq.store (n + 1, std::memory_order_relaxed);
 }
 }
 }
@@ -224,6 +321,14 @@ inline void record (event_t event_, const void *obj_, uint64_t gen_,
                                          static_cast<uint64_t> (c_));         \
     } while (0)
 
+//  Phase slot updates (always on in ZLINK_BUILD_TESTS, independent of level).
+#define ZLINK_WAKE_PHASE(phase_) ((void) ::zlink::wake_trace::phase_set (phase_))
+#define ZLINK_WAKE_PHASE_TURN() ::zlink::wake_trace::phase_turn ()
+#define ZLINK_WAKE_PHASE_SAVE(var_, phase_)                                   \
+    const uint32_t var_ = ::zlink::wake_trace::phase_set (phase_)
+#define ZLINK_WAKE_PHASE_RESTORE(var_)                                        \
+    ((void) ::zlink::wake_trace::phase_set (var_))
+
 #define ZLINK_WAKE_TRACE(event_, obj_, gen_, a_, b_, c_)                      \
     ::zlink::wake_trace::record (::zlink::wake_trace::event_, (obj_),         \
                                  static_cast<uint64_t> (gen_),                \
@@ -231,6 +336,10 @@ inline void record (event_t event_, const void *obj_, uint64_t gen_,
                                  static_cast<uint64_t> (b_),                  \
                                  static_cast<uint64_t> (c_))
 #else
+#define ZLINK_WAKE_PHASE(phase_) ((void) 0)
+#define ZLINK_WAKE_PHASE_TURN() ((void) 0)
+#define ZLINK_WAKE_PHASE_SAVE(var_, phase_) const unsigned var_ = 0
+#define ZLINK_WAKE_PHASE_RESTORE(var_) ((void) var_)
 #define ZLINK_WAKE_TRACE(event_, obj_, gen_, a_, b_, c_) ((void) 0)
 #define ZLINK_WAKE_LOOP(event_, obj_, gen_, a_, b_, c_) ((void) 0)
 #endif

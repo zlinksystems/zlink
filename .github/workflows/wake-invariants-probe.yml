@@ -4,6 +4,7 @@
 # session, engine and socket state into probe-logs/wake-dump-<pid>.txt.
 # Round 3 adds outside observers: lo0 tcpdump (probe-logs/lo0.pcap) and 0.25 s
 # netstat / lsof snapshots (netstat.log, lsof.log), marks in marks.txt.
+# Round 6 (phase slots) runs level=min only, 8 runners.
 # Round 5 adds the I/O loop / Asio scheduler / kevent timeline (see
 # ZLINK_TEST_WAKE_LOOP_LEVEL) and a level axis: full (all loop events, outside
 # observers on) and min (only run_for and kevent enter/return, no tcpdump and
@@ -22,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        level: [full, min]
+        level: [min]
         sample: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v5
