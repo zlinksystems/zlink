@@ -37,6 +37,11 @@ namespace
 using clock_type = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
+// Phase deadline = base + per connection: home loopback opened 10,000 QUIC
+// connections in 137 s (about 14 ms each, #162 d1), so 10,000 get 270 s and
+// small runs keep the old 120 s floor.
+constexpr int phase_timeout_base_ms = 120000;
+constexpr int phase_timeout_ms_per_connection = 15;
 // The control timeout must also allow the other role's fill deadline.
 constexpr auto fill_timeout = 90s;
 // Allow over 2 KiB of charge per event for 3 events on 10,000 routes.
@@ -78,7 +83,7 @@ struct options
     int connections = 10000;
     int cycles = 1;
     int seed = 85;
-    int timeout_ms = 120000;
+    int timeout_ms = 0;
     int tls_socket_buffer = 0;
     int frame = 16384;
     int sndhwm = 65536;
@@ -149,6 +154,8 @@ options parse (int argc, char **argv)
              && o.frame >= 10 && o.frame <= 65536 && o.frame <= o.sndhwm
              && o.frame <= o.rcvhwm && (o.scenario == "cycles" || o.cycles == 1),
            "invalid connection count, cycle count, or frame/HWM");
+    if (!o.timeout_ms)
+        o.timeout_ms = phase_timeout_base_ms + o.connections * phase_timeout_ms_per_connection;
     check (!o.tls || o.pressure (), "TLS is available for V9");
     check (o.tls || !o.tls_socket_buffer, "--tls-socket-buffer requires TLS");
     check ((!o.server && !o.tls) || !o.cert.empty (), "missing --cert");
@@ -536,6 +543,13 @@ struct quic_client
         const QUIC_REGISTRATION_CONFIG name = {"stream-quic-bench", QUIC_EXECUTION_PROFILE_LOW_LATENCY};
         quic_check (api->RegistrationOpen (&name, &registration), "RegistrationOpen");
         QUIC_SETTINGS settings = {};
+        uint32_t settings_size = sizeof settings;
+        quic_check (api->GetParam (nullptr, QUIC_PARAM_GLOBAL_SETTINGS, &settings_size, &settings),
+                    "get QUIC default settings");
+        settings.IsSetFlags = 0;
+        // Keep early batches alive while later batches open.
+        settings.IsSet.KeepAliveIntervalMs = TRUE;
+        settings.KeepAliveIntervalMs = static_cast<uint32_t> (settings.IdleTimeoutMs / 3);
         settings.IsSet.DatagramReceiveEnabled = TRUE;
         settings.DatagramReceiveEnabled = TRUE;
         settings.IsSet.SendBufferingEnabled = TRUE;
@@ -1095,7 +1109,8 @@ void handshake_client (const options &o, const control &ctl, quic_client &client
     ctl.write ("server-flight-held");
     ctl.expect ("listener-stopped");
     check (!peer.connected, "handshake unexpectedly completed");
-    client.shutdown (peer);
+    // The listener is stopped and the relay still holds all replies.
+    client.api->ConnectionShutdown (peer.connection, QUIC_CONNECTION_SHUTDOWN_FLAG_SILENT, 0);
     until (o, "relay connection did not stop", [&] { return peer.stopped.load (); });
     client.close_peer (peer);
     close (local);
@@ -1150,6 +1165,12 @@ void run_quic_client (const options &o, const control &ctl)
             samples.tick ("opening", cycle, end);
         }
         ctl.expect ("open");
+        // Stop keep-alive traffic before exercising the scenario.
+        QUIC_SETTINGS settings = {};
+        settings.IsSet.KeepAliveIntervalMs = TRUE;
+        for (size_t i = 0; i < count; ++i)
+            quic_check (client.api->SetParam (peers[i].connection, QUIC_PARAM_CONN_SETTINGS,
+                                              sizeof settings, &settings), "stop opening keep-alive");
         stats = {};
         samples.sample ("open", cycle, count);
         const auto start = clock_type::now ();
