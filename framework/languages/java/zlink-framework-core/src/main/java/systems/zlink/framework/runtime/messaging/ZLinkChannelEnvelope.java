@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.messaging;
 
+import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
+
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
@@ -34,7 +36,7 @@ public final class ZLinkChannelEnvelope {
     public static final int KIND_COMMAND = 3;
     public static final int KIND_PUBLISH = 4;
     public static final int KIND_ERROR = 5;
-    public static final String DEFAULT_CONTENT_TYPE = "application/json";
+    public static final String DEFAULT_CONTENT_TYPE = ZLinkFrameworkJsonProfile.CONTENT_TYPE;
     // Native header parts are direct buffers. protobuf-java parses those by duplicating the
     // buffer into a fresh byte[] per call when its Unsafe decoder is unavailable, so the decoder
     // copies the header once into this per-thread array instead. Headers within the fixed fields

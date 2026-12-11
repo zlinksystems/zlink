@@ -2,31 +2,19 @@ package systems.zlink.framework.runtime.internal.service;
 
 import java.time.Duration;
 
-/** Runtime values from the generated service-wire rules. */
+/** Framework timing defaults defined by the service runtime contract. */
 public final class ZLinkServiceRuntimeRules {
-    public static final Duration BOUND_SESSION_REPLACEMENT_CLOSE_DELAY = Duration.ofMillis(
-            number("callback-terminal-then-fixed-100ms-delay-then-framework-close", 2));
-    public static final Duration ACTOR_CREATION_TERMINAL_RETENTION = Duration.ofMillis(
-            number("actor-create-terminal-operation-integrity", 3));
+    // 02-session-actor-binding.ko.md:508–510
+    public static final Duration BOUND_SESSION_REPLACEMENT_CLOSE_DELAY = Duration.ofMillis(100);
 
-    private static final String OWNER_LEASE_TIMING = "owner-lease-timing-integrity";
-    public static final Duration OWNER_LEASE_RENEW_INTERVAL =
-            Duration.ofMillis(number(OWNER_LEASE_TIMING, 1));
-    public static final Duration OWNER_LEASE_TTL =
-            Duration.ofMillis(number(OWNER_LEASE_TIMING, 2));
-    public static final Duration OWNER_LEASE_RENEW_TIMEOUT =
-            Duration.ofMillis(number(OWNER_LEASE_TIMING, 3));
-    public static final Duration OWNER_LEASE_FENCING_MARGIN =
-            Duration.ofMillis(number(OWNER_LEASE_TIMING, 4));
+    // 02-glossary.ko.md:505
+    public static final Duration ACTOR_CREATION_TERMINAL_RETENTION = Duration.ofMinutes(5);
+
+    // 01-location-runtime.ko.md:724–727
+    public static final Duration OWNER_LEASE_RENEW_INTERVAL = Duration.ofSeconds(5);
+    public static final Duration OWNER_LEASE_TTL = Duration.ofSeconds(30);
+    public static final Duration OWNER_LEASE_RENEW_TIMEOUT = Duration.ofSeconds(3);
+    public static final Duration OWNER_LEASE_FENCING_MARGIN = Duration.ofSeconds(5);
 
     private ZLinkServiceRuntimeRules() {}
-
-    private static long number(String name, int index) {
-        return (Long) ServiceWireValidator.RUNTIME_RULES.stream()
-                .filter(rule -> rule.name().equals(name))
-                .findFirst()
-                .orElseThrow(() -> new IllegalStateException("Missing service-wire rule " + name))
-                .tuple()
-                .get(index);
-    }
 }

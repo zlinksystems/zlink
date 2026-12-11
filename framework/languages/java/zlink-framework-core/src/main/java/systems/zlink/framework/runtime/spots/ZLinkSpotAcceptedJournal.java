@@ -7,7 +7,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -49,7 +48,7 @@ final class ZLinkSpotAcceptedJournal {
 
     private static List<byte[]> decodeApplicationParts(
             String packetName, String contentType, byte[] payload) {
-        if (!ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME.equals(packetName)) {
+        if (!ZLinkServiceM6AWireCodec.multipartDescriptor().getPacketName().equals(packetName)) {
             return List.of(packetName.getBytes(StandardCharsets.UTF_8), payload);
         }
         List<Message> parts =
