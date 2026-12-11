@@ -1,0 +1,109 @@
+name: Framework STREAM kind 6 cross-language
+
+on:
+  workflow_dispatch:
+    inputs:
+      main_sha:
+        description: Commit SHA to test (defaults to the selected ref)
+        type: string
+        required: false
+      cell:
+        description: Optional server/connector/transport cell (for example dotnet/dotnet/tcp)
+        type: string
+        required: false
+      build_only:
+        description: Build the selected drivers without running the cells
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  kind6:
+    runs-on: ubuntu-24.04
+    env:
+      APT_CACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/apt
+      XLANG_OUTPUT_DIR: ${{ runner.temp }}/kind6
+      XLANG_BROWSER_INSTALL_SCRIPT: browser:install:ci
+      BUILD_PARALLEL: "2"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Cache apt packages
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.APT_CACHE_DIR }}
+          key: framework-cpp-apt-${{ runner.os }}-24.04-${{ runner.arch }}-v1
+
+      - name: Install Linux build dependencies
+        run: |
+          mkdir -p "${APT_CACHE_DIR}"
+          sudo install -d -o _apt -g root -m 0755 "${APT_CACHE_DIR}/partial"
+          { grep -l -r packages.microsoft.com /etc/apt/sources.list.d/ || true; } | xargs -r sudo rm -f
+          sudo apt-get -o DPkg::Lock::Timeout=600 update
+          sudo apt-get -o DPkg::Lock::Timeout=600 \
+            -o Dir::Cache::archives="${APT_CACHE_DIR}" \
+            -o APT::Keep-Downloaded-Packages=true \
+            -o Binary::apt::APT::Keep-Downloaded-Packages=true \
+            install -y build-essential cmake ninja-build git pkg-config curl openssl libssl-dev ripgrep
+
+      - name: Resolve the runner vcpkg
+        id: vcpkg
+        run: bash scripts/ci/framework-cpp-vcpkg.sh resolve
+
+      - name: Cache Framework C++ vcpkg archives
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.VCPKG_ARCHIVE_DIR }}
+          key: framework-kind6-vcpkg-${{ steps.vcpkg.outputs.cache-key }}
+          restore-keys: |
+            framework-kind6-vcpkg-${{ steps.vcpkg.outputs.restore-key }}
+            framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Run kind 6 matrix
+        env:
+          MAIN_SHA: ${{ inputs.main_sha || github.sha }}
+          XLANG_CELL: ${{ inputs.cell }}
+          XLANG_BUILD_ONLY: ${{ inputs.build_only }}
+        shell: bash
+        run: |
+          git rev-parse HEAD
+          export VCPKG_DEFAULT_BINARY_CACHE="$VCPKG_ARCHIVE_DIR"
+          args=()
+          if [[ -n "$XLANG_CELL" ]]; then args+=(--cell "$XLANG_CELL"); fi
+          if [[ "$XLANG_BUILD_ONLY" == true ]]; then args+=(--build-only); fi
+          bash framework/languages/cpp/cross-language/run-xlang.sh \
+            "$MAIN_SHA" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload kind 6 evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: framework-kind6-evidence
+          path: |
+            ${{ env.XLANG_OUTPUT_DIR }}/xlang-*/build-*.log
+            ${{ env.XLANG_OUTPUT_DIR }}/xlang-*/*-*-*/*.log
+            ${{ env.XLANG_OUTPUT_DIR }}/xlang-*/*-*-*/write.trace
+            ${{ env.XLANG_OUTPUT_DIR }}/xlang-*/*-*-*/server.bin
+            ${{ env.XLANG_OUTPUT_DIR }}/xlang-*/*-*-*/evidence.json
+            ${{ env.XLANG_OUTPUT_DIR }}/xlang-*/*-*-*/verdict.txt

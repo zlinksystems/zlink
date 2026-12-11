@@ -29,7 +29,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         var socket = new TestStreamSocket { Udp = udp };
         var routingId = RoutingId.From("udp-peer");
         await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
-        var client = CreateSendContext(runtime, handlers, socket, routingId).Client;
+        var client = CreateSendContext(runtime, handlers, socket, routingId, UdpLocalAddr).Client;
 
         var first = client.Send(new UdpUpdate(1)).Unreliable(0);
         await first.Async();
@@ -68,7 +68,8 @@ public sealed partial class StreamSessionForcedCleanupTests
             runtime,
             handlers,
             socket,
-            RoutingId.From("udp-peer")
+            RoutingId.From("udp-peer"),
+            UdpLocalAddr
         ).Client;
 
         var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
@@ -82,8 +83,10 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Fact]
-    public async Task Unreliable_send_falls_back_when_backend_reports_not_supported()
+    public async Task Unreliable_send_does_not_fall_back_when_backend_reports_not_supported()
     {
+        // #6860: Core accepts unreliable sends on every STREAM route, so the old
+        // "ENOTSUP -> reliable Send" lowering is gone and the failure reaches the caller.
         await using var provider = new ServiceCollection().BuildServiceProvider();
         var registration = new ZLinkFrameworkRegistration();
         var runtime = CreateRuntime(provider, registration);
@@ -94,21 +97,108 @@ public sealed partial class StreamSessionForcedCleanupTests
             runtime,
             handlers,
             socket,
-            RoutingId.From("reliable-peer")
+            RoutingId.From("reliable-peer"),
+            TcpLocalAddr
         ).Client;
 
-        await client.Send(new UdpUpdate(9)).Unreliable(3).Async();
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            client.Send(new UdpUpdate(9)).Unreliable(3).Async().AsTask()
+        );
 
+        var submit = Assert.IsType<ZlinkSubmitException>(error.InnerException);
+        Assert.Equal(ZlinkSubmitException.ErrorCode.NotSupported, submit.Result);
         Assert.Equal(1, udp.SubmitCount);
-        var frame = Assert.Single(socket.SentFrames);
-        Assert.Equal(ZlinkStreamMessageKind.Send, DecodeStreamHeader(frame).Kind);
-        Assert.Equal(new UdpUpdate(9), ReadUpdate(frame));
+        Assert.Empty(socket.SentFrames);
+    }
 
-        static UdpUpdate ReadUpdate(byte[] frame)
+    [Theory]
+    [InlineData(TcpLocalAddr)]
+    [InlineData("ipc:///tmp/zlink.sock")]
+    public async Task Byte_stream_unreliable_send_uses_the_unreliable_kind_with_its_channel(
+        string localAddr
+    )
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(provider, new ZLinkFrameworkRegistration());
+        var udp = new FakeUdpStream { ExpectedKind = ZlinkStreamMessageKind.Unreliable };
+        var socket = new TestStreamSocket { Udp = udp };
+        var routingId = RoutingId.From("tcp-peer");
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var client = CreateSendContext(runtime, handlers, socket, routingId, localAddr).Client;
+
+        await client.Send(new UdpUpdate(1)).Unreliable(0).Async();
+        await client.Send(new UdpUpdate(2)).Unreliable(255).Async();
+
+        Assert.Equal(
+            [
+                (routingId, (byte)0, 1, (ushort)0, (ushort?)null),
+                (routingId, (byte)255, 2, (ushort)0, (ushort?)null),
+            ],
+            udp.Submissions
+        );
+        Assert.Equal([((byte)0, (ushort)0), ((byte)255, (ushort)0)], udp.HeaderFields);
+        Assert.Empty(socket.SentFrames);
+    }
+
+    [Fact]
+    public async Task Byte_stream_unreliable_send_rejects_compression_before_core()
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(provider, new ZLinkFrameworkRegistration());
+        var udp = new FakeUdpStream { ExpectedKind = ZlinkStreamMessageKind.Unreliable };
+        var socket = new TestStreamSocket { Udp = udp };
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var client = CreateSendContext(
+            runtime,
+            handlers,
+            socket,
+            RoutingId.From("tcp-peer"),
+            TcpLocalAddr
+        ).Client;
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            client.Send(new UdpUpdate(5)).Compress().Unreliable(1).Async().AsTask()
+        );
+
+        Assert.Equal("unreliableChannel", error.ParamName);
+        Assert.Equal(0, udp.SubmitCount);
+        Assert.Empty(socket.SentFrames);
+    }
+
+    [Theory]
+    [InlineData(UdpLocalAddr)]
+    [InlineData(TcpLocalAddr)]
+    public async Task Session_unreliable_compressed_send_is_an_argument_error_on_every_route(
+        string localAddr
+    )
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(provider, new ZLinkFrameworkRegistration());
+        var udp = new FakeUdpStream
         {
-            Assert.True(ZLinkStreamFrameCodec.TryDecode(frame, out _, out var payload));
-            return DecodeUdpUpdate(payload);
-        }
+            ExpectedKind =
+                localAddr == TcpLocalAddr
+                    ? ZlinkStreamMessageKind.Unreliable
+                    : ZlinkStreamMessageKind.Send,
+        };
+        var socket = new TestStreamSocket { Udp = udp };
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var client = CreateSendContext(
+            runtime,
+            handlers,
+            socket,
+            RoutingId.From("compressed-unreliable"),
+            localAddr
+        ).Client;
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            client.Send(new UdpUpdate(6)).Unreliable(1).Compress().Async().AsTask()
+        );
+
+        Assert.Equal("unreliableChannel", error.ParamName);
+        Assert.Equal(0, udp.SubmitCount);
+        Assert.Empty(udp.Submissions);
+        Assert.Empty(socket.SentFrames);
     }
 
     [Fact]
@@ -297,7 +387,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         var socket = new TestStreamSocket { Udp = udp };
         await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
         var rid = RoutingId.From("udp-bound-peer");
-        var context = CreateSendContext(runtime, handlers, socket, rid);
+        var context = CreateSendContext(runtime, handlers, socket, rid, UdpLocalAddr);
         var actorRef = new ActorRef("udp-bound-actor", 1, "actors", RoutingId.From("actor-owner"));
         var sessionOwnerRid = RoutingId.From("session-owner");
         const ulong generation = ushort.MaxValue + 20UL;
@@ -396,7 +486,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     rid,
-                    "local",
+                    "udp://local",
                     "remote",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -759,19 +849,29 @@ public sealed partial class StreamSessionForcedCleanupTests
         }
     }
 
+    private const string UdpLocalAddr = "udp://127.0.0.1:4000";
+    private const string TcpLocalAddr = "tcp://127.0.0.1:4000";
+
     private static ZLinkSessionContext CreateSendContext(
         ZLinkFrameworkRuntime runtime,
         ZLinkScopedHandlerInstanceOwner handlers,
         TestStreamSocket socket,
-        RoutingId rid
-    ) =>
-        new(
+        RoutingId rid,
+        string? localAddr = null
+    )
+    {
+        var stream = new ZLinkManagedStream(socket, rid, runtime.Registration.Codecs);
+        // Null leaves the stream as before Core's ConnectionReady report.
+        if (localAddr is not null)
+            stream.UpdateAddresses(localAddr, "peer");
+        return new(
             runtime,
-            new ZLinkManagedStream(socket, rid, runtime.Registration.Codecs),
+            stream,
             new ZLinkSessionHandlerRegistry(handlers),
             static () => ValueTask.CompletedTask,
             static _ => ValueTask.CompletedTask
         );
+    }
 
     private static ZLinkFrameworkRegistration UdpRegistration(
         string? fallback,
@@ -860,6 +960,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         public bool Supported { get; init; } = true;
         public ZlinkSubmitException? SubmitFailure { get; init; }
         public int SubmitCount { get; private set; }
+        public ZlinkStreamMessageKind ExpectedKind { get; init; } = ZlinkStreamMessageKind.Send;
+        public List<(byte Channel, ushort Generation)> HeaderFields { get; } = [];
 
         public bool TrySubmit(
             RoutingId rid,
@@ -876,9 +978,10 @@ public sealed partial class StreamSessionForcedCleanupTests
                 throw failure;
 
             var header = ZLinkStreamProtocolDefaults.DecodeHeader(body[..headerLength].ToArray());
-            Assert.Equal(ZlinkStreamMessageKind.Send, header.Kind);
+            Assert.Equal(ExpectedKind, header.Kind);
             var update = DecodeUdpUpdate(body[headerLength..]);
             Submissions.Add((rid, channel, update.Update, generation, header.ActorSlot));
+            HeaderFields.Add((header.Channel, header.BindingGeneration));
             return true;
         }
     }
@@ -1058,7 +1161,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.HandshakeFailedProtocol,
                 routingId,
-                "local",
+                "tcp://local",
                 "remote",
                 3
             )
@@ -1067,7 +1170,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.Disconnected,
                 routingId,
-                "local",
+                "tcp://local",
                 "remote",
                 reason
             )
@@ -1076,7 +1179,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.ConnectionReady,
                 routingId,
-                "local",
+                "tcp://local",
                 "remote",
                 1,
                 MonitorEventFlags.ConnectionReadyEdge
@@ -1089,7 +1192,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.Disconnected,
                 routingId,
-                "local",
+                "tcp://local",
                 "remote",
                 reason
             )
@@ -1101,7 +1204,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.Disconnected,
                 routingId,
-                "local",
+                "tcp://local",
                 "remote",
                 reason
             )
@@ -1143,7 +1246,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         );
         Assert.Equal(
             ZLinkSerialPostAdmission.Accepted,
-            session.EnqueueConnected("local", "remote")
+            session.EnqueueConnected("tcp://local", "remote")
         );
         await lifetime.WaitConnectedAsync(RoutingId.From("protocol-contract"));
         await session.CloseForProtocolErrorAsync(new InvalidOperationException("protocol failure"));
@@ -1217,7 +1320,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.Disconnected,
                 snapshot,
-                "local-snapshot",
+                "tcp://local-snapshot",
                 "remote-snapshot",
                 0
             )
@@ -1226,7 +1329,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.ConnectionReady,
                 snapshot,
-                "local-snapshot",
+                "tcp://local-snapshot",
                 "remote-snapshot",
                 0,
                 MonitorEventFlags.None
@@ -1236,7 +1339,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.ConnectionReady,
                 edge,
-                "local-edge",
+                "tcp://local-edge",
                 "remote-edge",
                 1,
                 MonitorEventFlags.ConnectionReadyEdge
@@ -1249,7 +1352,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.ConnectionReady,
                 snapshot,
-                "local-snapshot",
+                "tcp://local-snapshot",
                 "remote-snapshot",
                 2,
                 MonitorEventFlags.ConnectionReadyEdge
@@ -1296,7 +1399,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         Assert.False(socket.SendAsyncStarted.Task.IsCompleted);
         Assert.Equal(
             ZLinkSerialPostAdmission.Accepted,
-            session.EnqueueConnected("local", "remote")
+            session.EnqueueConnected("tcp://local", "remote")
         );
 
         if (inboundKind is { } kind)
@@ -1339,7 +1442,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         }
 
         time.Advance(TimeSpan.FromSeconds(5) - TimeSpan.FromSeconds(1));
-        session.EnqueueConnected("duplicate-local", "duplicate-remote");
+        session.EnqueueConnected("tcp://duplicate-local", "duplicate-remote");
         time.Advance(TimeSpan.FromSeconds(1));
         await session.AdvanceLivenessAsync(time.GetTimestamp(), confirmExpiry: true);
         await socket.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -1365,10 +1468,10 @@ public sealed partial class StreamSessionForcedCleanupTests
         var connectedAt = time.GetTimestamp();
         time.Advance(TimeSpan.FromMilliseconds(100));
         await using var early = await CreateSessionAsync(earlySocket, "early");
-        early.EnqueueConnected("local", "remote", connectedAt);
+        early.EnqueueConnected("tcp://local", "remote", connectedAt);
         time.Advance(TimeSpan.FromMilliseconds(300));
         await using var late = await CreateSessionAsync(lateSocket, "late");
-        late.EnqueueConnected("local", "remote");
+        late.EnqueueConnected("tcp://local", "remote");
         await AdvanceAsync(TimeSpan.FromMilliseconds(599));
         Assert.Empty(earlySocket.SentFrames);
         Assert.Empty(lateSocket.SentFrames);
@@ -1869,7 +1972,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     first,
-                    "local-a",
+                    "tcp://local-a",
                     "remote-a",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -1879,7 +1982,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     second,
-                    "local-b",
+                    "tcp://local-b",
                     "remote-b",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -1910,7 +2013,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.Disconnected,
                     first,
-                    "local-a",
+                    "tcp://local-a",
                     "remote-a",
                     54
                 )
@@ -1988,7 +2091,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     session,
-                    "local-c",
+                    "tcp://local-c",
                     "remote-c",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -2252,7 +2355,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     routingId,
-                    "local",
+                    "tcp://local",
                     "remote",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -2264,7 +2367,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.Disconnected,
                     routingId,
-                    "local",
+                    "tcp://local",
                     "remote",
                     0
                 )
@@ -2330,7 +2433,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     badControlPeer,
-                    "local-control",
+                    "tcp://local-control",
                     "remote-control",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -2357,7 +2460,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     goodPeer,
-                    "local-good",
+                    "tcp://local-good",
                     "remote-good",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -2421,7 +2524,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                     new ZLinkBackendSocketMonitorEvent(
                         ZLinkSocketNativeEventType.ConnectionReady,
                         peer,
-                        "local",
+                        "tcp://local",
                         "remote",
                         0,
                         MonitorEventFlags.ConnectionReadyEdge
@@ -2522,7 +2625,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     goodPeer,
-                    "local-good",
+                    "tcp://local-good",
                     "remote-good",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -2576,7 +2679,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     routingId,
-                    "local",
+                    "tcp://local",
                     "remote",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -2630,7 +2733,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     routingId,
-                    "local",
+                    "tcp://local",
                     "remote",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -2694,7 +2797,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     routingId,
-                    "local",
+                    "tcp://local",
                     "remote",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -2844,7 +2947,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     routingId,
-                    "local",
+                    "tcp://local",
                     "remote",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -2910,7 +3013,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     null,
-                    "stale-local",
+                    "tcp://stale-local",
                     "stale-remote",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -2920,7 +3023,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.Disconnected,
                     null,
-                    "stale-local",
+                    "tcp://stale-local",
                     "stale-remote",
                     0
                 )
@@ -2935,7 +3038,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     session,
-                    "local-b",
+                    "tcp://local-b",
                     "remote-b",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -2943,7 +3046,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             );
 
             await lifetime.WaitDispatchCompletedAsync(session);
-            Assert.Equal(("local-b", "remote-b"), lifetime.ConnectedAddresses(session));
+            Assert.Equal(("tcp://local-b", "remote-b"), lifetime.ConnectedAddresses(session));
         }
         finally
         {
@@ -2991,7 +3094,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     null,
-                    "ambiguous-local-a",
+                    "tcp://ambiguous-local-a",
                     "ambiguous-remote-a",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -3001,7 +3104,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     null,
-                    "ambiguous-local-b",
+                    "tcp://ambiguous-local-b",
                     "ambiguous-remote-b",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -3011,7 +3114,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     second,
-                    "local-b",
+                    "tcp://local-b",
                     "remote-b",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -3021,7 +3124,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     first,
-                    "local-a",
+                    "tcp://local-a",
                     "remote-a",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -3030,8 +3133,8 @@ public sealed partial class StreamSessionForcedCleanupTests
 
             await lifetime.WaitDispatchCompletedAsync(second);
             await lifetime.WaitDispatchStartedAsync(first);
-            Assert.Equal(("local-a", "remote-a"), lifetime.ConnectedAddresses(first));
-            Assert.Equal(("local-b", "remote-b"), lifetime.ConnectedAddresses(second));
+            Assert.Equal(("tcp://local-a", "remote-a"), lifetime.ConnectedAddresses(first));
+            Assert.Equal(("tcp://local-b", "remote-b"), lifetime.ConnectedAddresses(second));
         }
         finally
         {
@@ -3087,7 +3190,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     expected,
-                    "local",
+                    "tcp://local",
                     "remote",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -3169,7 +3272,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     routingId,
-                    "local",
+                    "tcp://local",
                     "remote",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -3252,7 +3355,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     routingId,
-                    "local",
+                    "tcp://local",
                     "remote",
                     0,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -3402,7 +3505,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     routingId,
-                    "local-drain",
+                    "tcp://local-drain",
                     "remote-drain",
                     1,
                     MonitorEventFlags.ConnectionReadyEdge

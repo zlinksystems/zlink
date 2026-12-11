@@ -27,7 +27,9 @@ internal sealed class ZlinkStreamFrameSender(
         ZlinkStreamMetadata metadata,
         bool compress,
         ZlinkStreamRequestSeq? requestSeq,
-        ushort? actorSlot = null
+        ushort? actorSlot = null,
+        byte channel = 0,
+        ushort bindingGeneration = 0
     )
     {
         var payloadBytes = payload.Payload;
@@ -60,7 +62,9 @@ internal sealed class ZlinkStreamFrameSender(
             null,
             null,
             null,
-            actorSlot
+            actorSlot,
+            channel,
+            bindingGeneration
         );
         var headerBytes = headerCodec.Encode(header, correlationId[..correlationLength]);
         return new ZlinkStreamOutboundFrame(headerBytes, payloadBytes);

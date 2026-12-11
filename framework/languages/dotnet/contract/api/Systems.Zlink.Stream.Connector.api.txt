@@ -246,6 +246,7 @@ assembly Systems.Zlink.Stream.Connector
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessageKind Request = 2 [nullability=read:not-null,write:not-null]
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessageKind Response = 3 [nullability=read:not-null,write:not-null]
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessageKind Send = 1 [nullability=read:not-null,write:not-null]
+    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessageKind Unreliable = 6 [nullability=read:not-null,write:not-null]
   type sealed-class Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessage<TPayload> : System.IEquatable<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessage<TPayload>>
     generic TPayload variance=invariant nullable=nullable
     ctor ZlinkStreamMessage(System.String Name [nullability=read:not-null,write:not-null], Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMetadata Metadata [nullability=read:not-null,write:not-null], TPayload Payload [nullability=read:not-null,write:not-null], System.String? ActorId = null [nullability=read:nullable,write:nullable])

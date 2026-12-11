@@ -1,9 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
-#ifdef ZLINK_HAVE_UDP
-#include "transports/udp/udp_stream_peer.hpp"
-#endif
+#include "sockets/stream/stream_unreliable_outbox.hpp"
 #include "sockets/stream/stream.hpp"
 #include "sockets/stream/stream_batch_policy.hpp"
 #include "core/c_api_copy_internal.hpp"
@@ -267,6 +265,10 @@ void zlink::stream_t::xpipe_terminated (pipe_t *pipe_)
     const uint32_t server_routing_id = pipe_->get_server_socket_routing_id ();
 
     pipe_->close_stream_route ();
+    //  The engine may still be tearing down on its io thread; no later
+    //  submit may queue a slot for this connection.
+    if (pipe_->unreliable_outbox)
+        pipe_->unreliable_outbox->close ();
 
     std::vector<route_snapshot_t> retired_snapshots;
     {
@@ -1164,7 +1166,6 @@ bool zlink::stream_t::xsend_writable_target_for_pipe (
     return true;
 }
 
-#ifdef ZLINK_HAVE_UDP
 int zlink::stream_t::send_unreliable (
   const zlink_routing_id_t *target_, uint8_t channel_, uint16_t generation_,
   uint16_t header_length_, const void *body_, size_t size_)
@@ -1174,32 +1175,35 @@ int zlink::stream_t::send_unreliable (
         errno = EFAULT;
         return -1;
     }
-    std::shared_ptr<udp_stream_peer_t> peer;
-    {
-        socket_public_api_lock_scope_t guard (lifecycle_coordinator ());
-        if (is_ctx_terminated ()) {
-            errno = ETERM;
-            return -1;
-        }
-        if (!target_ || target_->size != sizeof (uint32_t)) {
-            errno = ENOTCONN;
-            return -1;
-        }
-        const uint32_t rid = get_uint32 (target_->data);
-        pipe_t *const route = find_route (route_shard_for (rid), rid);
-        if (!route || route->stream_route_closed () || !route->is_lifecycle_active ()) {
-            errno = ENOTCONN;
-            return -1;
-        }
-        peer = route->udp_stream_peer;
+    socket_public_api_lock_scope_t guard (lifecycle_coordinator ());
+    if (is_ctx_terminated ()) {
+        errno = ETERM;
+        return -1;
     }
-    if (!peer) {
+    if (!target_ || target_->size != sizeof (uint32_t)) {
+        errno = ENOTCONN;
+        return -1;
+    }
+    const uint32_t rid = get_uint32 (target_->data);
+    pipe_t *const route = find_route (route_shard_for (rid), rid);
+    if (!route || route->stream_route_closed () || !route->is_lifecycle_active ()) {
+        errno = ENOTCONN;
+        return -1;
+    }
+    stream_unreliable_outbox_t *const outbox = route->unreliable_outbox.get ();
+    if (!outbox) {
         errno = ENOTSUP;
         return -1;
     }
-    return peer->submit (channel_, generation_, header_length_, body_, size_);
+    //  Submit and wake inside the owner turn: the route pipe stays valid and
+    //  the wake follows the same pipe-command rules as a reliable flush.
+    bool wake = false;
+    const int rc =
+      outbox->submit (channel_, generation_, header_length_, body_, size_, &wake);
+    if (wake)
+        route->wake_peer_reader ();
+    return rc;
 }
-#endif
 
 int zlink::stream_t::xsetsockopt (int option_, const void *optval_, size_t optvallen_)
 {

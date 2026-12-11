@@ -87,7 +87,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     routingId,
-                    "local",
+                    "tcp://local",
                     "remote",
                     1,
                     MonitorEventFlags.ConnectionReadyEdge
@@ -216,7 +216,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
                     routingId,
-                    "local",
+                    "tcp://local",
                     "remote",
                     1,
                     MonitorEventFlags.ConnectionReadyEdge

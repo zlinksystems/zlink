@@ -98,7 +98,7 @@ public:
         for (int channel : {ReliableChannel, UnreliableChannel}) while (auto *base = client_->ReceiveMessage(channel)) {
             const auto &bytes = static_cast<zlink_udp::PayloadMessage *>(base)->bytes;
             if (channel == UnreliableChannel) {
-                zlink_udp::UnreliableFrame frame;
+                zlink::unreliable::UnreliableFrame frame;
                 if (receiver_.ReceiveUnreliable(bytes.data(), bytes.size(), 0, frame) && frame.body.size() >= 8) {
                     uint64_t sent = 0; std::memcpy(&sent, frame.body.data(), sizeof sent);
                     if (sent > latest_state_us_) latest_state_us_ = sent;
@@ -188,8 +188,8 @@ private:
     udp::socket socket_; udp::endpoint from_; std::array<uint8_t, yojimbo::MaxAdapterPacketBytes> rx_{};
     std::unique_ptr<yojimbo::Client> client_;
     std::string server_address_; uint64_t client_id_; unsigned simulator_rtt_ms_, simulator_loss_percent_;
-    zlink_udp::ChannelLayer sender_;
-    zlink_udp::ChannelLayer receiver_;
+    zlink::unreliable::ChannelLayer sender_;
+    zlink::unreliable::ChannelLayer receiver_;
     Clock::time_point started_ = Clock::now(); uint64_t next_reliable_ms_ = 0, next_unreliable_ms_ = 0, rx_packets_ = 0, tx_packets_ = 0;
     bool start_attempted_ = false, was_connected_ = false, was_disconnected_ = false;
     uint64_t latest_state_us_ = 0, receive_errors_ = 0;

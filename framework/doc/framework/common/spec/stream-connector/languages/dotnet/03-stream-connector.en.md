@@ -172,6 +172,7 @@ public interface IZlinkStreamSendCall
     IZlinkStreamSendCall Metadata(string key, string value);
     IZlinkStreamSendCall Metadata(ZlinkStreamMetadata metadata);
     IZlinkStreamSendCall Compress();
+    IZlinkStreamSendCall Unreliable(byte channel);   // unreliable send (paragraph at the end of §4)
     ValueTask Async(CancellationToken cancellationToken = default); // only delivers async completion and failure.
 }
 
@@ -206,6 +207,8 @@ public interface IZlinkStreamWaitCall
   one-time wait.** Production push handling uses `On(...)`, and
   sample/CLI/E2E waiting uses `WaitFor(...)`.
 - **`Metadata` is copied as an immutable snapshot at send time.**
+
+**Unreliable send.** `Unreliable(channel)` sends this one-way message as the unreliable send of [common spec §5.1](../../32-stream-connector.en.md#51-message-kind). The channel is 0-255, and only the latest message per channel is kept. The typed builder's `Unreliable(byte)` is the same. A call that also sets `Compress()` fails at submit with `ValidationFailed` (an unreliable packet is never compressed). Received messages and headers don't expose the channel or the binding generation — both are connector-internal values.
 
 ### 4.1 Request Hooks
 
@@ -555,6 +558,7 @@ ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamConnector connector,
 ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamActor actor, TPayload payload);
 ZlinkStreamTypedSendBuilder Metadata(ZlinkStreamMetadata metadata);
 ZlinkStreamTypedSendBuilder Compress();
+ZlinkStreamTypedSendBuilder Unreliable(byte channel);
 ```
 
 ```csharp

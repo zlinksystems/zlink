@@ -67,3 +67,32 @@ user-spot-join 12칸 행렬은 원격 Actor 생성 경로를 지나가지 않는
 - payload: JSON 본문. 피어 언어의 필드 표기(`value`/`Value`)를 모두 수용한다.
 - STREAM 압축: LZ4 **pickle** 프레이밍(`[헤더][size-diff LE][LZ4 block]`)이 공통 wire다.
   C++이 쓰던 raw `[u32][block]` 프레이밍은 상호운용되지 않아 pickle로 교체했다.
+
+## STREAM kind 6 교차 언어 행렬
+
+릴리스 게이트와 STREAM kind 6 변경 PR 검증에서는 GitHub Actions의 **Framework STREAM
+kind 6 cross-language** workflow를 수동으로 실행한다. 릴리스에서는 `main_sha`에
+검증할 main 커밋의 전체 SHA를 지정한다. PR 검증에서는 workflow에 하니스가 들어 있는
+ref를 선택하고 `main_sha`에 검증할 커밋을 지정한다. 입력을 비우면 선택한 ref의
+커밋을 사용한다. 검증할 SHA는 checkout에서 접근할 수 있어야 한다.
+
+`cell`을 비우면 네 서버와 .NET·Java·C++ connector의 TCP 12개, Chromium에서 실행하는
+TS connector의 WS 4개를 검증한다. 특정 조합을 확인하려면 `cell`에
+`dotnet/dotnet/tcp`와 같은 값을 지정한다. `build_only`를 선택하면 어댑터를
+빌드하고 빌드 결과를 기록한다. 실제 연결 결과는 workflow 요약에 표시되고 로그와
+캡처는 `framework-kind6-evidence` 아티팩트에서 확인할 수 있다.
+
+Linux 또는 WSL에서는 저장소 루트에서 다음 명령을 실행할 수 있다.
+
+```bash
+harness=framework/languages/cpp/cross-language/run-xlang.sh
+bash "$harness" --plan
+XLANG_MAX_CELL_LOAD=15 bash "$harness" --cell dotnet/dotnet/tcp
+bash "$harness" --build-only
+```
+
+전체 빌드에는 .NET SDK 8·10, JDK 25, Node.js 22, Python 3, CMake·Ninja, OpenSSL
+개발 헤더와 `VCPKG_ROOT`가 필요하다. 실행기는 대상 SHA의 작업 사본과 로그를
+시스템 임시 디렉터리에 생성한다. 보존 경로를 정하려면 `XLANG_OUTPUT_DIR`을 설정한다.
+Core 패키지의 재사용 조건과 셀별 판정 기준은 [kind 6 하니스 보고서](./kind6-report.md)에
+있다.
