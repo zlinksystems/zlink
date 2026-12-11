@@ -204,7 +204,7 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
                 // Settling quietly also hides a notification that never reached
                 // the Actor's owner node, which leaves a binding whose session
                 // is gone, so the drop is a traced one (spec 26 §2.1).
-                if (runtime.Flow.CaptureEnabled)
+                if (runtime.Flow.DispatchErrorsEnabled)
                     runtime.Flow.TraceDispatchError(
                         new ZLinkDispatchFailure(
                             ZLinkDispatchErrorSurface.StreamSession,

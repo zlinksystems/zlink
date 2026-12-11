@@ -71,6 +71,7 @@
         <Compile Include="Runtime/SameNodeDuplicateBindTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionBound.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.RemoteBoundSessionPush.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.DrainDropLevel.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSendAdmission.cs"/>
         <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
         <Compile Include="AssemblyInfo.cs"/>

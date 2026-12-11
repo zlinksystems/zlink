@@ -1001,7 +1001,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal void TraceUnfinishedDrain(string message)
     {
-        if (!Flow.CaptureEnabled)
+        if (!Flow.DispatchErrorsEnabled)
             return;
         Flow.TraceDispatchError(
             new ZLinkDispatchFailure(

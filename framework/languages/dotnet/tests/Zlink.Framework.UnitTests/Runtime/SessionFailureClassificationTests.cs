@@ -228,15 +228,20 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    [Fact]
-    public async Task Disconnect_cleanup_uses_common_shutdown_reason_for_transport_terminal()
+    [Theory]
+    [InlineData(ZLinkDiagnosticsLevel.Normal)]
+    // Errors is the default level: message-flow tracing is off but drops are still recorded.
+    [InlineData(ZLinkDiagnosticsLevel.Errors)]
+    public async Task Disconnect_cleanup_uses_common_shutdown_reason_for_transport_terminal(
+        ZLinkDiagnosticsLevel level
+    )
     {
         using var flow = new CapturingMessageFlowObserver();
         var node = new CapturingSpotNode();
         var (runtime, actor) = await CreateStartedRuntimeAsync(
             node,
             messageFlowObserver: flow,
-            messageFlowMode: ZLinkDiagnosticsLevel.Normal,
+            messageFlowMode: level,
             includeActorFactory: false
         );
         try
