@@ -9,7 +9,9 @@ import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
+import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import java.time.Duration;
@@ -219,10 +221,12 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
         if (!spotNode.hasLocalActorBoundSessionRoute(actorRef)
                 && !spotNode.routingId().equals(sourceNodeRid)) {
             frame.close();
-            return channel < 0
-                    ? ZLinkOneWayCalls.oneWayStatus(ZLinkOneWayCalls.TARGET_NOT_FOUND)
-                    : CompletableFuture.failedFuture(
-                            ZLinkOneWayCalls.noUnreliableBoundSessionRoute(null));
+            int failureCode = (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_SESSION_NOT_BOUND;
+            return CompletableFuture.failedFuture(
+                    ZLinkFrameworkErrorOrigin.framework(
+                            ZLinkBackendRequestResult.NOT_FOUND.toFrameworkErrorKind(failureCode),
+                            "actor has no bound session: " + actorRef.actorId(),
+                            failureCode));
         }
         CompletionStage<Void> submission;
         try {
