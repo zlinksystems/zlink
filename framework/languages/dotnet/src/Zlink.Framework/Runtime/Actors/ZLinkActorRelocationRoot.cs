@@ -66,7 +66,7 @@ internal static class ZLinkActorRelocationRoot
                     sourceFence.LegacyRemoteJoinRecovery.Span
                 );
             }
-            else if (!TryReadSavedRecovery(participant, out recovery))
+            else if (!ZLinkActorRemoteJoinRecoverySavedWork.TryReadUnique(participant, out _, out recovery))
                 throw new InvalidDataException();
             frames = participant
                 .AcceptedJobs.Where(static job =>
@@ -158,30 +158,17 @@ internal static class ZLinkActorRelocationRoot
             RelocationInventoryDigest = recovery.Request.RelocationInventoryDigest,
             HandoffFrames = recovery.Request.HandoffFrames,
         };
-        if (!ZLinkActorHandoffRequestIdentity.Matches(recovery.Request, normalizedWire))
+        if (
+            !ZLinkActorHandoffRequestIdentity.DurableJoinMatches(recovery.Request, normalizedWire)
+            || (
+                !ZLinkActorHandoffRequestIdentity.IsDirectTransfer(wire)
+                && !ZLinkActorHandoffRequestIdentity.SessionRouteMatches(recovery.Request, wire)
+            )
+        )
             throw DataLost(
                 $"Actor '{wire.ActorId}' relocation wire changed its durable route or session fences."
             );
         return new ZLinkLoadedActorRelocation(envelope, participant, recovery, frames);
-    }
-
-    private static bool TryReadSavedRecovery(
-        ZLinkRelocationParticipantEnvelope participant,
-        out ZLinkActorRelocationRecoveryRecord recovery
-    )
-    {
-        recovery = default!;
-        var records = participant
-            .AcceptedJobs.Where(job =>
-                ZLinkActorRemoteJoinRecoverySavedWork.TryDecode(job.Payload.Span, out _, out _)
-            )
-            .ToArray();
-        return records.Length == 1
-            && ZLinkActorRemoteJoinRecoverySavedWork.TryDecode(
-                records[0].Payload.Span,
-                out _,
-                out recovery
-            );
     }
 
     internal static ZLinkRelocationManifestReference Reference(

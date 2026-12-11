@@ -754,10 +754,8 @@ internal sealed class ZLinkActorRemoteJoiner(
             if (hasBoundSession && boundSession.SessionNodeRid is null)
                 boundSession = boundSession with { SessionNodeRid = actorRef.NodeRid };
             //  The relocation coordinator fence (owner/lease/node/store-version)
-            //  is required on every ZLJR request, bound session or not: the
-            //  target's ZLJR decoder rejects an empty/zero fence as malformed
-            //  recovery regardless of whether a session happens to be bound.
-            //  Only session seal/binding stays conditional on hasBoundSession.
+            //  is required on every saved Join. Session sealing and the
+            //  corresponding stream binding depend on hasBoundSession.
             var sessionRelocationContext = ZLinkSessionRelocationContext.Create(
                 Guid.ParseExact(handoffId, "N"),
                 currentAuthority.Snapshot.OwnerId,
@@ -879,7 +877,7 @@ internal sealed class ZLinkActorRemoteJoiner(
             // digest. Recovery persists this exact sentinel; startup verifies the
             // real root against the published authority instead.
             var pendingReference = new ZLinkRelocationManifestReference(
-                "pending",
+                ZLinkStandaloneActorRelocationPrecommitCoordinator.DirectTransferReference,
                 0,
                 relocationId,
                 1,
@@ -1041,10 +1039,10 @@ internal sealed class ZLinkActorRemoteJoiner(
                     "The source MeshNode does not support canonical relocation commands."
                 );
             //  The Coordinator fence (owner/lease/node/StoreVersion) is a single
-            //  pre-precommit value shared by the durable ZLJR recovery record
+            //  pre-precommit value shared by the durable Join recovery record
             //  (sessionRelocationContext above) and this command-40 Prepare —
             //  never the post-BeginPreparing/post-Capture precommitSnapshot,
-            //  whose StoreVersion has already moved past what ZLJR carries. The
+            //  whose StoreVersion has already moved past what saved Join work carries. The
             //  cpp reference source builds exactly one `coordinator` from the
             //  pre-precommit authority snapshot and reuses it for both wire
             //  messages (mesh_node_runtime_relocation.cpp's relocate_application_actor).

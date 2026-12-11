@@ -353,27 +353,22 @@ internal static partial class ZLinkServiceWireCodec
 
     internal static byte[] EncodeRelocationState(RelocationStateRecord record)
     {
-        ValidateRelocationCommon(
-            record.RelocationId,
-            record.TargetAttemptGeneration,
-            record.Coordinator
-        );
-        if (record.SenderRole != 1)
-            throw new ArgumentOutOfRangeException(nameof(record));
-        _ = ToGenerated(record.Object);
-        if (record.ChunkData.Length > RelocationChunkBytesBound)
-            throw new ArgumentOutOfRangeException(nameof(record));
-        return ServiceWirePilotCodec.EncodeRelocationState52(
-            new(
-                ToGenerated(record.RelocationId),
-                record.TargetAttemptGeneration,
-                ToGenerated(record.Coordinator),
-                ServiceWirePilotCodec.RelocationRole.Source,
-                ToGenerated(record.Object),
-                record.ChunkOrdinal,
-                record.ChunkData.ToArray()
-            )
-        );
+        var wire = new Pb.ServiceRecord
+        {
+            RelocationState = new()
+            {
+                Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
+                TargetAttemptGeneration = record.TargetAttemptGeneration,
+                Coordinator = ToWireRelocationCoordinator(record.Coordinator),
+                SenderRole = record.SenderRole == 1 ? Pb.RelocationRole.Source : default,
+                Object = ToWireRelocationObject(record.Object),
+                ChunkOrdinal = record.ChunkOrdinal,
+                ChunkData = UnsafeByteOperations.UnsafeWrap(record.ChunkData),
+            },
+        };
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
+            throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
+        return wire.ToByteArray();
     }
 
     internal static bool TryDecodeRelocationPrepare(
@@ -571,27 +566,27 @@ internal static partial class ZLinkServiceWireCodec
     )
     {
         record = null!;
-        if (
-            !TryDecodeGenerated(
-                bytes,
-                ServiceWireConstants.Command.RelocationState,
-                ServiceWirePilotCodec.DecodeRelocationState52,
-                out var generated,
-                out error
-            )
-        )
+        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
             return false;
-        record = new RelocationStateRecord(
-            FromGenerated(generated.Relocation),
-            generated.TargetAttemptGeneration,
-            FromGenerated(generated.Coordinator),
-            FromGeneratedRole(generated.SenderRole),
-            FromGenerated(generated.Object),
-            generated.ChunkOrdinal,
-            generated.ChunkData
-        );
+        if (wire.RelocationState is not { } state)
+        {
+            error = DecodeError.UnknownCommand;
+            return false;
+        }
+        record = ProjectRelocationState(state);
         return true;
     }
+
+    internal static RelocationStateRecord ProjectRelocationState(Pb.RelocationState state) =>
+        new(
+            new(state.Relocation.High, state.Relocation.Low),
+            state.TargetAttemptGeneration,
+            ProjectRelocationCoordinator(state.Coordinator),
+            1,
+            ProjectRelocationObject(state.Object),
+            state.ChunkOrdinal,
+            state.ChunkData.Memory
+        );
 
     private static void WriteRelocationId(WireWriter writer, RelocationWireId id)
     {

@@ -563,15 +563,18 @@ internal static partial class ZLinkRelocationTreeStore
         return new Manifest(body.TotalLength, body.TotalChecksumCrc32C, body.InventoryDigestSha256.Memory, chunks);
     }
 
-    private static byte[] EncodeChunk(uint order, ReadOnlyMemory<byte> data) =>
-        ZLinkServiceDurableEnvelope.Encode(
-            ServiceWireValidator.DURABLE.RelocationDataChunkV2,
-            new Pb.RelocationDataChunkV2
-            {
-                Order = order,
-                Data = UnsafeByteOperations.UnsafeWrap(data),
-            }
-        );
+    private static byte[] EncodeChunk(uint order, ReadOnlyMemory<byte> data)
+    {
+        var format = ServiceWireValidator.DURABLE.RelocationDataChunkV2;
+        var chunk = new Pb.RelocationDataChunkV2
+        {
+            Order = order,
+            Data = ByteString.CopyFrom(data.Span),
+        };
+        if (ServiceWireValidator.Validate(chunk) is { } error)
+            throw ZLinkServiceDurableEnvelope.InvalidRecord(format, error);
+        return ZLinkServiceDurableEnvelope.Encode(format, chunk);
+    }
 
     private static DecodedChunk DecodeChunk(ReadOnlyMemory<byte> encoded, ChunkEntry expected)
     {

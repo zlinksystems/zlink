@@ -1327,7 +1327,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         );
         if (Volatile.Read(ref stage.AdmissionOpened) == 0)
             await FinalizeStageCoreAsync(stage, cancellationToken).ConfigureAwait(false);
-        if (!stage.Envelope.CanonicalLogicalStream.IsEmpty)
+        if (stage.Envelope.IsCanonicalStream)
         {
             foreach (var actor in stage.ActorStates)
                 actor.Handoff.OpenTransferredActorDispatch(
@@ -1509,7 +1509,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
-        if (envelope.CanonicalLogicalStream.IsEmpty)
+        if (!envelope.IsCanonicalStream)
             return (
                 envelope,
                 envelope.Participants.ToDictionary(
@@ -1827,7 +1827,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         await runtime
             .PublishInboundSpotAggregateCoreAsync(stage, cancellationToken)
             .ConfigureAwait(false);
-        if (stage.Envelope.CanonicalLogicalStream.IsEmpty)
+        if (!stage.Envelope.IsCanonicalStream)
             return;
         // Admission opens from the publish path once the queue merge is
         // complete: replay orders the staged journal and held ingress, then
@@ -2213,7 +2213,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
 
             if (
                 participant.AuthorityKey == stage.SpotParticipant.AuthorityKey
-                && !stage.Envelope.CanonicalLogicalStream.IsEmpty
+                && stage.Envelope.IsCanonicalStream
             )
                 authority = await WriteTargetPhaseAsync(
                         authorityStore,

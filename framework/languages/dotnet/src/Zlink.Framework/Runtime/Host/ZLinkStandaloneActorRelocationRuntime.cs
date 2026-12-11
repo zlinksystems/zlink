@@ -1340,7 +1340,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         );
         if (
             envelope.Participants.Count == 1
-            && TryReadRoutedJoinSavedWork(
+            && ZLinkActorRemoteJoinRecoverySavedWork.TryReadUnique(
                 envelope.Participants[0],
                 out _,
                 out var routedJoinRecovery
@@ -1948,7 +1948,11 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         // InvalidDataException.  Both cases may be the saved-work migration.
         catch (Exception error) when (error is InvalidDataException or EndOfStreamException)
         {
-            if (TryReadRoutedJoinSavedWork(participant, out sourceFence, out var savedRecovery))
+            if (ZLinkActorRemoteJoinRecoverySavedWork.TryReadUnique(
+                    participant,
+                    out sourceFence,
+                    out var savedRecovery
+                ))
             {
                 remoteJoinRecovery = savedRecovery;
                 var store =
@@ -2348,31 +2352,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             }
             throw;
         }
-    }
-
-    internal static bool TryReadRoutedJoinSavedWork(
-        ZLinkRelocationParticipantEnvelope participant,
-        out ZLinkActorRelocationSourceFence source,
-        out ZLinkActorRelocationRecoveryRecord recovery
-    )
-    {
-        source = default!;
-        recovery = default!;
-        var matches = participant
-            .AcceptedJobs.Where(job =>
-                ZLinkActorRemoteJoinRecoverySavedWork.TryDecode(job.Payload.Span, out _, out _)
-            )
-            .ToArray();
-        if (
-            matches.Length != 1
-            || !ZLinkActorRemoteJoinRecoverySavedWork.TryDecode(
-                matches[0].Payload.Span,
-                out source,
-                out recovery
-            )
-        )
-            return false;
-        return true;
     }
 
     internal static ZLinkSpotActivation? ResolveTargetMembership(

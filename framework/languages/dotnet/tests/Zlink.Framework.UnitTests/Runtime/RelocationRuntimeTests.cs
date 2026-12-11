@@ -1,3 +1,4 @@
+using Zlink.Framework.UnitTests.Runtime;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -6,7 +7,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
@@ -542,14 +542,17 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public void CanonicalRelocationEnvelopeRejectsTrailingAndTruncatedVectorBytes()
+    public void CanonicalRelocationEnvelopeRejectsTrailingAndTruncatedRecordBytes()
     {
         var logical = ReadCanonicalRelocationGolden();
         var trailing = logical.Append((byte)0).ToArray();
         var truncated = logical[..^1];
 
         Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.Decode(trailing));
-        Assert.ThrowsAny<IOException>(() => ZLinkRelocationEnvelopeCodec.Decode(truncated));
+        var failure = Assert.Throws<InvalidDataException>(() =>
+            ZLinkRelocationEnvelopeCodec.Decode(truncated)
+        );
+        Assert.Contains("relocation-stream-envelope-size", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -878,21 +881,15 @@ public sealed partial class RelocationRuntimeTests
     public void CanonicalRelocationEnvelopeRejectsInvalidUtf8Identity()
     {
         var logical = ReadCanonicalRelocationGolden();
-        const int objectIdentityStart = 20;
-        Assert.NotEqual(0, logical[objectIdentityStart]);
+        var objectIdentityStart = logical.AsSpan().IndexOf("room"u8);
+        Assert.True(objectIdentityStart > 0);
         logical[objectIdentityStart] = 0xff;
 
         Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.Decode(logical));
     }
 
-    private static byte[] ReadCanonicalRelocationGolden()
-    {
-        var path = Common.FrameworkTestEnvironment.GetWirePath(
-            "golden/relocation-envelope-v1.json"
-        );
-        using var document = JsonDocument.Parse(File.ReadAllText(path));
-        return Convert.FromHexString(document.RootElement.GetProperty("logicalHex").GetString()!);
-    }
+    private static byte[] ReadCanonicalRelocationGolden() =>
+        GeneratedRelocationCodecConformanceTests.ReadLogicalGolden();
 
     [Fact]
     public async Task RelocationTreeStore_AwaitsAsyncOnlyStoreWithoutLargeEagerBuffer()

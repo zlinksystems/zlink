@@ -109,7 +109,7 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
             ),
             request.Source,
             Convert.ToHexString(inventoryDigest).ToLowerInvariant(),
-            checked((ulong)envelope.CanonicalApplicationVersion)
+            checked((ulong)envelope.CanonicalApplicationVersion.GetValueOrDefault())
         );
         var ownsStoredRoot = acceptedRelocation is null;
         var stored =
