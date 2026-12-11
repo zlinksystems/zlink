@@ -10,10 +10,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.IOException;
-import java.util.List;
 import java.util.Optional;
 
 final class ZLinkInstanceSpotFrozenRecordTest {
@@ -56,23 +55,16 @@ final class ZLinkInstanceSpotFrozenRecordTest {
         assertEquals("store-version", route.authority().storeVersion().value());
         assertEquals(ServiceWireCodec.Bool8.TRUE, route.instanceIntent());
 
-        var envelope =
-                new ServiceWirePilotCodec.RelocationEnvelopeV1(
-                        1,
-                        2,
-                        new ServiceWirePilotCodec.RelocationInstanceSpotIdentity(
-                                "Room", "room", 17),
-                        0,
-                        List.of(
-                                new ServiceWirePilotCodec.RelocationApplicationState(
-                                        1, false, new byte[0])),
-                        List.of(new ServiceWirePilotCodec.RelocationSavedWork(1, 1, bytes)),
-                        List.of(),
-                        List.of(),
-                        List.of());
-        var restored =
-                ZLinkServiceRelocationEnvelopeCodec.decode(
-                        ZLinkServiceRelocationEnvelopeCodec.encode(envelope));
+        var writer = new ZLinkServiceRelocationEnvelopeCodec.Writer(
+                ServiceWireV1.RelocationId.newBuilder().setHigh(1).setLow(2).build(),
+                ServiceWireV1.RelocationObjectIdentity.newBuilder()
+                        .setCase3(ServiceWireV1.RelocationObjectIdentity.Case3.newBuilder()
+                                .setInstanceType("Room").setSpotId("room").setObjectGeneration(17))
+                        .build(),
+                0);
+        writer.writeApplicationState(1, false, new byte[0]);
+        writer.writeJournal(1, 1, bytes);
+        var restored = ZLinkServiceRelocationEnvelopeCodec.decode(writer.finish());
         assertArrayEquals(bytes, restored.savedWork().getFirst().frozenRecord());
         var decoded =
                 ZLinkServiceFrozenRecordCodec.decodeSpot(

@@ -546,7 +546,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
         CanonicalAdmission candidate = canonicalAdmissions.get(relocationId);
         Optional<ZLinkActorJoinRecoveryCodec.Recovery> decoded;
         try {
-            decoded = ZLinkActorJoinRecoveryCodec.decodeFromEnvelope(request.relocationPayload());
+            decoded = ZLinkActorJoinRecoveryCodec.decodeFromEnvelope(request.payload().envelope());
         } catch (RuntimeException malformed) {
             throw recoveryRejected("canonical Actor Join recovery payload is malformed", malformed);
         }
@@ -747,7 +747,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         request.stableType(),
                         request.instanceSpot(),
                         request.restoreSpotSnapshot(),
-                        request.relocationPayload(),
+                        request.payload(),
                         request.participants(),
                         request.sessionRoutes());
         SpotDispatchLine target =

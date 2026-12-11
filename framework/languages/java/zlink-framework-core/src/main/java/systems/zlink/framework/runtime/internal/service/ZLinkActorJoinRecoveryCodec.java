@@ -179,8 +179,12 @@ public final class ZLinkActorJoinRecoveryCodec {
     }
 
     public static Optional<Recovery> decodeFromEnvelope(byte[] root) {
+        return decodeFromEnvelope(ZLinkServiceRelocationEnvelopeCodec.decode(root));
+    }
+
+    public static Optional<Recovery> decodeFromEnvelope(ZLinkServiceRelocationEnvelopeCodec.Envelope root) {
         Recovery found = null;
-        for (var work : ZLinkServiceRelocationEnvelopeCodec.decode(root).savedWork()) {
+        for (var work : root.savedWork()) {
             if (work.joinRecovery() == null) continue;
             if (found != null) {
                 throw new IllegalArgumentException("Actor Join recovery saved work is duplicated");

@@ -296,11 +296,10 @@ final class ZLinkUserSpotRetireTargetEndpoint
         if (isStandaloneActor(request)) {
             return stageActor(request, authority);
         }
-        //  The directly transferred payload arrives assembled and
-        //  checksum-verified with the stage request (spec 28 §4.3).
+        // The stage request carries the verified records from command 52 (spec 28 §4.3).
         var decoded =
                 ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                        request.relocationPayload(), localNodeRid, spotTypes, request);
+                        request.payload().envelope(), localNodeRid, spotTypes, request);
         if (!decoded.spotId().equals(request.spotId())
                 || !decoded.spotStableType().equals(request.stableType())) {
             return CompletableFuture.failedFuture(
@@ -316,7 +315,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
             List<byte[]> verifiedBatch,
             Consumer<Runnable> resubmit) {
         List<ZLinkRelocationReplyRow> accepted = new ArrayList<>();
-        var envelope = ZLinkServiceRelocationEnvelopeCodec.decode(request.relocationPayload());
+        var envelope = request.payload().envelope();
         envelope.journal().forEach(work -> captureRequest(request, work.frozenRecord(), accepted));
         for (byte[] record : verifiedBatch) {
             captureRequest(request, record, accepted);
@@ -409,7 +408,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                     key, snapshot.authorityOwnerGeneration()));
                             var finalRequest =
                                     ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                                            request.relocationPayload(),
+                                            request.payload().envelope(),
                                             localNodeRid,
                                             spotTypes,
                                             request);
@@ -1454,7 +1453,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         stageStandaloneActor(
                                 request,
                                 targetRequest,
-                                request.relocationPayload(),
+                                request.payload().envelope(),
                                 authority,
                                 directAdmission,
                                 previousMembership));
@@ -1478,7 +1477,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                             var backlog =
                                     actorStaging.closeDurableBacklog(
                                             target.staged(),
-                                            request.relocationPayload(),
+                                            request.payload().envelope(),
                                             productionActorReplayer(target, request, completions));
                             return actorStaging
                                     .drainAndPublish(backlog, targetOwnerGeneration)
@@ -1513,7 +1512,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                     requireGeneration(generations, participant.authorityKey());
                             var replay =
                                     actorStaging.closeDirectJoinIngress(
-                                            target.staged(), request.relocationPayload());
+                                            target.staged(), request.payload().envelope());
                             //  Spec 08-routing §3 step 5: closing the temporary queue
                             //  is the switch to existing Actor dispatch, so the
                             //  admission-time registration that routed arrivals into
@@ -1776,7 +1775,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     private CompletionStage<Void> stageStandaloneActor(
             ZLinkSpotRetireControl.StageRequest request,
             ZLinkStandaloneActorRelocationStagingOwner.Request targetRequest,
-            byte[] payload,
+            ZLinkServiceRelocationEnvelopeCodec.Envelope payload,
             TargetIngressAuthority authority,
             ZLinkActorJoinRelocationPort.Admission directAdmission,
             ZLinkActorJoinCanonicalAdapter.PreviousMembership previousMembership) {

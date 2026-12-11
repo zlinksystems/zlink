@@ -69,7 +69,7 @@ final class ZLinkCanonicalRelocationProtocol {
         return record;
     }
 
-    private static ServiceWireV1.RelocationId generatedId(UUID id) {
+    static ServiceWireV1.RelocationId generatedId(UUID id) {
         return ServiceWireV1.RelocationId.newBuilder()
                 .setHigh(id.getMostSignificantBits()).setLow(id.getLeastSignificantBits()).build();
     }
@@ -106,7 +106,7 @@ final class ZLinkCanonicalRelocationProtocol {
                 value.getTargetNodeGeneration(), value.getTargetOwnerId(), value.getTargetOwnerLeaseGeneration());
     }
 
-    private static ServiceWireV1.RelocationObjectIdentity generatedObject(ObjectFence value) {
+    static ServiceWireV1.RelocationObjectIdentity generatedObject(ObjectFence value) {
         var object = ServiceWireV1.RelocationObjectIdentity.newBuilder();
         switch (value.kind()) {
             case 1 -> object.setCase1(ServiceWireV1.RelocationObjectIdentity.Case1.newBuilder()

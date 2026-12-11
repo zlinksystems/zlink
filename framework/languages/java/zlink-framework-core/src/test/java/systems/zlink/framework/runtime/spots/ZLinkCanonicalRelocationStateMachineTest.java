@@ -2540,15 +2540,17 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                             ZLinkSpotTimerRelocationEnvelope.encodeCanonical(List.of()),
                             null,
                             List.of(
-                                    new systems.zlink.framework.runtime.protocol
-                                            .ServiceWirePilotCodec.RelocationSessionBinding(
-                                            1,
-                                            RoutingId.from("session-owner").toBytes(),
-                                            sessionOwnerGeneration,
-                                            "session-owner-id",
-                                            1,
-                                            RoutingId.from("session").toBytes(),
-                                            1)));
+                                    zlink.framework.service.v1.ServiceWireV1.RelocationSessionBinding.newBuilder()
+                                            .setParticipantId(1)
+                                            .setSessionOwnerNodeRid(com.google.protobuf.ByteString.copyFrom(
+                                                    RoutingId.from("session-owner").toBytes()))
+                                            .setSessionOwnerNodeGeneration(sessionOwnerGeneration)
+                                            .setSessionOwnerId("session-owner-id")
+                                            .setSessionOwnerLeaseGeneration(1)
+                                            .setSessionRid(com.google.protobuf.ByteString.copyFrom(
+                                                    RoutingId.from("session").toBytes()))
+                                            .setBindingGeneration(1)
+                                            .build()));
             return new ZLinkSpotRetireControl.StageRequest(
                     base.fence(),
                     base.sourceNodeRid(),

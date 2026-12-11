@@ -2,76 +2,136 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.google.protobuf.CodedOutputStream;
 import org.junit.jupiter.api.Test;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
+import zlink.framework.service.v1.ServiceWireV1;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CompletionException;
 
 final class ZLinkRelocationPayloadTransferTest {
-    @Test
-    void manifestAndChunksPreserveTheExactPayloadCrc32c() {
-        byte[] payload = new byte[17];
-        for (int index = 0; index < payload.length; index++) {
-            payload[index] = (byte) index;
-        }
+    private static final byte[] STATE = {1, 2, 3, 4};
 
-        var manifest = ZLinkRelocationPayloadTransfer.manifest(payload, 5);
+    @Test
+    void manifestAndChunksPreserveTheExactPayloadCrc32c() throws IOException {
+        byte[] payload = relocationStream();
+        int chunkLimit = payload.length / 4 + 1;
+
+        var manifest = ZLinkRelocationPayloadTransfer.manifest(payload, chunkLimit);
         assertEquals(payload.length, manifest.totalLength());
         assertEquals(4, manifest.chunkCount());
         assertEquals(ZLinkRelocationPayloadTransfer.crc32c(payload), manifest.checksumCrc32c());
 
-        var chunks = ZLinkRelocationPayloadTransfer.chunks(payload, 5);
-        assertEquals(List.of(5, 5, 5, 2), chunks.stream().map(chunk -> chunk.length).toList());
+        var chunks = ZLinkRelocationPayloadTransfer.chunks(payload, chunkLimit);
+        assertEquals(List.of(chunkLimit, chunkLimit, chunkLimit, payload.length - 3 * chunkLimit),
+                chunks.stream().map(chunk -> chunk.length).toList());
         var assembly = new ZLinkRelocationPayloadTransfer.Assembler(manifest);
         for (int index = 0; index < chunks.size(); index++) {
             assembly.accept(index, chunks.get(index));
         }
-        assertArrayEquals(payload, assembly.assembled().toCompletableFuture().join());
+        var received = assembly.assembled().toCompletableFuture().join();
+        assertArrayEquals(payload, received.bytes());
+        assertArrayEquals(STATE, received.envelope().applicationStates().getFirst().payload());
     }
 
     @Test
-    void assemblerRejectsManifestChecksumMismatchWithoutReturningPartialPayload() {
-        byte[] payload = {1, 2, 3, 4};
-        var manifest =
-                new ZLinkCanonicalRelocationProtocol.Manifest(
-                        payload.length, 1, ZLinkRelocationPayloadTransfer.crc32c(new byte[] {9}));
+    void assemblerRejectsManifestChecksumMismatchWithoutReturningPartialPayload() throws IOException {
+        byte[] payload = relocationStream();
+        var manifest = new ZLinkCanonicalRelocationProtocol.Manifest(
+                payload.length, 1, ZLinkRelocationPayloadTransfer.crc32c(payload) ^ 1);
         var assembly = new ZLinkRelocationPayloadTransfer.Assembler(manifest);
 
         assembly.accept(0, payload);
 
-        var failure =
-                assertThrows(
-                        CompletionException.class,
-                        () -> assembly.assembled().toCompletableFuture().join());
+        var failure = assertThrows(
+                CompletionException.class,
+                () -> assembly.assembled().toCompletableFuture().join());
         assertInstanceOf(IllegalStateException.class, failure.getCause());
+        assertTrue(failure.getCause().getMessage().contains("relocation-stream-crc32c"));
     }
 
     @Test
-    void assemblerRejectsAConflictingDuplicateButAcceptsAnIdenticalRetry() {
-        byte[] payload = {1, 2, 3, 4};
-        var manifest = ZLinkRelocationPayloadTransfer.manifest(payload, 2);
+    void assemblerRejectsAConflictingDuplicateButAcceptsAnIdenticalRetry() throws IOException {
+        byte[] payload = relocationStream();
+        int chunkLimit = payload.length - 2;
+        var manifest = ZLinkRelocationPayloadTransfer.manifest(payload, chunkLimit);
         var assembly = new ZLinkRelocationPayloadTransfer.Assembler(manifest);
+        var chunks = ZLinkRelocationPayloadTransfer.chunks(payload, chunkLimit);
+        byte[] first = chunks.getFirst();
+        byte[] conflicting = first.clone();
+        conflicting[conflicting.length - 1] ^= 1;
 
-        assembly.accept(0, new byte[] {1, 2});
-        assembly.accept(0, new byte[] {1, 2});
-        assembly.accept(0, new byte[] {9, 9});
+        assembly.accept(0, first);
+        assembly.accept(0, first);
+        assertFalse(assembly.assembled().toCompletableFuture().isDone());
+        assembly.accept(0, conflicting);
 
         assertThrows(
                 CompletionException.class, () -> assembly.assembled().toCompletableFuture().join());
     }
 
     @Test
-    void retransmissionReplacesThePartialAssemblyInOrdinalOrder() {
-        byte[] payload = {1, 2, 3, 4};
-        var manifest = ZLinkRelocationPayloadTransfer.manifest(payload, 2);
+    void retransmissionReplacesThePartialAssemblyInOrdinalOrder() throws IOException {
+        byte[] payload = relocationStream();
+        int chunkLimit = payload.length - 2;
+        var manifest = ZLinkRelocationPayloadTransfer.manifest(payload, chunkLimit);
+        var assembly = new ZLinkRelocationPayloadTransfer.Assembler(manifest);
+        var chunks = ZLinkRelocationPayloadTransfer.chunks(payload, chunkLimit);
+        byte[] partial = chunks.getFirst().clone();
+        partial[partial.length - 1] ^= 1;
+
+        assembly.accept(0, partial);
+        assertFalse(assembly.assembled().toCompletableFuture().isDone());
+        assembly.discardPartial();
+        assembly.accept(0, chunks.getFirst());
+        assembly.accept(1, chunks.getLast());
+
+        assertArrayEquals(payload, assembly.assembled().toCompletableFuture().join().bytes());
+    }
+
+    @Test
+    void oversizedRecordHeaderFailsBeforeTheLastChunk() throws IOException {
+        var prefixBytes = new ByteArrayOutputStream();
+        var prefix = CodedOutputStream.newInstance(prefixBytes);
+        prefix.writeUInt64NoTag(ServiceWireValidator.BOUNDS.relocationRecordHeaderBytes + 1);
+        prefix.flush();
+        byte[] first = prefixBytes.toByteArray();
+        var manifest = new ZLinkCanonicalRelocationProtocol.Manifest(first.length + 1, 2, 0);
         var assembly = new ZLinkRelocationPayloadTransfer.Assembler(manifest);
 
-        assembly.accept(0, new byte[] {9, 9});
-        assembly.discardPartial();
-        assembly.accept(0, new byte[] {1, 2});
-        assembly.accept(1, new byte[] {3, 4});
+        assembly.accept(0, first);
 
-        assertArrayEquals(payload, assembly.assembled().toCompletableFuture().join());
+        assertTrue(assembly.assembled().toCompletableFuture().isCompletedExceptionally());
+        var rejection = assertThrows(CompletionException.class,
+                () -> assembly.assembled().toCompletableFuture().join());
+        assertTrue(rejection.getCause().getMessage().contains("relocation-record-header-size"));
+    }
+
+    private static byte[] relocationStream() throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        var output = CodedOutputStream.newInstance(bytes);
+        output.writeMessageNoTag(ServiceWireV1.RelocationRecordHeader.newBuilder()
+                .setRoot(ServiceWireV1.RelocationStreamRoot.newBuilder()
+                        .setRelocation(ServiceWireV1.RelocationId.newBuilder().setHigh(1).setLow(2))
+                        .setObject(ServiceWireV1.RelocationObjectIdentity.newBuilder()
+                                .setCase1(ServiceWireV1.RelocationObjectIdentity.Case1.newBuilder()
+                                        .setActorId("actor")
+                                        .setActorObjectGeneration(3)
+                                        .setExpectedAuthorityOwnerGeneration(4)))
+                        .setApplicationVersion(1))
+                .build());
+        output.writeMessageNoTag(ServiceWireV1.RelocationRecordHeader.newBuilder()
+                .setApplicationState(ServiceWireV1.RelocationParticipantApplicationState.newBuilder()
+                        .setParticipantId(1)
+                        .setApplicationState(ServiceWireV1.RelocationApplicationState.getDefaultInstance()))
+                .setPayloadLength(STATE.length)
+                .build());
+        output.writeRawBytes(STATE);
+        output.flush();
+        return bytes.toByteArray();
     }
 
     @Test
