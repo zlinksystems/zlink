@@ -6405,6 +6405,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         byte[] head = null;
         ZLinkServiceM6AWireCodec.Header header = null;
         ServiceWireV1.ServiceRecord wireRecord = null;
+        ServiceWireValidator.ValidationError violation = null;
         try {
             var arrivedAt = handler != null && inbound.requestSequence() != null
                     ? handler.prepareArrivalTime()
@@ -6428,13 +6429,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         }
                     } else {
                         wireRecord = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
-                        ZLinkServiceM6AWireCodec.validateRecord(
-                                wireRecord, frames.size(), inbound.payloadFrameSize());
+                        violation = ZLinkServiceM6AWireCodec.recordViolation(
+                                wireRecord, frames.size(), inbound.payloadFrameSize(), ServiceWireValidator.NO_CONTEXT);
                         int command = wireRecord.getCommandCase().getNumber();
-                        if (usesGeneratedRouteMeshHead(command)
-                                && (command == ServiceWireConstants.COMMAND_ACTOR_JOIN
-                                        || command == ServiceWireConstants.COMMAND_RELOCATION_PREPARE)
-                                        == (inbound.requestSequence() != null)) {
+                        boolean request = inbound.requestSequence() != null;
+                        boolean expectsRequest = wireRecord.hasActorJoin() || wireRecord.hasRelocationPrepare();
+                        if (usesGeneratedRouteMeshHead(command) && request == expectsRequest
+                                && (violation == null
+                                    || wireRecord.hasHello() || wireRecord.hasAdmit() || wireRecord.hasUpdate())) {
                             header = new ZLinkServiceM6AWireCodec.Header(command, 0);
                         }
                     }
@@ -6471,13 +6473,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     header = null;
                 }
                 if (header != null) {
-                    if (currentSource != null && currentSource.liveness() != null)
+                    if (violation == null && currentSource != null && currentSource.liveness() != null)
                         recordRotationReceive(currentSource, generation);
                     if (command == ServiceWireConstants.COMMAND_HELLO
                             || command == ServiceWireConstants.COMMAND_ADMIT
                             || command == ServiceWireConstants.COMMAND_UPDATE
                             || command == ServiceWireConstants.COMMAND_REJECT) {
-                        afterCommit = dispatchAdmission(inbound, command, wireRecord);
+                        afterCommit = dispatchAdmission(inbound, command, wireRecord, violation);
                     } else if (command == ServiceWireConstants.COMMAND_RELOCATION_PREPARE
                             && handler != null) {
                         var claimed =
@@ -9115,7 +9117,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     private Runnable dispatchAdmission(
-            ZLinkJavaRawServicePort.Inbound inbound, int command, ServiceWireV1.ServiceRecord wireRecord) {
+            ZLinkJavaRawServicePort.Inbound inbound, int command, ServiceWireV1.ServiceRecord wireRecord,
+            ServiceWireValidator.ValidationError violation) {
         RoutingId sourceRid = inbound.source();
         List<RoutingId> routeChanges =
                 command == ServiceWireConstants.COMMAND_HELLO
@@ -9144,8 +9147,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         if (command == ServiceWireConstants.COMMAND_HELLO && peerAdmissionSealed.getAsBoolean()) {
             return () -> finishSelectedRouteObservation(routeChanges);
         }
-        if (inbound.frames().size() != 1) {
-            return () -> finishSelectedRouteObservation(routeChanges);
+        if (violation != null) {
+            observeProtocolError(inbound, "node");
+            int reason = violation.rule().equals("wire-major")
+                    ? ServiceWireV1.RejectReason.REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED_VALUE - 1
+                    : ZLinkServiceM6AWireCodec.IDENTITY_MISMATCH_REJECT_REASON;
+            return () -> {
+                finishSelectedRouteObservation(routeChanges);
+                trySendAdmissionControl(sourceRid, List.of(wire.encodeReject(reason)));
+            };
         }
         ZLinkServiceNodeDescriptor descriptor;
         try {

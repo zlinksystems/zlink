@@ -168,11 +168,16 @@ public final class ZLinkServiceM6AWireCodec {
 
     public static void validateRecord(
             ServiceWireV1.ServiceRecord record, int frameCount, long payloadBytes, int operationKind) {
-        var violation = ServiceWireValidator.validate(record, new ServiceWireValidator.ValidatorContext(
-                frameCount, payloadBytes, false, 0, operationKind, ServiceWireValidator.NO_CONTEXT));
+        var violation = recordViolation(record, frameCount, payloadBytes, operationKind);
         if (violation != null) {
             throw protocol(violation.rule() + " " + violation.field());
         }
+    }
+
+    public static ServiceWireValidator.ValidationError recordViolation(
+            ServiceWireV1.ServiceRecord record, int frameCount, long payloadBytes, int operationKind) {
+        return ServiceWireValidator.validate(record, new ServiceWireValidator.ValidatorContext(
+                frameCount, payloadBytes, false, 0, operationKind, ServiceWireValidator.NO_CONTEXT));
     }
 
     public static byte[] encodeRecord(ServiceWireV1.ServiceRecord record) {
