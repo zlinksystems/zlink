@@ -710,6 +710,8 @@ jobs:
           jars=(framework/languages/java/zlink-framework-core/build/libs/zlink-framework-core-*.jar)
           test "${#jars[@]}" -gt 0
           for jar in "${jars[@]}"; do
+            # -sources and -javadoc JARs carry no resources; check the code JARs only.
+            case "${jar}" in *-sources.jar|*-javadoc.jar) continue ;; esac
             unzip -l "${jar}" | grep -F 'native/linux-x64/libzlink_udp_issuer.so'
             unzip -l "${jar}" | grep -F 'native/win-x64/zlink_udp_issuer.dll'
           done
