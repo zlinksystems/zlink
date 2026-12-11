@@ -606,6 +606,12 @@ struct frozen_record_t
     std::optional<frozen_target_identity_t> target;
     std::optional<frozen_instance_spot_route_t> instance_route;
     std::vector<frozen_metadata_entry_t> instance_metadata;
+    std::string channel_name;
+    std::string topic;
+    std::uint32_t terminal_result = 0;
+    std::uint32_t failure_code = 0;
+    // Infrastructure bodies replay as the same validated protobuf oneof.
+    std::string control_body;
     std::optional<application_payload_t> application;
     std::vector<std::uint8_t> canonical_bytes;
     join_relocation_saved_work_t join_relocation;
@@ -1048,6 +1054,21 @@ struct client_server_server_admission_t
                             const client_server_server_admission_t &) = default;
 };
 
+std::vector<std::uint8_t> encode_raw_application_payload (const application_payload_t &payload);
+zlink::message_t encode_service_payload_frame (const application_payload_t &payload);
+application_payload_t::multipart_t decode_service_multipart (zlink::message_t &&bytes);
+zlink::message_t encode_route_mesh_send (std::optional<std::string_view> channel_name,
+                                         const application_payload_t &application,
+                                         std::size_t payload_size,
+                                         std::optional<std::uint64_t> correlation = std::nullopt);
+std::pmr::vector<std::span<const std::byte>> decode_service_multipart_views (
+  std::span<const std::uint8_t> bytes, std::pmr::memory_resource *resource);
+std::vector<std::uint8_t> encode_route_mesh_reply (
+  command request, const reply_header_t &header, const application_payload_t *application = nullptr,
+  std::optional<std::size_t> payload_size = std::nullopt);
+reply_header_t decode_route_mesh_reply (command request, std::uint64_t correlation,
+                                        std::span<const std::uint8_t> head,
+                                        std::size_t frames, std::optional<std::size_t> payload_size);
 std::vector<std::uint8_t> encode_node_send_header ();
 zlink::message_t encode_node_send_header_message ();
 std::vector<std::uint8_t> encode_node_request_header (std::uint64_t correlation);
@@ -1128,6 +1149,10 @@ decode_relocation_completion_reply (std::span<const std::byte> bytes, bool captu
 std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &record);
 reply_relay_ack_t decode_reply_relay_ack (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_relocation_control (const relocation_control_t &record);
+std::vector<std::uint8_t> encode_relocation_service_record (const relocation_control_t &control);
+std::vector<std::vector<std::uint8_t>> encode_relocation_service_frames (const relocation_control_t &control);
+relocation_control_t decode_relocation_service_reply (std::span<const std::uint8_t> head,
+                                                       std::size_t frame_count = 1);
 relocation_control_t decode_relocation_control (std::span<const std::uint8_t> bytes);
 /* CRC-32C (Castagnoli): poly 0x1EDC6F41, init 0xFFFFFFFF, reflected
  * input/output, xorout 0xFFFFFFFF, check("123456789") = 0xE3069283.

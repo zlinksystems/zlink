@@ -816,7 +816,7 @@ try {
       [host, operation] (foundation::operation_terminal_t terminal,
                          result_t<zlink::message_t> completion_payload) mutable {
           host->complete_operation (operation, operation_kind_t::none, terminal,
-                                    std::move (completion_payload.value ()));
+                                    std::move (completion_payload.value ()), true);
       });
 }
 catch (...) {
@@ -877,7 +877,7 @@ public_host_runtime_t::request_to_channel (const std::string &channel_name,
                    ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
           auto payload = std::move (completion_payload.value ());
           host->complete_operation (operation, operation_kind_t::none, terminal,
-                                    std::move (payload));
+                                    std::move (payload), true);
       });
     co_return submitted (accepted);
 }
@@ -1616,7 +1616,8 @@ result_t<operation_completion_t>
 public_host_runtime_t::decode_operation_completion (const pending_operation_t &operation,
                                                     operation_kind_t kind,
                                                     foundation::operation_terminal_t terminal,
-                                                    zlink::message_t payload)
+                                                    zlink::message_t payload,
+                                                    bool service_multipart)
 {
     try {
         auto decoded_record = decode_operation_record (operation.id, kind, terminal, payload);
@@ -1628,7 +1629,9 @@ public_host_runtime_t::decode_operation_completion (const pending_operation_t &o
         std::vector<zlink::message_t> parts;
         if (record.terminal_result == 0) {
             try {
-                parts = protocol::decode_application_parts (std::move (payload), capture_flow ());
+                parts = service_multipart
+                          ? protocol::decode_service_multipart (std::move (payload))
+                          : protocol::decode_application_parts (std::move (payload), capture_flow ());
             }
             catch (const protocol::service_wire_error_t &) {
                 record.terminal_result = static_cast<int> (zlink::request_result_t::protocol_error);
@@ -1646,10 +1649,11 @@ public_host_runtime_t::decode_operation_completion (const pending_operation_t &o
 void public_host_runtime_t::complete_operation (const pending_operation_t &operation,
                                                 operation_kind_t kind,
                                                 foundation::operation_terminal_t terminal,
-                                                zlink::message_t payload)
+                                                zlink::message_t payload,
+                                                bool service_multipart)
 {
     operation.completion->complete (
-      decode_operation_completion (operation, kind, terminal, std::move (payload)));
+      decode_operation_completion (operation, kind, terminal, std::move (payload), service_multipart));
 }
 
 task_t<bool> actor_transfer_token_t::commit (std::uint64_t membership_epoch)
