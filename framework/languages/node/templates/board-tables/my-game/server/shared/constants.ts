@@ -44,6 +44,7 @@ export const Reasons = {
   seated: 'not-seated',
   integerOutOfRange: 'integer-out-of-range',
   packetNotAllowed: 'packet-not-allowed',
+  actorUnavailable: 'actor-unavailable',
   matchPending: 'match-pending',
   matchNotWaiting: 'match-not-waiting',
   matchRoomActive: 'match-room-active'

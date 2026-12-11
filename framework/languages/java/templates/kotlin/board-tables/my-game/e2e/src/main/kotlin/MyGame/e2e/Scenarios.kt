@@ -177,6 +177,16 @@ suspend fun scenario(
             check(record.seats.single().chips == balances.getValue(p1.playerId)) {
                 "Fresh Actor did not load its settled balance"
             }
+
+            nodes.stop(record.nodeId)
+            p1.clear()
+            p1.send(TableViewRequest())
+            check(p1.next<ActionRejected>() == ActionRejected(Rules.ACTOR_UNAVAILABLE, 0)) {
+                "A relay to the stopped Table owner must return ActionRejected"
+            }
+            check(p1.sessionInfo() == fresh && p1.disconnects == 0) {
+                "Relay failure closed or rebound the Session"
+            }
         }
         if (id == "update") {
             requireNotNull(nodes).replace(before1.nodeId)
