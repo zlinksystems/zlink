@@ -9,7 +9,7 @@ public final class ZLinkLocationOptions {
     private static final Duration ROUTE_CACHE_FORWARDING_SAFETY_MARGIN = Duration.ofSeconds(5);
     private boolean storeOutageRetention;
     private Duration ownerLeaseRenewInterval = ZLinkServiceRuntimeRules.OWNER_LEASE_RENEW_INTERVAL;
-    private Duration ownerLeaseTtl = Duration.ofSeconds(30);
+    private Duration ownerLeaseTtl = ZLinkServiceRuntimeRules.OWNER_LEASE_TTL;
     private Duration pollingInterval = Duration.ofSeconds(1);
     private Duration storeFailureGrace = Duration.ofSeconds(30);
     private Duration ownerLeaseFencingMargin = ZLinkServiceRuntimeRules.OWNER_LEASE_FENCING_MARGIN;
