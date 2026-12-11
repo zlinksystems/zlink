@@ -3,7 +3,7 @@ import type {
   ZLinkStreamCompressionCodec,
   ZLinkStreamCompressionOptions
 } from '../../contracts';
-import { lz4PickledLength } from '@zlink-systems/stream-wire';
+import { findStreamCodecForContentType, lz4PickledLength } from '@zlink-systems/stream-wire';
 import type { Message } from '../../contracts/Common/Message';
 import { isZLinkMessage, readZLinkMessageDeclaredType } from '../../contracts/Common/ZLinkMessage';
 import { borrowEncodedPayload } from '../../contracts/Common/encoded-payload-storage';
@@ -17,7 +17,6 @@ import {
   encodeStreamFrame,
   lz4Pickle,
   lz4Unpickle,
-  streamCodecForContentType,
   utf8Decode,
   utf8Encode,
   ZLinkStreamCodec,
@@ -186,13 +185,7 @@ export class ZLinkStreamFrameMessageFactory {
         typedMessage === undefined ? undefined : readZLinkMessageDeclaredType(typedMessage)
       );
       if (selected !== undefined) {
-        let codec: ZLinkStreamCodec | undefined;
-        try {
-          codec = streamCodecForContentType(selected.contentType);
-        } catch (error) {
-          // A serializer can be registered for a media type with no STREAM wire codec.
-          if (!(error instanceof TypeError)) throw error;
-        }
+        const codec = findStreamCodecForContentType(selected.contentType);
         if (codec !== undefined) {
           const encoded = selected.serializer.serialize(value);
           return { codec, payload: borrowEncodedPayload(encoded) ?? encoded.data() };
