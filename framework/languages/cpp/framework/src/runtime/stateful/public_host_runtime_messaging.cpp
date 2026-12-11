@@ -14,7 +14,6 @@
 #include <functional>
 #include <runtime/locations/location_repository.hpp>
 #include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -75,7 +74,7 @@ struct local_completion_sink_t
             try {
                 result->parts = completion_payload.application
                   ? protocol::decode_application_parts (*completion_payload.application)
-                  : protocol::decode_application_parts (std::move (payload));
+                  : protocol::decode_service_multipart (std::move (payload));
             }
             catch (const protocol::service_wire_error_t &error) {
                 terminal = foundation::operation_terminal_t::transport_failed;
@@ -441,11 +440,14 @@ task_t<void> spot_handle_t::publish (
     std::exception_ptr first_failure;
     if (!targets.empty ()) {
         const auto encoded = _host->encode_application (parts);
+        std::optional<std::array<zlink::message_t, 2>> prepared;
         for (const auto &target : targets) {
             try {
+                if (!prepared)
+                    prepared.emplace (mesh::raw_mesh_node_owner_t::prepare_logical_multicast (
+                      channel_name, topic, _object.key, encoded, metadata));
                 const auto submitted = co_await _host->transport ().send_logical_multicast (
-                  target.descriptor.node_routing_id, channel_name, topic, _object.key, encoded,
-                  metadata);
+                  target.descriptor.node_routing_id, *prepared);
                 if (submitted != zlink::submit_result_t::ok && !first_failure) {
                     first_failure = std::make_exception_ptr (framework_exception_t (
                       runtime::messaging::map_submit_result_error_kind (submitted),
@@ -811,7 +813,7 @@ try {
         [host, operation] (foundation::operation_terminal_t terminal,
                            foundation::completion_payload_t payload) {
             operation.completion->complete (host->decode_operation_completion (
-              operation, operation_kind_t::none, terminal, std::move (payload), true));
+              operation, operation_kind_t::none, terminal, std::move (payload)));
         }));
 }
 catch (...) {
@@ -871,7 +873,7 @@ public_host_runtime_t::request_to_channel (const std::string &channel_name,
         [host, operation] (foundation::operation_terminal_t terminal,
                            foundation::completion_payload_t payload) {
             operation.completion->complete (host->decode_operation_completion (
-              operation, operation_kind_t::none, terminal, std::move (payload), true));
+              operation, operation_kind_t::none, terminal, std::move (payload)));
         }));
     co_return submitted (accepted);
 }
@@ -1610,8 +1612,7 @@ result_t<operation_completion_t>
 public_host_runtime_t::decode_operation_completion (const pending_operation_t &operation,
                                                     operation_kind_t kind,
                                                     foundation::operation_terminal_t terminal,
-                                                    foundation::completion_payload_t payload,
-                                                    bool service_multipart)
+                                                    foundation::completion_payload_t payload)
 {
     try {
         if (!payload.frame)
@@ -1630,11 +1631,7 @@ public_host_runtime_t::decode_operation_completion (const pending_operation_t &o
                 if (payload.application) {
                     parts = protocol::decode_application_parts (*payload.application);
                 } else {
-                    auto frame = std::move (payload.frame.value ());
-                    parts =
-                      service_multipart
-                        ? protocol::decode_service_multipart (std::move (frame))
-                        : protocol::decode_application_parts (std::move (frame), capture_flow ());
+                    parts = protocol::decode_service_multipart (std::move (payload.frame.value ()));
                 }
             }
             catch (const protocol::service_wire_error_t &) {

@@ -29,7 +29,6 @@
 #include <limits>
 #include <runtime/locations/location_repository.hpp>
 #include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -185,11 +184,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
         if (!snapshot)
             return std::nullopt;
-        if (auto state = decode_instance_spot_authority_payload (snapshot->payload))
-            return state;
-        auto application = *snapshot;
-        stateful::authority_relocation_payload_codec_t::project_application_payload (application);
-        return decode_instance_spot_authority_payload (application.payload);
+        return decode_instance_spot_authority_payload (snapshot->payload);
     };
     const auto validate_retransmission =
       [&] (const protocol::instance_activation_recovery_t &stored) {
@@ -350,33 +345,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 co_return true;
             }
             if (snapshot->allocation.state == placement_allocation_state_t::active) {
-                if (!ready_state) {
-                    if (const auto closing = decode_instance_closing_state (snapshot->payload);
-                        closing && closing->stable_type == request.target.stable_type
-                        && closing->spot_id == request.target.spot_id
-                        && closing->object_generation == snapshot->object_generation
-                        && closing->authority_owner_generation
-                             == snapshot->authority_owner_generation) {
-                        ready_state = instance_spot_authority_payload_t{
-                          .state = instance_spot_authority_state_t::closing,
-                          .stable_type = closing->stable_type,
-                          .spot_id = closing->spot_id,
-                          .owner_id = snapshot->owner.owner_id,
-                          .owner_lease_generation =
-                            static_cast<std::uint64_t> (snapshot->owner.lease_generation),
-                          .mesh_name = snapshot->allocation.target.mesh_name,
-                          .node_rid = snapshot->allocation.target.node_rid,
-                          .node_generation = snapshot->allocation.target.node_lifecycle_generation};
-                    }
-                    if (!ready_state) {
-                        reply_terminal ({105,
-                                         static_cast<std::uint32_t> (
-                                           protocol::framework_error_code::requestFailed),
-                                         std::nullopt});
-                        co_return true;
-                    }
-                }
-                if ((ready_state->state != instance_spot_authority_state_t::ready
+                if (!ready_state
+                    || (ready_state->state != instance_spot_authority_state_t::ready
                      && ready_state->state != instance_spot_authority_state_t::closing)
                     || ready_state->stable_type != snapshot->allocation.stable_type
                     || ready_state->spot_id != request.target.spot_id) {

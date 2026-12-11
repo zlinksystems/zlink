@@ -587,7 +587,8 @@ void verify_raw_spot_and_actor_routing ()
                                                     target_descriptor.lifecycle_generation,
                                                     actor.authority_owner_generation,
                                                     37};
-    using request_result_t = std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>;
+    using request_result_t =
+      std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
     std::promise<request_result_t> promise;
     auto future = promise.get_future ();
     assert (source
@@ -597,10 +598,7 @@ void verify_raw_spot_and_actor_routing ()
                 foundation::completion_sink_t::with_reply (
                   [&promise] (foundation::operation_terminal_t terminal,
                                foundation::completion_payload_t completion_payload) {
-                      auto payload = completion_payload.application
-                        ? completion_payload.application->payload_bytes ()
-                        : completion_payload.frame.value ().to_bytes ();
-                      promise.set_value ({terminal, std::move (payload)});
+                      promise.set_value ({terminal, std::move (completion_payload)});
                   }),
                 protocol::wire_operation_id_t{77, 88})
               .result ()
@@ -651,8 +649,10 @@ void verify_raw_spot_and_actor_routing ()
     assert (future.wait_for (0ms) == std::future_status::ready);
     const auto result = future.get ();
     assert (result.first == foundation::operation_terminal_t::completed);
-    assert (result.second
-            == bytes ("reply"));
+    assert (result.second.application);
+    assert (result.second.application->packet_name () == "ActorReply");
+    assert (result.second.application->content_type () == "application/json");
+    assert (result.second.application->payload_bytes () == bytes ("reply"));
 
     // A bound-session actorRequest journals the frozen source with the
     // session triple and the owning Actor identity of the current binding
@@ -669,13 +669,10 @@ void verify_raw_spot_and_actor_routing ()
           target_descriptor.node_routing_id, std::nullopt, actor_fence,
           {"ActorPacket", "application/json", bytes ("bound")}, 2s,
           foundation::completion_sink_t::with_reply (
-                  [&bound_promise] (foundation::operation_terminal_t terminal,
-                               foundation::completion_payload_t completion_payload) {
-                      auto payload = completion_payload.application
-                        ? completion_payload.application->payload_bytes ()
-                        : completion_payload.frame.value ().to_bytes ();
-                      bound_promise.set_value ({terminal, std::move (payload)});
-                  }),
+            [&bound_promise] (foundation::operation_terminal_t terminal,
+                              foundation::completion_payload_t completion_payload) {
+                bound_promise.set_value ({terminal, std::move (completion_payload)});
+            }),
           bound_operation, bound_session_tail, 91)
         .result ()
         .value ());
@@ -739,8 +736,10 @@ void verify_raw_spot_and_actor_routing ()
     assert (bound_future.wait_for (0ms) == std::future_status::ready);
     const auto bound_result = bound_future.get ();
     assert (bound_result.first == foundation::operation_terminal_t::completed);
-    assert (bound_result.second
-            == bytes ("bound-reply"));
+    assert (bound_result.second.application);
+    assert (bound_result.second.application->packet_name () == "ActorReply");
+    assert (bound_result.second.application->content_type () == "application/json");
+    assert (bound_result.second.application->payload_bytes () == bytes ("bound-reply"));
 
     // A bound-session-routed actorRequest that is missing its exact fence
     // (here: zero binding generation and session sequence) is pre-Captured.
@@ -841,14 +840,11 @@ void verify_raw_spot_and_actor_routing ()
         .request_to_actor (target_descriptor.node_routing_id, std::nullopt, stale_fence,
                            {"ActorPacket", "application/json", bytes ("stale")}, 2s,
                            foundation::completion_sink_t::with_reply (
-                  [&stale_promise, &stale_terminal_count] (foundation::operation_terminal_t terminal,
-                               foundation::completion_payload_t completion_payload) {
-                      auto payload = completion_payload.application
-                        ? completion_payload.application->payload_bytes ()
-                        : completion_payload.frame.value ().to_bytes ();
-                    ++stale_terminal_count;
-                      stale_promise.set_value ({terminal, std::move (payload)});
-                  }))
+                             [&] (foundation::operation_terminal_t terminal,
+                                  foundation::completion_payload_t completion_payload) {
+                                 ++stale_terminal_count;
+                                 stale_promise.set_value ({terminal, std::move (completion_payload)});
+                             }))
         .result ()
         .value ());
     actor_pump = mesh::raw_mesh_pump_result_t::no_data;
@@ -891,8 +887,10 @@ void verify_raw_spot_and_actor_routing ()
     assert (stale_future.wait_for (0ms) == std::future_status::ready);
     const auto recreated_result = stale_future.get ();
     assert (recreated_result.first == foundation::operation_terminal_t::completed);
-    assert (recreated_result.second
-            == bytes ("recreated"));
+    assert (recreated_result.second.application);
+    assert (recreated_result.second.application->packet_name () == "ActorReply");
+    assert (recreated_result.second.application->content_type () == "application/json");
+    assert (recreated_result.second.application->payload_bytes () == bytes ("recreated"));
     assert (stale_terminal_count == 1);
     source.close ();
     target.close ();

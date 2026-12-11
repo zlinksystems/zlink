@@ -645,14 +645,15 @@ class maintenance_runtime_t
     static std::uint64_t apply_advertised_receive_chunk_limit (
       std::uint64_t local_limit_bytes, std::uint64_t advertised_receive_chunk_limit_bytes) noexcept;
     /* The direct-transfer wire payload is exactly the schema's
-     * relocation-envelope-v1 logical stream (28 §4.2). The codec owns the
+     * relocation-envelope-v2 logical stream (28 §4.2). The codec owns the
      * bytes; these statics own the mapping between the runtime's frozen
      * object model and the stream. */
     static std::vector<std::uint8_t>
     encode_envelope (const std::vector<frozen_object_state_t> &participants,
                      const protocol::relocation_id_t &relocation,
                      std::uint64_t application_version = 1,
-                     const std::vector<relocation_session_binding_t> &session_bindings = {});
+                     const std::vector<relocation_session_binding_t> &session_bindings = {},
+                     std::uint32_t *checksum = nullptr);
     static std::optional<protocol::relocation_envelope_t>
     decode_envelope (const std::vector<std::uint8_t> &payload) noexcept;
     /* Target-side model mapping: the caller supplies the store-derived

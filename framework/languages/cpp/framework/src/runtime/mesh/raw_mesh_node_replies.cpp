@@ -24,7 +24,6 @@
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 
-#include <service_wire_pilot_codec.hpp>
 #include <service_wire_codec.hpp>
 
 #include <zlink/Contracts/Core/byte_count.hpp>

@@ -19,16 +19,34 @@ void verify_reply_header_cost ()
     using namespace zlink::framework;
     const std::vector<std::uint8_t> golden{0xa2, 0x01, 0x08, 0x08, 0x07, 0x10,
                                            0x01, 0x22, 0x02, 0x42, 0x00};
-    const auto encoded =
-      wire::encode_route_mesh_reply (wire::command::boundSessionClose, {7, 0, 0});
+    std::vector<std::uint8_t> baseline;
+    const auto budget = tests::measure_allocations ([&] { baseline.reserve (golden.size ()); });
+    std::vector<std::uint8_t> encoded;
+    const auto encode = [&] {
+        encoded = wire::encode_route_mesh_reply (wire::command::boundSessionClose, {7, 0, 0});
+    };
+    const auto encoding = tests::measure_allocations (encode);
     std::vector<zlink::message_t> frames;
     frames.push_back (zlink::message_t::from (encoded));
     const auto decoded =
       std::get<wire::reply_header_t> (wire::complete_service_infrastructure_reply (
-                                        wire::command::boundSessionClose, 7, std::move (frames))
-                                        .value);
+                                      wire::command::boundSessionClose, 7, std::move (frames))
+                                      .value);
     require (encoded == golden && decoded.correlation == 7,
              "reply header wire representation changed");
+    std::cout << "reply-header count=" << encoding.count << " bytes=" << encoding.bytes
+              << " budget-count=" << budget.count << " budget-bytes=" << budget.bytes << '\n';
+    require (encoding.count <= budget.count && encoding.bytes <= budget.bytes,
+             "reply header allocates more than its final wire buffer");
+    const auto injected = tests::measure_allocations ([&] {
+        encode ();
+        void *(*volatile allocate) (std::size_t) = &::operator new;
+        auto *memory = allocate (golden.size ());
+        ::operator delete (memory);
+    });
+    require (injected.count > budget.count && injected.bytes > budget.bytes,
+             "reply header cost check did not reject an added allocation");
+
     runtime::foundation::completion_payload_t delivered;
     const auto project = [&] { delivered = decoded; };
     const auto actual = tests::measure_allocations (project);
@@ -37,14 +55,6 @@ void verify_reply_header_cost ()
     std::cout << "reply status completion count=" << actual.count << " bytes=" << actual.bytes
               << '\n';
     require (actual.count == 0 && actual.bytes == 0, "reply status completion allocates a buffer");
-    const auto injected = tests::measure_allocations ([&] {
-        project ();
-        void *(*volatile allocate) (std::size_t) = &::operator new;
-        auto *memory = allocate (encoded.size ());
-        ::operator delete (memory);
-    });
-    require (injected.count > 0 && injected.bytes > 0,
-             "reply status cost check did not observe an added allocation");
 }
 
 void verify_payload_accounting_cost ()

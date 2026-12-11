@@ -28,7 +28,6 @@
 #include <runtime/locations/location_repository.hpp>
 #include <service_wire_codec_application.hpp>
 #include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <span>
 #include <stdexcept>
 #include <string_view>

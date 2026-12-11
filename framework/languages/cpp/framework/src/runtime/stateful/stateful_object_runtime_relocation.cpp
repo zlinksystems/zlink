@@ -5,13 +5,13 @@
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "service_wire_validator.generated.hpp"
 
 #include <zlink/framework/contracts/placement.hpp>
 
 #include <algorithm>
 #include <cassert>
 #include <cstdlib>
-#include <service_wire_constants.hpp>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -23,7 +23,8 @@ namespace zlink::framework::runtime::stateful
 namespace
 {
 constexpr std::size_t max_restored_timers = 4096;
-constexpr std::size_t max_application_state_bytes = 64u * 1024u * 1024u;
+constexpr auto max_application_state_bytes =
+  protocol::service_wire::BOUNDS.relocationParticipantStateBytes;
 } // namespace
 
 task_t<aggregate_relocation_seal_attempt_t>
@@ -273,10 +274,9 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
                         }
                     }
                     if (saved.application_record) {
-                        saved.frozen_record = protocol::encode_frozen_application_record (
+                        saved.frozen_record = protocol::summarize_frozen_application_record (
                           std::move (*saved.application_record));
                         saved.application_record.reset ();
-                        saved.payload = saved.frozen_record->canonical_bytes;
                     }
                     frozen.pending_application.push_back (std::move (saved));
                 }

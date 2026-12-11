@@ -459,6 +459,27 @@ void verify_shutdown_waits_for_callback_capture_destruction ()
     assert (!shutdown_returned_before_capture_destruction.load (std::memory_order_acquire));
 }
 
+void verify_frame_only_sink_rejects_typed_reply ()
+{
+    using terminal_t = foundation::operation_terminal_t;
+    int calls = 0;
+    const foundation::completion_sink_t sink =
+      [&] (terminal_t terminal, zlink::framework::result_t<zlink::message_t> frame) {
+          ++calls;
+          if (calls == 1) {
+              assert (terminal == terminal_t::completed);
+              assert (frame && frame.value ().size () == 1);
+          } else {
+              assert (terminal == terminal_t::protocol_error);
+              assert (!frame);
+              assert (frame.error_kind () == zlink::framework::framework_error_kind_t::protocol_error);
+          }
+      };
+    sink (terminal_t::completed, zlink::message_t::allocate (1));
+    sink (terminal_t::completed, runtime::protocol::reply_header_t{1, 0, 0});
+    assert (calls == 2);
+}
+
 void verify_completion_callbacks_use_dispatcher ()
 {
     constexpr std::size_t round_trips = 64;
@@ -1061,6 +1082,7 @@ int main (int argc, char **argv)
 
     verify_completion_outlives_deadline_index ();
     verify_completion_callbacks_use_dispatcher ();
+    verify_frame_only_sink_rejects_typed_reply ();
     verify_shutdown_waits_for_callback_capture_destruction ();
     verify_independent_completion_turns (1);
     verify_independent_completion_turns (4);

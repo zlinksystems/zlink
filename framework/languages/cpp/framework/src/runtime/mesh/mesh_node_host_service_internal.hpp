@@ -28,12 +28,11 @@ struct mesh_node_builder_state_t;
 class mesh_node_runtime_t;
 } // namespace zlink::framework::detail
 
-namespace zlink::framework::runtime::protocol::generated::detail
+namespace zlink::framework::service::v1
 {
-enum class actor_create_result_t : std::uint8_t;
-enum class framework_error_code_t : std::uint32_t;
-enum class request_terminal_result_t : std::uint32_t;
-} // namespace zlink::framework::runtime::protocol::generated::detail
+enum RequestTerminalResult : int;
+enum FrameworkErrorCode : int;
+}
 
 namespace zlink::framework::runtime
 {
@@ -69,9 +68,9 @@ read_actor_creation_request (const std::shared_ptr<location_repository_t> &store
                              const protocol::actor_create_header_t &request);
 
 std::vector<std::byte> actor_terminal_envelope (
-  protocol::generated::detail::request_terminal_result_t terminal_result,
-  protocol::generated::detail::framework_error_code_t failure_code,
-  std::optional<protocol::generated::detail::actor_create_result_t> creation_result,
+  service::v1::RequestTerminalResult terminal_result,
+  std::optional<service::v1::FrameworkErrorCode> failure_code,
+  std::optional<protocol::actor_create_result_t> creation_result,
   const std::optional<actor_ref_t> &actor,
   const std::optional<protocol::application_payload_t> &reply);
 

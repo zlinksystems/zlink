@@ -27,7 +27,6 @@
 #include <memory>
 #include <runtime/locations/location_repository.hpp>
 #include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
