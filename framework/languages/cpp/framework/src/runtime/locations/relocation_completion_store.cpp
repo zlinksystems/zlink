@@ -8,6 +8,7 @@
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/location_store_write.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
+#include "runtime/protocol/service_runtime_rule.hpp"
 
 namespace zlink::framework::runtime::relocation_completion
 {
@@ -18,8 +19,11 @@ using json_t = authority::json_t;
 
 constexpr std::chrono::hours active_retention{24};
 constexpr std::chrono::minutes terminal_retention{5};
-constexpr std::array<std::string_view, 5> states{"accepted", "pending", "terminalReceived",
-                                                 "alreadyTerminal", "sourceLeaseExpired"};
+constexpr std::array<std::string_view, 5> states{
+  "accepted", "pending",
+  protocol::service_wire::runtime_rule_value<std::string_view> ("reply-relay-context-integrity", 2),
+  protocol::service_wire::runtime_rule_value<std::string_view> ("reply-relay-context-integrity", 3),
+  "sourceLeaseExpired"};
 
 [[noreturn]] void data_lost (const char *message)
 {
