@@ -303,7 +303,7 @@ public sealed class ZoneSpot(
         }
     }
 
-    /// <summary>Delivers an announcement to every human in this zone (§8.2).</summary>
+    /// <summary>Submits an announcement to candidate Actors from the resident projection (§8.2).</summary>
     internal async ValueTask DeliverAnnounceAsync(
         DeliverAnnounceMsg announce,
         CancellationToken cancellationToken
@@ -334,7 +334,7 @@ public sealed class ZoneSpot(
 
         await PushToClientsAsync(
             players,
-            new DeliverWorldAnnounceMsg(announce.AnnouncementId, announce.Text),
+            new DeliverWorldAnnounceMsg(announce.AnnouncementId, announce.Text, ZoneId),
             cancellationToken
         );
         if (_testD1LeavingPlayer is { } leavingPlayer)
