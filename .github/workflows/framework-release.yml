@@ -730,17 +730,22 @@ jobs:
           ./gradlew --no-daemon publishAllPublicationsToCentralStagingRepository -Pzlink.includeSamples=false
           bash scripts/upload-central-bundle.sh
 
+      # The dry run stages the same publications the registry path stages, unsigned and
+      # without the upload: centralStaging is the local MAVEN_CENTRAL_BUNDLE_DIR
+      # (framework/languages/java/build.gradle.kts centralBundleDir, repositories block).
       - name: Build unsigned Maven artifacts for review
         if: needs.resolve.outputs.publish_registry != 'true'
+        env:
+          MAVEN_CENTRAL_BUNDLE_DIR: ${{ github.workspace }}/dist/framework-java/central-staging
         working-directory: framework/languages/java
-        run: ./gradlew --no-daemon publish -Pzlink.includeSamples=false
+        run: ./gradlew --no-daemon publishAllPublicationsToCentralStagingRepository -Pzlink.includeSamples=false
 
       - uses: actions/upload-artifact@v6
         with:
           name: framework-java-${{ needs.resolve.outputs.java_version }}
           path: |
             framework/languages/java/*/build/libs/*.jar
-            framework/languages/java/*/build/repo/**
+            dist/framework-java/central-staging/**
             dist/framework-java/*.zip
           if-no-files-found: error
 
