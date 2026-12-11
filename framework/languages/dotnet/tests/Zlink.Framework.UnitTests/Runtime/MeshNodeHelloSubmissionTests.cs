@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Systems.Zlink.Framework.Runtime.Protocol;
 
 namespace Zlink.Framework.UnitTests;
@@ -742,10 +743,10 @@ public sealed class MeshNodeHelloSubmissionTests
             await node._lane.RunAsync(() => node._peersByRid[peerRid].Liveness is not null)
         );
 
-        var reject = ServiceWireCodec.EncodeReject3Header(
-            new ServiceWireCodec.Reject3(0, ServiceWireCodec.RejectReason.RuntimeNotServing),
-            ServiceWireCodec.DecodeContext.Empty
-        );
+        var reject = new Pb.ServiceRecord
+        {
+            Reject = new() { Reason = Pb.RejectReason.RuntimeNotServing },
+        }.ToByteArray();
         Assert.False(ProcessReject(node, peerRid, generation, reject[..^1]));
         Assert.False(ProcessReject(node, peerRid, generation, reject, extraPart: true));
         Assert.Equal(admitted, node.ObservePeerRoute(peerRid).ReadyGeneration != 0);
@@ -828,10 +829,10 @@ public sealed class MeshNodeHelloSubmissionTests
         if (hasPeer)
             peers.Add(rid, current);
         await using var node = new ZLinkManagedMeshNode(context, MeshName, peersByRid: peers);
-        var reject = ServiceWireCodec.EncodeReject3Header(
-            new ServiceWireCodec.Reject3(0, ServiceWireCodec.RejectReason.RuntimeNotServing),
-            ServiceWireCodec.DecodeContext.Empty
-        );
+        var reject = new Pb.ServiceRecord
+        {
+            Reject = new() { Reason = Pb.RejectReason.RuntimeNotServing },
+        }.ToByteArray();
         Assert.True(ProcessReject(node, rid, 7, reject));
         await node._lane.RunAsync(() =>
         {
@@ -857,15 +858,17 @@ public sealed class MeshNodeHelloSubmissionTests
     )
     {
         using var message = Message.From(head);
+        if (!ZLinkServiceWireCodec.TryDecodeServiceRecord(head, extraPart ? 2 : 1, out var wire, out _))
+            return false;
         return node.ProcessInfrastructureControl(
             peerRid,
             generation,
             17,
             null,
             extraPart ? [message, message] : [message],
-            head,
             () => throw new Xunit.Sdk.XunitException("REJECT must not capture a reply."),
-            () => throw new Xunit.Sdk.XunitException("REJECT must not capture a send.")
+            () => throw new Xunit.Sdk.XunitException("REJECT must not capture a send."),
+            wire
         );
     }
 

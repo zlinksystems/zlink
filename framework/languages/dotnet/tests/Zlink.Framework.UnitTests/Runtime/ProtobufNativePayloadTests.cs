@@ -310,19 +310,19 @@ public sealed class ProtobufNativePayloadTests
         var command = (ServiceWireConstants.Command)commandValue;
         foreach (var metadata in new[] { false, true })
         {
-            using var header = ZLinkServiceWireCodec.EncodeApplicationMessage(
+            using var header = ServiceWireV1FixtureCodec.EncodeApplicationMessage(
                 command,
                 correlation,
                 channel,
                 metadata
             );
             Assert.Equal(
-                ZLinkServiceWireCodec.EncodeApplication(command, correlation, channel, metadata),
+                ServiceWireV1FixtureCodec.EncodeApplication(command, correlation, channel, metadata),
                 header.ToArray()
             );
         }
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeApplicationMessage(
+            ServiceWireV1FixtureCodec.EncodeApplicationMessage(
                 command,
                 correlation == 0 ? 1UL : 0UL,
                 channel,
@@ -330,7 +330,7 @@ public sealed class ProtobufNativePayloadTests
             )
         );
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeApplication(
+            ServiceWireV1FixtureCodec.EncodeApplication(
                 command,
                 correlation == 0 ? 1UL : 0UL,
                 channel,

@@ -331,39 +331,43 @@ public sealed class ServiceRuntimeFoundationTests
     public void GeneratedLivenessFixtures_DecodeWithExactErrors()
     {
         var fixturePath = Common.FrameworkTestEnvironment.GetWirePath(
-            "golden/service-decoder-fixtures-v1.json"
+            "golden/service-decoder-fixtures-v2.json"
         );
         using var document = JsonDocument.Parse(File.ReadAllText(fixturePath));
 
-        foreach (var fixture in document.RootElement.GetProperty("canonical").EnumerateArray())
+        foreach (var fixture in document.RootElement.GetProperty("canonical").EnumerateArray()
+            .Where(fixture => fixture.TryGetProperty("framesHex", out _)))
         {
-            var bytes = fixture
-                .GetProperty("bytes")
-                .EnumerateArray()
-                .Select(static item => item.GetByte())
-                .ToArray();
+            var bytes = Convert.FromHexString(fixture.GetProperty("framesHex")[0].GetString()!);
             Assert.True(
                 ZLinkServiceWireCodec.TryDecodeLiveness(bytes, out var record, out var error)
             );
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
-            Assert.Equal(fixture.GetProperty("commandId").GetByte(), (byte)record.Command);
-            Assert.Equal(0x0102030405060708UL, record.ProbeId);
             Assert.Equal(
-                bytes,
-                ZLinkServiceWireCodec.EncodeLiveness(record.Command, record.ProbeId)
+                fixture.GetProperty("name").GetString() == "livenessProbe"
+                    ? ServiceWireConstants.Command.LivenessProbe : ServiceWireConstants.Command.LivenessAck,
+                record.Command
             );
+            Assert.Equal(0x0102030405060708UL, record.ProbeId);
+            Assert.Equal(bytes, ZLinkServiceWireCodec.EncodeLiveness(record.Command, record.ProbeId));
         }
 
-        foreach (var fixture in document.RootElement.GetProperty("malformed").EnumerateArray())
+        var reject = document.RootElement.GetProperty("reject").EnumerateArray().Take(4).ToArray();
+        Assert.Equal(4, reject.Length);
+        foreach (var fixture in reject)
         {
-            var bytes = fixture
-                .GetProperty("bytes")
-                .EnumerateArray()
-                .Select(static item => item.GetByte())
-                .ToArray();
+            var bytes = Convert.FromHexString(fixture.GetProperty("framesHex")[0].GetString()!);
             Assert.False(ZLinkServiceWireCodec.TryDecodeLiveness(bytes, out _, out var error));
-            Assert.Equal(ExpectedError(fixture.GetProperty("error").GetString()!), error);
+            Assert.Equal(
+                fixture.GetProperty("layer").GetString() == "parse" ? ZLinkServiceWireCodec.DecodeError.TruncatedField
+                    : ZLinkServiceWireCodec.DecodeError.InvalidField,
+                error
+            );
         }
+        Assert.False(ZLinkServiceWireCodec.TryDecodeLiveness(
+            Convert.FromHexString("004D0105000102030405060708"), out _, out _));
+        Assert.False(ZLinkServiceWireCodec.TryDecodeLiveness(
+            Convert.FromHexString("5A4D0105010102030405060708"), out _, out _));
     }
 
     [Fact]
@@ -373,9 +377,8 @@ public sealed class ServiceRuntimeFoundationTests
             ServiceWireConstants.Command.LivenessProbe,
             1
         );
-        Assert.Equal(ServiceWireConstants.Magic0, encoded[0]);
-        Assert.Equal(ServiceWireConstants.Magic1, encoded[1]);
-        Assert.Equal(ServiceWireConstants.WireMajor, encoded[2]);
+        Assert.Equal(Pb.ServiceRecord.LivenessProbeFieldNumber, (int)ServiceWireConstants.Command.LivenessProbe);
+        Assert.Equal(new Pb.ServiceRecord { LivenessProbe = new() { ProbeId = 1 } }.ToByteArray(), encoded);
 
         var text = ZLinkServiceWireCodec.EncodeText("가");
         Assert.Equal(3, text[0]);
@@ -395,39 +398,36 @@ public sealed class ServiceRuntimeFoundationTests
         );
         Assert.Equal(ServiceWireConstants.Command.LivenessProbe, command);
 
-        using var application = Message.From(
-            ZLinkServiceWireCodec.EncodeApplication(
-                ServiceWireConstants.Command.NodeSend,
-                0,
-                null,
-                false
-            )
-        );
-        Assert.False(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([application], out _));
-
-        using var applicationReply = Message.From(ZLinkServiceWireCodec.EncodeReply(1, 0, 0));
-        using var replyPayload = Message.From(
-            ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+        using var applicationPayload = Message.From(
+            ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                 new ReadOnlyMemory<byte>[] { new byte[] { 1, 2, 3 } }
             )
         );
+        using var application = Message.From(
+            ZLinkServiceWireCodec.EncodeApplicationRecord(
+                ServiceWireConstants.Command.NodeSend, 0, null, default, applicationPayload.Size
+            )
+        );
+        Assert.False(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([application, applicationPayload], out _));
+
+        using var applicationReply = Message.From(
+            ZLinkServiceWireCodec.EncodeInstanceSpotReply(1, RequestResult.Ok, 0, applicationPayload.Size)
+        );
         Assert.True(
             ZLinkManagedMeshNode.IsAllowedInfrastructureControl(
-                [applicationReply, replyPayload],
-                out command
+                [applicationReply, applicationPayload], out command, Pb.MeshOperationKind.NodeRequest
             )
         );
         Assert.Equal(ServiceWireConstants.Command.Reply, command);
 
         using var largeReplyPayload = Message.From(
-            ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+            ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                 new ReadOnlyMemory<byte>[] { new byte[(256 * 1024) + 1] }
             )
         );
         Assert.True(
             ZLinkManagedMeshNode.IsAllowedInfrastructureControl(
-                [applicationReply, largeReplyPayload],
-                out command
+                [applicationReply, largeReplyPayload], out command, Pb.MeshOperationKind.NodeRequest
             )
         );
         Assert.Equal(ServiceWireConstants.Command.Reply, command);
@@ -435,63 +435,53 @@ public sealed class ServiceRuntimeFoundationTests
         using var invalidReplyPayload = Message.From(new byte[] { 1, 2, 3 });
         Assert.False(
             ZLinkManagedMeshNode.IsAllowedInfrastructureControl(
-                [applicationReply, invalidReplyPayload],
-                out _
-            )
-        );
-
-        using var extraReplyPayload = Message.From(
-            ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
-                new ReadOnlyMemory<byte>[] { new byte[] { 4 } }
+                [applicationReply, invalidReplyPayload], out _, Pb.MeshOperationKind.NodeRequest
             )
         );
         using var extraReplyPart = Message.From(new byte[] { 5 });
         Assert.False(
             ZLinkManagedMeshNode.IsAllowedInfrastructureControl(
-                [applicationReply, extraReplyPayload, extraReplyPart],
-                out _
+                [applicationReply, applicationPayload, extraReplyPart], out _, Pb.MeshOperationKind.NodeRequest
             )
         );
 
-        using var relocationData = Message.From(
-            new byte[]
-            {
-                ServiceWireConstants.Magic0,
-                ServiceWireConstants.Magic1,
-                ServiceWireConstants.WireMajor,
-                (byte)ServiceWireConstants.Command.RelocationData,
-                0,
-            }
-        );
-        Assert.True(
-            ZLinkManagedMeshNode.IsAllowedInfrastructureControl([relocationData], out command)
-        );
+        using var relocationGolden = JsonDocument.Parse(File.ReadAllText(
+            Common.FrameworkTestEnvironment.GetWirePath("golden/relocation-control-v2.json")
+        ));
+        byte[][] ReadData(string name) => relocationGolden.RootElement.GetProperty("canonical")
+            .EnumerateArray().Single(example => example.GetProperty("name").GetString() == name)
+            .GetProperty("framesHex").EnumerateArray()
+            .Select(frame => Convert.FromHexString(frame.GetString()!)).ToArray();
+        using var relocationData = Message.From(ReadData("relocationDataWithoutDescriptorOrFrame")[0]);
+        Assert.True(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([relocationData], out command));
         Assert.Equal(ServiceWireConstants.Command.RelocationData, command);
 
-        var largeRelocationData = new byte[(256 * 1024) + 1];
-        largeRelocationData[0] = ServiceWireConstants.Magic0;
-        largeRelocationData[1] = ServiceWireConstants.Magic1;
-        largeRelocationData[2] = ServiceWireConstants.WireMajor;
-        largeRelocationData[3] = (byte)ServiceWireConstants.Command.RelocationData;
-        using var largeRelocation = Message.From(largeRelocationData);
+        using var relocationHead = Message.From(ReadData("relocationDataPostCaptureIngress")[0]);
+        using var largeRelocationPayload = Message.From(new byte[(256 * 1024) + 1]);
         Assert.True(
-            ZLinkManagedMeshNode.IsAllowedInfrastructureControl([largeRelocation], out command)
+            ZLinkManagedMeshNode.IsAllowedInfrastructureControl(
+                [relocationHead, largeRelocationPayload], out command
+            )
         );
         Assert.Equal(ServiceWireConstants.Command.RelocationData, command);
-
         Assert.False(
             ZLinkManagedMeshNode.IsAllowedInfrastructureControl(
-                [relocationData, extraReplyPayload],
-                out _
+                [relocationData, applicationPayload], out _
             )
         );
 
-        var oversizedBytes = new byte[(256 * 1024) + 1];
-        oversizedBytes[0] = ServiceWireConstants.Magic0;
-        oversizedBytes[1] = ServiceWireConstants.Magic1;
-        oversizedBytes[2] = ServiceWireConstants.WireMajor;
-        oversizedBytes[3] = (byte)ServiceWireConstants.Command.Hello;
-        using var oversized = Message.From(oversizedBytes);
+        var hello = ZLinkServiceWireCodec.EncodeRouteAdmission(
+            ServiceWireConstants.Command.Hello, "orders", "tcp://localhost:12345", 1, 1,
+            new Dictionary<string, uint>()
+        );
+        using var outer = new MemoryStream();
+        outer.Write(hello);
+        using (var encoder = new CodedOutputStream(outer, leaveOpen: true))
+        {
+            encoder.WriteTag(1000, WireFormat.WireType.LengthDelimited);
+            encoder.WriteBytes(ByteString.CopyFrom(new byte[256 * 1024]));
+        }
+        using var oversized = Message.From(outer.ToArray());
         Assert.False(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([oversized], out _));
 
         var tooMany = Enumerable
@@ -915,16 +905,16 @@ public sealed class ServiceRuntimeFoundationTests
     [Fact]
     public void Golden_ReplyHeader_PinsInlineSchemaTailByteLayout()
     {
-        var empty = ZLinkServiceWireCodec.EncodeReply(7, 0, 0);
+        var empty = ServiceWireV1FixtureCodec.EncodeReply(7, 0, 0);
         Assert.Equal(21, empty.Length);
         Assert.Equal("5A4D01140000000000000000070000000000000000", Convert.ToHexString(empty));
 
         Assert.Equal(
             "5A4D0114000000000000000008000000660000000E",
-            Convert.ToHexString(ZLinkServiceWireCodec.EncodeReply(8, 102, 14))
+            Convert.ToHexString(ServiceWireV1FixtureCodec.EncodeReply(8, 102, 14))
         );
 
-        var tailed = ZLinkServiceWireCodec.EncodeReply(8, 102, 14, new byte[] { 1, 2, 3 });
+        var tailed = ServiceWireV1FixtureCodec.EncodeReply(8, 102, 14, new byte[] { 1, 2, 3 });
         Assert.Equal(24, tailed.Length);
         Assert.Equal(
             "5A4D0114000000000000000008000000660000000E010203",
@@ -932,7 +922,7 @@ public sealed class ServiceRuntimeFoundationTests
         );
 
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeReply(tailed, out var decoded, out var decodeError)
+            ServiceWireV1FixtureCodec.TryDecodeReply(tailed, out var decoded, out var decodeError)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, decodeError);
         Assert.Equal(new byte[] { 1, 2, 3 }, decoded.Tail);
@@ -941,14 +931,14 @@ public sealed class ServiceRuntimeFoundationTests
     [Fact]
     public void ApplicationAndReplyRecords_RoundTripExactTerminalFields()
     {
-        var request = ZLinkServiceWireCodec.EncodeApplication(
+        var request = ServiceWireV1FixtureCodec.EncodeApplication(
             ServiceWireConstants.Command.ChannelRequest,
             41,
             "worker",
             hasMetadata: true
         );
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeApplication(
+            ServiceWireV1FixtureCodec.TryDecodeApplication(
                 request,
                 out var application,
                 out var requestError
@@ -963,9 +953,9 @@ public sealed class ServiceRuntimeFoundationTests
         //  round-trips exactly; an illegal or unknown pair is rejected on
         //  decode and surfaces through the integrity-violation fallback with
         //  the synthesized protocolError(104)+requestProtocolError(16) pair.
-        var reply = ZLinkServiceWireCodec.EncodeReply(41, 105, 19);
+        var reply = ServiceWireV1FixtureCodec.EncodeReply(41, 105, 19);
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeReply(reply, out var terminal, out var replyError)
+            ServiceWireV1FixtureCodec.TryDecodeReply(reply, out var terminal, out var replyError)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, replyError);
         Assert.Equal(41UL, terminal.Correlation);
@@ -975,7 +965,7 @@ public sealed class ServiceRuntimeFoundationTests
         //  EncodeReply itself now rejects illegal pairs (schema
         //  terminal-failure-integrity), so illegal frames for the decode
         //  assertions below are byte-patched from a legal frame.
-        Assert.Throws<ArgumentException>(() => ZLinkServiceWireCodec.EncodeReply(41, 101, 19));
+        Assert.Throws<ArgumentException>(() => ServiceWireV1FixtureCodec.EncodeReply(41, 101, 19));
 
         foreach (
             var (illegalTerminal, illegalFailure) in new[]
@@ -987,7 +977,7 @@ public sealed class ServiceRuntimeFoundationTests
             }
         )
         {
-            var illegal = ZLinkServiceWireCodec.EncodeReply(41, 105, 19);
+            var illegal = ServiceWireV1FixtureCodec.EncodeReply(41, 105, 19);
             System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(
                 illegal.AsSpan(13),
                 illegalTerminal
@@ -997,20 +987,20 @@ public sealed class ServiceRuntimeFoundationTests
                 illegalFailure
             );
             Assert.False(
-                ZLinkServiceWireCodec.TryDecodeReply(illegal, out _, out var illegalError)
+                ServiceWireV1FixtureCodec.TryDecodeReply(illegal, out _, out var illegalError)
             );
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, illegalError);
             Assert.True(
-                ZLinkServiceWireCodec.TryDecodeReplyIntegrityViolation(illegal, out var synthesized)
+                ServiceWireV1FixtureCodec.TryDecodeReplyIntegrityViolation(illegal, out var synthesized)
             );
             Assert.Equal(41UL, synthesized.Correlation);
             Assert.Equal(104, synthesized.TerminalResult);
             Assert.Equal(16U, synthesized.FailureCode);
         }
 
-        var legalSynthesis = ZLinkServiceWireCodec.EncodeReply(41, 104, 16);
+        var legalSynthesis = ServiceWireV1FixtureCodec.EncodeReply(41, 104, 16);
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeReply(
+            ServiceWireV1FixtureCodec.TryDecodeReply(
                 legalSynthesis,
                 out var synthesizedPair,
                 out var synthesizedError
@@ -1018,7 +1008,7 @@ public sealed class ServiceRuntimeFoundationTests
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, synthesizedError);
         Assert.Equal(16U, synthesizedPair.FailureCode);
-        Assert.False(ZLinkServiceWireCodec.TryDecodeReplyIntegrityViolation(legalSynthesis, out _));
+        Assert.False(ServiceWireV1FixtureCodec.TryDecodeReplyIntegrityViolation(legalSynthesis, out _));
     }
 
     [Fact]
@@ -4087,18 +4077,6 @@ public sealed class ServiceRuntimeFoundationTests
             0,
             null
         );
-
-    private static ZLinkServiceWireCodec.DecodeError ExpectedError(string error) =>
-        error switch
-        {
-            "invalid-magic" => ZLinkServiceWireCodec.DecodeError.InvalidMagic,
-            "unknown-command" => ZLinkServiceWireCodec.DecodeError.UnknownCommand,
-            "forbidden-flag" => ZLinkServiceWireCodec.DecodeError.ForbiddenFlag,
-            "invalid-field" => ZLinkServiceWireCodec.DecodeError.InvalidField,
-            "truncated-field" => ZLinkServiceWireCodec.DecodeError.TruncatedField,
-            "trailing-byte" => ZLinkServiceWireCodec.DecodeError.TrailingByte,
-            _ => throw new InvalidOperationException(error),
-        };
 
     private static ZLinkServiceWireCodec.AdmissionRecord DecodeAdmission(byte[] bytes)
     {

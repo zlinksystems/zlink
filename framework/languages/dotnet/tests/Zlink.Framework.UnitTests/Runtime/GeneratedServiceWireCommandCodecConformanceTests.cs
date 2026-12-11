@@ -353,61 +353,12 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     [InlineData(22)]
     [InlineData(24)]
     [InlineData(25)]
-    public void Stateful_runtime_header_allocates_only_retained_storage(int command)
+    public void Frozen_v1_stateful_header_allocates_only_retained_storage(int command)
     {
-        using var fixture = ReadJson("golden/stateful-message-v1.json");
-        foreach (var vector in fixture.RootElement.GetProperty("valid").EnumerateArray())
+        foreach (var header in StatefulWireSchemaConformanceTests.ReadFrozenV1Headers(command))
         {
-            if (vector.GetProperty("commandId").GetInt32() != command)
-                continue;
-            var header = Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!);
-            Assert.True(
-                ZLinkServiceWireCodec.TryDecodeStateful(header, "mesh", out var record, out _)
-            );
-            byte[] Encode() =>
-                command < 24
-                    ? ZLinkServiceWireCodec.EncodeSpot(
-                        record.Command,
-                        record.Correlation,
-                        record.OperationId,
-                        record.SourceSpotId,
-                        record.TargetSpotId,
-                        record.TargetSpotGeneration,
-                        record.TargetNodeRid,
-                        record.TargetNodeGeneration,
-                        record.AuthorityOwnerGeneration,
-                        record.OwnerLeaseGeneration,
-                        record.HasMetadata,
-                        record.MessageFollowHopCount
-                    )
-                    : ZLinkServiceWireCodec.EncodeActor(
-                        record.Command,
-                        record.Correlation,
-                        record.OperationId,
-                        record.TargetActor,
-                        record.TargetNodeRid,
-                        record.TargetNodeGeneration,
-                        record.AuthorityOwnerGeneration,
-                        record.OwnerLeaseGeneration,
-                        record.HasMetadata,
-                        record.MessageFollowHopCount,
-                        record.SourceActor
-                    );
-            Assert.Equal(header, Encode());
-            var encodeOutput = Allocated(() => new byte[header.Length]);
-            var encode = Allocated(Encode);
-            var source =
-                command < 24 ? record.SourceSpotId : record.SourceActor?.ActorId ?? string.Empty;
-            var target = command < 24 ? record.TargetSpotId : record.TargetActor.ActorId;
-            var decodeOutput =
-                Allocated(() => new byte[record.TargetNodeRid.Size])
-                + Allocated(() => new string('x', source.Length))
-                + Allocated(() => new string('x', target.Length));
-            var decode = Allocated(() =>
-            {
-                ZLinkServiceWireCodec.TryDecodeStateful(header, "mesh", out var value, out _);
-                return value;
-            });
+            var (encode, decode, encodeOutput, decodeOutput) =
+                StatefulWireSchemaConformanceTests.MeasureFrozenV1Header(command, header, 1000, 1000);
             Assert.True(
                 encode <= encodeOutput,
                 $"command={command}, encode={encode}, output={encodeOutput}"
@@ -425,36 +376,19 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         var source = new string('é', 127);
         var target = new string('가', 85);
         var rid = RoutingId.From(new byte[byte.MaxValue]);
-        var header = ZLinkServiceWireCodec.EncodeSpot(
-            ServiceWireConstants.Command.SpotSend,
-            0,
-            new(2, 3),
-            source,
-            target,
-            5,
-            rid,
-            6,
-            7,
-            8,
-            false
+        var header = ZLinkServiceWireCodec.EncodeSpotRecord(
+            false, 0, new(2, 3), source, target, 5, rid, 6, 7, 8, 0, 2
         );
-        Assert.True(ZLinkServiceWireCodec.TryDecodeStateful(header, "mesh", out var value, out _));
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            header, 2, out var wire, out _, payloadBytes: 2
+        ));
+        var value = ZLinkServiceWireCodec.ProjectStateful(wire, "mesh");
         Assert.Equal(source, value.SourceSpotId);
         Assert.Equal(target, value.TargetSpotId);
         Assert.Equal(rid, value.TargetNodeRid);
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSpot(
-                ServiceWireConstants.Command.SpotSend,
-                0,
-                new(2, 3),
-                source + "é",
-                target,
-                5,
-                rid,
-                6,
-                7,
-                8,
-                false
+        Assert.Throws<ArgumentException>(() =>
+            ZLinkServiceWireCodec.EncodeSpotRecord(
+                false, 0, new(2, 3), source + "é", target, 5, rid, 6, 7, 8, 0, 2
             )
         );
     }
@@ -570,9 +504,11 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             }
         }
 
-        foreach (
-            var operationCase in index.RootElement.GetProperty("operationCases").EnumerateArray()
-        )
+        var operationCases = index.RootElement.GetProperty("operationCases")
+            .EnumerateArray()
+            .Where(item => item.GetProperty("surface").GetProperty("type").GetString() != "descriptor-extension")
+            .ToArray();
+        foreach (var operationCase in operationCases)
         {
             var vector = operationCase.Clone();
             var label =
@@ -587,21 +523,17 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             );
         }
 
-        Assert.Equal(133, cases.Count);
-        var operationCases = index
-            .RootElement.GetProperty("operationCases")
-            .EnumerateArray()
-            .ToArray();
+        Assert.Equal(123, cases.Count);
         Assert.Equal(
-            35,
+            32,
             operationCases.Count(item => item.GetProperty("expect").GetString() == "accept")
         );
         Assert.Equal(
-            65,
+            58,
             operationCases.Count(item => item.GetProperty("expect").GetString() == "reject")
         );
         Assert.Equal(
-            25,
+            23,
             operationCases
                 .Select(item => item.GetProperty("operation").GetString())
                 .Distinct()
@@ -977,7 +909,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 bytes,
                 context
             ),
-            "descriptor-extension" => ServiceWireCodec.DecodeDescriptorExtension(bytes, context),
             "aggregate-participant-vector" => ServiceWireCodec.DecodeAggregateParticipantVector(
                 bytes,
                 context
@@ -1031,10 +962,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 ),
             "relocation-object-identity" => ServiceWireCodec.EncodeRelocationObjectIdentity(
                 (ServiceWireCodec.RelocationObjectIdentity)value,
-                context
-            ),
-            "descriptor-extension" => ServiceWireCodec.EncodeDescriptorExtension(
-                (ServiceWireCodec.DescriptorExtension)value,
                 context
             ),
             "aggregate-participant-vector" => ServiceWireCodec.EncodeAggregateParticipantVector(
@@ -1091,8 +1018,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                     input.GetProperty("expectedAuthorityOwnerGeneration").GetUInt64()
                 )
             );
-        if (type == "descriptor-extension")
-            return Descriptor(input);
         if (type == "aggregate-participant-vector")
             return AggregateParticipants(input);
         if (type == "sorted-text8-vector")
@@ -1126,55 +1051,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 null
             );
         throw new ConformanceHarnessException($"operation input {name}");
-    }
-
-    private static ServiceWireCodec.DescriptorExtension Descriptor(JsonElement input)
-    {
-        T? Optional<T>(string name, Func<JsonElement, T> create)
-            where T : struct =>
-            input.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null
-                ? create(value)
-                : null;
-        ServiceWireCodec.RuntimeState? runtimeState =
-            input.TryGetProperty("runtimeState", out var runtime)
-            && runtime.ValueKind != JsonValueKind.Null
-                ? Enum.Parse<ServiceWireCodec.RuntimeState>(Pascal(runtime.GetString()!))
-                : null;
-        ServiceWireCodec.ObjectRole? objectRole =
-            input.TryGetProperty("objectRole", out var role) && role.ValueKind != JsonValueKind.Null
-                ? Enum.Parse<ServiceWireCodec.ObjectRole>(Pascal(role.GetString()!))
-                : null;
-        return new(
-            runtimeState,
-            Optional(
-                "applicationVersion",
-                value => new ServiceWireCodec.ApplicationVersion(value.GetInt64())
-            ),
-            null,
-            null,
-            null,
-            Optional(
-                "protocolCapabilities",
-                value => new ServiceWireCodec.SortedText8Vector(
-                    value
-                        .EnumerateArray()
-                        .Select(item => new ServiceWireCodec.Text8(item.GetString()!))
-                        .ToArray()
-                )
-            ),
-            objectRole,
-            Optional("placementWeight", value => new ServiceWireCodec.U32(value.GetUInt32())),
-            Optional(
-                "activeCapacityLimit",
-                value => new ServiceWireCodec.ObjectCapacityLimit(value.GetUInt32())
-            ),
-            Optional(
-                "pendingCapacityLimit",
-                value => new ServiceWireCodec.ObjectPendingCapacityLimit(value.GetUInt32())
-            ),
-            Optional("activeCapacityUsed", value => new ServiceWireCodec.U32(value.GetUInt32())),
-            Optional("pendingCapacityUsed", value => new ServiceWireCodec.U32(value.GetUInt32()))
-        );
     }
 
     private static ServiceWireCodec.AggregateParticipantVector AggregateParticipants(

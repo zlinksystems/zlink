@@ -1,10 +1,8 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
-// service-wire-v1.schema.json command 27 actorDestroy: correlation followed by
-// actor-route-fence (actor-ref, targetNodeRid, targetNodeGeneration,
-// expectedAuthorityOwnerGeneration, expectedOwnerLeaseGeneration).
 public sealed class ServiceWireActorDestroyCodecTests
 {
     [Fact]
@@ -19,19 +17,7 @@ public sealed class ServiceWireActorDestroyCodecTests
             23,
             29
         );
-        var generated = ServiceWirePilotCodec.EncodeActorDestroy27(
-            new ServiceWirePilotCodec.ActorDestroy27(
-                operation.Correlation,
-                new ServiceWirePilotCodec.Fence(
-                    operation.Actor.ActorId,
-                    operation.Actor.ObjectGeneration,
-                    operation.TargetNodeRid.ToBytes().ToArray(),
-                    operation.TargetNodeGeneration,
-                    operation.AuthorityOwnerGeneration,
-                    operation.OwnerLeaseGeneration
-                )
-            )
-        );
+        var generated = ActorDestroyRecord().ToByteArray();
 
         var encoded = ZLinkServiceWireCodec.EncodeActorDestroy(operation);
 
@@ -51,41 +37,34 @@ public sealed class ServiceWireActorDestroyCodecTests
 
     [Theory]
     [InlineData("valid", "None")]
-    [InlineData("truncated-prefix", "TruncatedField")]
-    [InlineData("magic", "InvalidMagic")]
-    [InlineData("version", "UnsupportedVersion")]
+    [InlineData("truncated-tag", "TruncatedField")]
+    [InlineData("bad-tag", "TruncatedField")]
+    [InlineData("old-prefix", "TruncatedField")]
     [InlineData("command", "UnknownCommand")]
-    [InlineData("flags", "ForbiddenFlag")]
+    [InlineData("missing-fence", "InvalidField")]
     [InlineData("truncated-body", "TruncatedField")]
-    [InlineData("trailing-body", "TrailingByte")]
-    public void DecodedPrefix_PreservesActorDestroySchemaValidation(
-        string vector,
-        string expectedError
-    )
+    [InlineData("trailing-body", "TruncatedField")]
+    public void ServiceRecord_preserves_actor_destroy_validation(string vector, string expectedError)
     {
-        // Canonical command 27: correlation 42, actor-27 generation 17,
-        // RID 01:02:03, node/authority/lease generations 19/23/29.
-        var bytes = Convert.FromHexString(
-            "5A4D011B00000000000000002A086163746F722D3237"
-                + "0000000000000011030102030000000000000013"
-                + "0000000000000017000000000000001D"
-        );
+        var record = ActorDestroyRecord();
+        var bytes = record.ToByteArray();
         switch (vector)
         {
-            case "truncated-prefix":
-                bytes = bytes[..4];
+            case "truncated-tag":
+                bytes = bytes[..1];
                 break;
-            case "magic":
+            case "bad-tag":
                 bytes[0] = 0;
                 break;
-            case "version":
-                bytes[2] = 2;
+            case "old-prefix":
+                bytes = [90, 77, 1, 27, 0, .. bytes];
                 break;
             case "command":
-                bytes[3] = 255;
+                bytes = new Pb.ServiceRecord { LivenessProbe = new() { ProbeId = 1 } }.ToByteArray();
                 break;
-            case "flags":
-                bytes[4] = 1;
+            case "missing-fence":
+                record.ActorDestroy.Actor = null;
+                bytes = record.ToByteArray();
                 break;
             case "truncated-body":
                 bytes = bytes[..^1];
@@ -95,23 +74,7 @@ public sealed class ServiceWireActorDestroyCodecTests
                 break;
         }
 
-        var decoded = default(ZLinkServiceWireCodec.ActorDestroyOperationRecord);
-        var accepted =
-            ZLinkServiceWireCodec.TryDecodePrefix(
-                bytes,
-                out var command,
-                out var flags,
-                out var error
-            )
-            && ZLinkServiceWireCodec.TryDecodeActorDestroy(
-                bytes,
-                command,
-                flags,
-                "mesh",
-                out decoded,
-                out error
-            );
-
+        var accepted = ZLinkServiceWireCodec.TryDecodeActorDestroy(bytes, "mesh", out var decoded, out var error);
         Assert.Equal(expectedError, error.ToString());
         Assert.Equal(vector == "valid", accepted);
         if (!accepted)
@@ -124,4 +87,19 @@ public sealed class ServiceWireActorDestroyCodecTests
         Assert.Equal(23UL, decoded.Operation.AuthorityOwnerGeneration);
         Assert.Equal(29UL, decoded.Operation.OwnerLeaseGeneration);
     }
+
+    private static Pb.ServiceRecord ActorDestroyRecord() => new()
+    {
+        ActorDestroy = new()
+        {
+            Correlation = 42,
+            Actor = new()
+            {
+                ActorId = "actor-27", ActorObjectGeneration = 17,
+                TargetNodeRid = ByteString.CopyFrom(new byte[] { 1, 2, 3 }),
+                TargetNodeGeneration = 19, ExpectedAuthorityOwnerGeneration = 23,
+                ExpectedOwnerLeaseGeneration = 29,
+            },
+        },
+    };
 }

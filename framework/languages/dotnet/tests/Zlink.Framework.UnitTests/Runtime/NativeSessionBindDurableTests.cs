@@ -851,7 +851,6 @@ public sealed partial class StatefulServiceRuntimeTests
             sourceGeneration,
             replyToken,
             new[] { head },
-            encoded,
             () =>
             {
                 beforeBind?.Invoke();

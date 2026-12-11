@@ -1594,8 +1594,8 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             if (handler is null)
                 return false;
             IReadOnlyList<Message> parts = ingress.Parts;
-            var decode = parts.Count == 0 && !ingress.EncodedPayload.IsEmpty;
-            if (decode || ingress.EarlyAdmission is not null)
+            var payload = parts.Count == 0 ? ingress.PayloadView : null;
+            if (payload.HasValue || ingress.EarlyAdmission is not null)
             {
                 var admission = Volatile.Read(ref _admission);
                 if (admission is not null && !admission(ingress))
@@ -1603,16 +1603,9 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             }
 
             var ownsParts = false;
-            if (decode)
+            if (payload is { } view)
             {
-                if (
-                    !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
-                        ingress.EncodedPayload,
-                        out var decodedParts
-                    )
-                )
-                    return false;
-                parts = decodedParts;
+                parts = view.RetainMessages();
                 ownsParts = true;
             }
             else if (ingress.EarlyAdmission is not null)
@@ -1622,9 +1615,6 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             }
             if (parts.Count == 0)
                 return false;
-            var applicationMetadata = ingress.ApplicationMetadataSource is { } source
-                ? source.AsReadOnlyMemory().ToArray()
-                : ingress.ApplicationMetadata;
             var actor = ingress.TargetActor.ToBackend();
             var flags = ingress.Reply is null ? 0u : 1u;
             var requestSource = pump.ResolveRequestSourceFence(
@@ -1655,7 +1645,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                     SourceNodeGeneration: ingress.SourceNodeGeneration,
                     RequestSource: requestSource,
                     DirectReply: index == 0 ? ingress.Reply : null,
-                    ApplicationMetadata: applicationMetadata
+                    ApplicationMetadata: ingress.ApplicationMetadata
                 );
             try
             {

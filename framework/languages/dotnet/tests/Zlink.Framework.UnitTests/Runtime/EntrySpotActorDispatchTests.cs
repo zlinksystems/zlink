@@ -435,18 +435,15 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             if (nativeEnvelope)
             {
+                var payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([response]);
                 Message[] wire =
                 [
                     Message.From(
-                        ZLinkServiceWireCodec.EncodeReply(
-                            record.OperationId.Low,
-                            (int)RequestResult.Ok,
-                            0
+                        ZLinkServiceWireCodec.EncodeInstanceSpotReply(
+                            record.OperationId.Low, RequestResult.Ok, 0, payload.Size
                         )
                     ),
-                    ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage([
-                        response,
-                    ]),
+                    payload,
                 ];
                 mesh.CompleteNativeApplicationRequest(pending, RequestResult.Ok, wire, physical);
                 Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
