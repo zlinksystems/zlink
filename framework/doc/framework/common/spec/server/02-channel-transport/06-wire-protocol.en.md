@@ -754,6 +754,8 @@ receiver MUST NOT require a bound Session to admit a canonical `actorJoin`(28).
   from v13 when the channel envelope header moved from JSON to the protobuf `ChannelHeader`, and v13
   was bumped from v12 for commands 52/53 and the Prepare/Cutover manifest fields). All
   four runtimes are bumped together.
+- The chunk bytes of one command 52 record and `receive_chunk_limit_bytes` are at most `relocationChunkBytes`
+  (67,108,864 bytes = 64 MiB). One validator constant owns this bound; a larger value is a protocol error.
 - A target's effective inbound chunk-byte limit is negotiated in the admission-accept
   reply's `receive_chunk_limit_bytes` field, or via host preflight where that reply is
   unavailable. This shape and its bounds are pinned by

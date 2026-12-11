@@ -689,6 +689,8 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   protobuf message로 바꾸며 v14에서 올렸다(v14는 channel envelope header를 JSON에서 protobuf `ChannelHeader`로
   바꾸며 v13에서 올렸고, v13은 command 52·53과 Prepare·Cutover manifest field 때문에 v12에서 올렸다). 네 runtime을
   동시에 승급한다.
+- Command 52 record 하나의 chunk bytes와 `receive_chunk_limit_bytes`는 `relocationChunkBytes`(67,108,864 byte = 64 MiB) 이하다.
+  이 상한은 validator 상수 하나가 소유하며 넘는 값은 protocol error다.
 - Target의 유효 수신 chunk-byte 상한은 admission-accept reply의 `receive_chunk_limit_bytes`
   field로 협상하거나, 그 reply가 없으면 host preflight로 협상한다. 이 형태와 상한은
   `actor-join-reply-tail` golden fixture
