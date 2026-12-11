@@ -30,19 +30,18 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const {
   M6bServiceWireCommand,
-  encodeInstanceSpotHeader
+  encodeInstanceSpotHeader,
+  encodeInstanceSpotFollow
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const {
-  encodeApplicationPayload,
   encodeMultipartPayload
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const {
   encodeServiceMetadataFrame
 } = require('../../packages/framework/dist/runtime/foundation/service-metadata-codec');
-const {
-  decodeInstanceSpotFollowCommand,
-  encodeInstanceSpotFollowCommand
-} = require('../../packages/framework/dist/runtime/protocol/service_wire_codec.generated');
+const { Writer } = require('protobufjs/minimal');
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const { ServiceWireValidationError } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const {
   ReadyDomain,
   ReceiveKind
@@ -67,10 +66,6 @@ const {
   ZLinkRuntimeTaskRunner
 } = require('../../packages/framework/dist/runtime/execution');
 
-const context = {
-  effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: 0xffff_fdf6,
-  effectiveCompleteMessageBytes: 0xffff_ffff
-};
 const original = { rid: 'caller', generation: 3n };
 const source = {
   targetSpotId: 'room',
@@ -99,7 +94,7 @@ const application = {
     encodeChannelEnvelopeParts(3, 'instance', 'Notice', { test: true })
   )
 };
-const payload = encodeApplicationPayload(application);
+const payload = application.payload;
 
 function directFence(route) {
   return {
@@ -122,35 +117,21 @@ function readyParts(route = source) {
       'send',
       { high: 0n, low: 0n },
       undefined,
-      true
+      metadata,
+      false,
+      application
     ),
-    metadata,
     payload
   ];
 }
 
 function followParts(route, hop, followApplication = application) {
-  return encodeInstanceSpotFollowCommand(
-    {
-      command: 'instanceSpotFollow',
-      flags: 0,
-      operationHigh: 0n,
-      operationLow: 0n,
-      sourceNodeGeneration: original.generation,
-      sourceNodeRid: Buffer.from(original.rid),
-      sourceSpotId: null,
-      messageFollowHopCount: hop,
-      targetSpot: {
-        spot: { spotId: route.targetSpotId, objectGeneration: route.objectGeneration },
-        targetNodeRid: Buffer.from(route.targetNodeRid),
-        targetNodeGeneration: route.targetNodeGeneration,
-        expectedAuthorityOwnerGeneration: route.authorityOwnerGeneration,
-        expectedOwnerLeaseGeneration: route.leaseGeneration
-      },
-      payload: followApplication
-    },
-    context
-  ).map((part) => Buffer.from(part));
+  return encodeInstanceSpotFollow(
+    { sourceNodeRid: original.rid, sourceNodeGeneration: original.generation },
+    directFence(route),
+    hop,
+    followApplication
+  );
 }
 
 function fixture(t, route) {
@@ -208,8 +189,14 @@ function fixture(t, route) {
     pending: () => mailbox.pendingMessages('application'),
     diagnostics,
     async receive(parts, peer) {
-      const command = parts[0][3];
-      if (!accepts(command)) return 'protocolError';
+      let decoded;
+      try {
+        decoded = decodeRouteMeshIngress(parts, false);
+      } catch (error) {
+        assert.ok(error instanceof ServiceWireValidationError);
+        return 'protocolError';
+      }
+      if (!accepts(decoded.command)) return 'protocolError';
       const owner = ApplicationIngressRecordOwner.create(
         queue,
         await queue.acquire(undefined, 'remote'),
@@ -217,8 +204,7 @@ function fixture(t, route) {
       );
       try {
         return await ingress({
-          command,
-          flags: parts[0][4],
+          ...decoded,
           sourceRoutingId: peer.rid,
           sourceNodeGeneration: peer.generation,
           parts,
@@ -260,13 +246,14 @@ test('Ready Instance one-way reaches the new owner with its original sender and 
   assert.equal(previous.sent[0].rid, target.targetNodeRid);
   assert.equal(previous.sent[0].generation, target.targetNodeGeneration);
   const { parts } = previous.sent[0];
-  assert.equal(parts[0][3], M6bServiceWireCommand.instanceSpotFollow);
-  const follow = decodeInstanceSpotFollowCommand(parts, context);
-  assert.equal(follow.operationHigh, 0n);
-  assert.equal(follow.operationLow, 0n);
+  assert.equal(decodeRouteMeshIngress(parts, false).command, M6bServiceWireCommand.instanceSpotFollow);
+  const follow = decodeRouteMeshIngress(parts, false).wire.instanceSpotFollow;
+  assert.equal(Object.hasOwn(follow, 'operation'), false);
+  assert.equal(Object.hasOwn(follow, 'replyRoute'), false);
   assert.equal(follow.sourceNodeGeneration, original.generation);
   assert.equal(follow.messageFollowHopCount, 1);
-  assert.deepEqual(parts.slice(1), [metadata, payload]);
+  assert.deepEqual(follow.metadata, { items: [{ key: 'trace', value: 'follow' }] });
+  assert.deepEqual(parts.slice(1), [payload]);
   assert.equal(await current.receive(parts, previousPeer), 'application');
   assert.equal(previous.pending(), 0);
   assert.equal(current.pending(), 1);
@@ -326,17 +313,18 @@ test('Ready one-ways held during relocation keep operation zero and send only co
   await previous.relocate(target, 30_000, seal);
 
   assert.deepEqual(
-    previous.sent.map(({ parts }) => parts[0][3]),
+    previous.sent.map(({ parts }) => decodeRouteMeshIngress(parts, false).command),
     [M6bServiceWireCommand.instanceSpotFollow, M6bServiceWireCommand.instanceSpotFollow]
   );
   for (const { parts } of previous.sent) {
-    const follow = decodeInstanceSpotFollowCommand(parts, context);
-    assert.equal(follow.operationHigh, 0n);
-    assert.equal(follow.operationLow, 0n);
+    const follow = decodeRouteMeshIngress(parts, false).wire.instanceSpotFollow;
+    assert.equal(Object.hasOwn(follow, 'operation'), false);
+    assert.equal(Object.hasOwn(follow, 'replyRoute'), false);
     assert.deepEqual(follow.sourceNodeRid, Buffer.from(original.rid));
     assert.equal(follow.sourceNodeGeneration, original.generation);
     assert.equal(follow.sourceSpotId, 'caller-spot');
-    assert.deepEqual(parts.slice(1), [metadata, payload]);
+    assert.deepEqual(follow.metadata, { items: [{ key: 'trace', value: 'follow' }] });
+  assert.deepEqual(parts.slice(1), [payload]);
     assert.equal(await current.receive(parts, previousPeer), 'application');
   }
   assert.equal(current.pending(), 2);
@@ -578,7 +566,7 @@ function committedInstanceSendScenario(scenario) {
           submission.resolve({ command: record.command, result });
         }
       } else if (record.command === M6bServiceWireCommand.instanceSpotFollow) {
-        const follow = decodeInstanceSpotFollowCommand(record.parts, context);
+        const follow = record.wire.instanceSpotFollow;
         const receipt =
           Buffer.from(follow.sourceNodeRid).toString() === caller.rid
             ? validIngress
@@ -802,18 +790,14 @@ test('invalid Ready Follow routes drop once without handler admission', async (t
 
 test('service ingress rejects invalid Follow hops and reserved commands', async (t) => {
   const current = fixture(t, target);
-  const hopOffset = 5 + 8 + 8 + 8 + 1 + Buffer.byteLength(original.rid) + 1;
   for (const hop of [0, 9]) {
-    const parts = followParts(target, 1);
-    assert.equal(parts[0][hopOffset], 1);
-    parts[0][hopOffset] = hop;
-    assert.throws(() => decodeInstanceSpotFollowCommand(parts, context), /messageFollowHopCount/);
+    const parts = followParts(target, hop);
+    assert.throws(() => decodeRouteMeshIngress(parts, false), /messageFollowHopCount/);
     assert.equal(await current.receive(parts, previousPeer), 'protocolError');
   }
   for (const command of [56, 255]) {
-    const parts = followParts(target, 1);
-    parts[0][3] = command;
-    assert.equal(await current.receive(parts, previousPeer), 'protocolError');
+    const head = Writer.create().uint32((command << 3) | 2).bytes(Buffer.alloc(0)).finish();
+    assert.equal(await current.receive([head, payload], previousPeer), 'protocolError');
   }
   assert.equal(current.pending(), 0);
   assert.equal(current.diagnostics.length, 0);

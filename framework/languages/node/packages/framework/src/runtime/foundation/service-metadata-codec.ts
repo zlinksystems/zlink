@@ -36,9 +36,8 @@ export function serviceMetadataToWire(frame: Uint8Array | undefined): ServiceMet
 }
 
 export function serviceMetadataFromWire(value: ServiceMetadataWire | undefined): Buffer | undefined {
-  return value?.items.length
-    ? encodeServiceMetadataFrame(new Map(value.items.map(({ key, value }) => [key, value])))
-    : undefined;
+  if (value === undefined || value.items.length === 0) return undefined;
+  return encodeServiceMetadataFrame(new Map(value.items.map(({ key, value }) => [key, value])));
 }
 
 function readMetadataItems(bytes: Buffer): ServiceMetadataWire['items'] {

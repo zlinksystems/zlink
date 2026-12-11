@@ -1,3 +1,5 @@
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { OperationRegistry } = require('../../packages/framework/dist/runtime/foundation/operation-registry');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -10,7 +12,7 @@ const { wrapSocket, disconnectSocketPeer } = require('../../packages/framework/d
 const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const { ZLinkMeshCompletionTable } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const { encodeMultipartApplicationPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { encodeMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const {
   registerServiceSessionBindingIngressPort
 } = require('../../packages/framework/dist/runtime/foundation/service-session-binding-ingress-port');
@@ -31,7 +33,7 @@ function sessionFixture(disconnectFailure, nativeSocket, routingId = zlink.Routi
     observePeerConnectionIntentRemoved() { return () => {}; },
     setServiceIngress(handler) { ingress = handler; },
     async requestService(_target, parts) {
-      const record = wire.decodeStatefulHeader(parts[0]);
+      const record = wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0]));
       assert.equal(record.kind, 'boundSessionBind');
       const binding = record.binding.state === 'active';
       return [wire.encodeStatefulReply(record.correlation, zlink.RequestResult.Ok, 0,
@@ -129,11 +131,14 @@ function sessionFixture(disconnectFailure, nativeSocket, routingId = zlink.Routi
         },
         Buffer.from('notice')
       );
+      const descriptor = { packetName: 'notice', contentType: 'application/octet-stream' };
+      const parts = [
+        wire.encodeBoundSessionSendHeader({ ...fence, actor: targetActor }, 11n, descriptor),
+        encodeMultipartPayload([frame])
+      ];
       return ingress({
-        command: wire.M6bServiceWireCommand.boundSessionSend, flags: 0,
-        sourceRoutingId: actor.nodeRid, sourceNodeGeneration: fence.targetNodeGeneration,
-        parts: [wire.encodeBoundSessionSendHeader({ ...fence, actor: targetActor }, 11n),
-          encodeMultipartApplicationPayload([frame], 'notice', 'application/octet-stream')]
+        ...decodeRouteMeshIngress(parts, false),
+        sourceRoutingId: actor.nodeRid, sourceNodeGeneration: fence.targetNodeGeneration, parts
       });
     },
     async dispose() {

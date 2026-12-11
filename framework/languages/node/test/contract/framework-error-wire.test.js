@@ -2,6 +2,14 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const framework = require('../../packages/framework/dist/internal');
+const { encodeStatefulReply, decodeStatefulReply } =
+  require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+const { ServiceWireValidationError } =
+  require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+
+function decodeTerminal(terminal, failure) {
+  return decodeStatefulReply([encodeStatefulReply(1n, terminal, failure)], 1n, 'nodeRequest');
+}
 
 test('plain NotFound uses the C++ general and Actor Join wire representative', () => {
   const reply = framework.internalFrameworkWireReply(
@@ -28,9 +36,6 @@ test('plain NotFound uses the C++ general and Actor Join wire representative', (
 });
 
 test('Unavailable errors round-trip through the generated wire schema', () => {
-  const {
-    isValidServiceWireTerminalFailure
-  } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
   for (const error of [
     framework.createInternalFrameworkException(
       framework.ZLinkFrameworkInternalErrorKind.ActorRouteUnavailable,
@@ -42,7 +47,7 @@ test('Unavailable errors round-trip through the generated wire schema', () => {
     )
   ]) {
     const reply = framework.internalFrameworkWireReply(error);
-    assert.equal(isValidServiceWireTerminalFailure(reply.terminalResult, reply.failureCode), true);
+    assert.equal(decodeTerminal(reply.terminalResult, reply.failureCode).failureCode, reply.failureCode);
     assert.equal(
       framework.wireReplyFailureException(reply.terminalResult, reply.failureCode, error.message)
         .kind,
@@ -130,9 +135,6 @@ test('stateful wire replies preserve supported detail and mask unsupported detai
 });
 
 test('terminal-failure integrity predicate matches the schema exact pairs (round-14)', () => {
-  const {
-    isValidServiceWireTerminalFailure
-  } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
   //  Valid: success, boundary+none, and exact typed pairs — including the
   //  formerly-rejected defined codes 33/34.
   for (const [terminal, failure] of [
@@ -149,11 +151,7 @@ test('terminal-failure integrity predicate matches the schema exact pairs (round
     [107, 34],
     [105, 35]
   ]) {
-    assert.equal(
-      isValidServiceWireTerminalFailure(terminal, failure),
-      true,
-      `expected valid: ${terminal}+${failure}`
-    );
+    assert.equal(decodeTerminal(terminal, failure).failureCode, failure);
   }
   //  Invalid: mismatched typed pairs, typed terminal with none, boundary with
   //  a code, success with a code, reserved/unknown codes.
@@ -167,20 +165,12 @@ test('terminal-failure integrity predicate matches the schema exact pairs (round
     [105, 23],
     [105, 99]
   ]) {
-    assert.equal(
-      isValidServiceWireTerminalFailure(terminal, failure),
-      false,
-      `expected invalid: ${terminal}+${failure}`
-    );
+    assert.throws(() => decodeTerminal(terminal, failure), ServiceWireValidationError);
   }
 });
 
 test('v2 reply completion rejects non-canonical terminal/failure pairs', () => {
   const { encodeReplyHeader } = require('./helpers/route-mesh-wire');
-  const { decodeStatefulReply } =
-    require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-  const { ServiceWireValidationError } =
-    require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
   const legal = encodeReplyHeader(1n, 107, 33);
   assert.equal(decodeStatefulReply([legal], 1n, 'nodeRequest').failureCode, 33);
   for (const [terminal, failure] of [[104, 3], [107, 18]]) {

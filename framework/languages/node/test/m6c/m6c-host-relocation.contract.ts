@@ -3801,10 +3801,10 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   const deliver = (
     runtime: ZLinkHostServiceRelocationRuntime,
     sourceNodeRid: string,
-    bytes: Uint8Array,
+    frames: readonly Uint8Array[],
     deliveries: Promise<void>[]
   ) => {
-    const part = Message.from(bytes);
+    const parts = frames.map((frame) => Message.from(frame));
     const delivery = Promise.resolve(
       deliverControl(runtime, 'mesh-a', {
         kind: ReceiveKind.NodeSend,
@@ -3814,7 +3814,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           sourceNodeRid === 'source'
             ? sourceNode.status().lifecycleGeneration
             : targetDescriptor.lifecycleGeneration,
-        parts: [part]
+        parts
       } as never)
     )
       .then(() => undefined)
@@ -3824,14 +3824,18 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           sourceSignal.abort(error);
         }
       })
-      .finally(() => part.close());
+      .finally(() => parts.forEach((part) => part.close()));
     deliveries.push(delivery);
   };
   const sourceNode = {
     status: () => ({ routingId: 'source', lifecycleGeneration: 2n }),
     peers: () => [{ routingId: 'target', lifecycleGeneration: 6n, state: 3 }],
-    sendInfrastructureControl(_targetRid: string, bytes: Uint8Array) {
-      const control = decodeServiceRelocationControlRequest(bytes);
+    sendInfrastructureControl(targetRid: string, bytes: Uint8Array) {
+      return sourceNode.sendInfrastructureControlFrames(targetRid, [bytes]);
+    },
+    sendInfrastructureControlFrames(_targetRid: string, frames: readonly Uint8Array[]) {
+      const bytes = frames[0]!;
+      const control = decodeServiceRelocationControlRequest(frames);
       if (control !== undefined) {
         controlKinds.push(control.kind);
         if (control.kind === 'prepare') {
@@ -3844,7 +3848,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       if (control !== undefined) options.beforeControlSubmit?.(control.kind);
       if (options.transport !== undefined) {
         return options.transport.source.raw
-          .sendService(_targetRid, [bytes])
+          .sendService(_targetRid, frames)
           .then((sent) => (sent ? SubmitResult.Ok : SubmitResult.NotConnected));
       }
       const gate =
@@ -3853,11 +3857,11 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           : undefined;
       if (gate !== undefined) {
         return gate.then(() => {
-          deliver(targetRuntime, 'source', Buffer.from(bytes), targetDeliveries);
+          deliver(targetRuntime, 'source', frames, targetDeliveries);
           return SubmitResult.Ok;
         });
       }
-      queueMicrotask(() => deliver(targetRuntime, 'source', Buffer.from(bytes), targetDeliveries));
+      queueMicrotask(() => deliver(targetRuntime, 'source', frames, targetDeliveries));
       return SubmitResult.Ok;
     },
     observePeerRoute: () =>
@@ -4055,7 +4059,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         return options.transport.target.raw
           .sendService(_sourceRid, [bytes])
           .then((sent) => (sent ? SubmitResult.Ok : SubmitResult.NotConnected));
-      queueMicrotask(() => deliver(sourceRuntime, 'target', Buffer.from(bytes), sourceDeliveries));
+      queueMicrotask(() => deliver(sourceRuntime, 'target', [bytes], sourceDeliveries));
       return SubmitResult.Ok;
     }
   };

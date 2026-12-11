@@ -1313,13 +1313,13 @@ export function encodeMessageFollowHeader(record: Omit<ServiceMessageFollowRecor
 /** Projects a validated RouteMesh record into the stateful runtime's route model. */
 export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWireRecord {
   const kind = value.command as ServiceStatefulWireRecord['kind'];
-  const body = value[kind] as ServiceWireValue;
-  const correlation = body?.correlation as bigint;
+  const body = (value[kind] ?? {}) as ServiceWireValue;
+  const correlation = body.correlation as bigint;
   switch (kind) {
     case 'spotSend':
     case 'spotRequest':
       return {
-        kind, ...(correlation === undefined ? {} : { correlation }),
+        kind, ...(kind === 'spotRequest' ? { correlation } : {}),
         operation: operationId(body.operation),
         messageFollowHopCount: body.messageFollowHopCount as number,
         sourceSpotId: body.sourceSpotId as string,
@@ -1334,7 +1334,7 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
         sourceSessionSequence: bigint;
       } | undefined;
       return {
-        kind, ...(correlation === undefined ? {} : { correlation }),
+        kind, ...(kind === 'actorRequest' ? { correlation } : {}),
         operation: operationId(body.operation),
         messageFollowHopCount: body.messageFollowHopCount as number,
         ...(source === undefined ? {} : { sourceActor: { ...source, nodeRid: '' } }),
@@ -2148,7 +2148,7 @@ export function encodeServiceWireFrozenActorApplicationRecord(input: {
   const { target, payload } = input;
   return projectFrozenRecord({
     source: { case_1: toGeneratedRequestSourceFence(input.source) },
-    operationId: request ? input.operationId : undefined,
+    operationId: input.operationId,
     operationKind: request ? 5 : undefined,
     replyRoute: request ? { case_4: { replyRouteId: input.replyRouteId } } : undefined,
     body: { [request ? 'case_10' : 'case_9']: {

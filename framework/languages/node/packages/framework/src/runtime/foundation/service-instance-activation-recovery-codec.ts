@@ -1,5 +1,6 @@
 import {
   openDurable,
+  RUNTIME_RULES,
   sealDurable
 } from '../protocol/generated/service_wire_validator.generated';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
@@ -20,7 +21,7 @@ import {
   validateServiceWireMessage
 } from './service-wire-protobuf';
 
-const message = 'InstanceActivationRecoveryV2';
+const [message] = RUNTIME_RULES['authority-operation-state-integrity'];
 const sendKind = 2;
 const requestKind = 3;
 
@@ -98,8 +99,8 @@ export function decodeInstanceActivationRecoveryEnvelope(
     sourceNodeGeneration: value.sourceNodeGeneration as bigint,
     ...(value.sourceSpotId === undefined ? {} : { sourceSpotId: value.sourceSpotId as string }),
     operationKind: value.operationKind === sendKind ? 'send' : 'request',
-    operation: { high: operation.high ?? 0n, low: operation.low ?? 0n },
-    ...(replyRoute === undefined ? {} : replyRoute),
+    operation,
+    ...(replyRoute ?? {}),
     deadlineUnixMs: value.deadlineUnixMs as bigint,
     ...(metadataFrame === undefined ? {} : { metadataFrame }),
     applicationPayloadFrame: encodeOwnedApplicationPayload({

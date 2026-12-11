@@ -1,3 +1,4 @@
+const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { createRelayHost } = require('./fixtures/relay-host');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -20,7 +21,7 @@ test('command 44 cross-node route preserves the binding for the next Actor Join 
       observePeerConnectionIntentRemoved: () => () => {},
       setServiceIngress() {},
       async requestService(_target, parts) {
-        const request = wire.decodeStatefulHeader(parts[0]);
+        const request = wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0]));
         return [
           wire.encodeStatefulReply(request.correlation, RequestResult.Ok, 0, {
             kind: 'streamBind',

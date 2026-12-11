@@ -1,3 +1,4 @@
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
@@ -186,7 +187,7 @@ test('Instance activation propagates the operation signal to payload put and con
 
 test('operation deadline cancellation completes with DeadlineExceeded instead of InternalFailure', async (context) => {
   const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
-  const { M6bServiceWireCommand, encodeUserSpotCreateHeader, decodeStatefulReply } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+  const { encodeUserSpotCreateHeader, decodeStatefulReply } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
   const { ApplicationIngressRecordOwner } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
   const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
   const { ServiceWireFrameworkErrorCode } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
@@ -220,11 +221,7 @@ test('operation deadline cancellation completes with DeadlineExceeded instead of
       },
       async close() { assert.fail('Close must not be called'); }
     });
-    await ingress({
-      command: M6bServiceWireCommand.userSpotCreate, flags: 0,
-      sourceRoutingId: 'source', sourceNodeGeneration: 5n, requestSequence: 1n,
-      applicationJobOwner: ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, { close() {} }),
-      parts: [encodeUserSpotCreateHeader({
+    const parts = [encodeUserSpotCreateHeader({
         operation: { high: 1n, low: 2n }, correlation: 3n,
         sourceNodeRid: 'source', sourceNodeGeneration: 5n,
         spotId: 'gap-loc-spot', stableType: 'Room',
@@ -236,13 +233,18 @@ test('operation deadline cancellation completes with DeadlineExceeded instead of
           pendingCapacityDelta: 1
         },
         deadlineUnixMs: BigInt(Date.now() + 1000)
-      })]
+    })];
+    await ingress({
+      ...decodeRouteMeshIngress(parts, true),
+      sourceRoutingId: 'source', sourceNodeGeneration: 5n, requestSequence: 1n,
+      applicationJobOwner: ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, { close() {} }),
+      parts
     });
     await started;
     context.mock.timers.tick(1000);
     // Error model §2.1: DeadlineExceeded is sent as its representative workerTimedOut,
     // whose exact terminal is internalError (schema terminal-failure-integrity).
-    const deadlineReply = decodeStatefulReply((await reply)[0], 3n, 'userSpotCreate');
+    const deadlineReply = decodeStatefulReply(await reply, 3n, 'userSpotCreate');
     assert.equal(deadlineReply.terminalResult, RequestResult.InternalError);
     assert.equal(deadlineReply.failureCode, ServiceWireFrameworkErrorCode.workerTimedOut);
   } finally {
@@ -253,7 +255,7 @@ test('operation deadline cancellation completes with DeadlineExceeded instead of
 test('Instance activation does not start payload put when its deadline expires during authority read', async (context) => {
   const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
   const { ZLinkInstanceActivationAuthority } = require('../../packages/framework/dist/runtime/host/instance-activation-authority');
-  const { M6bServiceWireCommand, encodeInstanceSpotActivationHeader } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+  const { encodeInstanceSpotActivationHeader } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
   const { encodeApplicationPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
   const { ApplicationIngressRecordOwner } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
   const now = Date.now();
@@ -295,15 +297,17 @@ test('Instance activation does not start payload put when its deadline expires d
         return providerAuthority.reserve(activation, signal);
       }
     });
-    await ingress({
-      command: M6bServiceWireCommand.instanceSpot, flags: 0,
-      sourceRoutingId: 'source', sourceNodeGeneration: 7n,
-      applicationJobOwner: ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, { close() {} }),
-      parts: [encodeInstanceSpotActivationHeader({
+    const payload = { packetName: 'TenantRequest', contentType: 'application/octet-stream', payload: Buffer.of(1) };
+    const parts = [encodeInstanceSpotActivationHeader({
         targetNodeRid: 'target', targetNodeGeneration: 3n,
         targetSpotId: 'expired-gap-loc', stableType: 'Tenant', targetMeshName: 'mesh', descriptorVersion: 'v1'
-      }, 7n, 'source', undefined, 'send', { high: 1n, low: 2n }, deadline),
-      encodeApplicationPayload({ packetName: 'TenantRequest', contentType: 'application/octet-stream', payload: Uint8Array.of(1) })]
+    }, 7n, 'source', undefined, 'send', { high: 1n, low: 2n }, deadline,
+    undefined, undefined, payload), payload.payload];
+    await ingress({
+      ...decodeRouteMeshIngress(parts, false),
+      sourceRoutingId: 'source', sourceNodeGeneration: 7n,
+      applicationJobOwner: ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, { close() {} }),
+      parts
     });
     const signal = await reserveReached;
     assert.equal(puts, 0);

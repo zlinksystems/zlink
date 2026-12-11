@@ -665,16 +665,14 @@ for (const local of [false, true]) {
               91n,
               undefined,
               undefined,
-              { high: 7n, low: 15n }
+              { high: 7n, low: 15n },
+              0,
+              { packetName: 'Probe', contentType: 'application/json' }
             ),
-            multipart.encodeApplicationPayload({
-              packetName: 'Probe',
-              contentType: 'application/json',
-              payload: Buffer.from('{}')
-            })
+            Buffer.from('{}')
           ]
         };
-        assert.equal(await ingressHandler(ingress), 'application');
+        assert.equal(await ingressHandler({ ...ingress, wire: decodeServiceWireRecord(ingress.parts).value }), 'application');
         assert.equal(reads, 0);
         assert.equal(
           await queued.sourcePreparationOwner.prepareDispatch(queued, new AbortController().signal),

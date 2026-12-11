@@ -329,7 +329,7 @@ for (const relay of [false, true]) {
           setServiceIngress() {},
           isPeerRouteReady: () => true,
           requestService(_rid, parts) {
-            originalRequest = wire.decodeStatefulHeader(parts[0]);
+            originalRequest = wire.decodeStatefulHeader(decodeServiceWireRecord(parts).value);
             return new Promise(() => {});
           }
         },

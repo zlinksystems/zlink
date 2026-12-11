@@ -1,3 +1,6 @@
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const { goldenPath } = require('../../scripts/wire-paths');
+const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { ZLinkActorSerialExecutor } = require('../../packages/framework/dist/runtime/actors/actor-mailbox');
 const { acceptSessionBindingControl, sessionBindingControlPorts } = require('./fixtures/session-binding-control');
 const { rawMeshFixture } = require('./fixtures/raw-mesh-binding');
@@ -506,7 +509,7 @@ for (const notConnected of [false, true]) {
           assert.equal(targetNodeRid, actor.nodeRid);
           transportAttempts.push(Buffer.from(parts[0]));
           if (notConnected) throw firstFailure;
-          const request = serviceStatefulWire.decodeStatefulHeader(parts[0]);
+          const request = serviceStatefulWire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0]));
           return [
             serviceStatefulWire.encodeStatefulReply(request.correlation, RequestResult.Ok, 0, {
               kind: 'streamBind',
@@ -648,7 +651,7 @@ for (const notConnected of [false, true]) {
     'session-rid',
     { state: 'active', generation: 1n }
   ));
-  assert.deepEqual(serviceStatefulWire.decodeStatefulHeader(transportAttempts[0]).actor, {
+  assert.deepEqual(serviceStatefulWire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', transportAttempts[0])).actor, {
     actor,
     targetNodeGeneration: 3n,
     authorityOwnerGeneration: 9n,
@@ -4627,47 +4630,31 @@ test('one-way service-wire command 44 switches the route after relay admission',
   }
 });
 
-test('command 36 decodes the canonical actor route lease emitted by other runtimes', () => {
-  // Canonical command 36 bytes for actor a@2, node n@3, authority 4,
-  // owner lease 5, and binding 6. This literal is intentionally independent
-  // of the Node encoder so an omitted actor-route field cannot self-validate.
-  const canonical = Buffer.from(
-    '5a4d012400' +
-      '0161' +
-      '0000000000000002' +
-      '016e' +
-      '0000000000000003' +
-      '0000000000000004' +
-      '0000000000000005' +
-      '0000000000000006',
-    'hex'
-  );
-
-  assert.deepEqual(serviceStatefulWire.decodeStatefulHeader(canonical), {
-    kind: 'boundSessionSend',
-    actor: {
-      actor: { actorId: 'a', generation: 2n, nodeRid: 'n' },
-      targetNodeGeneration: 3n,
-      authorityOwnerGeneration: 4n,
-      ownerLeaseGeneration: 5n
-    },
-    expectedBindingGeneration: 6n
-  });
-  assert.equal(
-    serviceStatefulWire
-      .encodeBoundSessionSendHeader(
-        {
-          actor: { actorId: 'a', generation: 2n, nodeRid: 'n' },
-          targetNodeGeneration: 3n,
-          authorityOwnerGeneration: 4n,
-          ownerLeaseGeneration: 5n
-        },
-        6n
-      )
-      .toString('hex'),
-    canonical.toString('hex')
-  );
+test('command 36 preserves the generated Actor fence and channel presence', () => {
+  const golden = JSON.parse(fs.readFileSync(goldenPath('bound-session-send-v2.json'), 'utf8'));
+  const actor = {
+    actor: { actorId: 'actor-a', generation: 1n, nodeRid: 'dst' },
+    targetNodeGeneration: 2n,
+    authorityOwnerGeneration: 3n,
+    ownerLeaseGeneration: 4n
+  };
+  const descriptor = { packetName: 'Ping', contentType: 'application/json' };
+  for (const [index, channel] of [undefined, 0, 255].entries()) {
+    const frames = golden.canonical[index].framesHex.map((hex) => Buffer.from(hex, 'hex'));
+    const { wire } = decodeRouteMeshIngress(frames, false);
+    assert.deepEqual(serviceStatefulWire.decodeStatefulHeader(wire), {
+      kind: 'boundSessionSend', actor, expectedBindingGeneration: 5n,
+      ...(channel === undefined ? {} : { channel })
+    });
+    assert.deepEqual(serviceStatefulWire.encodeBoundSessionSendHeader(actor, 5n, descriptor, channel), frames[0]);
+  }
 });
+
+function boundSessionFixtureParts(fence, bindingGeneration, body) {
+  const descriptor = { packetName: 'RelocationNotice', contentType: 'application/json' };
+  const head = serviceStatefulWire.encodeBoundSessionSendHeader(fence, bindingGeneration, descriptor);
+  return [head, Buffer.from(JSON.stringify(body))];
+}
 
 test('production command 36 is sent by binding identity after owner lifecycle fields advance', async () => {
   const actorId = 'actor-command36-sender-lease';
@@ -4686,10 +4673,9 @@ test('production command 36 is sent by binding identity after owner lifecycle fi
     },
     async sendApplication(targetNodeRid, parts) {
       assert.equal(targetNodeRid, 'session-owner');
-      wireHeaders.push(serviceStatefulWire.decodeStatefulHeader(parts[0]));
+      wireHeaders.push(serviceStatefulWire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0])));
       const result = await serviceIngress({
-        command: serviceStatefulWire.M6bServiceWireCommand.boundSessionSend,
-        flags: 0,
+        ...decodeRouteMeshIngress(parts, false),
         sourceRoutingId: 'actor-node',
         sourceNodeGeneration: 4n,
         parts
@@ -4889,7 +4875,7 @@ test('M1 actorJoin actual command 36 reaches the current Session binding during 
     1000,
     (_sessionRid, payloadFrame) => {
       delivered.push(
-        JSON.parse(serviceWire.decodeApplicationPayload(payloadFrame).payload.toString('utf8'))
+        JSON.parse(payloadFrame.payload.toString('utf8'))
           .order
       );
       return true;
@@ -4909,21 +4895,15 @@ test('M1 actorJoin actual command 36 reaches the current Session binding during 
     },
     expectedBindingGeneration = binding.bindingGeneration,
     sourceRoutingId = actorFence.actor.nodeRid
-  ) =>
-    serviceIngress({
-      command: serviceStatefulWire.M6bServiceWireCommand.boundSessionSend,
-      flags: 0,
+  ) => {
+    const parts = boundSessionFixtureParts(actorFence, expectedBindingGeneration, { order });
+    return serviceIngress({
+      ...decodeRouteMeshIngress(parts, false),
       sourceRoutingId,
       sourceNodeGeneration: actorFence.targetNodeGeneration,
-      parts: [
-        serviceStatefulWire.encodeBoundSessionSendHeader(actorFence, expectedBindingGeneration),
-        serviceWire.encodeApplicationPayload({
-          packetName: 'RelocationNotice',
-          contentType: 'application/json',
-          payload: Buffer.from(JSON.stringify({ order }))
-        })
-      ]
+      parts
     });
+  };
   assert.equal(
     await command36(0, {
       actor: serviceActor.ref,
@@ -5057,29 +5037,19 @@ test('command 36 refused as not current is traced with the closed flow vocabular
   assert.equal(bindingResult.terminalResult, RequestResult.Ok);
   const binding = serviceRuntime.sessionBindings('session')[0];
   assert.ok(binding);
-  const command36 = (expectedBindingGeneration) =>
-    serviceIngress({
-      command: serviceStatefulWire.M6bServiceWireCommand.boundSessionSend,
-      flags: 0,
+  const command36 = (expectedBindingGeneration) => {
+    const fence = {
+      actor: serviceActor.ref, targetNodeGeneration: 4n,
+      authorityOwnerGeneration: 11n, ownerLeaseGeneration: 13n
+    };
+    const parts = boundSessionFixtureParts(fence, expectedBindingGeneration, {});
+    return serviceIngress({
+      ...decodeRouteMeshIngress(parts, false),
       sourceRoutingId: 'session-owner',
       sourceNodeGeneration: 4n,
-      parts: [
-        serviceStatefulWire.encodeBoundSessionSendHeader(
-          {
-            actor: serviceActor.ref,
-            targetNodeGeneration: 4n,
-            authorityOwnerGeneration: 11n,
-            ownerLeaseGeneration: 13n
-          },
-          expectedBindingGeneration
-        ),
-        serviceWire.encodeApplicationPayload({
-          packetName: 'RelocationNotice',
-          contentType: 'application/json',
-          payload: Buffer.from('{}')
-        })
-      ]
+      parts
     });
+  };
 
   // Tracing off: the refusal builds no event.
   assert.equal(await command36(binding.bindingGeneration + 1n), 'protocolError');
@@ -5155,23 +5125,13 @@ test('actual raw command 36 from an authenticated peer is admitted by the curren
   assert.equal(bindingResult.terminalResult, RequestResult.Ok);
   const binding = serviceRuntime.sessionBindings('session')[0];
   assert.ok(binding);
-  const header = serviceStatefulWire.encodeBoundSessionSendHeader(
-    {
-      actor: { ...serviceActor.ref, nodeRid: 'target' },
-      targetNodeGeneration: 5n,
-      authorityOwnerGeneration: 12n,
-      ownerLeaseGeneration: 14n
-    },
-    binding.bindingGeneration
-  );
-  const payload = serviceWire.encodeApplicationPayload({
-    packetName: 'RelocationNotice',
-    contentType: 'application/json',
-    payload: Buffer.from('{"accepted":true}')
-  });
+  const parts = boundSessionFixtureParts({
+    actor: { ...serviceActor.ref, nodeRid: 'target' }, targetNodeGeneration: 5n,
+    authorityOwnerGeneration: 12n, ownerLeaseGeneration: 14n
+  }, binding.bindingGeneration, { accepted: true });
   const ingress = (sourceRid) => {
     records.push({ sourceRid, routeGeneration: sourceRid === 'source' ? 1n : 2n,
-      sourceRoute: Buffer.from(sourceRid), parts: [header, payload], close() {} });
+      sourceRoute: Buffer.from(sourceRid), parts, close() {} });
     return raw.pumpOne(0);
   };
 
@@ -5235,7 +5195,7 @@ test('source and target command 36 push reach the client before command 44', asy
     1000,
     (_sessionRid, payloadFrame) => {
       delivered.push(
-        JSON.parse(serviceWire.decodeApplicationPayload(payloadFrame).payload.toString('utf8'))
+        JSON.parse(payloadFrame.payload.toString('utf8'))
           .order
       );
       return true;
@@ -5272,29 +5232,19 @@ test('source and target command 36 push reach the client before command 44', asy
   };
   await aggregate.publish(targetRef);
 
-  const command36 = async (order, actorNodeRid, actorNodeGeneration, authority, ownerLease) =>
-    serviceIngress({
-      command: serviceStatefulWire.M6bServiceWireCommand.boundSessionSend,
-      flags: 0,
+  const command36 = async (order, actorNodeRid, actorNodeGeneration, authority, ownerLease) => {
+    const fence = {
+      actor: { ...serviceActor.ref, nodeRid: actorNodeRid }, targetNodeGeneration: actorNodeGeneration,
+      authorityOwnerGeneration: authority, ownerLeaseGeneration: ownerLease
+    };
+    const parts = boundSessionFixtureParts(fence, binding.bindingGeneration, { order });
+    return serviceIngress({
+      ...decodeRouteMeshIngress(parts, false),
       sourceRoutingId: actorNodeRid,
       sourceNodeGeneration: actorNodeGeneration,
-      parts: [
-        serviceStatefulWire.encodeBoundSessionSendHeader(
-          {
-            actor: { ...serviceActor.ref, nodeRid: actorNodeRid },
-            targetNodeGeneration: actorNodeGeneration,
-            authorityOwnerGeneration: authority,
-            ownerLeaseGeneration: ownerLease
-          },
-          binding.bindingGeneration
-        ),
-        serviceWire.encodeApplicationPayload({
-          packetName: 'RelocationNotice',
-          contentType: 'application/json',
-          payload: Buffer.from(JSON.stringify({ order }))
-        })
-      ]
+      parts
     });
+  };
 
   assert.equal(await command36(0, 'session-owner', 4n, 11n, 13n), 'application');
   assert.equal(await command36(1, 'target', 5n, 12n, 14n), 'application');
@@ -7123,8 +7073,7 @@ test('bound-session replacement accepts an authenticated notice despite a stale 
 
   assert.equal(
     await serviceIngress({
-      command: serviceStatefulWire.M6bServiceWireCommand.boundSessionReplaced,
-      flags: 0,
+      ...decodeRouteMeshIngress([notice()], false),
       sourceRoutingId: 'session-owner',
       sourceNodeGeneration: 8n,
       parts: [notice()]
@@ -7133,8 +7082,7 @@ test('bound-session replacement accepts an authenticated notice despite a stale 
   );
   assert.equal(
     await serviceIngress({
-      command: serviceStatefulWire.M6bServiceWireCommand.boundSessionReplaced,
-      flags: 0,
+      ...decodeRouteMeshIngress([notice(binding.bindingGeneration + 1n)], false),
       sourceRoutingId: 'session-owner',
       sourceNodeGeneration: 7n,
       parts: [notice(binding.bindingGeneration + 1n)]
@@ -7145,8 +7093,7 @@ test('bound-session replacement accepts an authenticated notice despite a stale 
 
   assert.equal(
     await serviceIngress({
-      command: serviceStatefulWire.M6bServiceWireCommand.boundSessionReplaced,
-      flags: 0,
+      ...decodeRouteMeshIngress([notice()], false),
       sourceRoutingId: 'session-owner',
       sourceNodeGeneration: 7n,
       parts: [notice()]

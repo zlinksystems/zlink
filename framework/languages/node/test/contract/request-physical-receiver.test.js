@@ -1,3 +1,4 @@
+const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const { sessionBindingControlPorts } = require('./fixtures/session-binding-control');
 const assert = require('node:assert/strict');
@@ -3024,7 +3025,7 @@ for (const shared of [false, true]) {
               requestService(_rid, _parts, timeoutMs, _admitted, pending) {
                 submissions++;
                 submitted = pending;
-                correlation = wire.decodeStatefulHeader(_parts[0]).correlation;
+                correlation = wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', _parts[0])).correlation;
                 assert.equal(timeoutMs, 50);
                 assert.equal(pending.deadlineMs, 1050);
                 return physical.promise;
@@ -3571,7 +3572,26 @@ for (const shared of [false, true]) {
                 ? runtime.closeBoundSession(actor, 1n, 50).promise
                 : runtime.requestUserSpotOperation(
                     'source',
-                    Buffer.alloc(8),
+                    wire.encodeUserSpotCreateHeader({
+                      correlation: 77n,
+                      operation: { high: 7n, low: 77n },
+                      sourceNodeRid: 'source',
+                      sourceNodeGeneration: 7n,
+                      spotId: 'room',
+                      stableType: 'Room',
+                      reservation: {
+                        reservationId: 'reservation',
+                        expectedStoreVersion: 'version',
+                        objectGeneration: 1n,
+                        authorityOwnerGeneration: 1n,
+                        targetNodeRid: 'source',
+                        targetNodeGeneration: 7n,
+                        targetOwnerId: 'owner',
+                        targetOwnerLeaseGeneration: 1n,
+                        pendingCapacityDelta: 1
+                      },
+                      deadlineUnixMs: BigInt(Date.now() + 50)
+                    }),
                     77n,
                     'userSpotCreate',
                     50

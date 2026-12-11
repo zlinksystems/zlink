@@ -2715,6 +2715,7 @@ export class ServiceStatefulRuntime {
               ? {}
               : { sourceBindingGeneration: record.boundSession.bindingGeneration }),
             targetActor: actor.ref,
+            ...(metadataFrame === undefined ? {} : { applicationMetadata: metadataFrame }),
             messageFollowOrigin: {
               get requestSource() {
                 return ingress.requestSource;
@@ -2737,7 +2738,8 @@ export class ServiceStatefulRuntime {
           record.sourceSpotId,
           serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame!),
           ingress.sourceRoutingId,
-          requireApplicationJobOwner(ingress)
+          requireApplicationJobOwner(ingress),
+          metadataFrame
         );
         return 'application';
       case 'actorLookup':
@@ -4663,7 +4665,8 @@ export class ServiceStatefulRuntime {
     sourceSpotId: string,
     payload: ServiceApplicationPayload,
     sourceNodeRid: string,
-    applicationJobOwner: NonNullable<RawServiceIngressRecord['applicationJobOwner']>
+    applicationJobOwner: NonNullable<RawServiceIngressRecord['applicationJobOwner']>,
+    metadataFrame?: Buffer
   ): Promise<void> {
     const targets = [...this.subscriptions.entries()]
       .filter(([, values]) =>
@@ -4694,6 +4697,7 @@ export class ServiceStatefulRuntime {
           operationKind: 0,
           sourceSpotId,
           payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType },
+          ...(metadataFrame === undefined ? {} : { applicationMetadata: metadataFrame }),
           channelName,
           topic,
           targetSpot: spot.ref
@@ -5344,7 +5348,7 @@ export class ServiceStatefulRuntime {
     receiver?: import('./operation-registry').OperationObserver<unknown, unknown>
   ): Promise<void> {
     const decoded = decodeStatefulHeader(ingress.wire);
-    const payloadFrame = ingress.parts[1];
+    const payloadFrame = ingress.parts.at(1);
     if (decoded.kind === 'actorLookup') {
       const found = this.registry.actor(decoded.actorId);
       pending.reply(
@@ -7098,7 +7102,7 @@ function payloadView(payload: Uint8Array): Buffer {
 }
 
 function statefulIngressBody(ingress: Pick<RawServiceIngressRecord, 'wire'>): ServiceWireValue {
-  return (ingress.wire?.[ingress.wire.command as string] ?? {}) as ServiceWireValue;
+  return (ingress.wire[ingress.wire.command as string] ?? {}) as ServiceWireValue;
 }
 
 function statefulIngressMetadata(ingress: Pick<RawServiceIngressRecord, 'wire'>): Buffer | undefined {
