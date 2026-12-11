@@ -21,6 +21,7 @@
 #include <boost/asio/detail/event.hpp>
 #include <boost/asio/detail/limits.hpp>
 #include <boost/asio/detail/scheduler.hpp>
+#include <boost/asio/detail/zlink_wake_probe.hpp>
 #include <boost/asio/detail/scheduler_thread_info.hpp>
 #include <boost/asio/detail/signal_blocker.hpp>
 
@@ -362,6 +363,8 @@ void scheduler::post_immediate_completion(
 
   work_started();
   mutex::scoped_lock lock(mutex_);
+  ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_POST, this, 0, 0,
+      op_queue_.empty(), (stopped_ ? 1 : 0) | (task_interrupted_ ? 2 : 0));
   op_queue_.push(op);
   wake_one_thread_and_unlock(lock);
 }
@@ -404,6 +407,8 @@ void scheduler::post_deferred_completion(scheduler::operation* op)
 #endif // defined(BOOST_ASIO_HAS_THREADS)
 
   mutex::scoped_lock lock(mutex_);
+  ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_POST, this, 0, 1,
+      op_queue_.empty(), (stopped_ ? 1 : 0) | (task_interrupted_ ? 2 : 0));
   op_queue_.push(op);
   wake_one_thread_and_unlock(lock);
 }
@@ -459,6 +464,9 @@ std::size_t scheduler::do_run_one(mutex::scoped_lock& lock,
       op_queue_.pop();
       bool more_handlers = (!op_queue_.empty());
 
+      ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_POP, this, 0,
+          (o == &task_operation_) ? 0 : 1, more_handlers, 0);
+
       if (o == &task_operation_)
       {
         task_interrupted_ = more_handlers;
@@ -474,7 +482,11 @@ std::size_t scheduler::do_run_one(mutex::scoped_lock& lock,
         // Run the task. May throw an exception. Only block if the operation
         // queue is empty and we're not polling, otherwise we want to return
         // as soon as possible.
+        ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_TASK_ENTER, this, task_,
+            more_handlers ? 0 : -1, 0, 0);
         task_->run(more_handlers ? 0 : -1, this_thread.private_op_queue);
+        ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_TASK_RETURN, this, task_,
+            0, 0, 0);
       }
       else
       {
@@ -517,15 +529,19 @@ std::size_t scheduler::do_wait_one(mutex::scoped_lock& lock,
   if (o == 0)
   {
     wakeup_event_.clear(lock);
+    ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_WAIT_ENTER, this, 0, usec, 0, 0);
     wakeup_event_.wait_for_usec(lock, usec);
     usec = 0; // Wait at most once.
     o = op_queue_.front();
+    ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_WAIT_RETURN, this, 0, o == 0,
+        0, 0);
   }
 
   if (o == &task_operation_)
   {
     op_queue_.pop();
     bool more_handlers = (!op_queue_.empty());
+    ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_POP, this, 0, 0, more_handlers, 1);
 
     task_interrupted_ = more_handlers;
 
@@ -541,7 +557,11 @@ std::size_t scheduler::do_wait_one(mutex::scoped_lock& lock,
       // Run the task. May throw an exception. Only block if the operation
       // queue is empty and we're not polling, otherwise we want to return
       // as soon as possible.
+      ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_TASK_ENTER, this, task_,
+          more_handlers ? 0 : usec, 0, 1);
       task_->run(more_handlers ? 0 : usec, this_thread.private_op_queue);
+      ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_TASK_RETURN, this, task_,
+          0, 0, 1);
     }
 
     o = op_queue_.front();
@@ -558,6 +578,8 @@ std::size_t scheduler::do_wait_one(mutex::scoped_lock& lock,
 
   op_queue_.pop();
   bool more_handlers = (!op_queue_.empty());
+  ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_POP, this, 0, 1, more_handlers,
+      1);
 
   std::size_t task_result = o->task_result_;
 
@@ -588,6 +610,7 @@ std::size_t scheduler::do_poll_one(mutex::scoped_lock& lock,
   if (o == &task_operation_)
   {
     op_queue_.pop();
+    ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_POP, this, 0, 0, 0, 2);
     lock.unlock();
 
     {
@@ -597,7 +620,11 @@ std::size_t scheduler::do_poll_one(mutex::scoped_lock& lock,
       // Run the task. May throw an exception. Only block if the operation
       // queue is empty and we're not polling, otherwise we want to return
       // as soon as possible.
+      ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_TASK_ENTER, this, task_,
+          0, 0, 2);
       task_->run(0, this_thread.private_op_queue);
+      ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_TASK_RETURN, this, task_,
+          0, 0, 2);
     }
 
     o = op_queue_.front();
@@ -613,6 +640,8 @@ std::size_t scheduler::do_poll_one(mutex::scoped_lock& lock,
 
   op_queue_.pop();
   bool more_handlers = (!op_queue_.empty());
+  ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_POP, this, 0, 1, more_handlers,
+      2);
 
   std::size_t task_result = o->task_result_;
 
@@ -650,12 +679,24 @@ void scheduler::wake_one_thread_and_unlock(
 {
   if (!wakeup_event_.maybe_unlock_and_signal_one(lock))
   {
+    int wake_probe_what = 3;
+    const bool wake_probe_before = task_interrupted_;
     if (!task_interrupted_ && task_)
     {
       task_interrupted_ = true;
+      wake_probe_what = 2;
       task_->interrupt();
     }
+    ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_WAKE, this, 0, wake_probe_what,
+        wake_probe_before, task_ != 0);
+    (void)wake_probe_what;
+    (void)wake_probe_before;
     lock.unlock();
+  }
+  else
+  {
+    // The lock was released by the signal; touch no scheduler state here.
+    ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_SCHED_WAKE, this, 0, 1, 0, 0);
   }
 }
 

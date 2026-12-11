@@ -21,6 +21,7 @@
 #if defined(BOOST_ASIO_HAS_KQUEUE)
 
 #include <boost/asio/detail/kqueue_reactor.hpp>
+#include <boost/asio/detail/zlink_wake_probe.hpp>
 #include <boost/asio/detail/scheduler.hpp>
 #include <boost/asio/detail/throw_error.hpp>
 #include <boost/asio/error.hpp>
@@ -446,7 +447,12 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
 
   // Block on the kqueue descriptor.
   struct kevent events[128];
+  ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_KEVENT_ENTER, this, 0,
+      timeout ? static_cast<long long>(timeout->tv_sec) : -1LL,
+      timeout ? static_cast<long long>(timeout->tv_nsec) : -1LL, usec);
   int num_events = kevent(kqueue_fd_, 0, 0, events, 128, timeout);
+  ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_KEVENT_RETURN, this, 0, num_events,
+      (num_events < 0 ? errno : 0), 0);
 
 #if defined(BOOST_ASIO_ENABLE_HANDLER_TRACKING)
   // Trace the waiting events.
@@ -479,6 +485,7 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
     void* ptr = reinterpret_cast<void*>(events[i].udata);
     if (ptr == &interrupter_)
     {
+      ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_KEVENT_INTERRUPT, this, 0, 0, 0, 0);
       interrupter_.reset();
     }
     else
@@ -594,6 +601,8 @@ timespec* kqueue_reactor::get_timeout(long usec, timespec& ts)
       (usec < 0 || max_usec < usec) ? max_usec : usec);
   ts.tv_sec = usec / 1000000;
   ts.tv_nsec = (usec % 1000000) * 1000;
+  ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_GET_TIMEOUT, this, 0, usec,
+      ts.tv_sec, ts.tv_nsec);
   return &ts;
 }
 

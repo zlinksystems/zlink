@@ -28,6 +28,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <boost/asio/detail/pipe_select_interrupter.hpp>
+#include <boost/asio/detail/zlink_wake_probe.hpp>
 #include <boost/asio/detail/socket_types.hpp>
 #include <boost/asio/detail/throw_error.hpp>
 #include <boost/asio/error.hpp>
@@ -93,6 +94,8 @@ void pipe_select_interrupter::interrupt()
 {
   char byte = 0;
   signed_size_type result = ::write(write_descriptor_, &byte, 1);
+  ZLINK_ASIO_PROBE(ZLINK_ASIO_PROBE_INTERRUPT_WRITE, this, 0, result,
+      (result < 0 ? errno : 0), 0);
   (void)result;
 }
 

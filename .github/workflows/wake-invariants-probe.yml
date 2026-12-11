@@ -4,6 +4,10 @@
 # session, engine and socket state into probe-logs/wake-dump-<pid>.txt.
 # Round 3 adds outside observers: lo0 tcpdump (probe-logs/lo0.pcap) and 0.25 s
 # netstat / lsof snapshots (netstat.log, lsof.log), marks in marks.txt.
+# Round 5 adds the I/O loop / Asio scheduler / kevent timeline (see
+# ZLINK_TEST_WAKE_LOOP_LEVEL) and a level axis: full (all loop events, outside
+# observers on) and min (only run_for and kevent enter/return, no tcpdump and
+# no netstat/lsof sampler, to keep timing close to an unobserved run).
 name: wake invariants state-dump probe (macOS Intel)
 on:
   push:
@@ -12,12 +16,13 @@ permissions:
   contents: read
 jobs:
   first-run:
-    name: kqueue / fresh runner ${{ matrix.sample }}
+    name: kqueue / ${{ matrix.level }} / fresh runner ${{ matrix.sample }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
+        level: [full, min]
         sample: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v5
@@ -32,8 +37,8 @@ jobs:
             sw_vers
             sysctl machdep.cpu.brand_string hw.ncpu kern.boottime
             sysctl net.inet.tcp.sendspace net.inet.tcp.recvspace || true
-            printf 'sha=%s run_attempt=%s image=%s sample=%s\n' \
-              "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "${ImageVersion:-unknown}" "${{ matrix.sample }}"
+            printf 'sha=%s run_attempt=%s image=%s sample=%s level=%s\n' \
+              "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "${ImageVersion:-unknown}" "${{ matrix.sample }}" "${{ matrix.level }}"
           } > probe-logs/runner.log
           cmake -S core -B build -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DBUILD_TESTS=ON \
@@ -45,6 +50,8 @@ jobs:
           set -euo pipefail
           case_name=test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout
           export ZLINK_WAKE_DUMP_DIR="$GITHUB_WORKSPACE/probe-logs"
+          level="${{ matrix.level }}"
+          export ZLINK_TEST_WAKE_LOOP_LEVEL="$level"
           logs="$GITHUB_WORKSPACE/probe-logs"
           now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
 
@@ -77,16 +84,19 @@ jobs:
           # 1. tcpdump on lo0. "exec" keeps the tcpdump PID equal to the PID the
           #    wrapper wrote, so SIGINT goes to exactly that process.
           rm -f "$logs/tcpdump.pid" "$logs/sampler.stop"
-          sudo sh -c 'echo $$ > "$1"; exec tcpdump -i lo0 -n -s 128 -U -B 16384 -w "$2" tcp' \
-            sh "$logs/tcpdump.pid" "$logs/lo0.pcap" > "$logs/tcpdump.log" 2>&1 &
-          tcpdump_sh_pid=$!
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            [ -s "$logs/tcpdump.pid" ] && break
-            sleep 0.5
-          done
-          tcpdump_pid="$(cat "$logs/tcpdump.pid" 2>/dev/null || true)"
-          sleep 1
-          printf 'tcpdump_pid=%s sudo_pid=%s\n' "$tcpdump_pid" "$tcpdump_sh_pid" | tee -a "$logs/marks.txt"
+          if [ "$level" = full ]; then
+            sudo sh -c 'echo $$ > "$1"; exec tcpdump -i lo0 -n -s 128 -U -B 16384 -w "$2" tcp' \
+              sh "$logs/tcpdump.pid" "$logs/lo0.pcap" > "$logs/tcpdump.log" 2>&1 &
+            tcpdump_sh_pid=$!
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              [ -s "$logs/tcpdump.pid" ] && break
+              sleep 0.5
+            done
+            tcpdump_pid="$(cat "$logs/tcpdump.pid" 2>/dev/null || true)"
+            sleep 1
+            printf 'tcpdump_pid=%s sudo_pid=%s\n' "$tcpdump_pid" "$tcpdump_sh_pid" | tee -a "$logs/marks.txt"
+          fi
+          printf 'level=%s\n' "$level" | tee -a "$logs/marks.txt"
 
           # 2. Start the first process (ctest child) in the background.
           printf 'ctest_start_epoch=%s\n' "$(now)" | tee -a "$logs/marks.txt"
@@ -118,23 +128,25 @@ jobs:
 
           # 3. Snapshot loop every 0.25 s: netstat (loopback tcp, Recv-Q/Send-Q)
           #    and lsof of the test pid, each stamped with start/end epoch.
-          (
-            while [ ! -e "$logs/sampler.stop" ]; do
-              t0="$(now)"
-              ns="$(netstat -an -p tcp 2>&1 | grep -F '127.0.0.1.' || true)"
-              t1="$(now)"
-              printf '@@ %s %s\n%s\n' "$t0" "$t1" "$ns" >> "$logs/netstat.log"
-              if [ -n "$test_pid" ]; then
+          if [ "$level" = full ]; then
+            (
+              while [ ! -e "$logs/sampler.stop" ]; do
                 t0="$(now)"
-                ls_out="$(lsof -nP -p "$test_pid" -a -i TCP 2>&1 || true)"
+                ns="$(netstat -an -p tcp 2>&1 | grep -F '127.0.0.1.' || true)"
                 t1="$(now)"
-                printf '@@ %s %s\n%s\n' "$t0" "$t1" "$ls_out" >> "$logs/lsof.log"
-              fi
-              sleep 0.25
-            done
-          ) &
-          sampler_pid=$!
-          printf 'sampler_pid=%s\n' "$sampler_pid" | tee -a "$logs/marks.txt"
+                printf '@@ %s %s\n%s\n' "$t0" "$t1" "$ns" >> "$logs/netstat.log"
+                if [ -n "$test_pid" ]; then
+                  t0="$(now)"
+                  ls_out="$(lsof -nP -p "$test_pid" -a -i TCP 2>&1 || true)"
+                  t1="$(now)"
+                  printf '@@ %s %s\n%s\n' "$t0" "$t1" "$ls_out" >> "$logs/lsof.log"
+                fi
+                sleep 0.25
+              done
+            ) &
+            sampler_pid=$!
+            printf 'sampler_pid=%s\n' "$sampler_pid" | tee -a "$logs/marks.txt"
+          fi
 
           rc=0
           wait "$ctest_pid" || rc=$?
@@ -149,15 +161,15 @@ jobs:
           elif grep -q ":${case_name}:PASS" probe-logs/run-1-first-process.log; then
             outcome=PASS
           fi
-          printf 'sample=%s ctest_rc=%s target_case=%s dump_files=%s\n' \
-            "${{ matrix.sample }}" "$rc" "$outcome" \
+          printf 'sample=%s level=%s ctest_rc=%s target_case=%s dump_files=%s\n' \
+            "${{ matrix.sample }}" "$level" "$rc" "$outcome" \
             "$(ls probe-logs/wake-dump-*.txt 2>/dev/null | wc -l | tr -d ' ')" | tee probe-logs/result.txt
           grep -F ":${case_name}:" probe-logs/run-1-first-process.log || true
-          grep -hE '^WAKE_(DUMP|DRAIN_PROFILE|RESAMPLE|STACK)' probe-logs/run-1-first-process.log | cut -c1-600 || true
+          grep -hE '^WAKE_(DUMP|DRAIN_PROFILE|RESAMPLE|STACK|LOOP_GAP)' probe-logs/run-1-first-process.log | cut -c1-600 || true
           [ "$rc" -eq 0 ] && [ "$outcome" = PASS ]
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: wake-dump-kqueue-${{ matrix.sample }}-attempt-${{ github.run_attempt }}
+          name: wake-dump-kqueue-${{ matrix.level }}-${{ matrix.sample }}-attempt-${{ github.run_attempt }}
           path: probe-logs/
           retention-days: 7

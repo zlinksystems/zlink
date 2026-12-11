@@ -23,6 +23,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 
 namespace zlink
 {
@@ -70,7 +72,58 @@ enum event_t
     //  b=read size or reason code when not submitted, c=stop reason.
     ev_engine_read_submit = 13,
     //  TCP read completion. obj=engine, a=bytes, b=error value (0 = ok).
-    ev_engine_read_complete = 14
+    ev_engine_read_complete = 14,
+
+    //  --- I/O loop, Asio scheduler and kqueue reactor probe (#110 probe 5) ---
+    //  ZLink loop (asio_poller.cpp). obj=poller.
+    //  loop turn start: a=turn counter.
+    ev_loop_turn_begin = 20,
+    //  execute_timers returned: a=timeout ms (0 = none).
+    ev_loop_timers_return = 21,
+    //  io_context.poll() returned: a=handlers processed.
+    ev_loop_poll_return = 22,
+    //  run_for entered: a=ms passed.  [kept in min level]
+    ev_loop_run_for_enter = 23,
+    //  run_for returned: a=handlers processed.  [kept in min level]
+    ev_loop_run_for_return = 24,
+    //  poller start map (once): obj=poller, gen=io_context, a=scheduler,
+    //  b=reactor, c=pthread id of the I/O thread.
+    ev_loop_map = 25,
+    //  Asio scheduler (event numbers shared with zlink_wake_probe.hpp).
+    //  Queue insert from a non-owner thread: obj=scheduler,
+    //  a=kind (0 immediate, 1 deferred), b=queue was empty before the insert,
+    //  c=bit0 stopped_, bit1 task_interrupted_.
+    ev_sched_post = 30,
+    //  wake_one_thread_and_unlock: obj=scheduler,
+    //  a=1 woke an idle thread via wakeup_event, 2 called task_->interrupt(),
+    //  3 nothing to do (task already interrupted or no task),
+    //  b=task_interrupted_ before (a=2/3 only), c=has task_.
+    ev_sched_wake = 31,
+    //  Operation popped: obj=scheduler, a=0 task marker, 1 handler,
+    //  b=more handlers left, c=caller (0 run_one, 1 wait_one, 2 poll_one).
+    ev_sched_pop = 32,
+    //  wait_one blocked on wakeup_event: obj=scheduler, a=usec.
+    ev_sched_wait_enter = 33,
+    //  wait_one resumed: obj=scheduler, a=queue empty.
+    ev_sched_wait_return = 34,
+    //  reactor task run entered: obj=scheduler, gen=reactor, a=usec argument
+    //  (-1 = unbounded), c=caller.
+    ev_sched_task_enter = 35,
+    //  reactor task run returned: obj=scheduler, gen=reactor, c=caller.
+    ev_sched_task_return = 36,
+    //  kqueue_reactor::run kevent entered: obj=reactor, a=timeout sec
+    //  (-1 = infinite), b=timeout nsec, c=usec argument.  [kept in min level]
+    ev_kevent_enter = 37,
+    //  kevent returned: obj=reactor, a=return value, b=errno (0 if >=0).
+    //  [kept in min level]
+    ev_kevent_return = 38,
+    //  interrupter event seen (reset called): obj=reactor.
+    ev_kevent_interrupt = 39,
+    //  get_timeout result: obj=reactor, a=usec argument, b=sec, c=nsec.
+    ev_get_timeout = 40,
+    //  pipe_select_interrupter::interrupt write: obj=interrupter,
+    //  a=write result, b=errno (0 if >=0).
+    ev_interrupt_write = 41
 };
 
 enum credit_flags_t
@@ -115,6 +168,25 @@ const size_t ring_size = 1u << 16;  //  64 Ki slots * 64 B = 4 MiB, fixed
 inline slot_t g_ring[ring_size];
 inline std::atomic<uint64_t> g_next (0);
 
+//  ZLINK_TEST_WAKE_LOOP_LEVEL=min keeps only the four loop/kevent boundary
+//  events (run_for enter/return, kevent enter/return) of the loop probe.
+//  Read once at process start; later checks are one relaxed load.
+inline int read_loop_level ()
+{
+    const char *v = std::getenv ("ZLINK_TEST_WAKE_LOOP_LEVEL");
+    return (v && std::strcmp (v, "min") == 0) ? 1 : 0;
+}
+inline std::atomic<int> g_loop_level (read_loop_level ());
+
+inline bool loop_event_kept (uint32_t event_)
+{
+    if (g_loop_level.load (std::memory_order_relaxed) == 0)
+        return true;
+    return event_ == ev_loop_map || event_ == ev_loop_map || event_ == ev_loop_run_for_enter
+           || event_ == ev_loop_run_for_return
+           || event_ == ev_kevent_enter || event_ == ev_kevent_return;
+}
+
 inline void record (event_t event_, const void *obj_, uint64_t gen_,
                     uint64_t a_, uint64_t b_, uint64_t c_)
 {
@@ -140,6 +212,18 @@ inline void record (event_t event_, const void *obj_, uint64_t gen_,
 }
 }
 
+//  Loop-probe records (events 20..41): subject to the level filter.
+#define ZLINK_WAKE_LOOP(event_, obj_, gen_, a_, b_, c_)                       \
+    do {                                                                      \
+        if (::zlink::wake_trace::loop_event_kept (                            \
+              ::zlink::wake_trace::event_))                                   \
+            ::zlink::wake_trace::record (::zlink::wake_trace::event_, (obj_), \
+                                         static_cast<uint64_t> (gen_),        \
+                                         static_cast<uint64_t> (a_),          \
+                                         static_cast<uint64_t> (b_),          \
+                                         static_cast<uint64_t> (c_));         \
+    } while (0)
+
 #define ZLINK_WAKE_TRACE(event_, obj_, gen_, a_, b_, c_)                      \
     ::zlink::wake_trace::record (::zlink::wake_trace::event_, (obj_),         \
                                  static_cast<uint64_t> (gen_),                \
@@ -148,6 +232,7 @@ inline void record (event_t event_, const void *obj_, uint64_t gen_,
                                  static_cast<uint64_t> (c_))
 #else
 #define ZLINK_WAKE_TRACE(event_, obj_, gen_, a_, b_, c_) ((void) 0)
+#define ZLINK_WAKE_LOOP(event_, obj_, gen_, a_, b_, c_) ((void) 0)
 #endif
 
 #endif

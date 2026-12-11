@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -656,6 +657,24 @@ const char *ring_event_name (uint32_t e_)
         case ev_engine_retry_admission: return "engine_retry_admission";
         case ev_engine_read_submit: return "engine_read_submit";
         case ev_engine_read_complete: return "engine_read_complete";
+        case ev_loop_turn_begin: return "loop_turn_begin";
+        case ev_loop_timers_return: return "loop_timers_return";
+        case ev_loop_poll_return: return "loop_poll_return";
+        case ev_loop_run_for_enter: return "loop_run_for_enter";
+        case ev_loop_run_for_return: return "loop_run_for_return";
+        case ev_loop_map: return "loop_map";
+        case ev_sched_post: return "sched_post";
+        case ev_sched_wake: return "sched_wake";
+        case ev_sched_pop: return "sched_pop";
+        case ev_sched_wait_enter: return "sched_wait_enter";
+        case ev_sched_wait_return: return "sched_wait_return";
+        case ev_sched_task_enter: return "sched_task_enter";
+        case ev_sched_task_return: return "sched_task_return";
+        case ev_kevent_enter: return "kevent_enter";
+        case ev_kevent_return: return "kevent_return";
+        case ev_kevent_interrupt: return "kevent_interrupt";
+        case ev_get_timeout: return "get_timeout";
+        case ev_interrupt_write: return "interrupt_write";
     }
     return "unknown";
 }
@@ -714,7 +733,10 @@ void dump_wake_ring (const std::vector<const access_t::conn_view_t *> &conns_)
         std::atomic_thread_fence (std::memory_order_acquire);
         if (s.seq.load (std::memory_order_relaxed) != seq1)
             continue;  //  being overwritten
-        if (owners.find (r.obj) == owners.end ())
+        //  Loop/scheduler/reactor probe events (>= 20) are kept regardless of
+        //  the connection owner filter.
+        if (r.event < zlink::wake_trace::ev_loop_turn_begin
+            && owners.find (r.obj) == owners.end ())
             continue;
         recs.push_back (r);
     }
@@ -734,6 +756,17 @@ void dump_wake_ring (const std::vector<const access_t::conn_view_t *> &conns_)
     const uint64_t base = recs.size () > first ? recs[first].ns : 0;
     for (size_t i = first; i < recs.size (); ++i) {
         const ring_rec_t &r = recs[i];
+        if (r.event >= zlink::wake_trace::ev_loop_turn_begin) {
+            append (&out,
+                    "WAKE_RING t_us=%.3f ns=%llu peer_port=0 obj=loop ev=%s "
+                    "thread=%x objx=%llx gen=%llx a=%llu b=%llu c=%llu\n",
+                    (double) (r.ns - base) / 1000.0, (unsigned long long) r.ns,
+                    ring_event_name (r.event), r.thread,
+                    (unsigned long long) r.obj, (unsigned long long) r.gen,
+                    (unsigned long long) r.a, (unsigned long long) r.b,
+                    (unsigned long long) r.c);
+            continue;
+        }
         const owner_t o = owners[r.obj];
         append (&out,
                 "WAKE_RING t_us=%.3f ns=%llu peer_port=%d obj=%s ev=%s "
@@ -742,6 +775,56 @@ void dump_wake_ring (const std::vector<const access_t::conn_view_t *> &conns_)
                 o.peer_port, o.role, ring_event_name (r.event), r.thread,
                 (unsigned long long) r.gen, (unsigned long long) r.a,
                 (unsigned long long) r.b, (unsigned long long) r.c);
+    }
+    //  Per I/O-loop thread: longest interval with no record at all, with the
+    //  records on both sides. A thread blocked in kevent shows up as a gap
+    //  starting at kevent_enter.
+    {
+        std::set<uint32_t> loop_threads;
+        for (size_t i = first; i < recs.size (); ++i) {
+            const uint32_t e = recs[i].event;
+            if (e == zlink::wake_trace::ev_loop_map
+                || e == zlink::wake_trace::ev_loop_turn_begin
+                || e == zlink::wake_trace::ev_loop_run_for_enter
+                || e == zlink::wake_trace::ev_kevent_enter)
+                loop_threads.insert (recs[i].thread);
+        }
+        for (std::set<uint32_t>::const_iterator t = loop_threads.begin ();
+             t != loop_threads.end (); ++t) {
+            const ring_rec_t *prev = NULL;
+            const ring_rec_t *best_before = NULL;
+            const ring_rec_t *best_after = NULL;
+            uint64_t best_gap = 0;
+            size_t count = 0;
+            for (size_t i = first; i < recs.size (); ++i) {
+                if (recs[i].thread != *t)
+                    continue;
+                ++count;
+                if (prev && recs[i].ns - prev->ns >= best_gap) {
+                    best_gap = recs[i].ns - prev->ns;
+                    best_before = prev;
+                    best_after = &recs[i];
+                }
+                prev = &recs[i];
+            }
+            if (!best_before)
+                continue;
+            append (&out,
+                    "WAKE_LOOP_GAP thread=%x records=%zu gap_ms=%.3f "
+                    "before=%s(a=%llu,b=%llu,c=%llu)@t_us=%.3f "
+                    "after=%s(a=%llu,b=%llu,c=%llu)@t_us=%.3f\n",
+                    *t, count, (double) best_gap / 1e6,
+                    ring_event_name (best_before->event),
+                    (unsigned long long) best_before->a,
+                    (unsigned long long) best_before->b,
+                    (unsigned long long) best_before->c,
+                    (double) (best_before->ns - base) / 1000.0,
+                    ring_event_name (best_after->event),
+                    (unsigned long long) best_after->a,
+                    (unsigned long long) best_after->b,
+                    (unsigned long long) best_after->c,
+                    (double) (best_after->ns - base) / 1000.0);
+        }
     }
     out.append ("WAKE_RING_END\n");
     emit_text (out);
