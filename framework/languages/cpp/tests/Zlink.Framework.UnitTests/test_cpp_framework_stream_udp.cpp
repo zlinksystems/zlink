@@ -6,6 +6,9 @@
 #include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/streams/stream_host_service.hpp"
 #include "runtime/streams/stream_runtime.hpp"
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+#include "../../connector/tests/control_frame_contract.hpp"
+#endif
 
 #include <zlink/framework/contracts/configuration/framework_options.hpp>
 #include <zlink/stream_connector.hpp>
@@ -73,6 +76,12 @@ class reliable_session_t final : public session_t
                             const session_message_context_t &context,
                             const message_t &) override
     {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (context.packet_name == "control.barrier") {
+            co_await stream.write_packet (message_t{}).packet_name ("control.barrier").async ();
+            co_return;
+        }
+#endif
         if (context.packet_name == "Held") {
             held_packet.set_value ();
             co_return;
@@ -309,6 +318,71 @@ void reliable_send (std::string_view scheme,
                   << "; delayed RID resumed: " << resumed << '\n';
         require (!held_dispatched && other_dispatched && resumed,
                  "only the session whose ConnectionReady is delayed must wait");
+        return;
+    }
+    if (contract == "delayed-ready-burst") {
+        using access = zlink::framework::runtime::stream_host_service_test_access_t;
+        namespace wire = control_contract;
+        using boost::asio::ip::tcp;
+        const auto port = std::stoul (endpoint.substr (endpoint.rfind (':') + 1));
+        const tcp::endpoint address (boost::asio::ip::address_v4::loopback (),
+                                     static_cast<std::uint16_t> (port));
+        boost::asio::io_context io;
+        const auto ping = wire::frame ("$zlink.heartbeat.ping");
+        const auto pong = wire::frame ("$zlink.heartbeat.pong");
+        auto first = std::make_shared<std::promise<void>> ();
+        auto first_ready = first->get_future ();
+        auto deferred = std::make_shared<std::promise<zlink::monitor_event_t>> ();
+        auto ready = deferred->get_future ();
+        (void) access::observe_shutdown (
+          host, {.defer_connection_ready = [first, deferred] (const auto &event) mutable {
+              if (first) {
+                  std::exchange (first, nullptr)->set_value ();
+                  return false;
+              }
+              if (!deferred)
+                  return false;
+              std::exchange (deferred, nullptr)->set_value (event);
+              return true;
+          }});
+        tcp::socket independent (io);
+        independent.connect (address);
+        require (first_ready.wait_for (2s) == std::future_status::ready,
+                 "observe connection 1 Ready");
+        const auto check_independent = [&] {
+            boost::asio::write (independent, boost::asio::buffer (ping));
+            const auto [error, response] = wire::read_server_frame (independent);
+            require (!error && response == pong, "connection 1 must return an empty pong");
+        };
+        check_independent ();
+
+        tcp::socket delayed (io);
+        delayed.connect (address);
+        require (ready.wait_for (2s) == std::future_status::ready, "delay connection 2 Ready");
+
+        constexpr unsigned ping_count = 100;
+        std::vector<std::uint8_t> burst;
+        burst.reserve (ping_count * ping.size ());
+        for (unsigned i = 0; i < ping_count; ++i)
+            burst.insert (burst.end (), ping.begin (), ping.end ());
+        boost::asio::write (delayed, boost::asio::buffer (burst));
+        check_independent ();
+        for (unsigned i = 0; i < ping_count; ++i) {
+            const auto [error, response] = wire::read_server_frame (delayed);
+            if (error == boost::asio::error::eof || error == boost::asio::error::connection_reset)
+                throw std::runtime_error ("connection 2 disconnected after " + std::to_string (i)
+                                          + " pongs: " + error.message ());
+            if (error)
+                throw std::runtime_error ("connection 2 pong read failed: " + error.message ());
+            require (response == pong, "connection 2 must return each empty pong in wire order");
+        }
+        const auto barrier = wire::barrier ();
+        boost::asio::write (delayed, boost::asio::buffer (barrier));
+        access::deliver_core_monitor_event (host, ready.get ());
+        const auto [error, response] = wire::read_server_frame (delayed);
+        require (!error && response == barrier,
+                 "connection 2 must dispatch the barrier after Ready");
+        host.stop ();
         return;
     }
 #endif
@@ -626,6 +700,7 @@ int main (int argc, char **argv)
         if (argc == 2
             && (std::string_view (argv[1]) == "unreliable-contract"
                 || std::string_view (argv[1]) == "delayed-ready"
+                || std::string_view (argv[1]) == "delayed-ready-burst"
                 || std::string_view (argv[1]) == "unknown-route")) {
             reliable_send ("tcp", "", "", false, argv[1]);
             return 0;

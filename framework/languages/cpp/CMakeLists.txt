@@ -2694,6 +2694,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_stream_udp PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
+    target_include_directories(test_cpp_framework_stream_udp PRIVATE
+      ${CMAKE_CURRENT_LIST_DIR}/connector/core/src)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_stream_unknown_route
       COMMAND test_cpp_framework_stream_udp unknown-route
@@ -2703,6 +2705,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_stream_delayed_connection_ready
       COMMAND test_cpp_framework_stream_udp delayed-ready
+      LABELS "framework-unit;framework-contract;stream;stream-session"
+      TIER contract
+      TIMEOUT 30)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_stream_delayed_connection_ready_burst
+      COMMAND test_cpp_framework_stream_udp delayed-ready-burst
       LABELS "framework-unit;framework-contract;stream;stream-session"
       TIER contract
       TIMEOUT 30)
