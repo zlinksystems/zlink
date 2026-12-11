@@ -153,7 +153,27 @@ void test_udp_keys_are_write_only ()
       stream, ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY, NULL, 0));
     test_context_socket_close_zero_linger (stream);
 }
-#else
+#endif
+
+void test_udp_max_connections_unavailable ()
+{
+    void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
+    int max_connections = 10000;
+    size_t size = sizeof max_connections;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_NOT_SUPPORTED,
+      zlink_set_stream_option (stream, ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS,
+                               &max_connections, sizeof max_connections));
+    TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_NOT_SUPPORTED,
+      zlink_get_stream_option (stream, ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS,
+                               &max_connections, &size));
+    TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
+    test_context_socket_close_zero_linger (stream);
+}
+
+#ifndef ZLINK_HAVE_UDP
 const zlink_stream_option_t udp_options[] = {
   ZLINK_STREAM_OPT_UDP_PRIVATE_KEY,
   ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY,
@@ -213,6 +233,7 @@ int main ()
     RUN_TEST (test_wrong_socket_type);
     RUN_TEST (test_closed_stream);
     RUN_TEST (test_udp_message_info_size);
+    RUN_TEST (test_udp_max_connections_unavailable);
 #ifdef ZLINK_HAVE_UDP
     RUN_TEST (test_missing_routing_id);
     RUN_TEST (test_terminated_context);

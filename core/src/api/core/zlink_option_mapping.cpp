@@ -132,6 +132,10 @@ int map_dealer_option (zlink_dealer_option_t option_)
 
 int map_stream_option (zlink_stream_option_t option_)
 {
+    if (option_ == ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS) {
+        errno = ENOTSUP;
+        return -1;
+    }
     const option_descriptor_t *descriptor = lookup_option_descriptor (stream_option_table, option_);
     if (!descriptor)
         return -1;
