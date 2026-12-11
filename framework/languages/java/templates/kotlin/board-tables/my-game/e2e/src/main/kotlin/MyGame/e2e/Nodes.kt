@@ -213,8 +213,12 @@ class Nodes(
     }
 
     fun replace(id: String) {
-        requireNotNull(nodes.remove(id)).cleanup()
+        stop(id)
         startNode(id)
+    }
+
+    fun stop(id: String) {
+        requireNotNull(nodes.remove(id)).cleanup()
     }
 
     override fun close() {

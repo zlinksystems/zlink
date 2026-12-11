@@ -1,3 +1,4 @@
+import { NODE_MAX_TIMER_DELAY_MS } from '../../execution/deadline-timer';
 import type { ServiceActorRouteFence } from '../../foundation/service-stateful-wire-codec';
 import type { MeshOperationSubmission } from '../mesh-completion-table';
 import type { RequestRuntime } from '../../foundation/request-runtime';
@@ -164,7 +165,6 @@ const MULTIPART_PACKET_NAME = SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME;
 const MULTIPART_CONTENT_TYPE = SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE;
 const MAX_DRAIN_RECORDS = 64;
 /** The longest single timer delay Node accepts. */
-const MESH_BACKEND_MAINTENANCE_MAX_DELAY_MS = 2 ** 31 - 1;
 // Spec 08 §4.2 bounds the combined turn. Raw gets one equal share; stateful
 // can use the remaining turn, including time the raw registry did not consume.
 const MESH_BACKEND_RAW_MAINTENANCE_SHARE = 1 / 2;
@@ -1982,7 +1982,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       // overdue work within a time budget, so the next deadline can already be past (#5357).
       this.maintenanceTimer = setTimeout(
         this.onMaintenance,
-        Math.min(MESH_BACKEND_MAINTENANCE_MAX_DELAY_MS, Math.max(0, Math.ceil(dueMs - nowMs)))
+        Math.min(NODE_MAX_TIMER_DELAY_MS, Math.max(0, Math.ceil(dueMs - nowMs)))
       );
       this.maintenanceDueMs = dueMs;
     }
@@ -3198,7 +3198,8 @@ export function requestFailureResult(error: unknown): RawServiceRequestResult {
         failure.operation === 'request'
           ? failure.result
           : submitToRequestResult(failure.result, failure.phase),
-      failureCode: 0
+      failureCode: 0,
+      cause: failure
     };
   }
   //  requestProtocolError(16): the schema terminal-failure-integrity rule

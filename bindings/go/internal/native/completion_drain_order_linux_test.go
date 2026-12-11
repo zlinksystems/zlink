@@ -35,8 +35,8 @@ func TestWritableResubmitsOnlyAfterNoData(t *testing.T) {
 			if got := completiontest.Trace(); got != want {
 				t.Fatalf("native call order = %q, want %q (W: WRITABLE, Q: REQUEST, N: NO_DATA, S/R: resubmit)", got, want)
 			}
-			if drained.processed != 2 || drained.requestCompletions != 1 {
-				t.Fatalf("first drain = %+v, want two original completions and one request", drained)
+			if drained.processed != 2 {
+				t.Fatalf("first drain = %+v, want the original WRITABLE and REQUEST records", drained)
 			}
 			if !second.settled || second.err != nil {
 				t.Fatalf("second queued completion was not delivered: settled=%v err=%v", second.settled, second.err)
@@ -48,7 +48,7 @@ func TestWritableResubmitsOnlyAfterNoData(t *testing.T) {
 				default:
 				}
 				drained, err = owner.drain(true)
-				if err != nil || drained.processed != 1 || drained.requestCompletions != 1 {
+				if err != nil || drained.processed != 1 {
 					t.Fatalf("next drain = (%+v, %v), want the retry's one REQUEST completion", drained, err)
 				}
 			}

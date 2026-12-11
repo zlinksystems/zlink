@@ -18,8 +18,8 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         return RentFromPool(PoolState.Held);
     }
 
-    // Pool-aware adoption used by the routed single-part receive fast path,
-    // where Message lifetime is bounded by the immediate caller scope.
+    // The receiving envelope owns the wrapper until its cleanup drops the
+    // reference and returns it through DisposeNativeOwned.
     internal static Message AdoptNativeFromPool(ref ZlinkMsg source)
     {
         var result = RentFromPool(PoolState.Held);
@@ -27,15 +27,6 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         result.IsValid = true;
         result._knownSize = -1;
         source = default;
-        return result;
-    }
-
-    // Adopts a native frame for an owning envelope (STREAM packet); the
-    // envelope's cleanup, not a public Dispose, returns the wrapper to the pool.
-    internal static Message MoveFromNativeForOwner(ref ZlinkMsg source)
-    {
-        var result = MoveFromNative(ref source);
-        result._poolState = PoolState.Held;
         return result;
     }
 

@@ -193,6 +193,7 @@ class World
         const auto name = tables_.at (id)->config_name;
         tables_[id] = start_node (name, "table", true).first;
     }
+    void stop_table (const std::string &id) { stop_node (*tables_.at (id)); }
     void close ()
     {
         std::vector<std::string> failures;

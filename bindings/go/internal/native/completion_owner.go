@@ -469,8 +469,7 @@ func (o *completionOwner) releasePublic(poller *Poller) {
 }
 
 type completionDrainResult struct {
-	processed          int
-	requestCompletions int
+	processed int
 }
 
 type earlyWritableRecord struct {
@@ -574,7 +573,6 @@ func (o *completionOwner) drain(waitForPublish bool) (completionDrainResult, err
 				entry.waitSettled()
 			}
 			o.unregister(entry)
-			drained.requestCompletions++
 		} else if entry != nil && terminal {
 			o.unregister(entry)
 		} else {

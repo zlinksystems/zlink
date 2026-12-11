@@ -2,6 +2,7 @@
 
 #include "utils/precompiled.hpp"
 #include "core/socket_poller.hpp"
+#include "core/poller_test_hook.hpp"
 #include "core/mailbox.hpp"
 #include "utils/err.hpp"
 #include "utils/polling_util.hpp"
@@ -300,10 +301,15 @@ int zlink::socket_poller_t::rebuild ()
 
         mailbox_t *const mailbox =
           static_cast<mailbox_t *> (it->socket->get_mailbox ());
-        if (mailbox->acquire_poller_notification ()) {
-            it->primary_notification = true;
-            continue;
+        {
+            // Serialize the transfer of primary ACK ownership with EVENTS.
+            socket_lifecycle_coordinator_t &lifecycle = it->socket->lifecycle_coordinator ();
+            const socket_public_api_lock_scope_t turn (
+              lifecycle, !lifecycle.public_api_sync_owned_by_current_thread ());
+            it->primary_notification = mailbox->acquire_poller_notification ();
         }
+        if (it->primary_notification)
+            continue;
 
         if (!ensure_socket_signaler () || !_socket_signaler->valid ()) {
             const int saved_errno = errno ? errno : EMFILE;
@@ -357,6 +363,7 @@ int zlink::socket_poller_t::rebuild ()
                   static_cast<mailbox_t *> (it->socket->get_mailbox ())->get_fd ();
                 _pollfds[item_nbr].events = POLLIN;
                 _pollfds[item_nbr].revents = 0;
+                it->pollfd_index = item_nbr;
                 item_nbr++;
             } else {
                 _pollfds[item_nbr].fd = it->fd;
@@ -404,12 +411,10 @@ int zlink::socket_poller_t::rebuild ()
                     continue;
                 if (!it->primary_notification)
                     continue;
-                const zlink::fd_t notify_fd =
-                  static_cast<mailbox_t *> (it->socket->get_mailbox ())->get_fd ();
-                FD_SET (notify_fd, _pollset_in.get ());
-                if (_max_fd < notify_fd)
-                    _max_fd = notify_fd;
-
+                it->fd = static_cast<mailbox_t *> (it->socket->get_mailbox ())->get_fd ();
+                FD_SET (it->fd, _pollset_in.get ());
+                if (_max_fd < it->fd)
+                    _max_fd = it->fd;
             }
             //  Else, the poll item is a raw file descriptor. Convert the poll item
             //  events to the appropriate fd_sets.
@@ -523,16 +528,10 @@ int zlink::socket_poller_t::collect_socket_event (item_t &item_, event_t *event_
         return 0;
 
     uint32_t events;
-    mailbox_t *const mailbox =
-      static_cast<mailbox_t *> (item_.socket->get_mailbox ());
-    const bool consume_primary_signaler =
-      item_.primary_notification
-      || (item_.secondary_notification
-          && !mailbox->has_primary_poller_notification ());
     const int get_events_rc = item_.socket->get_events_for_poller (
       item_.events, &events,
       _output_readiness == transport_output_readiness,
-      consume_primary_signaler);
+      item_.primary_notification);
     if (get_events_rc == -1) {
         return -1;
     }
@@ -578,6 +577,29 @@ int zlink::socket_poller_t::check_socket_events (zlink::socket_poller_t::event_t
 }
 
 #if defined ZLINK_POLL_BASED_ON_POLL
+void zlink::socket_poller_t::acknowledge_primary_notifications ()
+#elif defined ZLINK_POLL_BASED_ON_SELECT
+void zlink::socket_poller_t::acknowledge_primary_notifications (fd_set &inset_)
+#endif
+#if defined ZLINK_POLL_BASED_ON_POLL || defined ZLINK_POLL_BASED_ON_SELECT
+{
+    for (const item_t &item : _items) {
+        // A registration that already reported its final POLLERR is not in this
+        // wait's descriptor set, so it has no current result to acknowledge.
+        if (!item.primary_notification || !waits_on (item))
+            continue;
+#if defined ZLINK_POLL_BASED_ON_POLL
+        if (!(_pollfds[item.pollfd_index].revents & POLLIN))
+#else
+        if (!FD_ISSET (item.fd, &inset_))
+#endif
+            continue;
+        static_cast<mailbox_t *> (item.socket->get_mailbox ())->drain_primary_signaler ();
+    }
+}
+#endif
+
+#if defined ZLINK_POLL_BASED_ON_POLL
 int zlink::socket_poller_t::check_events (zlink::socket_poller_t::event_t *events_, int n_events_)
 #elif defined ZLINK_POLL_BASED_ON_SELECT
 int zlink::socket_poller_t::check_events (zlink::socket_poller_t::event_t *events_,
@@ -590,8 +612,7 @@ int zlink::socket_poller_t::check_events (zlink::socket_poller_t::event_t *event
     int found = 0;
     for (items_t::iterator it = _items.begin (), end = _items.end ();
          it != end && found < n_events_; ++it) {
-        //  The poll item is a 0MQ socket. Retrieve pending events
-        //  using the ZLINK_INTERNAL_OPT_EVENTS socket option.
+        // Socket readiness is logical, independent of the descriptor result.
         if (it->socket) {
             const int socket_event = collect_socket_event (*it, &events_[found]);
             if (socket_event == -1)
@@ -748,15 +769,29 @@ int zlink::socket_poller_t::wait (zlink::socket_poller_t::event_t *events_,
 
         //  Wait for events. A signal ends only this system wait; the loop
         //  resumes it with what is left of the original deadline.
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
+        test_poller_phase (poller_test_phase_t::before_kernel_wait);
+#endif
         const int rc = poll (_pollfds, _pollset_size, timeout);
         if (rc == -1)
             errno_assert (errno == EINTR);
         else {
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
+            if (rc > 0)
+                test_poller_phase (poller_test_phase_t::before_primary_ack);
+#endif
             if (_socket_signaler_pollfd_index >= 0
                 && (_pollfds[_socket_signaler_pollfd_index].revents & POLLIN))
                 drain_socket_signaler ();
 
-            //  Check for the events.
+            if (rc > 0) {
+                acknowledge_primary_notifications ();
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
+                test_poller_phase (poller_test_phase_t::after_primary_ack);
+#endif
+            }
+
+            // Recheck readiness after ACK, including after a successful poll(0).
             const int found = check_events (events_, n_events_);
             if (found) {
                 if (found > 0)
@@ -839,7 +874,10 @@ int zlink::socket_poller_t::wait (zlink::socket_poller_t::event_t *events_,
                 && FD_ISSET (_socket_signaler->get_fd (), inset.get ()))
                 drain_socket_signaler ();
 
-            //  Check for the events.
+            if (rc > 0)
+                acknowledge_primary_notifications (*inset.get ());
+
+            // Recheck readiness after ACK, including after a zero-timeout select.
             const int found = check_events (events_, n_events_, *inset.get (),
                                             *outset.get (), *errset.get ());
             if (found) {

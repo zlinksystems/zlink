@@ -10,16 +10,29 @@ zlink_sample_configure_port_pool kotlin
 cd "$ROOT_DIR"
 
 SCENARIO=all
+TEST_SE_OWNER=0
+TEST_HOLD_D1_SOURCE_LEAVE=0
 G4_CHILD=0; G4_PROVEN=0; B8_CHILD=0; B8_PROVEN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --g4-child) G4_CHILD=1 ;;
     --b8-child) B8_CHILD=1 ;;
+    --test-se-owner) TEST_SE_OWNER=1 ;;
+    --test-hold-d1-source-leave) TEST_HOLD_D1_SOURCE_LEAVE=1 ;;
     full|all) SCENARIO=all ;;
     *) SCENARIO="$1" ;;
   esac
   shift
 done
+if [[ "$TEST_SE_OWNER" == 1 && "$SCENARIO" != ZW-D1 ]]; then
+  echo "Forced SE ownership requires a targeted ZW-D1 run." >&2
+  exit 2
+fi
+if [[ "$TEST_HOLD_D1_SOURCE_LEAVE" == 1 && "$TEST_SE_OWNER" != 1 ]]; then
+  echo "ZW-D1 source leave injection requires forced SE ownership." >&2
+  exit 2
+fi
+
 selected() { [[ "$SCENARIO" == all || ",${SCENARIO}," == *",$1,"* ]]; }
 
 if [[ "$G4_CHILD" == 0 ]] && selected ZW-G4; then
@@ -41,6 +54,10 @@ fi
 
 RUN_DIR="$(mktemp -d)"; chmod 0700 "$RUN_DIR"
 LOG_DIR="$RUN_DIR/logs"; CONFIG_DIR="$RUN_DIR/config"; mkdir -p "$LOG_DIR" "$CONFIG_DIR"
+d1_source_leave_file=""
+if [[ "$TEST_HOLD_D1_SOURCE_LEAVE" == 1 ]]; then
+  d1_source_leave_file="$RUN_DIR/d1-source-leave"
+fi
 zlink_sample_init_framework_roles
 pids=(); redis_container_id=""; declare -A node_pid
 
@@ -74,6 +91,12 @@ write_server_config() {
     echo "sample.subscriber-only=$subscriber"; echo "sample.disable-bots=$disable_bots"
     echo "sample.allow-empty-zone-set=$allow_empty"; echo "sample.fault-tick-zone=$fault"
     echo "sample.mesh-advertise-host=$advertise"
+    if [[ "$TEST_SE_OWNER" == 1 && "$node" == zone-node-1 ]]; then
+      echo "sample.test-zone-claim=zone-se"
+    fi
+    if [[ -n "$d1_source_leave_file" && "$node" == zone-node-2 ]]; then
+      echo "sample.test-d1-source-leave-file=$d1_source_leave_file"
+    fi
   } >"$path"; chmod 0600 "$path"
 }
 write_server_config "$CONFIG_DIR/zone-node-1.properties" zone zone-node-1 "$mesh1" 0 false false false '*'
@@ -167,6 +190,9 @@ client_config() {
     echo "sample.ops-endpoint=tcp://127.0.0.1:${ops_stream}"
     echo "sample.scenarios=$id"; echo "sample.stream-trace=$( [[ "${ZLINK_JAVA_STREAM_TRACE:-}" == "1" ]] && echo true || echo false )"
     echo "sample.fault-arm-file=$RUN_DIR/b8-block-command-44"
+    if [[ "$id" == ZW-D1 && -n "$d1_source_leave_file" ]]; then
+      echo "sample.test-d1-source-leave-file=$d1_source_leave_file"
+    fi
   } >"$path"; chmod 0600 "$path"; echo "$path"
 }
 run_client() { local id=$1 config; config="$(client_config "$id")"; "$CLIENT_BIN" --config "$config" 2>&1 | tee -a "$LOG_DIR/client.log"; return "${PIPESTATUS[0]}"; }
@@ -201,7 +227,11 @@ if selected ZW-G2 && [[ "$G4_CHILD" == 0 ]]; then
   start zone-node-1 "$SERVER_BIN" --config "$CONFIG_DIR/zone-node-1.properties"
 else
   start zone-node-1 "$SERVER_BIN" --config "$CONFIG_DIR/zone-node-1.properties"
-  wait_log zone-node-1 topology=ready 1 900
+  ready_pattern=topology=ready
+  if [[ "$TEST_SE_OWNER" == 1 ]]; then
+    ready_pattern='topology=ready node=zone-node-1 zones=zone-se'
+  fi
+  wait_log zone-node-1 "$ready_pattern" 1 900
   start zone-node-2 "$SERVER_BIN" --config "$CONFIG_DIR/zone-node-2.properties"
 fi
 wait_log zone-node-1 topology=ready 1 900; wait_log zone-node-2 topology=ready 1 900

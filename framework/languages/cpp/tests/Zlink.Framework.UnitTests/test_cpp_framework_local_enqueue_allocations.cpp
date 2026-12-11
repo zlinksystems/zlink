@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/stateful_object_sync.hpp"
+#include "../support/location_runtime_mesh_host_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "allocation_counter.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
@@ -52,6 +53,46 @@ namespace
 {
 namespace fw = zlink::framework;
 namespace host = fw::runtime::host;
+
+struct counted_callback_t
+{
+    int &copies;
+    int &calls;
+
+    counted_callback_t (int &copies_, int &calls_) : copies (copies_), calls (calls_) {}
+    counted_callback_t (const counted_callback_t &other) :
+        copies (other.copies), calls (other.calls)
+    {
+        ++copies;
+    }
+    counted_callback_t (counted_callback_t &&) noexcept = default;
+
+    void operator() () const { ++calls; }
+};
+
+TEST (LocalEnqueueAllocations, MeshApplicationRejectionDoesNotCopyTerminalCallbacks)
+{
+    host::ready_record_t owner;
+    owner.owner_kind = host::owner_kind_t::actor;
+    host::receive_record_t record;
+    record.kind = host::record_kind_t::actor_request;
+    int terminal_copies = 0;
+    int settled = 0;
+    int entry_copies = 0;
+    int entered = 0;
+    record.complete_stateful_dispatch = counted_callback_t (terminal_copies, settled);
+    record.before_application_handler = counted_callback_t (entry_copies, entered);
+
+    const auto allocations = fw::tests::count_allocations ([&] {
+        fw::runtime::mesh_node_host_service_test_access_t::reject_application (owner, record);
+    });
+    std::fprintf (stderr, "terminal_copies=%d entry_copies=%d dispatch_new=%zu\n", terminal_copies,
+                  entry_copies, allocations);
+    EXPECT_EQ (settled, 1);
+    EXPECT_EQ (entered, 0);
+    EXPECT_EQ (terminal_copies, 0);
+    EXPECT_EQ (entry_copies, 0);
+}
 
 bool within_allocation_budget (const fw::tests::allocation_measurement_t &cost,
                                const fw::tests::allocation_measurement_t &budget)
