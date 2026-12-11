@@ -172,12 +172,6 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
 
     private static void SendChannel(IDealerSocket dealer, string value)
     {
-        using var head = ZLinkServiceWireCodec.EncodeApplicationMessage(
-            ServiceWireConstants.Command.ChannelSend,
-            0,
-            ChannelName,
-            false
-        );
         var envelope = new ZLinkEnvelopeHeader(
             ZLinkMessageKind.Command,
             ChannelName,
@@ -192,9 +186,17 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         var parts = ZLinkEnvelopeCodec.EncodeParts(envelope, new Order(value), typeof(Order), null);
         try
         {
-            using var payload =
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(parts);
-            dealer.Send().Message(head).Message(payload).Submit();
+            var wire = ZLinkManagedMeshNode.CreateApplicationWire(
+                ServiceWireConstants.Command.ChannelSend, 0, ChannelName, parts, default
+            );
+            try
+            {
+                dealer.Send().Messages(wire).Submit();
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(wire);
+            }
         }
         finally
         {
@@ -433,13 +435,11 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
                 return false;
             if (
                 hold is null
-                && ZLinkServiceWireCodec.TryDecodePrefix(
-                    result.FirstPart().AsReadOnlySpan(),
-                    out var command,
-                    out _,
-                    out _
+                && ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    result.FirstPart().AsReadOnlySpan(), result.Parts.Count, out var wire, out _,
+                    result.Parts.Count == 2 ? result.Parts[1].Size : null
                 )
-                && command == ServiceWireConstants.Command.ChannelSend
+                && wire.ChannelSend is not null
             )
                 Volatile.Write(ref _readCurrentData, true);
             if (hold is not null && result.RoutingId == peer)

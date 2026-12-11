@@ -192,6 +192,27 @@ internal static class ZLinkEnvelopeCodec
         ref IReadOnlyList<Message> parts, ReadOnlyMemory<byte> encodedMetadata
     )
     {
+        var header = ProjectRouteMetadata(parts, encodedMetadata);
+        if (header is null)
+            return null;
+        var projected = parts.ToArray();
+        var encoded = Message.From(header.ToByteArray());
+        projected[0] = encoded;
+        parts = projected;
+        return encoded;
+    }
+
+    internal static long MeasureRouteMetadataSizeDelta(
+        IReadOnlyList<Message> parts, ReadOnlyMemory<byte> encodedMetadata
+    ) =>
+        ProjectRouteMetadata(parts, encodedMetadata) is { } header
+            ? header.CalculateSize() - parts[0].Size
+            : 0;
+
+    private static ProtoChannelHeader? ProjectRouteMetadata(
+        IReadOnlyList<Message> parts, ReadOnlyMemory<byte> encodedMetadata
+    )
+    {
         if (encodedMetadata.IsEmpty)
             return null;
         if (!ZLinkMeshMetadataCodec.TryDecode(encodedMetadata.Span, out var metadata))
@@ -202,11 +223,7 @@ internal static class ZLinkEnvelopeCodec
         var header = ProtoChannelHeader.Parser.ParseFrom(parts[0].AsReadOnlySpan());
         header.Metadata.Clear();
         WriteMetadata(header, metadata.Values);
-        var projected = parts.ToArray();
-        var encoded = Message.From(header.ToByteArray());
-        projected[0] = encoded;
-        parts = projected;
-        return encoded;
+        return header;
     }
 
     public static Message EncodeHeader(ZLinkEnvelopeHeader header) =>

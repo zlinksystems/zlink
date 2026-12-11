@@ -1,4 +1,5 @@
 using Google.Protobuf;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -109,6 +110,34 @@ internal static partial class ZLinkServiceWireCodec
                 },
             };
         return EncodeApplicationRecord(wire, payloadBytes);
+    }
+
+    internal static long MeasureSpotMessageFollowEncodedBytes(
+        bool request,
+        MeshOperationId operation,
+        string sourceSpot,
+        string targetSpot,
+        ulong targetSpotGeneration,
+        RoutingId targetNode,
+        ulong targetGeneration,
+        ulong authorityGeneration,
+        ulong leaseGeneration,
+        byte hop,
+        IReadOnlyList<Message> parts,
+        ReadOnlyMemory<byte> metadata
+    )
+    {
+        var payloadBytes = checked(
+            ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts)
+            + ZLinkEnvelopeCodec.MeasureRouteMetadataSizeDelta(parts, metadata)
+        );
+        // Admission precedes allocation of the outgoing request correlation.
+        var head = EncodeSpotRecord(
+            request, request ? (ulong)ServiceWireValidator.BOUNDS.signed64Max : 0,
+            operation, sourceSpot, targetSpot, targetSpotGeneration, targetNode, targetGeneration,
+            authorityGeneration, leaseGeneration, hop, payloadBytes
+        );
+        return checked(head.LongLength + payloadBytes);
     }
 
     internal static byte[] EncodeActorRecord(

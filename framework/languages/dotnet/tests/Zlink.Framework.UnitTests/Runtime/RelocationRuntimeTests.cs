@@ -2517,6 +2517,12 @@ public sealed partial class RelocationRuntimeTests
                 }
             )
         );
+        using var channelHeader = ZLinkEnvelopeCodec.EncodeHeader(
+            new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Request, "Follow", "mesh",
+                ZLinkEnvelopeCodec.DefaultContentType, "1", null, null, null, null
+            )
+        );
         using var empty = new Message();
         var fixedBytes = ZLinkServiceWireCodec.MeasureSpotMessageFollowEncodedBytes(
             request: true,
@@ -2529,7 +2535,7 @@ public sealed partial class RelocationRuntimeTests
             8,
             4,
             1,
-            [empty],
+            [channelHeader, empty],
             metadata
         );
         using var payload = new Message(checked((int)(byteCapacity - fixedBytes)));
@@ -2544,10 +2550,19 @@ public sealed partial class RelocationRuntimeTests
             8,
             4,
             1,
-            [payload],
+            [channelHeader, payload],
             metadata
         );
 
+        IReadOnlyList<Message> encodedParts = [channelHeader, payload];
+        using var attached = ZLinkEnvelopeCodec.AttachRouteMetadata(ref encodedParts, metadata);
+        Assert.NotNull(attached);
+        var multipartBytes = ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(encodedParts);
+        var head = ZLinkServiceWireCodec.EncodeSpotRecord(
+            true, (ulong)ServiceWireValidator.BOUNDS.signed64Max, new(1, 2), "source-spot", "target-spot",
+            5, RoutingId.From("target-node"), 12, 8, 4, 1, multipartBytes
+        );
+        Assert.Equal(head.LongLength + multipartBytes, encodedBytes);
         Assert.Equal(byteCapacity, encodedBytes);
         Assert.True(messageFollow.TryAcquire(encodedBytes, out var lease));
         Assert.Equal((1, encodedBytes), messageFollow.AdmissionSnapshot());

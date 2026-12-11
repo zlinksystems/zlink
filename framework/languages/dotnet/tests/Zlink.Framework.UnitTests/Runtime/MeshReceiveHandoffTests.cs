@@ -740,8 +740,11 @@ public sealed class MeshReceiveHandoffTests
                     return false;
                 var header = result.Parts[0].AsReadOnlySpan();
                 if (
-                    ZLinkServiceWireCodec.TryDecodePrefix(header, out var command, out _, out _)
-                    && command
+                    ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                        header, result.Parts.Count, out var record, out _,
+                        result.Parts.Count == 2 ? result.Parts[1].Size : null
+                    )
+                    && (ServiceWireConstants.Command)record.CommandCase
                         == (
                             channelRequests
                                 ? ServiceWireConstants.Command.ChannelRequest
@@ -749,8 +752,7 @@ public sealed class MeshReceiveHandoffTests
                         )
                 )
                 {
-                    // The service wire packs payload into this frame. Match its
-                    // NodeSend ordinal; the handler checks the decoded marker.
+                    // Match the ingress ordinal; the handler checks the decoded marker.
                     var ordinal = Interlocked.Increment(ref _nodeSends);
                     if (ordinal == 1)
                         FirstReceived.TrySetResult(Environment.CurrentManagedThreadId);

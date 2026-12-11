@@ -72,7 +72,7 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
             PerCallAllocation.MinWindow(
                 () =>
                 {
-                    using var head = ZLinkServiceWireCodec.EncodeApplicationMessage(
+                    using var head = ServiceWireV1FixtureCodec.EncodeApplicationMessage(
                         command,
                         correlation,
                         "bench",
@@ -93,7 +93,7 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
             PerCallAllocation.MinWindow(
                 () =>
                 {
-                    using var head = ZLinkServiceWireCodec.EncodeReplyMessage(1, 0, 0);
+                    using var head = ServiceWireV1FixtureCodec.EncodeReplyMessage(1, 0, 0);
                 },
                 WindowCalls,
                 warmup: Iterations
@@ -107,61 +107,16 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
     [InlineData(22)]
     [InlineData(24)]
     [InlineData(25)]
-    public void StatefulWireAvoidsGeneratedObjectGraphAllocations(int commandId)
+    public void FrozenV1StatefulWireAvoidsGeneratedObjectGraphAllocations(int commandId)
     {
-        var command =
-            (Systems.Zlink.Framework.Runtime.Protocol.ServiceWireConstants.Command)commandId;
-        var rid = RoutingId.From("dst");
-        var actor = new ActorRef("target", 5, "mesh", rid);
-        byte[] encoded = [];
-        void Encode()
-        {
-            encoded =
-                commandId < 24
-                    ? Zlink.Framework.Runtime.Service.ZLinkServiceWireCodec.EncodeSpot(
-                        command,
-                        commandId == 22 ? 1UL : 0,
-                        new(2, 3),
-                        "source",
-                        "target",
-                        5,
-                        rid,
-                        6,
-                        7,
-                        8,
-                        false
-                    )
-                    : Zlink.Framework.Runtime.Service.ZLinkServiceWireCodec.EncodeActor(
-                        command,
-                        commandId == 25 ? 1UL : 0,
-                        new(2, 3),
-                        actor,
-                        rid,
-                        6,
-                        7,
-                        8,
-                        false
-                    );
-        }
-        var encodeBytes =
-            PerCallAllocation.MinWindow(Encode, WindowCalls, warmup: Iterations) / WindowCalls;
-        var decodeBytes =
-            PerCallAllocation.MinWindow(
-                () =>
-                {
-                    if (
-                        !Zlink.Framework.Runtime.Service.ZLinkServiceWireCodec.TryDecodeStateful(
-                            encoded,
-                            "mesh",
-                            out _,
-                            out _
-                        )
-                    )
-                        throw new InvalidOperationException("Invalid stateful fixture.");
-                },
-                WindowCalls,
-                warmup: Iterations
-            ) / WindowCalls;
+        var (encodeTotal, decodeTotal, _, _) = StatefulWireSchemaConformanceTests.MeasureFrozenV1Header(
+            commandId,
+            StatefulWireSchemaConformanceTests.ReadFrozenV1Headers(commandId).First(),
+            WindowCalls,
+            Iterations
+        );
+        var encodeBytes = encodeTotal / WindowCalls;
+        var decodeBytes = decodeTotal / WindowCalls;
         output.WriteLine($"command={commandId}: encode={encodeBytes}, decode={decodeBytes} B/call");
         // Release final: spot decode 112 B, Actor decode 72 B; final
         // encode 616/624/432/592 B for commands 21/22/24/25. Allow 16 B

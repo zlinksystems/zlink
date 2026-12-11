@@ -361,16 +361,8 @@ internal readonly record struct ActorMessageFollowIngress(
     Func<IReadOnlyList<Message>, SubmitResult>? Reply
 )
 {
-    // A stale Actor route is admitted by the follow target before the payload is
-    // materialized. The adapter decodes this envelope only after it accepts the
-    // follow, while the existing Parts property remains available to internal
-    // callers that already own materialized messages.
-    internal ReadOnlyMemory<byte> EncodedPayload { get; init; }
-
-    // The received metadata message remains owned by the synchronous ingress
-    // call. Copy it only after admission so a rejected stale route does not
-    // allocate an application-metadata snapshot.
-    internal Message? ApplicationMetadataSource { get; init; }
+    // The receive turn owns the payload; the follow adapter retains parts after admission.
+    internal ZLinkMultipartPayloadView? PayloadView { get; init; }
     internal EarlyActorRequestAdmission? EarlyAdmission { get; init; }
 }
 

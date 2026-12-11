@@ -135,24 +135,24 @@ public sealed class MessagingHotPathWireTests
         var expected = Convert.FromHexString(goldenHex);
         Assert.Equal(
             expected,
-            ZLinkServiceWireCodec.EncodeApplication(command, correlation, channel, metadata)
+            ServiceWireV1FixtureCodec.EncodeApplication(command, correlation, channel, metadata)
         );
-        using var native = ZLinkServiceWireCodec.EncodeApplicationMessage(
+        using var native = ServiceWireV1FixtureCodec.EncodeApplicationMessage(
             command,
             correlation,
             channel,
             metadata
         );
         Assert.Equal(expected, native.ToArray());
-        Assert.True(ZLinkServiceWireCodec.TryDecodeApplication(expected, out var decoded, out _));
+        Assert.True(ServiceWireV1FixtureCodec.TryDecodeApplication(expected, out var decoded, out _));
         Assert.Equal(channel, decoded.ChannelName);
         Assert.Equal(correlation, decoded.Correlation);
         Assert.Equal(metadata, decoded.HasMetadata);
         for (var length = 0; length < expected.Length; length++)
             Assert.False(
-                ZLinkServiceWireCodec.TryDecodeApplication(expected.AsSpan(0, length), out _, out _)
+                ServiceWireV1FixtureCodec.TryDecodeApplication(expected.AsSpan(0, length), out _, out _)
             );
-        Assert.False(ZLinkServiceWireCodec.TryDecodeApplication([.. expected, 0], out _, out _));
+        Assert.False(ServiceWireV1FixtureCodec.TryDecodeApplication([.. expected, 0], out _, out _));
     }
 
     [Theory]
@@ -174,20 +174,20 @@ public sealed class MessagingHotPathWireTests
         var expected = Convert.FromHexString("5A4D011400FEDCBA9876543210" + fieldsHex);
         Assert.Equal(
             expected,
-            ZLinkServiceWireCodec.EncodeReply(correlation, terminal, failure, tail)
+            ServiceWireV1FixtureCodec.EncodeReply(correlation, terminal, failure, tail)
         );
-        using var native = ZLinkServiceWireCodec.EncodeReplyMessage(
+        using var native = ServiceWireV1FixtureCodec.EncodeReplyMessage(
             correlation,
             terminal,
             failure,
             tail
         );
         Assert.Equal(expected, native.ToArray());
-        Assert.True(ZLinkServiceWireCodec.TryDecodeReply(expected, out var decoded, out _));
+        Assert.True(ServiceWireV1FixtureCodec.TryDecodeReply(expected, out var decoded, out _));
         Assert.Equal(tail, decoded.Tail.ToArray());
         for (var length = 0; length < 21; length++)
             Assert.False(
-                ZLinkServiceWireCodec.TryDecodeReply(expected.AsSpan(0, length), out _, out _)
+                ServiceWireV1FixtureCodec.TryDecodeReply(expected.AsSpan(0, length), out _, out _)
             );
     }
 
@@ -225,10 +225,10 @@ public sealed class MessagingHotPathWireTests
         {
             var correlation = command == ServiceWireConstants.Command.ChannelRequest ? 1UL : 0;
             Assert.ThrowsAny<ArgumentException>(() =>
-                ZLinkServiceWireCodec.EncodeApplication(command, correlation, text, false)
+                ServiceWireV1FixtureCodec.EncodeApplication(command, correlation, text, false)
             );
             Assert.ThrowsAny<ArgumentException>(() =>
-                ZLinkServiceWireCodec.EncodeApplicationMessage(command, correlation, text, false)
+                ServiceWireV1FixtureCodec.EncodeApplicationMessage(command, correlation, text, false)
             );
         }
     }
@@ -246,10 +246,10 @@ public sealed class MessagingHotPathWireTests
     {
         var command = (ServiceWireConstants.Command)commandId;
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeApplication(command, correlation, "bench", false)
+            ServiceWireV1FixtureCodec.EncodeApplication(command, correlation, "bench", false)
         );
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeApplicationMessage(command, correlation, "bench", false)
+            ServiceWireV1FixtureCodec.EncodeApplicationMessage(command, correlation, "bench", false)
         );
     }
 
@@ -267,10 +267,10 @@ public sealed class MessagingHotPathWireTests
     )
     {
         Assert.ThrowsAny<ArgumentException>(() =>
-            ZLinkServiceWireCodec.EncodeReply(correlation, terminal, failure)
+            ServiceWireV1FixtureCodec.EncodeReply(correlation, terminal, failure)
         );
         Assert.ThrowsAny<ArgumentException>(() =>
-            ZLinkServiceWireCodec.EncodeReplyMessage(correlation, terminal, failure)
+            ServiceWireV1FixtureCodec.EncodeReplyMessage(correlation, terminal, failure)
         );
     }
 
@@ -303,7 +303,7 @@ public sealed class MessagingHotPathWireTests
                 null
             );
             Assert.Equal(
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(parts),
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts),
                 direct.ToArray()
             );
         }

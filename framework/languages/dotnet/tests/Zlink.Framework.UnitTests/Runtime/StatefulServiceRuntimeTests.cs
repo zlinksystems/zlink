@@ -408,29 +408,12 @@ public sealed partial class StatefulServiceRuntimeTests
         var nodeRid = RoutingId.From("wire-node");
         const string spotId = "wire-spot";
         const string sourceSpotId = "wire-source";
-        var spot = ZLinkServiceWireCodec.EncodeSpot(
-            ServiceWireConstants.Command.SpotRequest,
-            9,
-            new MeshOperationId(7, 8),
-            sourceSpotId,
-            spotId,
-            10,
-            nodeRid,
-            11,
-            12,
-            13,
-            hasMetadata: true,
-            messageFollowHopCount: 2
+        var spot = ZLinkServiceWireCodec.EncodeSpotRecord(
+            true, 9, new(7, 8), sourceSpotId, spotId, 10, nodeRid, 11, 12, 13, 2, 2
         );
-        Assert.True(
-            ZLinkServiceWireCodec.TryDecodeStateful(
-                spot,
-                "play",
-                out var spotRecord,
-                out var spotError
-            )
-        );
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(spot, 2, out var spotWire, out var spotError, 2));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, spotError);
+        var spotRecord = ZLinkServiceWireCodec.ProjectStateful(spotWire, "play");
         Assert.Equal(9UL, spotRecord.Correlation);
         Assert.Equal(new MeshOperationId(7, 8), spotRecord.OperationId);
         Assert.Equal(sourceSpotId, spotRecord.SourceSpotId);
@@ -438,73 +421,45 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(10UL, spotRecord.TargetSpotGeneration);
         Assert.Equal(13UL, spotRecord.OwnerLeaseGeneration);
         Assert.Equal<byte>(2, spotRecord.MessageFollowHopCount);
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSpot(
-                ServiceWireConstants.Command.SpotRequest,
-                0,
-                new MeshOperationId(7, 8),
-                sourceSpotId,
-                spotId,
-                10,
-                nodeRid,
-                11,
-                12,
-                13,
-                hasMetadata: false
+        Assert.Throws<ArgumentException>(() =>
+            ZLinkServiceWireCodec.EncodeSpotRecord(
+                true, 0, new(7, 8), sourceSpotId, spotId, 10, nodeRid, 11, 12, 13, 0, 2
             )
         );
 
         var actor = new ActorRef("wire-actor", 13, "play", nodeRid);
-        var actorBytes = ZLinkServiceWireCodec.EncodeActor(
-            ServiceWireConstants.Command.ActorSend,
-            0,
-            new MeshOperationId(17, 18),
-            actor,
-            nodeRid,
-            14,
-            15,
-            16,
-            hasMetadata: false
-        );
-        Assert.True(
-            ZLinkServiceWireCodec.TryDecodeStateful(
-                actorBytes,
-                "play",
-                out var actorRecord,
-                out var actorError
-            )
-        );
+        var actorBytes = ZLinkServiceWireCodec.EncodeActorRecord(false, 0, new(17, 18), actor, 14, 15, 16, 2);
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            actorBytes, 2, out var actorWire, out var actorError, 2
+        ));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, actorError);
+        var actorRecord = ZLinkServiceWireCodec.ProjectStateful(actorWire, "play");
         Assert.Equal(actor, actorRecord.TargetActor);
         Assert.Equal(new MeshOperationId(17, 18), actorRecord.OperationId);
         Assert.Equal(14UL, actorRecord.TargetNodeGeneration);
         Assert.Equal(15UL, actorRecord.AuthorityOwnerGeneration);
         Assert.Equal(16UL, actorRecord.OwnerLeaseGeneration);
 
-        var otherNodeRid = RoutingId.From("wire-node-other");
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeActor(
-                ServiceWireConstants.Command.ActorSend,
-                0,
-                new MeshOperationId(17, 19),
-                actor,
-                otherNodeRid,
-                14,
-                15,
-                16,
-                hasMetadata: false
-            )
-        );
+        var forwarded = actorWire.Clone();
+        forwarded.ActorSend.MessageFollowHopCount = 3;
+        forwarded.ActorSend.SourceActor = new() { ActorId = "source-actor", Generation = 23 };
+        var forwardedHead = ZLinkServiceWireCodec.EncodeApplicationRecord(forwarded, 2);
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            forwardedHead, 2, out var forwardedWire, out _, 2
+        ));
+        var forwardedRecord = ZLinkServiceWireCodec.ProjectStateful(forwardedWire, "play");
+        Assert.Equal<byte>(3, forwardedRecord.MessageFollowHopCount);
+        Assert.Equal(("source-actor", 23UL), forwardedRecord.SourceActor);
+        Assert.Equal(actorRecord.OperationId, forwardedRecord.OperationId);
 
-        actorBytes.AsSpan(actorBytes.Length - sizeof(ulong)).Clear();
-        Assert.False(
-            ZLinkServiceWireCodec.TryDecodeStateful(
-                actorBytes,
-                "play",
-                out _,
-                out var zeroLeaseError
-            )
-        );
+        var invalidTarget = actorWire.Clone();
+        invalidTarget.ActorSend.TargetActor.TargetNodeRid = ByteString.Empty;
+        Assert.Throws<ArgumentException>(() => ZLinkServiceWireCodec.EncodeApplicationRecord(invalidTarget, 2));
+
+        actorWire.ActorSend.TargetActor.ExpectedOwnerLeaseGeneration = 0;
+        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            actorWire.ToByteArray(), 2, out _, out var zeroLeaseError, 2
+        ));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, zeroLeaseError);
     }
 
@@ -1549,9 +1504,10 @@ public sealed partial class StatefulServiceRuntimeTests
             admissionCalls++;
             return false;
         });
-        var encodedPayload = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+        using var encodedPayload = Message.From(ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
             new ReadOnlyMemory<byte>[] { new byte[] { 11, 13, 17 } }
-        );
+        ));
+        Assert.True(ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(encodedPayload, out var payloadView));
         var rejected = new ActorMessageFollowIngress(
             source.NodeRid,
             source.NodeGeneration,
@@ -1569,7 +1525,7 @@ public sealed partial class StatefulServiceRuntimeTests
             Reply: null
         )
         {
-            EncodedPayload = encodedPayload,
+            PayloadView = payloadView,
         };
 
         Assert.False(adapter.TryFollow(rejected));
@@ -1585,12 +1541,9 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         ownershipAdapter.SetHandler((_, parts) => ownershipFollower.TryFollow(parts));
         ownershipAdapter.SetAdmission(_ => true);
-        using (var metadataSource = Message.From(new byte[] { 19, 23, 29 }))
-        {
-            var admitted = rejected with { ApplicationMetadataSource = metadataSource };
-
-            Assert.True(ownershipAdapter.TryFollow(admitted));
-        }
+        var admitted = rejected with { ApplicationMetadata = new byte[] { 19, 23, 29 } };
+        Assert.True(ownershipAdapter.TryFollow(admitted));
+        Assert.Equal([11, 13, 17], ownershipFollower.LastPayload);
         Assert.Equal([19, 23, 29], ownershipFollower.LastApplicationMetadata);
     }
 
