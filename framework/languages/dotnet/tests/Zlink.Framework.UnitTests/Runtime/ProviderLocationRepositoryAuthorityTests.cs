@@ -960,6 +960,44 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
+    public async Task OwnerSweepAndAuthorityScanContinuePastAnUnreadableRow()
+    {
+        var provider = new ZLinkInMemoryProviderLocationStore();
+        var repository = new ZLinkProviderLocationRepository(provider);
+        var owner = await ClaimAsync(repository, "scan-owner");
+        var descriptor = Descriptor("scan-node", owner);
+        await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
+        var unreadable = Reservation("aa-corrupt", descriptor, owner);
+        var healthy = Reservation("zz-healthy", descriptor, owner);
+        Assert.IsType<ZLinkObjectReserveResult.Reserved>(await repository.ReserveAsync(unreadable));
+        Assert.IsType<ZLinkObjectReserveResult.Reserved>(await repository.ReserveAsync(healthy));
+
+        var key = ZLinkProviderLocationRepository.AuthorityMetaKey(unreadable.Key);
+        var original = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(key));
+        var corrupt = "{"u8.ToArray();
+        var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(await provider.WriteAsync(
+            new(
+                [new ZLinkStoreCondition.Version(key, original.Value.Version)],
+                [new ZLinkStoreMutation.Put(key, corrupt, null)]
+            )
+        ));
+
+        var unreadableFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            repository.ReadTypedAuthorityAsync(unreadable.Key).AsTask()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DataLost, unreadableFailure.Kind);
+        var page = Assert.IsType<ZLinkAuthorityScanResult.Page>(
+            await repository.ListAuthoritiesAsync("", null, 1)
+        );
+        Assert.Equal(healthy.Key, Assert.Single(page.Value.Items).Key);
+        Assert.Equal(1, await repository.RemoveAllByOwnerAsync(owner));
+        Assert.IsType<ZLinkAuthorityReadResult.Missing>(await repository.ReadAuthorityAsync(healthy.Key));
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(key));
+        Assert.Equal(written.PutVersions[key], retained.Value.Version);
+        Assert.Equal(corrupt, retained.Value.Bytes.ToArray());
+    }
+
+    [Fact]
     public async Task OwnerSweepReleasesEndedLifecycleReservation()
     {
         var repository = new ZLinkProviderLocationRepository(

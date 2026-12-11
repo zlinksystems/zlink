@@ -677,10 +677,10 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 {
                     prior = ZLinkInstanceActivationRecoveryCodec.Decode(savedRoot.Payload.Span);
                 }
-                catch (Exception error) when (error is IOException or ArgumentException)
+                catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException)
                 {
                     throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.ProtocolError,
+                        ZLinkFrameworkErrorKind.DataLost,
                         "Stored Instance activation is invalid.",
                         innerException: error
                     );
@@ -882,7 +882,16 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
             var page = ((ZLinkAuthorityScanResult.Page)scan).Value;
             foreach (var entry in page.Items)
-                await RecoverEntryAsync(entry, cancellationToken).ConfigureAwait(false);
+            {
+                try
+                {
+                    await RecoverEntryAsync(entry, cancellationToken).ConfigureAwait(false);
+                }
+                catch (ZLinkFrameworkException error) when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
+                {
+                    ZLinkLocationStoreFailure.ObserveDataLost(entry.Key, error);
+                }
+            }
             cursor = page.NextCursor;
         } while (cursor is not null);
     }
@@ -894,14 +903,12 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
     {
         var snapshot = entry.Snapshot;
         var status = node.MeshStatus();
-        if (
-            snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot
-            || !ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                snapshot.Payload.Span,
-                out var authority
-            )
-        )
+        if (snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot)
             return;
+        if (!ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority))
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DataLost, "The Instance Spot authority payload is invalid."
+            );
 
         if (
             authority.NodeRid != node.RoutingId
@@ -930,7 +937,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         {
             if (snapshot.ReservedCreation is not { } pending)
                 throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.ProtocolError,
+                    ZLinkFrameworkErrorKind.DataLost,
                     $"Instance Spot '{authority.SpotId}' reservation is incomplete."
                 );
             recovery = new ZLinkInstanceSpotActivationRecoveryPointer(
@@ -973,10 +980,10 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         {
             record = ZLinkInstanceActivationRecoveryCodec.Decode(found.Payload.Span);
         }
-        catch (Exception error) when (error is IOException or ArgumentException)
+        catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException)
         {
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ProtocolError,
+                ZLinkFrameworkErrorKind.DataLost,
                 $"Instance Spot '{authority.SpotId}' activation recovery payload is invalid.",
                 innerException: error
             );
@@ -989,7 +996,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             || record.TargetNodeGeneration != authority.NodeGeneration
         )
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ProtocolError,
+                ZLinkFrameworkErrorKind.DataLost,
                 "The activation recovery root does not match its authority."
             );
         var sourceNodeRid = RoutingId.From(record.SourceNodeRid.Span);
@@ -1011,7 +1018,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             )
         )
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ProtocolError,
+                ZLinkFrameworkErrorKind.DataLost,
                 "The activation recovery application payload is invalid."
             );
         var payload = parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray();
