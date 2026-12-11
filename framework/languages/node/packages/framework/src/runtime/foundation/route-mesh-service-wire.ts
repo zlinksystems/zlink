@@ -16,6 +16,9 @@ import type {
 
 const { InstanceOperationKind, RuntimeState, ObjectRole, StatefulObjectKind, RelocationPolicyKind } =
   zlink.framework.service.v1;
+const helloCommand = serviceWireCase(COMMANDS.hello);
+const admitCommand = serviceWireCase(COMMANDS.admit);
+const updateCommand = serviceWireCase(COMMANDS.update);
 const instanceOperationCommand = serviceWireCase(COMMANDS.instance_spot);
 
 type StatefulCapabilityVector = zlink.framework.service.v1.IStatefulCapabilityVector;
@@ -58,8 +61,8 @@ const applicationCommands = new Set<number>(
   Object.values(COMMANDS).filter((command) => command.layer === 'application')
     .map((command) => command.id)
 );
-type AdmissionCommand = 'hello' | 'admit' | 'update';
-type Admission = zlink.framework.service.v1.IRouteMeshAdmission;
+type AdmissionCommand = typeof helloCommand | typeof admitCommand | typeof updateCommand;
+type Admission = zlink.framework.service.v1.ServiceAdmission.$Properties;
 
 export interface RouteMeshIngressRecord {
   readonly command: number;
@@ -120,9 +123,9 @@ export function encodeRouteMeshAdmission(
   command: number,
   descriptor: ServiceNodeDescriptor
 ): Buffer {
-  const name = command === ServiceWireCommand.hello ? 'hello'
-    : command === ServiceWireCommand.admit ? 'admit'
-    : 'update';
+  const name = command === ServiceWireCommand.hello ? helloCommand
+    : command === ServiceWireCommand.admit ? admitCommand
+    : updateCommand;
   const extension = {
     runtimeState: stateToWire[descriptor.state === 'retiring' ? 'draining' : descriptor.state],
     applicationVersion: descriptor.applicationVersion,
@@ -157,10 +160,10 @@ export function encodeRouteMeshAdmission(
         extension
       }
     }
-  };
+  } satisfies { case_1: { [Field in keyof NonNullable<Admission['case_1']>]: unknown } };
   return encodeServiceRecord(
     name,
-    name === 'hello' ? { wireMajor: CONSTANTS.wireMajor, admission } : { admission }
+    name === helloCommand ? { wireMajor: CONSTANTS.wireMajor, admission } : { admission }
   );
 }
 
@@ -170,9 +173,9 @@ export function routeMeshDescriptor(
 ): ServiceNodeDescriptor {
   const name = wire.command as AdmissionCommand;
   const value = (wire[name] as {
-    admission: { case_1?: { routeMesh: Admission } };
+    admission: Admission;
   }).admission.case_1?.routeMesh;
-  if (value === undefined) throw new ServiceWireProtocolError('Expected a RouteMesh admission.');
+  if (value == null) throw new ServiceWireProtocolError('Expected a RouteMesh admission.');
   const extension = value.extension!;
   return {
     meshName: value.meshName!,
