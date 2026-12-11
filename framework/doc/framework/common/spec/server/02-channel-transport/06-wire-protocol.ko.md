@@ -279,7 +279,7 @@ Service wire는 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `5
 | 28 | `actorJoin` | infrastructure | 선택 | — | Actor가 어느 Spot에 속하는지 나타내는 [Actor membership](../00-foundation/02-glossary.ko.md#actor-membership) proposal |
 | 29 | `actorLeft` | infrastructure | 없음 | — | Actor leave commit |
 | 30 | `relocationReady` | infrastructure | 없음 | — | temporary queue·Restore와 relay 수신 준비 reply |
-| 31 | `relocationData` | infrastructure | 없음 | — | capture 뒤 ingress-hold relay record 전달 |
+| 31 | `relocationData` | infrastructure | 선택 | — | capture 뒤 ingress-hold relay record 전달. 그 record의 application payload가 있으면 payload frame으로 싣는다 |
 | 32 | reserved (`relocationAck`) | — | — | — | 제거된 per-message ACK·numeric high-water command |
 | 33 | `replyRelay` | infrastructure | 선택 | — | terminal completion relay |
 | 34 | `relocationCutover` | infrastructure | 없음 | — | boundary 전 relay 전송 완료를 알리는 one-way control |
@@ -657,7 +657,8 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   재시도하지 않는다. 실패하면 target은 자신의 부분 chunk와 준비 자원을 정리한 뒤 대응하는
   Prepare에 command 53 `relocationFailed`를 reply로 보낸다. source memory에서 capture한 payload는 명시적 실패 전에는 즉시 복원할 수 있다. Relay-ready 뒤 cutover submit 결과나 source를 가리키는 이전 read만으로 source dispatch를 열지 않는다. [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 source `Preserve` fence가 확인되면 보관 작업을 source에서 재개하고, target commit이 확인되면 source로 되돌리지 않는다.
 - Command 31 `relocationData`는 capture 뒤 ingress hold의 application record만 같은 ordered
-  connection으로 운반한다. Saved queue 작업이나 timer는 결코 담지 않으며 그것들은 오직 command
+  connection으로 운반한다. 그 record의 application payload는 다른 command와 같이 payload frame의 raw bytes로 싣고,
+  packet name과 content type은 frozen record의 `payload_descriptor`가 싣는다(`payload-descriptor-frame`, [07 §8](07-service-wire-schema.ko.md#8-생성된-validator)). Saved queue 작업이나 timer는 결코 담지 않으며 그것들은 오직 command
   52 chunk로만 이동한다. Saved queue prefix와 timer를 포함하지 않으며 record별 ACK나
   numeric high-water를 만들지 않는다.
 - Source는 현재 ingress-hold relay prefix 뒤에 command 34 `relocationCutover`를 `[send]`로

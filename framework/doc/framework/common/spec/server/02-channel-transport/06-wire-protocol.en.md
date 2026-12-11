@@ -300,7 +300,7 @@ is diagnostic compatibility text, not a command that is decoded or sent.
 | 28 | `actorJoin` | infrastructure | optional | — | [Actor membership](../00-foundation/02-glossary.en.md#actor-membership) proposal — which Spot the Actor belongs to |
 | 29 | `actorLeft` | infrastructure | none | — | Actor leave commit |
 | 30 | `relocationReady` | infrastructure | none | — | Temporary queue, Restore, and relay-reception-ready reply |
-| 31 | `relocationData` | infrastructure | none | — | Post-capture ingress-hold relay record transfer |
+| 31 | `relocationData` | infrastructure | optional | — | Post-capture ingress-hold relay record transfer. When the record has an application payload, it travels as the payload frame |
 | 32 | reserved (`relocationAck`) | — | — | — | Removed per-message ACK/numeric-high-water command |
 | 33 | `replyRelay` | infrastructure | optional | — | Terminal completion relay |
 | 34 | `relocationCutover` | infrastructure | none | — | One-way control reporting all pre-boundary relay sent |
@@ -719,7 +719,9 @@ receiver MUST NOT require a bound Session to admit a canonical `actorJoin`(28).
 - Command 31, `relocationData`, carries only post-capture ingress-hold application records
   on the same ordered connection. It never carries saved queue work or timers, which
   travel only in command 52 chunks. It contains no saved queue prefix or timers and
-  creates no per-record ACK or numeric high-water.
+  creates no per-record ACK or numeric high-water. The application payload of
+  such a record travels like any other command, as the raw bytes of the payload frame, and its packet name and content type are carried by
+  the frozen record's `payload_descriptor` (`payload-descriptor-frame`, [07 §8](07-service-wire-schema.en.md#8-the-generated-validator)).
 - Source inserts command 34, `relocationCutover`, as `[send]` after the current
   ingress-hold relay prefix. Its body adds `boundary_record_count` and
   `boundary_checksum_crc32c`, describing the precise relayed-record batch the boundary closes
