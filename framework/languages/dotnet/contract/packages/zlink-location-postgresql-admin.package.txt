@@ -1,0 +1,24 @@
+package zlink-location-postgresql-admin
+entry LICENSE
+entry [Content_Types].xml
+entry _rels/.rels
+entry package/services/metadata/core-properties/{CORE_PROPERTIES}.psmdcp
+entry tools/net8.0/any/DotnetToolSettings.xml
+entry tools/net8.0/any/Microsoft.Extensions.DependencyInjection.Abstractions.dll
+entry tools/net8.0/any/Microsoft.Extensions.Logging.Abstractions.dll
+entry tools/net8.0/any/Npgsql.dll
+entry tools/net8.0/any/Zlink.Framework.Locations.Postgresql.Admin.deps.json
+entry tools/net8.0/any/Zlink.Framework.Locations.Postgresql.Admin.dll
+entry tools/net8.0/any/Zlink.Framework.Locations.Postgresql.Admin.pdb
+entry tools/net8.0/any/Zlink.Framework.Locations.Postgresql.Admin.runtimeconfig.json
+entry tools/net8.0/any/Zlink.Framework.Locations.Postgresql.Admin.xml
+entry zlink-location-postgresql-admin.nuspec
+metadata authors=Zlink.Framework.Locations.Postgresql.Admin
+metadata description=PostgreSQL Store schema, clock and expiry manager.
+metadata id=zlink-location-postgresql-admin
+metadata license=LICENSE type=file
+metadata licenseUrl=https://aka.ms/deprecateLicenseUrl
+metadata packageTypes=
+metadata projectUrl=https://github.com/zlinksystems/zlink
+metadata version={VERSION}
+metadata repository commit={COMMIT} type=git

@@ -653,7 +653,9 @@ jobs:
 
   build-ios:
     name: Build iOS ARM64 UDP client
-    runs-on: macos-15
+    # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel
+    # label is assigned and builds the same arm64 iOS output with Xcode 16.4. Return to macos-15 once it is assigned again.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v5
 

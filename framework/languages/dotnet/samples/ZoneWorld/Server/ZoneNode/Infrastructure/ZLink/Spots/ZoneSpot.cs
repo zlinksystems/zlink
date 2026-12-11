@@ -26,6 +26,7 @@ public sealed class ZoneSpot(
     NodeMaintenancePolicy maintenance,
     NodePlayerCensus census,
     IZLinkActorClient actors,
+    ZoneNodeSettings settings,
     ILogger<ZoneSpot> logger
 ) : IZLinkSpot<PlayerActor>
 {
@@ -34,6 +35,7 @@ public sealed class ZoneSpot(
     private readonly HashSet<string> _observedBorderSources = new(StringComparer.Ordinal);
     private IZLinkTimer? _tick;
     private IZLinkTimer? _botTick;
+    private string? _testD1LeavingPlayer;
 
     public IZLinkSpotContext Context { get; } = context;
 
@@ -183,6 +185,24 @@ public sealed class ZoneSpot(
 
     public ValueTask OnLeaveActorAsync(PlayerActor actor, CancellationToken cancellationToken)
     {
+        // ZW-D1 moves this player NW -> NE -> SE. Keep the NE resident visible until
+        // its Spot has sent the announcement, without holding the Spot execution gate.
+        if (
+            settings.TestD1SourceLeaveFile is { Length: > 0 } markerFile
+            && ZoneId == ZoneIds.NorthEast
+            && IsD1SouthEastPlayer(actor.ActorId)
+        )
+        {
+            _testD1LeavingPlayer = actor.ActorId;
+            logger.LogInformation(
+                "ZW-D1 source leave held. zone={ZoneId}, player={PlayerId}",
+                ZoneId,
+                actor.ActorId
+            );
+            File.WriteAllText(markerFile, actor.ActorId);
+            return ValueTask.CompletedTask;
+        }
+
         // The player id is the actor id: the ensure path creates the actor under the
         // player's own id, so the two never diverge.
         Remove(actor.ActorId);
@@ -206,6 +226,8 @@ public sealed class ZoneSpot(
 
     internal void Remove(string playerId)
     {
+        if (_testD1LeavingPlayer == playerId)
+            _testD1LeavingPlayer = null;
         _state.Leave(playerId);
         census.Record(ZoneId, _state.PlayerCount);
     }
@@ -281,7 +303,7 @@ public sealed class ZoneSpot(
         }
     }
 
-    /// <summary>Delivers an announcement to every human in this zone (§8.2).</summary>
+    /// <summary>Submits an announcement to candidate Actors from the resident projection (§8.2).</summary>
     internal async ValueTask DeliverAnnounceAsync(
         DeliverAnnounceMsg announce,
         CancellationToken cancellationToken
@@ -295,12 +317,21 @@ public sealed class ZoneSpot(
             announce.AnnouncementId
         );
 
+        var players = ZoneTickUseCase.Humans(_state);
         await PushToClientsAsync(
-            ZoneTickUseCase.Humans(_state),
-            new DeliverWorldAnnounceMsg(announce.AnnouncementId, announce.Text),
+            players,
+            new DeliverWorldAnnounceMsg(announce.AnnouncementId, announce.Text, ZoneId),
             cancellationToken
         );
+        if (_testD1LeavingPlayer is { } leavingPlayer)
+            Remove(leavingPlayer);
     }
+
+    private static bool IsD1SouthEastPlayer(string playerId) =>
+        playerId.StartsWith(
+            $"{ZoneWorldNames.D1ScenarioPlayerIdPrefix(ZoneIds.SouthEast)}-",
+            StringComparison.Ordinal
+        );
 
     /// <summary>
     /// Sends to each global ActorId. The Actor handler uses that Actor's current

@@ -26,8 +26,6 @@ export interface ZLinkSerialWorkOptions {
   readonly onWithdrawable?: (withdraw: () => boolean) => void;
   readonly lane?: ZLinkSerialWorkLane;
   readonly lifecycleOwner?: ZLinkSerialWorkRecord<unknown>;
-  readonly payloadBytes?: number;
-  readonly metadataBytes?: number;
 }
 
 /** Internal per-owner fairness settings; ingress capacity belongs to the host queue. */

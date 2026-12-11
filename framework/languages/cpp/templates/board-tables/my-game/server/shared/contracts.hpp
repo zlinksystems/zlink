@@ -31,6 +31,7 @@ struct Rules
     static constexpr auto not_seated = "not-seated";
     static constexpr auto integer_out_of_range = "integer-out-of-range";
     static constexpr auto packet_not_allowed = "packet-not-allowed";
+    static constexpr auto actor_unavailable = "actor-unavailable";
 
     static constexpr bool is_contract_integer (std::int64_t value) noexcept
     {
