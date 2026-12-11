@@ -5,6 +5,7 @@ using System.Text.Json;
 using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
+using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Execution;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 using ProtoChannelHeader = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelHeader;
@@ -130,8 +131,7 @@ internal sealed class ZLinkEnvelopeProtocolException(ZLinkEnvelopeHeader header,
 internal static class ZLinkEnvelopeCodec
 {
     private const int MaximumCorrelationIdBytes = 64;
-    private const string JsonContentType = "application/json";
-    public static string DefaultContentType => JsonContentType;
+    public static string DefaultContentType => ZLinkMessage.DefaultContentType;
 
     public static IReadOnlyList<Message> EncodeParts(
         ZLinkEnvelopeHeader header,
@@ -758,7 +758,7 @@ internal static class ZLinkEnvelopeCodec
     )
     {
         var resolver = codecs ?? ZLinkCodecRegistrySnapshot.Empty;
-        var resolvedContentType = contentType ?? JsonContentType;
+        var resolvedContentType = contentType ?? DefaultContentType;
         if (resolver.TryGetSerializer(resolvedContentType, out var serializer))
             return serializer;
 
@@ -811,7 +811,7 @@ internal static class ZLinkEnvelopeCodec
         )
             return serializer;
 
-        contentType = JsonContentType;
+        contentType = DefaultContentType;
         return null;
     }
 

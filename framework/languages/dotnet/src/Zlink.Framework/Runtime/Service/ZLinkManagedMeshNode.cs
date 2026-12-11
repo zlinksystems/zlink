@@ -15,6 +15,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Streams;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 using MailboxKey = Zlink.Framework.Runtime.Service.MeshMailboxKey;
@@ -37,7 +38,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private const int ReceiveBatchSize = 64;
     private const int MaxInfrastructureControlParts = 64;
     private const long MaxInfrastructureControlBytes = 256 * 1024;
-    private const long MaxInfrastructurePayloadBytes = 4_294_966_774L;
+    private const long MaxInfrastructurePayloadBytes = ServiceWireValidator.BOUNDS.applicationPayloadAbsoluteBytes;
     private static readonly TimeSpan DefaultInboundOperationShutdownTimeout = TimeSpan.FromSeconds(
         2
     );
