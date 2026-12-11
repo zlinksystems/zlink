@@ -527,7 +527,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
             byte[] invalidPayload = {0};
             pair.send(List.of(ZLinkRouteMeshApplicationWire.node(null, null).toByteArray(), invalidPayload));
             sink.expectDrop("node", "decode_error");
-            pair.send(List.of(ZLinkRouteMeshApplicationWire.channel("orders", null).toByteArray(), invalidPayload));
+            pair.send(List.of(ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null).toByteArray(), invalidPayload));
             sink.expectDrop("channel", "decode_error");
             var fence =
                     new ZLinkServiceM6BWireCodec.SpotRouteFence(
@@ -541,7 +541,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                     List.of(
                             ZLinkRouteMeshApplicationWire.spot(
                                     new ZLinkServiceM6BWireCodec.SpotMessage(
-                                            false, 0, null, 1, 1, 0, "source-spot", fence)).toByteArray(),
+                                            false, null, 1, 1, 0, "source-spot", fence)).toByteArray(),
                             invalidPayload));
             sink.expectDrop("spot", "decode_error");
             assertTrue(sink.events.isEmpty());
@@ -721,7 +721,6 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                 Pair pair = new Pair()) {
             var stale =
                     new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                            0,
                             pair.instanceRoute("stale"),
                             true,
                             pair.source.lifecycleGeneration() + 1,

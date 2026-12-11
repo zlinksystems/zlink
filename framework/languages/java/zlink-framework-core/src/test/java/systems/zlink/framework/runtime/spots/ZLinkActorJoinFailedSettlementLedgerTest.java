@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -283,7 +284,7 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
         public CompletionStage<Void> relay(
                 RoutingId targetNodeRid,
                 ZLinkSpotRetireControl.Fence fence,
-                byte[] frozenRecord,
+                WireRecord frozenRecord,
                 Duration timeout) {
             return CompletableFuture.completedFuture(null);
         }

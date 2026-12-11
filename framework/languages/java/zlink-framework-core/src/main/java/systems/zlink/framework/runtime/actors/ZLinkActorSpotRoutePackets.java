@@ -1,12 +1,19 @@
 package systems.zlink.framework.runtime.actors;
 
+import com.google.protobuf.InvalidProtocolBufferException;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -107,7 +114,7 @@ public final class ZLinkActorSpotRoutePackets {
             ZLinkActorReplyRoute replyRoute,
             Long handoffArrivalIndex) {
         return createActorPacketParts(
-                actorRef, header, payload, replyRoute, handoffArrivalIndex, new byte[0]);
+                actorRef, header, payload, replyRoute, handoffArrivalIndex, null);
     }
 
     public static List<Message> createActorPacketParts(
@@ -116,7 +123,7 @@ public final class ZLinkActorSpotRoutePackets {
             Message payload,
             ZLinkActorReplyRoute replyRoute,
             Long handoffArrivalIndex,
-            byte[] acceptedJournalRecord) {
+            WireRecord acceptedJournalRecord) {
         return List.of(
                 Message.from(ACTOR_PACKET_NAME.getBytes(StandardCharsets.UTF_8)),
                 encodeActorRef(actorRef),
@@ -126,7 +133,7 @@ public final class ZLinkActorSpotRoutePackets {
                 Message.from(
                         (handoffArrivalIndex == null ? "" : Long.toString(handoffArrivalIndex))
                                 .getBytes(StandardCharsets.UTF_8)),
-                Message.from(acceptedJournalRecord == null ? new byte[0] : acceptedJournalRecord));
+                encodeAcceptedJournal(acceptedJournalRecord));
     }
 
     public static ActorPacket decodeActorPacket(List<Message> parts) {
@@ -135,6 +142,8 @@ public final class ZLinkActorSpotRoutePackets {
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "invalid routed actor packet");
         }
+        var acceptedJournal = parts.size() <= ACCEPTED_JOURNAL_PART
+                ? null : decodeAcceptedJournal(parts.get(ACCEPTED_JOURNAL_PART));
         return new ActorPacket(
                 decodeActorRef(parts.get(1)),
                 decodeReplyRoute(parts.get(2)),
@@ -144,9 +153,44 @@ public final class ZLinkActorSpotRoutePackets {
                                 || parts.get(HANDOFF_ARRIVAL_PART).toUtf8String().isBlank()
                         ? null
                         : Long.parseLong(parts.get(HANDOFF_ARRIVAL_PART).toUtf8String()),
-                parts.size() <= ACCEPTED_JOURNAL_PART
-                        ? new byte[0]
-                        : parts.get(ACCEPTED_JOURNAL_PART).toByteArray());
+                acceptedJournal);
+    }
+
+    private static Message encodeAcceptedJournal(WireRecord accepted) {
+        if (accepted == null) return Message.from(new byte[0]);
+        try (var head = Message.from(accepted.header().toByteArray());
+                var body = Message.from(accepted.payload())) {
+            return ZLinkActorEntryTransferEnvelope.encode(List.of(head, body));
+        }
+    }
+
+    private static WireRecord decodeAcceptedJournal(Message encoded) {
+        if (encoded.size() == 0) return null;
+        var frames = ZLinkActorEntryTransferEnvelope.decode(encoded);
+        try {
+            if (frames.size() != 2) {
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "invalid accepted Actor journal frames");
+            }
+            var head = ServiceWireV1.FrozenRecord.parseFrom(frames.getFirst().dataBuffer());
+            var error = ServiceWireValidator.validate(head);
+            if (error != null) {
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                        "invalid accepted Actor journal " + error.rule() + " at " + error.field());
+            }
+            var accepted = new WireRecord(head, frames.get(1).toByteArray());
+            if (!ZLinkServiceFrozenRecordCodec.isActorRecord(accepted)) {
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "invalid accepted Actor journal body");
+            }
+            return accepted;
+        } catch (InvalidProtocolBufferException error) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "invalid accepted Actor journal header", error);
+        } finally {
+            frames.forEach(Message::close);
+        }
     }
 
     public static Message createHandoffDirectReplyAck() {
@@ -410,17 +454,8 @@ public final class ZLinkActorSpotRoutePackets {
             ZLinkStreamHeader header,
             Message payload,
             Long handoffArrivalIndex,
-            byte[] acceptedJournalRecord)
+            WireRecord acceptedJournalRecord)
             implements AutoCloseable {
-        public ActorPacket {
-            acceptedJournalRecord = acceptedJournalRecord.clone();
-        }
-
-        @Override
-        public byte[] acceptedJournalRecord() {
-            return acceptedJournalRecord.clone();
-        }
-
         @Override
         public void close() {
             payload.close();

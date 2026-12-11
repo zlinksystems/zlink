@@ -42,6 +42,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReadResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -1105,7 +1106,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     }
 
     @Override
-    public byte[] encodeLocalSessionActorAccepted(
+    public WireRecord encodeLocalSessionActorAccepted(
             ZLinkBackendActorRef actor,
             RoutingId sourceNodeRid,
             RoutingId sourceSessionRid,
@@ -2018,7 +2019,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 new ZLinkInternalMeshNode.PeerAuthorityFence(sourceNodeRid, 1, "test-owner", 1),
                 header,
                 metadata,
-                new byte[0],
+                null,
                 parts,
                 reply);
     }
@@ -2027,7 +2028,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
             byte[] metadata,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             Consumer<List<Message>> reply) {
         return enqueueRemoteSpot(
@@ -2038,7 +2039,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
             byte[] metadata,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             Consumer<List<Message>> reply) {
@@ -2047,7 +2048,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 header,
                 metadata,
                 () -> acceptedJournalRecord,
-                acceptedJournalRecord.length,
+                acceptedJournalRecord == null ? 0 : acceptedJournalRecord.size(),
                 parts,
                 contentType,
                 reply);
@@ -2057,7 +2058,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
             byte[] metadata,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
             String contentType,
@@ -2079,7 +2080,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
             byte[] metadata,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
             String contentType,
@@ -2102,7 +2103,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
             byte[] metadata,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
             String contentType,
@@ -2192,7 +2193,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkServiceM6BWireCodec.ActorMessage header,
             List<Message> parts,
             Consumer<List<Message>> reply) {
-        return enqueueRemoteActor(sourceNodeRid, 0, header, new byte[0], parts, reply);
+        return enqueueRemoteActor(sourceNodeRid, 0, header, null, parts, reply);
     }
 
     boolean enqueueRemoteActor(
@@ -2204,7 +2205,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 source.sourceNodeRid(),
                 source.sourceNodeGeneration(),
                 header,
-                new byte[0],
+                null,
                 parts,
                 reply);
     }
@@ -2212,7 +2213,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteActor(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             Consumer<List<Message>> reply) {
         return enqueueRemoteActor(
@@ -2231,14 +2232,14 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             List<Message> parts,
             Consumer<List<Message>> reply) {
         return enqueueRemoteActor(
-                sourceNodeRid, sourceNodeGeneration, header, new byte[0], parts, reply);
+                sourceNodeRid, sourceNodeGeneration, header, null, parts, reply);
     }
 
     boolean enqueueRemoteActor(
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             Consumer<List<Message>> reply) {
         return enqueueRemoteActor(
@@ -2255,7 +2256,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             Consumer<List<Message>> reply) {
@@ -2274,7 +2275,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             Consumer<List<Message>> reply,
@@ -2294,7 +2295,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             Consumer<List<Message>> reply,
@@ -2316,7 +2317,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteActor(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             Consumer<List<Message>> reply,
@@ -2335,7 +2336,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteActor(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             Consumer<List<Message>> reply,
@@ -2356,7 +2357,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteActor(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             String packetName,
@@ -2381,7 +2382,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     private CompletionStage<Void> dispatchActorIngress(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             String packetName,
@@ -2557,7 +2558,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                     header.request() ? 1 : 0,
                                     parts.get(index),
                                     index + 1 < parts.size(),
-                                    new byte[0],
+                                    null,
                                     contentType,
                                     partTerminal));
         }
@@ -2572,7 +2573,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             Consumer<List<Message>> reply,
@@ -2614,7 +2615,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     private boolean redirectRelocatedActor(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             String contentType,
             Message headerFrame,
             Message payloadFrame,
@@ -3495,7 +3496,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         byte[] metadataFrame = ZLinkRouteMeshApplicationWire.metadata(envelope.metadata());
         ZLinkServiceM6BWireCodec.InstanceSpotMessage header =
                 new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                        metadataFrame.length == 0 ? 0 : ServiceWireConstants.FLAG_METADATA,
                         new ZLinkServiceM6BWireCodec.InstanceColdActivation(
                                 envelope.targetNodeRid(),
                                 envelope.targetNodeGeneration(),
@@ -3520,7 +3520,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         envelope.sourceSpotId(),
                         Optional.ofNullable(envelope.replyRouteId()),
                         metadataFrame,
-                        new byte[0],
+                        null,
                         parts,
                         envelope.request() ? reply -> reply.forEach(Message::close) : null,
                         () -> {},
@@ -3586,7 +3586,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueStagedInstanceFollow(
             ZLinkServiceM6BWireCodec.InstanceSpotFollow follow,
             byte[] metadata,
-            byte[] payload,
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             Consumer<Throwable> failure) {
         var staging = relocationStagingIngressHandler;
         return staging != null
@@ -3960,7 +3960,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 operationId == null
                         ? owner.localActorMessage(target, routingId(), null, 0, 0, requestId)
                         : owner.localActorMessage(target, null, 0, 0, requestId, operationId);
-        byte[] acceptedRecord = owner.encodeLocalActorAccepted(header, parts);
+        WireRecord acceptedRecord = owner.encodeLocalActorAccepted(header, parts);
         List<Message> copied = ZLinkJavaRawSpot.copy(parts);
         CompletionStage<Void> dispatched;
         try {
@@ -4092,7 +4092,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         sourceSessionSequence,
                         requestId,
                         operationId);
-        byte[] acceptedRecord = owner.encodeLocalActorAccepted(header, parts);
+        WireRecord acceptedRecord = owner.encodeLocalActorAccepted(header, parts);
         return enqueueLocalActorMessages(
                 currentActor,
                 target,
@@ -4129,7 +4129,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         sourceSessionSequence,
                         requestId,
                         operationId);
-        byte[] acceptedRecord = owner.encodeLocalActorAccepted(header, parts);
+        WireRecord acceptedRecord = owner.encodeLocalActorAccepted(header, parts);
         if (header != null) {
             var terminal = new AtomicReference<CompletableFuture<Void>>();
             if (tryRelayActor(
@@ -4198,7 +4198,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkBackendActorRef currentActor,
             ZLinkJavaRawSpot target,
             List<Message> copied,
-            byte[] acceptedRecord,
+            WireRecord acceptedRecord,
             String contentType,
             long requestId,
             int flags,
@@ -4217,7 +4217,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                             flags,
                             copied.get(index),
                             index + 1 < copied.size(),
-                            index == 0 ? acceptedRecord : new byte[0],
+                            index == 0 ? acceptedRecord : null,
                             contentType));
         }
         return target.enqueueActor(messages, requestAdmission);
@@ -4453,7 +4453,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                     : resolver.resolve(targetSpotId, 0, false, false, null)
                             .thenCompose(CompletableFuture::failedFuture);
         }
-        byte[] acceptedRecord =
+        WireRecord acceptedRecord =
                 owner.encodeLocalSpotAccepted(
                         source.spotId(), targetSpotId, targetGeneration, metadata, parts, null);
         return enqueueLocalSpot(
@@ -4544,12 +4544,11 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         source.spotId(),
                         targetSpotId,
                         targetGeneration,
-                        metadata,
                         sequence,
                         operation.id());
-        byte[] acceptedRecord =
+        WireRecord acceptedRecord =
                 header == null
-                        ? new byte[0]
+                        ? null
                         : owner.encodeLocalSpotAccepted(header, metadata, parts);
         ZLinkTerminalWinner terminal = new ZLinkTerminalWinner();
         CompletableFuture<ZLinkBackendReceived> completion =
@@ -4613,7 +4612,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         header,
                         metadata,
                         () -> acceptedRecord,
-                        acceptedRecord.length,
+                        acceptedRecord == null ? 0 : acceptedRecord.size(),
                         request.parts(),
                         request.contentType(),
                         replies -> {

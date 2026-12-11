@@ -59,6 +59,9 @@ final class ZLinkSpotAcceptedJournalTest {
                                     "source-spot", "target-spot", 0, List.of(first, second)));
 
             assertArrayEquals("packet".getBytes(StandardCharsets.UTF_8), record.parts().get(0));
+            var decoded = record.parts().get(1);
+            assertArrayEquals(new byte[] {8, 9}, decoded);
+            decoded[0] = 0;
             assertArrayEquals(new byte[] {8, 9}, record.parts().get(1));
         }
     }

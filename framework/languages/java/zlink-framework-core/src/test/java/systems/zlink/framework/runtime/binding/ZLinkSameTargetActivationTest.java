@@ -207,7 +207,6 @@ final class ZLinkSameTargetActivationTest {
             for (long operation = 1; operation <= 3; operation++) {
                 var header =
                         new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                                0,
                                 new ZLinkServiceM6BWireCodec.InstanceColdActivation(
                                         targetRid, 1, "spot", "fifo", "room", "1", Long.MAX_VALUE),
                                 true,

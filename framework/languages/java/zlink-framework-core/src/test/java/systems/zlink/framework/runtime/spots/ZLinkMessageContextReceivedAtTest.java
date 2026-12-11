@@ -34,7 +34,7 @@ final class ZLinkMessageContextReceivedAtTest {
                         Optional.of("spot-a"),
                         Optional.of(3L),
                         new byte[0],
-                        new byte[0],
+                        null,
                         List.of(Message.from(new byte[0])),
                         null,
                         null,
@@ -62,7 +62,7 @@ final class ZLinkMessageContextReceivedAtTest {
                         0,
                         Message.from(new byte[0]),
                         false,
-                        new byte[0],
+                        null,
                         "application/json",
                         clock)) {
             clock.set(AFTER_QUEUE_WAIT);

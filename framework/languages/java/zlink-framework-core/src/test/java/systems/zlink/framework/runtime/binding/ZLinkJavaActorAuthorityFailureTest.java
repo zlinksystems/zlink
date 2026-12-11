@@ -298,7 +298,7 @@ final class ZLinkJavaActorAuthorityFailureTest {
 
         ZLinkJavaRawServicePort.Inbound dispatchSpot(long correlation) {
             var header = new ZLinkServiceM6BWireCodec.SpotMessage(
-                    true, 0, correlation, "source-spot",
+                    true, correlation, "source-spot",
                     new ZLinkServiceM6BWireCodec.SpotRouteFence("target-spot", 1, target, 1, 1, 1));
             List<Message> frames;
             try (var message = Message.from("{}")) {
@@ -317,7 +317,6 @@ final class ZLinkJavaActorAuthorityFailureTest {
             var header =
                     new ZLinkServiceM6BWireCodec.ActorMessage(
                             request,
-                            0,
                             request ? correlation : null,
                             null,
                             new ZLinkServiceM6BWireCodec.ActorRouteFence(

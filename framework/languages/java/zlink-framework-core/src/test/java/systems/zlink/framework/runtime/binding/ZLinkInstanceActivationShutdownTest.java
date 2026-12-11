@@ -81,7 +81,6 @@ final class ZLinkInstanceActivationShutdownTest {
                     });
             var header =
                     new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                            0,
                             new ZLinkServiceM6BWireCodec.InstanceColdActivation(
                                     node.routingId(),
                                     node.lifecycleGeneration(),

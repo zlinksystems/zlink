@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
@@ -10,16 +11,12 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 
-import java.io.ByteArrayOutputStream;
-import java.io.DataOutputStream;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 final class ZLinkAcceptedJournalTestRecords {
     private ZLinkAcceptedJournalTestRecords() {}
 
-    static byte[] actor(
+    static WireRecord actor(
             String actorId,
             long replyRouteId,
             String packetName,
@@ -33,7 +30,7 @@ final class ZLinkAcceptedJournalTestRecords {
                         packetName, "application/zlink-framework-json-v1", payload));
     }
 
-    static byte[] actorMultipart(String actorId, ZLinkStreamHeader header, byte[] payload) {
+    static WireRecord actorMultipart(String actorId, ZLinkStreamHeader header, byte[] payload) {
         try (Message headerPart = Message.from(ZLinkStreamHeaderCodec.encode(header));
                 Message payloadPart = Message.from(payload)) {
             return actor(
@@ -45,7 +42,7 @@ final class ZLinkAcceptedJournalTestRecords {
         }
     }
 
-    private static byte[] actor(
+    private static WireRecord actor(
             String actorId,
             long replyRouteId,
             Map<String, String> metadata,
@@ -55,7 +52,6 @@ final class ZLinkAcceptedJournalTestRecords {
         var operation =
                 new ZLinkServiceM6BWireCodec.ActorMessage(
                         replyRouteId != 0,
-                        metadata.isEmpty() ? 0 : 1,
                         replyRouteId == 0 ? null : replyRouteId,
                         1,
                         2,
@@ -65,16 +61,15 @@ final class ZLinkAcceptedJournalTestRecords {
                                 new ZLinkBackendActorRef(nodeRid, actorId, 1), 1, 1, 1),
                         new ZLinkServiceM6BWireCodec.BoundSessionTail(
                                 RoutingId.from("journal-session"), 1, 1));
-        var wire = new ZLinkServiceM6AWireCodec();
         return ZLinkServiceFrozenRecordCodec.encodeActor(
                 owner,
                 owner,
                 operation,
                 metadata,
-                wire.encodeApplicationPayload(applicationPayload));
+                applicationPayload);
     }
 
-    static byte[] spot(
+    static WireRecord spot(
             String sourceSpotId,
             String targetSpotId,
             long replyRouteId,
@@ -84,7 +79,7 @@ final class ZLinkAcceptedJournalTestRecords {
         return spot(sourceSpotId, targetSpotId, replyRouteId, packetName, metadata, payload, 2);
     }
 
-    static byte[] spot(
+    static WireRecord spot(
             String sourceSpotId,
             String targetSpotId,
             long replyRouteId,
@@ -102,7 +97,7 @@ final class ZLinkAcceptedJournalTestRecords {
                 operationLow);
     }
 
-    static byte[] spotMultipart(
+    static WireRecord spotMultipart(
             String sourceSpotId,
             String targetSpotId,
             long replyRouteId,
@@ -116,7 +111,7 @@ final class ZLinkAcceptedJournalTestRecords {
                 2);
     }
 
-    private static byte[] spot(
+    private static WireRecord spot(
             String sourceSpotId,
             String targetSpotId,
             long replyRouteId,
@@ -128,7 +123,6 @@ final class ZLinkAcceptedJournalTestRecords {
         var operation =
                 new ZLinkServiceM6BWireCodec.SpotMessage(
                         replyRouteId != 0,
-                        metadata.isEmpty() ? 0 : 1,
                         replyRouteId == 0 ? null : replyRouteId,
                         1,
                         operationLow,
@@ -136,36 +130,15 @@ final class ZLinkAcceptedJournalTestRecords {
                         sourceSpotId,
                         new ZLinkServiceM6BWireCodec.SpotRouteFence(
                                 targetSpotId, 1, nodeRid, 1, 1, 1));
-        var wire = new ZLinkServiceM6AWireCodec();
         return ZLinkServiceFrozenRecordCodec.encodeSpot(
                 owner,
                 owner,
                 operation,
                 metadata(metadata),
-                wire.encodeApplicationPayload(applicationPayload));
+                applicationPayload);
     }
 
     private static byte[] metadata(Map<String, String> metadata) {
-        if (metadata.isEmpty()) {
-            return new byte[0];
-        }
-        try {
-            var bytes = new ByteArrayOutputStream();
-            var output = new DataOutputStream(bytes);
-            output.writeByte(1);
-            output.writeByte(metadata.size());
-            for (var entry : metadata.entrySet()) {
-                byte[] key = entry.getKey().getBytes(StandardCharsets.UTF_8);
-                byte[] value = entry.getValue().getBytes(StandardCharsets.UTF_8);
-                output.writeByte(key.length);
-                output.write(key);
-                output.writeShort(value.length);
-                output.write(value);
-            }
-            output.flush();
-            return bytes.toByteArray();
-        } catch (IOException impossible) {
-            throw new IllegalStateException(impossible);
-        }
+        return systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata.copyOf(metadata).encode();
     }
 }

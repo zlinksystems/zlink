@@ -330,7 +330,6 @@ final class ZLinkJavaInstanceSpotFollowTest {
                     var data = Message.from("payload")) {
                 return ZLinkJavaRawMeshNodeTestAccess.instanceSpotFollowFrames(
                         new InstanceSpotFollow(
-                                0,
                                 caller.lifecycleGeneration(),
                                 caller.routingId(),
                                 null,

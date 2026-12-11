@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
@@ -396,7 +397,7 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
 
     CompletionStage<Void> enqueueMessage(
             ZLinkBackendReceived received,
-            Supplier<byte[]> acceptedRecord,
+            Supplier<WireRecord> acceptedRecord,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
         return dispatchQueue.enqueueMessage(
@@ -439,7 +440,7 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
     @Override
     public CompletionStage<Void> enqueueActorDispatch(
             String actorId,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,

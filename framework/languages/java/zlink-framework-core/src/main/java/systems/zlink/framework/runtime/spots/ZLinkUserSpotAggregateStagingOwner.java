@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static systems.zlink.framework.runtime.spots.SpotActivationBase.unwrapCompletion;
 import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.SPOT_LANE;
 
@@ -312,7 +313,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
     boolean acceptSpotIngress(
             Staged staged,
-            byte[] record,
+            WireRecord record,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
         return acceptSpotIngress(staged, () -> record, reply, failure, null);
@@ -320,7 +321,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
     boolean acceptSpotIngress(
             Staged staged,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
             CompletableFuture<Boolean> confirmation) {
@@ -338,7 +339,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
     boolean acceptSpotIngress(
             Staged staged,
-            Function<InstanceRouteFence, byte[]> acceptedJournalRecord,
+            Function<InstanceRouteFence, WireRecord> acceptedJournalRecord,
             long recordSizeHint,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
@@ -361,7 +362,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
     boolean acceptActorIngress(
             Staged staged,
             String actorId,
-            byte[] record,
+            WireRecord record,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
         return acceptActorIngress(staged, actorId, () -> record, reply, failure, null);
@@ -370,7 +371,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
     boolean acceptActorIngress(
             Staged staged,
             String actorId,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
             CompletableFuture<Boolean> confirmation) {
@@ -417,7 +418,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
     }
 
     CompletionStage<Void> stageRelayedRecord(
-            Staged staged, String objectId, boolean actor, byte[] frozenRecord) {
+            Staged staged, String objectId, boolean actor, WireRecord frozenRecord) {
         requireActive(staged);
         if (actor
                 && staged.request.actors().stream()
@@ -577,13 +578,13 @@ final class ZLinkUserSpotAggregateStagingOwner {
             List<QueuedTurn> dispatches,
             String laneId,
             ZLinkSerialExecutionQueue.QueuedRecord record) {
-        var bytes = record.payload();
+        var frozen = record.payload();
         return enqueueBacklogTurn(
                 backlog.staged,
                 dispatches,
                 laneId,
-                () -> bytes,
-                bytes.length,
+                () -> frozen,
+                frozen.size(),
                 terminal -> backlog.replayer.prepareReplay(laneId, record, terminal, ignored -> {}),
                 null);
     }
@@ -592,7 +593,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
             Staged staged,
             List<QueuedTurn> dispatches,
             String laneId,
-            Supplier<byte[]> record,
+            Supplier<WireRecord> record,
             long recordSizeHint,
             Function<CompletionStage<Void>, Supplier<CompletionStage<Void>>> prepareTurn,
             PendingIngress ingress) {
@@ -628,7 +629,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
     }
 
     private CompletionStage<Void> replayIngress(
-            Staged staged, PendingIngress ingress, byte[] record) {
+            Staged staged, PendingIngress ingress, WireRecord record) {
         CompletionStage<List<byte[]>> replay;
         try {
             if (ingress.laneId().equals(SPOT_LANE)) {
@@ -744,7 +745,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
             ZLinkSerialExecutionQueue.QueuedRecord left,
             ZLinkSerialExecutionQueue.QueuedRecord right) {
         return left.sequence() == right.sequence()
-                && Arrays.equals(left.payload(), right.payload());
+                && Objects.equals(left.payload(), right.payload());
     }
 
     CompletionStage<Void> discard(Staged staged) {
@@ -873,7 +874,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
         CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold();
 
         CompletionStage<Void> enqueue(
-                Supplier<byte[]> record,
+                Supplier<WireRecord> record,
                 long recordSizeHint,
                 Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission);
@@ -943,7 +944,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
                 PreparedSpot preparedSpot,
                 List<QueuedTurn> dispatches,
                 String laneId,
-                Supplier<byte[]> record,
+                Supplier<WireRecord> record,
                 long recordSizeHint,
                 Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission);
@@ -1274,7 +1275,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
                 PreparedSpot spot,
                 List<QueuedTurn> dispatches,
                 String laneId,
-                Supplier<byte[]> record,
+                Supplier<WireRecord> record,
                 long recordSizeHint,
                 Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission) {
@@ -1388,7 +1389,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
             @Override
             public CompletionStage<Void> enqueue(
-                    Supplier<byte[]> record,
+                    Supplier<WireRecord> record,
                     long recordSizeHint,
                     Supplier<CompletionStage<Void>> turn,
                     CompletableFuture<Void> admission) {
@@ -1484,7 +1485,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
             @Override
             public CompletionStage<Void> enqueue(
-                    Supplier<byte[]> record,
+                    Supplier<WireRecord> record,
                     long recordSizeHint,
                     Supplier<CompletionStage<Void>> turn,
                     CompletableFuture<Void> admission) {
@@ -1534,7 +1535,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
     private record PendingIngress(
             String laneId,
-            Function<PreparedSpot, Supplier<byte[]>> bindRecord,
+            Function<PreparedSpot, Supplier<WireRecord>> bindRecord,
             long recordSizeHint,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
@@ -1542,20 +1543,20 @@ final class ZLinkUserSpotAggregateStagingOwner {
         private PendingIngress(
                 String objectId,
                 boolean actor,
-                byte[] record,
+                WireRecord record,
                 Consumer<List<Message>> reply,
                 Consumer<Throwable> failure,
                 CompletableFuture<Boolean> confirmation) {
             this(
                     actor ? "actor:" + objectId : SPOT_LANE,
-                    frozenRecord(record.clone()),
-                    record.length,
+                    frozenRecord(record),
+                    record.size(),
                     reply,
                     failure,
                     confirmation);
         }
 
-        private static Function<PreparedSpot, Supplier<byte[]>> frozenRecord(byte[] record) {
+        private static Function<PreparedSpot, Supplier<WireRecord>> frozenRecord(WireRecord record) {
             return ignored -> () -> record;
         }
     }

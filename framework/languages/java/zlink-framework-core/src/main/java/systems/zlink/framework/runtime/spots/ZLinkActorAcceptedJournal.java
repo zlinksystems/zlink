@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
@@ -17,16 +18,16 @@ import java.util.Optional;
 final class ZLinkActorAcceptedJournal {
     private ZLinkActorAcceptedJournal() {}
 
-    static byte[] encode(
-            String actorId, ZLinkStreamHeader header, Message payload, byte[] canonical) {
-        if (canonical == null || canonical.length == 0) {
+    static WireRecord encode(
+            String actorId, ZLinkStreamHeader header, Message payload, WireRecord canonical) {
+        if (canonical == null) {
             throw new IllegalStateException(
                     "canonical accepted Actor journal record is unavailable");
         }
-        return canonical.clone();
+        return canonical;
     }
 
-    static Record decode(byte[] encoded) {
+    static Record decode(WireRecord encoded) {
         if (systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec
                 .isCanonical(encoded)) {
             var decoded =
@@ -57,7 +58,7 @@ final class ZLinkActorAcceptedJournal {
                     decoded.messageFollowHopCount());
         }
         throw new IllegalArgumentException(
-                "accepted Actor journal record is not canonical service-wire-v1");
+                "accepted Actor journal record is not canonical relocation wire");
     }
 
     private static DecodedApplication decodeApplication(

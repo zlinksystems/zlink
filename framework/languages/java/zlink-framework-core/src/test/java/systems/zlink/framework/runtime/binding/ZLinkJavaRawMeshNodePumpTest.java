@@ -963,18 +963,18 @@ final class ZLinkJavaRawMeshNodePumpTest {
                         case ServiceWireConstants.COMMAND_NODE_REQUEST ->
                                 ZLinkRouteMeshApplicationWire.node(correlation, null);
                         case ServiceWireConstants.COMMAND_CHANNEL_REQUEST ->
-                                ZLinkRouteMeshApplicationWire.channel("rotation", correlation);
+                                ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("rotation"), correlation);
                         case ServiceWireConstants.COMMAND_SPOT_REQUEST ->
                                 ZLinkRouteMeshApplicationWire.spot(
                                         new ZLinkServiceM6BWireCodec.SpotMessage(
-                                                true, 0, correlation, 0, correlation, 0,
+                                                true, correlation, 0, correlation, 0,
                                                 "source-spot",
                                                 new ZLinkServiceM6BWireCodec.SpotRouteFence(
                                                         "target-spot", 1, targetRid, 1, 1, 1)));
                         case ServiceWireConstants.COMMAND_ACTOR_REQUEST ->
                                 ZLinkRouteMeshApplicationWire.actor(
                                         new ZLinkServiceM6BWireCodec.ActorMessage(
-                                                true, 0, correlation, 0, correlation, 0, null,
+                                                true, correlation, 0, correlation, 0, null,
                                                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                                         new ZLinkBackendActorRef(targetRid, "actor", 1),
                                                         1, 1, 1)),

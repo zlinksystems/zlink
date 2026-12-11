@@ -63,6 +63,7 @@ import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDisp
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
@@ -151,7 +152,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     public static final class TransferBacklogPacket implements AutoCloseable {
         private final ZLinkStreamHeader header;
         private final Message payload;
-        private final byte[] acceptedJournalRecord;
+        private final WireRecord acceptedJournalRecord;
 
         private TransferBacklogPacket(ZLinkActorHandoffPacket packet) {
             this.header = packet.header();
@@ -167,8 +168,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             return payload;
         }
 
-        public byte[] acceptedJournalRecord() {
-            return acceptedJournalRecord.clone();
+        public WireRecord acceptedJournalRecord() {
+            return acceptedJournalRecord;
         }
 
         @Override
@@ -1744,11 +1745,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkStreamHeader header,
             Message payload,
             ZLinkActorReplyRoute replyRoute,
-            byte[] acceptedJournalRecord) {
+            WireRecord acceptedJournalRecord) {
         if (header.requestSequence().isPresent()) {
             return null;
         }
-        if (acceptedJournalRecord == null || acceptedJournalRecord.length == 0) {
+        if (acceptedJournalRecord == null) {
             // Pre-Captured boundary: the frame was never accepted, so the
             // session owner keeps redelivery ownership. Surface the retryable
             // moving/unavailable terminal instead of a configuration failure.
@@ -2845,7 +2846,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return bindingToken;
     }
 
-    public byte[] encodeLocalSessionActorAccepted(
+    public WireRecord encodeLocalSessionActorAccepted(
             ZLinkBackendActorRef actor,
             RoutingId sourceNodeRid,
             RoutingId sourceSessionRid,
@@ -2866,7 +2867,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 payload.toByteArray());
     }
 
-    public byte[] encodeLocalActorAccepted(
+    public WireRecord encodeLocalActorAccepted(
             ZLinkActor actor, ZLinkStreamHeader header, Message payload) {
         ZLinkBackendActorRef ref = requireContext(actor).actorRef();
         return encodeLocalSessionActorAccepted(ref, ref.nodeRid(), null, 0, 0, header, payload);
@@ -3350,7 +3351,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             Consumer<List<Message>> reply,
@@ -3851,7 +3852,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             String spotId,
             ZLinkStreamHeader header,
             Message payload) {
-        return dispatchRemoteJoinedActor(actorRef, spotId, header, payload, new byte[0]);
+        return dispatchRemoteJoinedActor(actorRef, spotId, header, payload, null);
     }
 
     public CompletionStage<Optional<Message>> dispatchRemoteJoinedActor(
@@ -3859,7 +3860,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             String spotId,
             ZLinkStreamHeader header,
             Message payload,
-            byte[] acceptedJournalRecord) {
+            WireRecord acceptedJournalRecord) {
         ZLinkActorTransferHandoff.MessageFollowSource followSource =
                 handoff.messageFollowSource(actorRef.actorId()).orElse(null);
         if (followSource != null) {
@@ -3906,7 +3907,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkStreamHeader header,
             Message payload,
             SpotTransportAddress target,
-            byte[] acceptedJournalRecord) {
+            WireRecord acceptedJournalRecord) {
         boolean request =
                 header.requestSequence().isPresent()
                         || header.kind() == ZLinkStreamMessageKind.REQUEST;
@@ -4039,14 +4040,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     public CompletionStage<Void> submitActorDispatch(
             String actorId,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation) {
         return submitActorDispatch(actorId, acceptedJournalRecord, operation, () -> {});
     }
 
     public CompletionStage<Void> submitActorDispatch(
             String actorId,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease) {
         return submitActorDispatch(
@@ -4055,7 +4056,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     public CompletionStage<Void> submitActorDispatch(
             String actorId,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> admission) {
@@ -4071,7 +4072,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     public CompletionStage<Void> submitActorDispatchLazyRecord(
             String actorId,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease) {
@@ -4133,7 +4134,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     public CompletionStage<Void> submitActorDispatchLazyRecord(
             ZLinkActorDispatchTarget target,
             String actorId,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease) {
@@ -4152,7 +4153,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     public CompletionStage<Void> submitActorDispatchLazyRecord(
             ZLinkActorDispatchTarget target,
             String actorId,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -4179,7 +4180,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     private CompletionStage<Void> submitActorDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -4270,7 +4271,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     public CompletionStage<Void> submitActorDispatchLazyRecord(
             ZLinkActorDispatchTarget.QueuedTurn turn,
-            Supplier<byte[]> record,
+            Supplier<WireRecord> record,
             long size,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,

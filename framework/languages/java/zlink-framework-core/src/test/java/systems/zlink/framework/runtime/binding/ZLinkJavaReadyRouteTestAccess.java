@@ -28,7 +28,6 @@ public final class ZLinkJavaReadyRouteTestAccess {
         var router = (RouterSocket) raw.router;
         var header =
                 new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                        0,
                         route,
                         intent,
                         sourceGeneration,
@@ -63,7 +62,6 @@ public final class ZLinkJavaReadyRouteTestAccess {
         CompletableFuture<Throwable> terminal = new CompletableFuture<>();
         var header =
                 new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                        0,
                         route,
                         intent,
                         route.targetNodeGeneration(),

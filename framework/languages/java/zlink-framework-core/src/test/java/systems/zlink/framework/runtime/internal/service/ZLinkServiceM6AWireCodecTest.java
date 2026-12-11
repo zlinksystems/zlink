@@ -27,12 +27,22 @@ import java.util.List;
 final class ZLinkServiceM6AWireCodecTest {
     private final ZLinkServiceM6AWireCodec codec = new ZLinkServiceM6AWireCodec();
 
-    @Test
-    void channelNamesAreValidatedBeforePublishingThePreparedSnapshot() {
+    @org.junit.jupiter.api.RepeatedTest(100)
+    void channelRequestsReusePreparedV2Names() {
         codec.prepareChannelNames(List.of("orders", "한글"));
+        var channelName = codec.channelNameBytes("한글");
+        for (long correlation = 1; correlation <= 10; correlation++) {
+            var head = ZLinkRouteMeshApplicationWire.channel(codec.channelNameBytes("한글"), correlation);
+            org.junit.jupiter.api.Assertions.assertSame(channelName, head.getChannelRequest().getChannelNameBytes());
+            var decoded = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head.toByteArray()));
+            ZLinkServiceM6AWireCodec.validateRecord(decoded, 2, 1);
+            assertEquals("한글", decoded.getChannelRequest().getChannelName());
+            assertEquals(correlation, decoded.getChannelRequest().getCorrelation());
+        }
         assertTrue(codec.hasPreparedChannelName("orders"));
         assertTrue(codec.hasPreparedChannelName("한글"));
         codec.prepareChannelNames(List.of("한글", "updated"));
+        org.junit.jupiter.api.Assertions.assertSame(channelName, codec.channelNameBytes("한글"));
         assertFalse(codec.hasPreparedChannelName("orders"));
         assertTrue(codec.hasPreparedChannelName("updated"));
         assertThrows(IllegalArgumentException.class,
@@ -121,8 +131,8 @@ final class ZLinkServiceM6AWireCodecTest {
         var records = List.of(
                 ZLinkRouteMeshApplicationWire.node(null, null),
                 ZLinkRouteMeshApplicationWire.node(41L, null),
-                ZLinkRouteMeshApplicationWire.channel("orders", null),
-                ZLinkRouteMeshApplicationWire.channel("orders", 42L));
+                ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null),
+                ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), 42L));
         var prefixes = List.of("82013a12", "8a013c08291a", "9201420a066f726465727312",
                 "9a0144082a12066f72646572731a");
         for (int index = 0; index < records.size(); index++) {
@@ -139,7 +149,7 @@ final class ZLinkServiceM6AWireCodecTest {
                             ZLinkRouteMeshApplicationWire.node(invalid, null), 2, 1));
             assertThrows(ZLinkServiceWireException.class,
                     () -> ZLinkServiceM6AWireCodec.validateRecord(
-                            ZLinkRouteMeshApplicationWire.channel("orders", invalid), 2, 1));
+                            ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), invalid), 2, 1));
         }
     }
 
@@ -208,14 +218,14 @@ final class ZLinkServiceM6AWireCodecTest {
                         codec.encodeApplicationPayload(encoded),
                         "complete frame size " + size);
                 assertArrayEquals(
-                        frame.array(),
-                        codec.encodeFrameworkMultipartFrame(List.of(first, second)),
-                        "direct frame size " + size);
-                try (Message nativeFrame =
-                        codec.encodeFrameworkMultipartMessage(List.of(first, second))) {
-                    assertTrue(nativeFrame.dataBuffer().isDirect());
+                        multipart.array(),
+                        ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(List.of(first, second)),
+                        "direct payload size " + size);
+                try (Message nativePayload =
+                        ZLinkServiceM6AWireCodec.encodeMultipartPayload(List.of(first, second))) {
+                    assertTrue(nativePayload.dataBuffer().isDirect());
                     assertArrayEquals(
-                            frame.array(), nativeFrame.toByteArray(), "native frame size " + size);
+                            multipart.array(), nativePayload.toByteArray(), "native payload size " + size);
                 }
                 assertArrayEquals(header, first.toByteArray());
                 assertArrayEquals(body, second.toByteArray());
@@ -243,30 +253,31 @@ final class ZLinkServiceM6AWireCodecTest {
     }
 
     @Test
-    void applicationPayloadBorrowsTheNativeFrameUntilDelayedDecodeOrFreeze() {
+    void multipartViewBorrowsNativePayloadUntilDelayedDecodeOrFreeze() {
         byte[] body = new byte[4096];
         Arrays.fill(body, (byte) 0xa7);
         byte[] encoded;
         try (Message original = Message.from(body)) {
-            encoded = codec.encodeFrameworkMultipartFrame(List.of(original));
+            encoded = ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(List.of(original));
         }
         List<Message> decoded;
         try (Message frame = Message.allocate(encoded.length + 11)) {
             var window = frame.mutableDataBuffer();
             window.position(7).put(encoded).position(7).limit(7 + encoded.length);
-            var payload = codec.decodeApplicationPayload(window);
-            assertEquals(7, window.position());
-            assertEquals(7 + encoded.length, window.limit());
+            try (var parts = ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(
+                    ZLinkServiceM6AWireCodec.multipartDescriptor(), window)) {
+                assertEquals(7, window.position());
+                assertEquals(7 + encoded.length, window.limit());
 
-            // Changing the still-owned native storage must be visible to both
-            // delayed multipart decoding and relocation freeze encoding.
-            window.put(window.limit() - 1, (byte) 0x36);
-            encoded[encoded.length - 1] = 0x36;
-            body[body.length - 1] = 0x36;
-            decoded = codec.decodeFrameworkMultipart(payload);
-            assertArrayEquals(encoded, codec.encodeApplicationPayload(payload));
-            assertArrayEquals(encoded, codec.encodeApplicationPayload(payload));
-            assertEquals(7, window.position());
+                // The view must observe changes before materialization or re-encoding.
+                window.put(window.limit() - 1, (byte) 0x36);
+                encoded[encoded.length - 1] = 0x36;
+                body[body.length - 1] = 0x36;
+                assertArrayEquals(encoded, ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(parts));
+                assertArrayEquals(encoded, ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(parts));
+                decoded = parts.detachAll();
+                assertEquals(7, window.position());
+            }
         }
         try {
             assertEquals(1, decoded.size());
@@ -296,19 +307,21 @@ final class ZLinkServiceM6AWireCodecTest {
     }
 
     @Test
-    void nativeFrameDecodeBorrowsInputAndReturnsIndependentlyOwnedParts() {
+    void nativeMultipartDecodeBorrowsInputAndReturnsIndependentlyOwnedParts() {
         byte[] body = new byte[4096];
         Arrays.fill(body, (byte) 0xa7);
         List<Message> decoded;
         try (Message header = Message.from(new byte[] {0, 127, -1});
                 Message payload = Message.from(body);
                 Message frame =
-                        Message.from(
-                                codec.encodeFrameworkMultipartFrame(List.of(header, payload)))) {
+                        ZLinkServiceM6AWireCodec.encodeMultipartPayload(List.of(header, payload))) {
             var view = frame.dataBuffer();
             int position = view.position();
             int limit = view.limit();
-            decoded = codec.decodeFrameworkMultipartFrame(view);
+            try (var parts = ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(
+                    ZLinkServiceM6AWireCodec.multipartDescriptor(), view)) {
+                decoded = parts.detachAll();
+            }
             assertEquals(position, view.position());
             assertEquals(limit, view.limit());
         }
@@ -321,22 +334,25 @@ final class ZLinkServiceM6AWireCodecTest {
     }
 
     @Test
-    void directFrameDecodeRejectsTruncationAndInvalidPartLengths() {
+    void directMultipartDecodeRejectsTruncationAndInvalidPartLengths() {
         byte[] frame;
         try (Message part = Message.from(new byte[] {1, 2, 3})) {
-            frame = codec.encodeFrameworkMultipartFrame(List.of(part));
+            frame = ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(List.of(part));
         }
         for (int size = 0; size < frame.length; size++) {
             var truncated = java.nio.ByteBuffer.wrap(Arrays.copyOf(frame, size));
             assertThrows(
                     ZLinkServiceWireException.class,
-                    () -> codec.decodeFrameworkMultipartFrame(truncated));
+                    () -> ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(
+                            ZLinkServiceM6AWireCodec.multipartDescriptor(), truncated));
+            assertEquals(0, truncated.position());
         }
         // The final part's length starts immediately before its three bytes.
         java.nio.ByteBuffer.wrap(frame).putInt(frame.length - 7, Integer.MAX_VALUE);
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeFrameworkMultipartFrame(java.nio.ByteBuffer.wrap(frame)));
+                () -> ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(
+                        ZLinkServiceM6AWireCodec.multipartDescriptor(), ByteBuffer.wrap(frame)));
     }
 
     @Test

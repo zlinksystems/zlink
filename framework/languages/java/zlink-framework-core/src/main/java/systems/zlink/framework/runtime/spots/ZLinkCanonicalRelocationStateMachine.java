@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import com.google.protobuf.ByteString;
 import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.contracts.core.RoutingId;
@@ -499,7 +501,7 @@ final class ZLinkCanonicalRelocationStateMachine
     public CompletionStage<Void> relay(
             RoutingId targetNodeRid,
             ZLinkSpotRetireControl.Fence fence,
-            byte[] frozenRecord,
+            WireRecord frozenRecord,
             Duration timeout) {
         Objects.requireNonNull(frozenRecord, "frozenRecord");
         requireTimeout(timeout);
@@ -508,9 +510,10 @@ final class ZLinkCanonicalRelocationStateMachine
         var data = new ZLinkCanonicalRelocationProtocol.Data(
                 prepare.id(), prepare.targetAttemptGeneration(), prepare.coordinator(),
                 ZLinkCanonicalRelocationProtocol.SOURCE, prepare.object(), frozenRecord);
-        var record = ZLinkCanonicalRelocationProtocol.buildData(data);
-        attempt.batch().append(data, node.observePeerRoute(targetNodeRid));
-        return node.sendCanonicalRelocationControl(targetNodeRid, record, data.frozen().payload());
+        var packet = new CanonicalRelocationPacket(
+                ZLinkCanonicalRelocationProtocol.buildData(data), frozenRecord.payload());
+        attempt.batch().append(packet, node.observePeerRoute(targetNodeRid));
+        return node.sendCanonicalRelocationControl(targetNodeRid, packet);
     }
 
     @Override
@@ -995,9 +998,8 @@ final class ZLinkCanonicalRelocationStateMachine
         }
         RoutingId targetRid = attempt.targetNodeRid();
         CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
-        for (var data : attempt.batch().records()) {
-            chain = chain.thenCompose(ignored -> node.sendCanonicalRelocationControl(
-                    targetRid, ZLinkCanonicalRelocationProtocol.buildData(data), data.frozen().payload()));
+        for (var packet : attempt.batch().records()) {
+            chain = chain.thenCompose(ignored -> node.sendCanonicalRelocationControl(targetRid, packet));
         }
         return chain.thenCompose(ignored -> send(targetRid, cutover));
     }
@@ -1943,7 +1945,7 @@ final class ZLinkCanonicalRelocationStateMachine
     private CompletionStage<Void> publishTarget(
             Fence fence,
             TargetAttempt attempt,
-            List<byte[]> verifiedBatch,
+            List<WireRecord> verifiedBatch,
             CompletableFuture<Void> publication) {
         //  Publish the claim before completed prepare/commit stages can run
         //  inline and make the target attempt observable again.
@@ -1953,7 +1955,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                 request -> {
                                     CompletionStage<Void> chain =
                                             CompletableFuture.completedFuture(null);
-                                    for (byte[] record : verifiedBatch) {
+                                    for (WireRecord record : verifiedBatch) {
                                         chain =
                                                 chain.thenCompose(
                                                         ignored ->
@@ -2935,7 +2937,7 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private CompletionStage<Void> send(RoutingId targetRid, ServiceWireV1.ServiceRecord command) {
-        return node.sendCanonicalRelocationControl(targetRid, command, null);
+        return node.sendCanonicalRelocationControl(targetRid, new CanonicalRelocationPacket(command, null));
     }
 
     private static ZLinkSpotRetireControl.ParticipantFence primary(
@@ -3086,7 +3088,7 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private record PublicationClaim(
-            CompletionStage<Void> publication, boolean owner, List<byte[]> verifiedBatch) {
+            CompletionStage<Void> publication, boolean owner, List<WireRecord> verifiedBatch) {
         PublicationClaim(CompletionStage<Void> publication, boolean owner) {
             this(publication, owner, List.of());
         }
@@ -3139,19 +3141,14 @@ final class ZLinkCanonicalRelocationStateMachine
         }
     }
 
-    static void appendBoundaryFrozenRecord(CRC32C checksum, ServiceWireV1.FrozenRecord frozenRecord) {
-        checksum.update(frozenRecord.toByteArray());
-    }
-
     /**
      * Source-side pre-boundary relay batch: the retransmission copy plus the running record count
      * and CRC-32C the cutover carries (spec 28 §4.4).
      */
     private static final class RelayBatch {
         private final ZLinkStateLane stateLane = new ZLinkStateLane();
-        private final List<ZLinkCanonicalRelocationProtocol.Data> records = new ArrayList<>();
+        private final List<CanonicalRelocationPacket> records = new ArrayList<>();
         private final CRC32C checksum = new CRC32C();
-        private long recordCount;
         private OptionalLong submittedRoute = OptionalLong.empty();
 
         void observeSubmission(ZLinkInternalMeshNode.PeerRouteObservation route) {
@@ -3183,27 +3180,26 @@ final class ZLinkCanonicalRelocationStateMachine
         }
 
         void append(
-                ZLinkCanonicalRelocationProtocol.Data data,
+                CanonicalRelocationPacket packet,
                 ZLinkInternalMeshNode.PeerRouteObservation route) {
             inStateLane(
                     () -> {
                         captureFirstRoute(route);
-                        appendBoundaryFrozenRecord(checksum, data.frozen().header());
-                        recordCount++;
-                        records.add(data);
+                        checksum.update(packet.frozenField().asReadOnlyByteBuffer());
+                        records.add(packet);
                         return null;
                     });
         }
 
         long recordCount() {
-            return inStateLane(() -> recordCount);
+            return inStateLane(() -> (long) records.size());
         }
 
         long checksumCrc32c() {
             return inStateLane(checksum::getValue);
         }
 
-        List<ZLinkCanonicalRelocationProtocol.Data> records() {
+        List<CanonicalRelocationPacket> records() {
             return inStateLane(() -> List.copyOf(records));
         }
 
@@ -3226,11 +3222,11 @@ final class ZLinkCanonicalRelocationStateMachine
          * received records whose CRC-32C matches. A partially received section before a resent
          * whole batch is replaced, never merged (spec 28 §4.4).
          */
-        Optional<List<byte[]>> verifiedBatch(long count, long checksumCrc32c) {
+        Optional<List<WireRecord>> verifiedBatch(long count, long checksumCrc32c) {
             return inStateLane(
                     () -> {
                         if (count < 0 || count > records.size()) {
-                            return Optional.<List<byte[]>>empty();
+                            return Optional.<List<WireRecord>>empty();
                         }
                         var batch = records.subList(records.size() - (int) count, records.size());
                         CRC32C checksum = new CRC32C();
@@ -3238,8 +3234,8 @@ final class ZLinkCanonicalRelocationStateMachine
                             checksum.update(record.frozenFieldBytes().asReadOnlyByteBuffer());
                         }
                         return checksum.getValue() == checksumCrc32c
-                                ? Optional.of(batch.stream().map(ZLinkCanonicalRelocationProtocol.Data::frozenRecord).toList())
-                                : Optional.<List<byte[]>>empty();
+                                ? Optional.of(batch.stream().map(ZLinkCanonicalRelocationProtocol.Data::frozen).toList())
+                                : Optional.<List<WireRecord>>empty();
                     });
         }
 
@@ -3395,9 +3391,9 @@ final class ZLinkCanonicalRelocationStateMachine
                         if (publication != null) {
                             return new PublicationClaim(publication, false);
                         }
-                        List<byte[]> verifiedBatch = List.of();
+                        List<WireRecord> verifiedBatch = List.of();
                         if (cutover != null) {
-                            Optional<List<byte[]>> batch =
+                            Optional<List<WireRecord>> batch =
                                     boundary.verifiedBatch(
                                             cutover.boundaryRecordCount(),
                                             cutover.boundaryChecksumCrc32c());

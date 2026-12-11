@@ -444,7 +444,7 @@ public final class ZLinkDirectJoinRelocationAuthority {
                                                         }
                                                         return new ZLinkSerialExecutionQueue
                                                                 .QueuedRecord(
-                                                                value.sequence(), value.rawEntry());
+                                                                value.sequence(), value.frozenRecord());
                                                     })
                                             .toList();
                             return new PreparedRoot(state.payload(), journal);
@@ -459,19 +459,16 @@ public final class ZLinkDirectJoinRelocationAuthority {
                     new CanonicalRootMissingException(
                             "deferred Join canonical relocation root is missing"));
         }
-        if (crc32c(rootBytes) != checksumCrc32c) {
-            //  A checksum mismatch over TCP is a defect signal, never retried
-            //  and never restored from a partial payload (spec 28 §4.3).
+        try {
+            var reader = new ZLinkServiceRelocationEnvelopeCodec.StreamReader(
+                    rootBytes.length, checksumCrc32c);
+            reader.push(rootBytes);
+            return CompletableFuture.completedFuture(reader.finish().envelope());
+        } catch (IllegalArgumentException failure) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.DATA_LOST,
-                            "deferred Join canonical relocation root checksum is invalid"));
-        }
-        try {
-            return CompletableFuture.completedFuture(
-                    ZLinkServiceRelocationEnvelopeCodec.decode(rootBytes));
-        } catch (RuntimeException failure) {
-            return CompletableFuture.failedFuture(failure);
+                            "deferred Join canonical relocation root is unreadable", failure));
         }
     }
 

@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocol.State;
 import systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocol.Cutover;
 import systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocol.Data;
@@ -132,7 +134,7 @@ final class ZLinkCanonicalRelocationProtocolTest {
         assertEquals(data.targetAttemptGeneration(), decodedData.targetAttemptGeneration());
         assertEquals(data.coordinator(), decodedData.coordinator());
         assertEquals(data.object(), decodedData.object());
-        assertArrayEquals(data.frozenRecord(), decodedData.frozenRecord());
+        assertEquals(data.frozen(), decodedData.frozen());
         assertEquals(
                 cutover,
                 ZLinkCanonicalRelocationProtocolTest.decodeCutover(
@@ -159,14 +161,18 @@ final class ZLinkCanonicalRelocationProtocolTest {
                 ServiceWireV1.ServiceRecord.parseFrom(ZLinkCanonicalRelocationProtocolTest.encodeCutover(cutover))
                         .getCommandCase().getNumber());
     }
-    static byte[] frozenPayload(byte[] payload) {
+    static WireRecord opaqueJournal(byte[] payload) {
+        return new WireRecord(ServiceWireV1.FrozenRecord.getDefaultInstance(), payload);
+    }
+
+    static WireRecord frozenPayload(byte[] payload) {
         try {
             var golden = new ObjectMapper().readTree(java.nio.file.Files.readString(
                     ZLinkWireFiles.golden("relocation-control-v2.json")));
             var data = golden.path("canonical").get(2);
             var head = ServiceWireV1.ServiceRecord.parseFrom(
                     HexFormat.of().parseHex(data.path("framesHex").get(0).asText()));
-            return ZLinkServiceFrozenRecordCodec.fromWire(head.getRelocationData().getRecord(), payload);
+            return new WireRecord(head.getRelocationData().getRecord(), payload);
         } catch (IOException failure) {
             throw new AssertionError(failure);
         }
@@ -212,8 +218,7 @@ final class ZLinkCanonicalRelocationProtocolTest {
     }
 
     static List<byte[]> wireFrames(Object[] args) {
-        var head = ((ServiceWireV1.ServiceRecord) args[1]).toByteArray();
-        return args[2] == null ? List.of(head) : List.of(head, (byte[]) args[2]);
+        return ((CanonicalRelocationPacket) args[1]).frames();
     }
 
     static ServiceWireV1.ServiceRecord replyRecord(byte[] bytes) {

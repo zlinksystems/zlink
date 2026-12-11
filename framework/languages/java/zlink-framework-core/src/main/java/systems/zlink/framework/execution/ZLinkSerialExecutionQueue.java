@@ -9,6 +9,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAcce
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext.ApplicationTurn;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
@@ -700,7 +701,7 @@ public final class ZLinkSerialExecutionQueue {
     public CompletionStage<Void> enqueueMessage(
             Object message,
             Predicate<Object> retains,
-            Supplier<byte[]> acceptedRecord,
+            Supplier<WireRecord> acceptedRecord,
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
@@ -1564,7 +1565,7 @@ public final class ZLinkSerialExecutionQueue {
         Entry entry =
                 new Entry(
                         nextSequence++,
-                        (byte[]) null,
+                        (WireRecord) null,
                         operation,
                         () -> {},
                         new CompletableFuture<>(),
@@ -1602,7 +1603,7 @@ public final class ZLinkSerialExecutionQueue {
             Entry entry =
                     new Entry(
                             nextSequence++,
-                            (byte[]) null,
+                            (WireRecord) null,
                             operation,
                             () -> {},
                             new CompletableFuture<>(),
@@ -1652,11 +1653,11 @@ public final class ZLinkSerialExecutionQueue {
                                 var record = records.get(index);
                                 EnqueueResult accepted;
                                 try (var scope = ZLinkApplicationJobContext.enterDurable(jobs)) {
-                                    byte[] payload = record.payload();
+                                    WireRecord payload = record.payload();
                                     accepted =
                                             enqueueAccepted(
                                                     payload,
-                                                    payload.length,
+                                                    payload.size(),
                                                     operations.get(index),
                                                     () -> {},
                                                     null,
@@ -1681,7 +1682,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public CompletionStage<Void> enqueueRelocatable(
-            byte[] record,
+            WireRecord record,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> admission) {
@@ -1694,8 +1695,8 @@ public final class ZLinkSerialExecutionQueue {
             result =
                     rejection == null
                             ? enqueueAccepted(
-                                    record.clone(),
-                                    record.length,
+                                    record,
+                                    record.size(),
                                     operation,
                                     relocationRelease,
                                     null,
@@ -1717,7 +1718,7 @@ public final class ZLinkSerialExecutionQueue {
      * seal captures the turn.
      */
     public CompletionStage<Void> enqueueRelocatableLazyRecord(
-            Supplier<byte[]> record,
+            Supplier<WireRecord> record,
             long recordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -1734,7 +1735,7 @@ public final class ZLinkSerialExecutionQueue {
 
     /** Returns an Actor candidate rejection without completing the public admission. */
     public CompletionStage<Void> enqueueActorRelocatableLazyRecord(
-            Supplier<byte[]> record,
+            Supplier<WireRecord> record,
             long recordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -1745,7 +1746,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     private EnqueueResult enqueueRelocatableLazyRecordResult(
-            Supplier<byte[]> record,
+            Supplier<WireRecord> record,
             long recordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -1832,26 +1833,26 @@ public final class ZLinkSerialExecutionQueue {
         return true;
     }
 
-    public boolean tryEnqueueRelocatable(byte[] record, Supplier<CompletionStage<Void>> operation) {
+    public boolean tryEnqueueRelocatable(WireRecord record, Supplier<CompletionStage<Void>> operation) {
         EnqueueResult result;
         synchronized (this) {
             Objects.requireNonNull(record, "record");
             if (admissionFailureLocked() != null) {
                 return false;
             }
-            result = enqueueAccepted(record.clone(), record.length, operation);
+            result = enqueueAccepted(record, record.size(), operation);
         }
         scheduleDrainIfNeeded(result);
         return true;
     }
 
     private EnqueueResult enqueueAccepted(
-            byte[] record, long payloadBytes, Supplier<CompletionStage<Void>> operation) {
+            WireRecord record, long payloadBytes, Supplier<CompletionStage<Void>> operation) {
         return enqueueAccepted(record, payloadBytes, operation, () -> {});
     }
 
     private EnqueueResult enqueueAccepted(
-            byte[] record,
+            WireRecord record,
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease) {
@@ -1859,7 +1860,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     private EnqueueResult enqueueAccepted(
-            byte[] record,
+            WireRecord record,
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -1870,7 +1871,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     private EnqueueResult enqueueAccepted(
-            byte[] record,
+            WireRecord record,
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -1889,8 +1890,8 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     private EnqueueResult enqueueAcceptedRecord(
-            byte[] record,
-            Supplier<byte[]> lazyRecord,
+            WireRecord record,
+            Supplier<WireRecord> lazyRecord,
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -1938,7 +1939,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     private Entry holdRelocationIngress(
-            byte[] record,
+            WireRecord record,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             Object message,
@@ -1948,7 +1949,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     Entry holdRelocationIngress(
-            byte[] record,
+            WireRecord record,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             Object message,
@@ -1959,8 +1960,8 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     private Entry holdRelocationIngressRecord(
-            byte[] record,
-            Supplier<byte[]> lazyRecord,
+            WireRecord record,
+            Supplier<WireRecord> lazyRecord,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             Object message,
@@ -1986,7 +1987,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     private Entry holdRelocationIngress(
-            Supplier<byte[]> record,
+            Supplier<WireRecord> record,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> admission) {
@@ -2529,7 +2530,7 @@ public final class ZLinkSerialExecutionQueue {
         Entry entry =
                 new Entry(
                         nextSequence++,
-                        (byte[]) null,
+                        (WireRecord) null,
                         boundary::reach,
                         () -> {},
                         new CompletableFuture<>(),
@@ -3131,7 +3132,7 @@ public final class ZLinkSerialExecutionQueue {
             Entry continuation =
                     new Entry(
                             sequence,
-                            (byte[]) null,
+                            (WireRecord) null,
                             () -> operation.apply(admissionFailure),
                             () -> {},
                             new CompletableFuture<>(),
@@ -3524,17 +3525,12 @@ public final class ZLinkSerialExecutionQueue {
         private boolean durableCut;
     }
 
-    public record QueuedRecord(long sequence, byte[] payload) {
+    public record QueuedRecord(long sequence, WireRecord payload) {
         public QueuedRecord {
             if (sequence <= 0) {
                 throw new IllegalArgumentException("queue record sequence must be positive");
             }
-            payload = Objects.requireNonNull(payload, "payload").clone();
-        }
-
-        @Override
-        public byte[] payload() {
-            return payload.clone();
+            Objects.requireNonNull(payload, "payload");
         }
     }
 
@@ -3579,8 +3575,8 @@ public final class ZLinkSerialExecutionQueue {
     static final class Entry {
         private final long sequence;
         private volatile boolean yieldAdmitted;
-        private byte[] record;
-        private final Supplier<byte[]> lazyRecord;
+        private WireRecord record;
+        private final Supplier<WireRecord> lazyRecord;
         private Supplier<CompletionStage<Void>> operation;
         Object message;
         private final Runnable relocationRelease;
@@ -3601,7 +3597,7 @@ public final class ZLinkSerialExecutionQueue {
 
         private Entry(
                 long sequence,
-                byte[] record,
+                WireRecord record,
                 Supplier<CompletionStage<Void>> operation,
                 Runnable relocationRelease,
                 CompletableFuture<Void> result,
@@ -3624,7 +3620,7 @@ public final class ZLinkSerialExecutionQueue {
 
         private Entry(
                 long sequence,
-                byte[] record,
+                WireRecord record,
                 Supplier<CompletionStage<Void>> operation,
                 Runnable relocationRelease,
                 CompletableFuture<Void> result,
@@ -3649,8 +3645,8 @@ public final class ZLinkSerialExecutionQueue {
 
         private Entry(
                 long sequence,
-                byte[] record,
-                Supplier<byte[]> lazyRecord,
+                WireRecord record,
+                Supplier<WireRecord> lazyRecord,
                 Supplier<CompletionStage<Void>> operation,
                 Runnable relocationRelease,
                 CompletableFuture<Void> result,
@@ -3675,7 +3671,7 @@ public final class ZLinkSerialExecutionQueue {
 
         private Entry(
                 long sequence,
-                Supplier<byte[]> lazyRecord,
+                Supplier<WireRecord> lazyRecord,
                 Supplier<CompletionStage<Void>> operation,
                 Runnable relocationRelease,
                 CompletableFuture<Void> result,
@@ -3698,7 +3694,7 @@ public final class ZLinkSerialExecutionQueue {
 
         private Entry(
                 long sequence,
-                Supplier<byte[]> lazyRecord,
+                Supplier<WireRecord> lazyRecord,
                 Supplier<CompletionStage<Void>> operation,
                 Runnable relocationRelease,
                 CompletableFuture<Void> result,

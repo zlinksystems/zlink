@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.actors;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.util.Objects;
 import java.util.Optional;
@@ -14,7 +15,7 @@ final class ZLinkActorHandoffPacket implements AutoCloseable {
     private final ZLinkStreamHeader header;
     private final Message payload;
     private final ZLinkActorReplyRoute replyRoute;
-    private final byte[] acceptedJournalRecord;
+    private final WireRecord acceptedJournalRecord;
     private final CompletableFuture<Optional<Message>> reply = new CompletableFuture<>();
 
     ZLinkActorHandoffPacket(
@@ -22,16 +23,12 @@ final class ZLinkActorHandoffPacket implements AutoCloseable {
             ZLinkStreamHeader header,
             Message payload,
             ZLinkActorReplyRoute replyRoute,
-            byte[] acceptedJournalRecord) {
+            WireRecord acceptedJournalRecord) {
         this.arrivalIndex = arrivalIndex;
         this.header = header;
+        this.acceptedJournalRecord = Objects.requireNonNull(acceptedJournalRecord, "acceptedJournalRecord");
         this.payload = Message.from(payload);
         this.replyRoute = replyRoute;
-        byte[] journal = Objects.requireNonNull(acceptedJournalRecord, "acceptedJournalRecord");
-        if (journal.length == 0) {
-            throw new IllegalArgumentException("accepted Actor handoff journal record is required");
-        }
-        this.acceptedJournalRecord = journal.clone();
     }
 
     long arrivalIndex() {
@@ -50,12 +47,13 @@ final class ZLinkActorHandoffPacket implements AutoCloseable {
         return replyRoute;
     }
 
-    byte[] acceptedJournalRecord() {
-        return acceptedJournalRecord.clone();
+    WireRecord acceptedJournalRecord() {
+        byte[] raw = acceptedJournalRecord.payload();
+        return new WireRecord(acceptedJournalRecord.header(), raw == null ? null : raw.clone());
     }
 
     long retainedBytes() {
-        return payload.size() + acceptedJournalRecord.length + RETAINED_PACKET_OVERHEAD_BYTES;
+        return payload.size() + acceptedJournalRecord.size() + RETAINED_PACKET_OVERHEAD_BYTES;
     }
 
     CompletionStage<Optional<Message>> reply() {

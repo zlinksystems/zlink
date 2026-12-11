@@ -1,5 +1,6 @@
 package systems.zlink.framework.execution;
 
+import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.fixtureRecord;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1102,7 +1103,7 @@ final class ZLinkSerialExecutionQueueTest {
         AtomicInteger calls = new AtomicInteger();
         var accepted =
                 queue.enqueueRelocatable(
-                        new byte[] {1},
+                        fixtureRecord(new byte[] {1}),
                         () -> {
                             calls.incrementAndGet();
                             return CompletableFuture.completedFuture(null);
@@ -1202,7 +1203,7 @@ final class ZLinkSerialExecutionQueueTest {
         AtomicInteger handled = new AtomicInteger();
         CompletionStage<Void> accepted =
                 queue.enqueueRelocatableLazyRecord(
-                        () -> new byte[] {1},
+                        () -> fixtureRecord(new byte[] {1}),
                         1,
                         () -> {
                             handled.incrementAndGet();
@@ -1214,7 +1215,7 @@ final class ZLinkSerialExecutionQueueTest {
         queue.sealClosingAdmission();
         CompletionStage<Void> rejected =
                 queue.enqueueRelocatableLazyRecord(
-                        () -> new byte[] {2},
+                        () -> fixtureRecord(new byte[] {2}),
                         1,
                         () -> {
                             handled.incrementAndGet();
@@ -1243,7 +1244,7 @@ final class ZLinkSerialExecutionQueueTest {
         var seal = queue.trySealRelocation().toCompletableFuture().join().orElseThrow();
         CompletionStage<Void> held =
                 queue.enqueueRelocatableLazyRecord(
-                        () -> new byte[] {7},
+                        () -> fixtureRecord(new byte[] {7}),
                         1,
                         () -> CompletableFuture.completedFuture(null),
                         () -> {},
@@ -1558,7 +1559,7 @@ final class ZLinkSerialExecutionQueueTest {
                 queue.enqueueRelocatableLazyRecord(
                                 () -> {
                                     materializations.incrementAndGet();
-                                    return new byte[] {1};
+                                    return fixtureRecord(new byte[] {1});
                                 },
                                 1L,
                                 () -> CompletableFuture.completedFuture(null),
@@ -1593,7 +1594,7 @@ final class ZLinkSerialExecutionQueueTest {
         queue.enqueueRelocatableLazyRecord(
                 () -> {
                     materializations.incrementAndGet();
-                    return new byte[] {4, 2};
+                    return fixtureRecord(new byte[] {4, 2});
                 },
                 2L,
                 () -> CompletableFuture.completedFuture(null),
@@ -1604,7 +1605,7 @@ final class ZLinkSerialExecutionQueueTest {
         ZLinkSerialExecutionQueue.RelocationSeal seal = sealed.get(3, TimeUnit.SECONDS);
 
         assertEquals(1, materializations.get());
-        assertArrayEquals(new byte[] {4, 2}, seal.captured().getFirst().payload());
+        assertArrayEquals(new byte[] {4, 2}, seal.captured().getFirst().payload().payload());
         assertTrue(queue.abortRelocation(seal).toCompletableFuture().join());
         assertEquals(1, materializations.get());
     }
@@ -1811,16 +1812,16 @@ final class ZLinkSerialExecutionQueueTest {
                         null, ZLinkExecutionLanePolicy.generic(), 2, Duration.ofSeconds(1));
         CompletableFuture<Void> active = new CompletableFuture<>();
 
-        queue.enqueueRelocatable(new byte[6], () -> active, () -> {}, null).toCompletableFuture();
+        queue.enqueueRelocatable(fixtureRecord(new byte[6]), () -> active, () -> {}, null).toCompletableFuture();
         assertTrue(
                 queue.tryEnqueueRelocatable(
-                        new byte[1], () -> CompletableFuture.completedFuture(null)));
+                        fixtureRecord(new byte[1]), () -> CompletableFuture.completedFuture(null)));
 
         active.complete(null);
         queue.awaitQuiescence().toCompletableFuture().get(3, TimeUnit.SECONDS);
         assertTrue(
                 queue.tryEnqueueRelocatable(
-                        new byte[1], () -> CompletableFuture.completedFuture(null)));
+                        fixtureRecord(new byte[1]), () -> CompletableFuture.completedFuture(null)));
     }
 
     @Test
@@ -1886,7 +1887,7 @@ final class ZLinkSerialExecutionQueueTest {
         assertTrue(queue.tryEnqueueWithPayloadBytes(0, failure));
         queue.awaitQuiescence().toCompletableFuture().get(3, TimeUnit.SECONDS);
         assertEquals(2, executions.get());
-        assertTrue(queue.tryEnqueueRelocatable(new byte[] {1}, failure));
+        assertTrue(queue.tryEnqueueRelocatable(fixtureRecord(new byte[] {1}), failure));
         queue.awaitQuiescence().toCompletableFuture().get(3, TimeUnit.SECONDS);
         assertEquals(3, executions.get());
     }
@@ -2376,7 +2377,7 @@ final class ZLinkSerialExecutionQueueTest {
                 null);
         intentStarted.get(3, TimeUnit.SECONDS);
         queue.enqueueRelocatable(
-                new byte[] {1},
+                fixtureRecord(new byte[] {1}),
                 () -> {
                     handled.add("one");
                     return CompletableFuture.completedFuture(null);
@@ -2384,7 +2385,7 @@ final class ZLinkSerialExecutionQueueTest {
                 () -> {},
                 null);
         queue.enqueueRelocatable(
-                new byte[] {2},
+                fixtureRecord(new byte[] {2}),
                 () -> {
                     handled.add("two");
                     return CompletableFuture.completedFuture(null);
@@ -2395,7 +2396,7 @@ final class ZLinkSerialExecutionQueueTest {
         ZLinkSerialExecutionQueue.RelocationSeal seal = sealed.get(3, TimeUnit.SECONDS);
 
         queue.enqueueRelocatable(
-                new byte[] {3},
+                fixtureRecord(new byte[] {3}),
                 () -> {
                     handled.add("three");
                     return CompletableFuture.completedFuture(null);
@@ -2440,7 +2441,7 @@ final class ZLinkSerialExecutionQueueTest {
         intentStarted.get(3, TimeUnit.SECONDS);
         CompletableFuture<Void> captured =
                 queue.enqueueRelocatable(
-                                new byte[] {1},
+                                fixtureRecord(new byte[] {1}),
                                 () -> {
                                     ran.set(true);
                                     return CompletableFuture.completedFuture(null);
@@ -2452,7 +2453,7 @@ final class ZLinkSerialExecutionQueueTest {
         ZLinkSerialExecutionQueue.RelocationSeal seal = sealed.get(3, TimeUnit.SECONDS);
         CompletableFuture<Void> held =
                 queue.enqueueRelocatable(
-                                new byte[] {2},
+                                fixtureRecord(new byte[] {2}),
                                 () -> {
                                     ran.set(true);
                                     return CompletableFuture.completedFuture(null);
@@ -2468,10 +2469,10 @@ final class ZLinkSerialExecutionQueueTest {
 
         assertFalse(ran.get());
         assertEquals(1, relay.size());
-        assertArrayEquals(new byte[] {2}, relay.getFirst().payload());
+        assertArrayEquals(new byte[] {2}, relay.getFirst().payload().payload());
         assertTrue(
                 queue.enqueueRelocatable(
-                                new byte[] {3},
+                                fixtureRecord(new byte[] {3}),
                                 () -> CompletableFuture.completedFuture(null),
                                 () -> {},
                                 null)
@@ -2492,7 +2493,7 @@ final class ZLinkSerialExecutionQueueTest {
                 queue.trySealRelocation().toCompletableFuture().join().orElseThrow();
         CompletableFuture<Void> held =
                 queue.enqueueRelocatable(
-                                new byte[] {7},
+                                fixtureRecord(new byte[] {7}),
                                 () -> {
                                     ran.set(true);
                                     return CompletableFuture.completedFuture(null);
@@ -2524,7 +2525,7 @@ final class ZLinkSerialExecutionQueueTest {
                 queue.trySealRelocation().toCompletableFuture().join().orElseThrow();
         CompletableFuture<Void> held =
                 queue.enqueueRelocatable(
-                                new byte[] {7},
+                                fixtureRecord(new byte[] {7}),
                                 () -> CompletableFuture.completedFuture(null),
                                 () -> {},
                                 null)
@@ -2532,10 +2533,10 @@ final class ZLinkSerialExecutionQueueTest {
 
         var frozen = queue.freezeRelocationIngress(seal).toCompletableFuture().join().orElseThrow();
         assertEquals(1, frozen.size());
-        assertArrayEquals(new byte[] {7}, frozen.getFirst().payload());
+        assertArrayEquals(new byte[] {7}, frozen.getFirst().payload().payload());
         CompletableFuture<Void> suffix =
                 queue.enqueueRelocatable(
-                                new byte[] {8, 8, 8, 8, 8, 8, 8, 8},
+                                fixtureRecord(new byte[] {8, 8, 8, 8, 8, 8, 8, 8}),
                                 () -> CompletableFuture.completedFuture(null),
                                 () -> {},
                                 null)
@@ -2554,7 +2555,7 @@ final class ZLinkSerialExecutionQueueTest {
         var firstCut = commit.cut().toCompletableFuture().join();
         CompletableFuture<Void> late =
                 queue.enqueueRelocatable(
-                                new byte[] {9},
+                                fixtureRecord(new byte[] {9}),
                                 () -> CompletableFuture.completedFuture(null),
                                 () -> {},
                                 null)
@@ -2565,7 +2566,7 @@ final class ZLinkSerialExecutionQueueTest {
         assertTrue(commit.tryEstablishDurableCut(durableCut).toCompletableFuture().join());
         CompletableFuture<Void> duringActivation =
                 queue.enqueueRelocatable(
-                                new byte[] {10},
+                                fixtureRecord(new byte[] {10}),
                                 () -> CompletableFuture.completedFuture(null),
                                 () -> {},
                                 null)
@@ -2592,7 +2593,7 @@ final class ZLinkSerialExecutionQueueTest {
 
         CompletableFuture<Void> first =
                 queue.enqueueRelocatable(
-                                new byte[] {1, 1},
+                                fixtureRecord(new byte[] {1, 1}),
                                 () -> {
                                     handled.add("first");
                                     return CompletableFuture.completedFuture(null);
@@ -2609,7 +2610,7 @@ final class ZLinkSerialExecutionQueueTest {
                         .size());
         CompletableFuture<Void> second =
                 queue.enqueueRelocatableLazyRecord(
-                                () -> new byte[] {2},
+                                () -> fixtureRecord(new byte[] {2}),
                                 1L,
                                 () -> {
                                     handled.add("second");
@@ -2628,7 +2629,7 @@ final class ZLinkSerialExecutionQueueTest {
                         .toCompletableFuture();
         CompletableFuture<Void> fourth =
                 queue.enqueueRelocatable(
-                                new byte[] {4, 4},
+                                fixtureRecord(new byte[] {4, 4}),
                                 () -> {
                                     handled.add("fourth");
                                     return CompletableFuture.completedFuture(null);

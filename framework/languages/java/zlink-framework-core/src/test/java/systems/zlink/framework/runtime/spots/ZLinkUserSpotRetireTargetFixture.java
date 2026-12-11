@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -53,7 +54,7 @@ import java.util.function.Supplier;
 final class ZLinkUserSpotRetireTargetFixture {
     private ZLinkUserSpotRetireTargetFixture() {}
 
-    static byte[] acceptedSpotRequest(String spotId, int value) {
+    static WireRecord acceptedSpotRequest(String spotId, int value) {
         return ZLinkAcceptedJournalTestRecords.spot(
                 "source",
                 spotId,
@@ -546,7 +547,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                 PreparedSpot preparedSpot,
                 List<QueuedTurn> dispatches,
                 String laneId,
-                Supplier<byte[]> record,
+                Supplier<WireRecord> record,
                 long recordSizeHint,
                 Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission) {

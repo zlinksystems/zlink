@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static systems.zlink.framework.runtime.spots.SpotActivationBase.unwrapCompletion;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -776,7 +777,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                     route.sessionRid(),
                                                     route.bindingGeneration())));
         }
-        for (byte[] encoded :
+        for (WireRecord encoded :
                 acceptedRecords.values().stream()
                         .flatMap(List::stream)
                         .map(
@@ -784,12 +785,10 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                 .QueuedRecord
                                         ::payload)
                         .toList()) {
-            ZLinkActorAcceptedJournal.Record record;
-            try {
-                record = ZLinkActorAcceptedJournal.decode(encoded);
-            } catch (IllegalArgumentException notActorRecord) {
+            if (!systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.isActorRecord(encoded)) {
                 continue;
             }
+            var record = ZLinkActorAcceptedJournal.decode(encoded);
             if (record.sourceSessionRid() == null
                     || routes.stream()
                             .anyMatch(route -> route.actorId().equals(record.actorId()))) {

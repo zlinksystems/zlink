@@ -7,7 +7,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.*;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
@@ -21,11 +20,9 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.spots.*;
 
 import java.lang.reflect.Proxy;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -476,19 +473,15 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
         }
 
         CompletionStage<ZLinkSpotActorJoinResult> canonical(long sequence) {
-            var rid = NODE.toString().getBytes(StandardCharsets.UTF_8);
-            var actor = new ServiceWirePilotCodec.Fence("remote-" + sequence, 7L, rid, 9L, 2L, 3L);
-            var target = new ServiceWirePilotCodec.Fence("room-a", 1L, rid, 9L, 2L, 3L);
-            var join = new ServiceWirePilotCodec.ActorJoin28(sequence, actor, false, target, null);
-            var payload = Message.from(new byte[0]);
-            return activation
-                    .admitCanonicalActorJoin(
-                            ZLinkSpotRuntime.canonicalActorJoinRequest(join, NODE, REQUEST_TIMEOUT),
-                            NODE,
-                            payload,
-                            join,
-                            "application/octet-stream")
-                    .whenComplete((value, failure) -> payload.close());
+            var actor = ZLinkActorJoinStoreAdmissionTest.actorFence(
+                    "remote-" + sequence, 7L, NODE, 9L, 2L, 3L);
+            var target = ZLinkActorJoinStoreAdmissionTest.spotFence(
+                    "room-a", 1L, NODE, 9L, 2L, 3L);
+            var join = ZLinkActorJoinStoreAdmissionTest.canonicalJoin(sequence, actor, false, target);
+            return activation.admitCanonicalActorJoin(
+                    ZLinkSpotRuntime.canonicalActorJoinRequest(join, NODE, REQUEST_TIMEOUT),
+                    join,
+                    new byte[0]);
         }
 
         void drainInfrastructure() throws Exception {

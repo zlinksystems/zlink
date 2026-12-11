@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -864,7 +865,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
         @Override
         public ZLinkTargetRelocationReplies prepareCompletions(
                 ZLinkSpotRetireControl.StageRequest request,
-                List<byte[]> verifiedBatch,
+                List<WireRecord> verifiedBatch,
                 java.util.function.Consumer<Runnable> resubmit) {
             return ZLinkSpotRuntimeTestAccess.noAcceptedRelocationRequests(request, resubmit);
         }

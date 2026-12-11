@@ -368,15 +368,6 @@ final class ZLinkCanonicalRelocationProtocol {
             this(id, targetAttemptGeneration, coordinator, senderRole, object, frozen, ByteString.EMPTY);
         }
 
-        Data(UUID id, long targetAttemptGeneration, Coordinator coordinator, int senderRole,
-                ObjectFence object, byte[] frozenRecord) {
-            this(id, targetAttemptGeneration, coordinator, senderRole, object,
-                    ZLinkServiceFrozenRecordCodec.toWire(frozenRecord));
-        }
-
-        byte[] frozenRecord() {
-            return ZLinkServiceFrozenRecordCodec.fromWire(frozen.header(), frozen.payload());
-        }
     }
 
     record Cutover(

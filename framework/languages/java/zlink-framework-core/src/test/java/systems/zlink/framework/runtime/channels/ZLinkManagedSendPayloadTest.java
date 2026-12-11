@@ -14,7 +14,7 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkMultipartPayloadTestAccess;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
@@ -124,7 +124,7 @@ public final class ZLinkManagedSendPayloadTest {
                             java.util.Map.of(),
                             null);
             var parts = ZLinkChannelEnvelope.encode(header, source);
-            try (var wire = ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(parts)) {
+            try (var wire = ZLinkMultipartPayloadTestAccess.encodeMultipartPayload(parts)) {
                 assertTrue(wire.size() > nativeBody.size());
             } finally {
                 ZLinkFrameworkMultipartView.closeAll(parts);

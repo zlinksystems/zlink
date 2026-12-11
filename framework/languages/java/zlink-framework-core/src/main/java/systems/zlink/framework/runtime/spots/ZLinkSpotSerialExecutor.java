@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
@@ -166,7 +167,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     @Override
     public CompletionStage<Void> executeActor(
             String actorId,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> admission) {
@@ -187,7 +188,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     @Override
     public CompletionStage<Void> executeActor(
             ZLinkActorSerialExecutor activation,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> admission) {
@@ -204,7 +205,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
 
     private CompletionStage<Void> enqueueActor(
             ZLinkActorSerialExecutor activation,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> admission) {
@@ -215,7 +216,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     @Override
     public CompletionStage<Void> executeActorLazyRecord(
             String actorId,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -238,7 +239,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     @Override
     public CompletionStage<Void> executeActorLazyRecord(
             ZLinkActorSerialExecutor activation,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -257,7 +258,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
 
     private CompletionStage<Void> enqueueActorLazyRecord(
             ZLinkActorSerialExecutor activation,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
@@ -569,7 +570,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     CompletionStage<Void> executeAcceptedSpot(
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Function<Boolean, CompletionStage<Void>> operation,
             Runnable relocationRelease) {
         return spotQueue.enqueueRelocatable(
@@ -580,7 +581,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     CompletionStage<Void> executeAcceptedSpotLazyRecord(
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,

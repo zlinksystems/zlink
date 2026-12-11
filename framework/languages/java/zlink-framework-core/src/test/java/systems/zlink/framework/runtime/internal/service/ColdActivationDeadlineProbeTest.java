@@ -17,8 +17,7 @@ final class ColdActivationDeadlineProbeTest {
         long deadline = System.currentTimeMillis() + 1000;
         var cold = new ZLinkServiceM6BWireCodec.InstanceColdActivation(
                 RoutingId.from("owner"), 1, "spot", "mesh", "type", "descriptor", deadline);
-        var request = new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                0, cold, true, 1, RoutingId.from("source"), null, true, 1, 1, 1L);
+        var request = new ZLinkServiceM6BWireCodec.InstanceSpotMessage( cold, true, 1, RoutingId.from("source"), null, true, 1, 1, 1L);
         try (var payload = Message.from("{}")) {
             var frames = ZLinkRouteMeshApplicationWire.bytes(
                     ZLinkRouteMeshApplicationWire.instance(request, new byte[0]), List.of(payload));

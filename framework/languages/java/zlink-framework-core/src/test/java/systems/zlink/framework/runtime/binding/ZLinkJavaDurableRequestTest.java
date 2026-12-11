@@ -16,7 +16,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerRouteObservation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 
 import java.time.Duration;
 import java.util.List;
@@ -820,17 +819,15 @@ final class ZLinkJavaDurableRequestTest {
         RoutingId target = RoutingId.from("target");
         var codec = new ZLinkServiceM6BWireCodec();
         return switch (operation) {
-            case ACTOR_JOIN ->
-                    ServiceWirePilotCodec.encodeActorJoin28(
-                            new ServiceWirePilotCodec.ActorJoin28(
-                                    17,
-                                    new ServiceWirePilotCodec.Fence(
-                                            "actor", 3, source.toBytes(), 4, 5, 6),
-                                    false,
-                                    new ServiceWirePilotCodec.Fence(
-                                            "spot", 7, target.toBytes(), 8, 9, 10),
-                                    new ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1(
-                                            "join", "application/json", new byte[] {123, 125})));
+            case ACTOR_JOIN -> {
+                var fixture = new com.fasterxml.jackson.databind.ObjectMapper().readTree(
+                        java.nio.file.Files.readString(
+                                systems.zlink.framework.testfixtures.ZLinkWireFiles.golden(
+                                        "actor-join-request-v2.json")));
+                var frames = fixture.path("canonical").get(1).path("framesHex");
+                yield List.of(java.util.HexFormat.of().parseHex(frames.get(0).asText()),
+                        java.util.HexFormat.of().parseHex(frames.get(1).asText()));
+            }
             case ACTOR_CREATE ->
                     List.of(
                             codec.encodeActorCreateHeader(

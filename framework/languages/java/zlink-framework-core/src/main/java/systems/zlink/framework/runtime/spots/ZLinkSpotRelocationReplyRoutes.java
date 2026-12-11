@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_NONE;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -57,7 +58,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     Registration register(
-            byte[] acceptedRecord,
+            WireRecord acceptedRecord,
             ZLinkBackendReceived received,
             String spotId,
             long objectGeneration) {
@@ -152,7 +153,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     LazyRegistration registerLazy(
-            Supplier<byte[]> acceptedRecord,
+            Supplier<WireRecord> acceptedRecord,
             ZLinkBackendReceived received,
             String spotId,
             long objectGeneration) {
@@ -161,7 +162,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     Registration registerActor(
-            byte[] acceptedRecord,
+            WireRecord acceptedRecord,
             String actorId,
             long objectGeneration,
             Function<List<byte[]>, CompletionStage<Void>> reply,
@@ -179,7 +180,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     private Registration registerActorOnLane(
-            byte[] acceptedRecord,
+            WireRecord acceptedRecord,
             String actorId,
             long objectGeneration,
             Function<List<byte[]>, CompletionStage<Void>> reply,
@@ -221,7 +222,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     LazyRegistration registerActorLazy(
-            Supplier<byte[]> acceptedRecord,
+            Supplier<WireRecord> acceptedRecord,
             String actorId,
             long objectGeneration,
             Function<List<byte[]>, CompletionStage<Void>> reply,
@@ -276,7 +277,7 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     private void selectForBinding(
-            byte[] acceptedRecord, boolean actor, TargetFence target, List<Route> selected) {
+            WireRecord acceptedRecord, boolean actor, TargetFence target, List<Route> selected) {
         if (actor) {
             var frozen = ZLinkServiceFrozenRecordCodec.decodeActor(acceptedRecord);
             if (frozen.replyRouteId().isEmpty()) return;
@@ -586,21 +587,21 @@ final class ZLinkSpotRelocationReplyRoutes {
     }
 
     static final class LazyRegistration {
-        private final Supplier<byte[]> recordSupplier;
-        private final Function<byte[], Registration> registration;
+        private final Supplier<WireRecord> recordSupplier;
+        private final Function<WireRecord, Registration> registration;
         private final ZLinkStateLane stateLane = new ZLinkStateLane();
-        private byte[] record;
+        private WireRecord record;
         private Registration delegate;
         private boolean completedLocally;
 
         private LazyRegistration(
-                Supplier<byte[]> recordSupplier, Function<byte[], Registration> registration) {
+                Supplier<WireRecord> recordSupplier, Function<WireRecord, Registration> registration) {
             this.recordSupplier = Objects.requireNonNull(recordSupplier, "recordSupplier");
             this.registration = Objects.requireNonNull(registration, "registration");
         }
 
-        byte[] record() {
-            byte[] existing =
+        WireRecord record() {
+            WireRecord existing =
                     inStateLane(
                             () -> {
                                 if (completedLocally)
@@ -609,7 +610,7 @@ final class ZLinkSpotRelocationReplyRoutes {
                                 return record;
                             });
             if (existing != null) return existing;
-            byte[] supplied =
+            WireRecord supplied =
                     Objects.requireNonNull(
                             recordSupplier.get(), "accepted record supplier returned null");
             Registration created = registration.apply(supplied);

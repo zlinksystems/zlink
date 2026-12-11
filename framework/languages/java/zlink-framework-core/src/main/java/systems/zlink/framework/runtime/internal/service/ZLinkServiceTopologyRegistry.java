@@ -2,7 +2,7 @@ package systems.zlink.framework.runtime.internal.service;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -120,7 +120,7 @@ public final class ZLinkServiceTopologyRegistry {
                 current != null
                         && current.descriptor().lifecycleGeneration()
                                 == descriptor.lifecycleGeneration();
-        if (!sameLifecycle && (sameConnection || command == ServiceWireConstants.COMMAND_UPDATE))
+        if (!sameLifecycle && (sameConnection || command == ServiceWireV1.ServiceRecord.UPDATE_FIELD_NUMBER))
             return AdmissionResult.STALE_DESCRIPTOR;
         if (sameLifecycle) {
             var previous = current.descriptor();
@@ -130,7 +130,7 @@ public final class ZLinkServiceTopologyRegistry {
                 return AdmissionResult.STALE_DESCRIPTOR;
             }
             if (descriptor.descriptorRevision() > previous.descriptorRevision()) {
-                if (command != ServiceWireConstants.COMMAND_UPDATE
+                if (command != ServiceWireV1.ServiceRecord.UPDATE_FIELD_NUMBER
                         || !immutableFieldsMatch(previous, descriptor)) {
                     return AdmissionResult.INVALID_DESCRIPTOR;
                 }
@@ -141,7 +141,7 @@ public final class ZLinkServiceTopologyRegistry {
                 sameConnection
                         ? new Peer(descriptor, connectionId, current.liveness())
                         : new Peer(descriptor, connectionId));
-        if (command == ServiceWireConstants.COMMAND_ADMIT || sameConnection && isReady(current)) {
+        if (command == ServiceWireV1.ServiceRecord.ADMIT_FIELD_NUMBER || sameConnection && isReady(current)) {
             readyConnections.put(descriptor.nodeRoutingId(), connectionId);
         } else {
             readyConnections.remove(descriptor.nodeRoutingId());

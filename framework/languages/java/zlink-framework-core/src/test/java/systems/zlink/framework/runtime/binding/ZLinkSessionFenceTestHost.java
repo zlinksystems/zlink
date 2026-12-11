@@ -234,8 +234,6 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
         var header =
                 new ZLinkServiceM6BWireCodec.ActorMessage(
                         true,
-                        systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                .FLAG_BOUND_SESSION,
                         sequence,
                         null,
                         new ZLinkServiceM6BWireCodec.ActorRouteFence(target, 1, authority, lease),
@@ -250,7 +248,7 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
                                 session.ownerId(),
                                 sessionRoute().sessionOwnerLeaseGeneration()),
                         header,
-                        () -> new byte[0],
+                        () -> null,
                         List.of(message),
                         null,
                         ignored -> result.complete(true),

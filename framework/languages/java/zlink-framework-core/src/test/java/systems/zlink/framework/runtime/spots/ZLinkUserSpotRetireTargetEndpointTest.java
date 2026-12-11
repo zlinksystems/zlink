@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocolTest.opaqueJournal;
+
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -369,7 +372,6 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
             var header =
                     new ZLinkServiceM6BWireCodec.ActorMessage(
                             false,
-                            0,
                             null,
                             0,
                             0,
@@ -384,7 +386,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                     endpoint.handleActor(
                             source,
                             header,
-                            () -> new byte[] {1},
+                            () -> opaqueJournal(new byte[] {1}),
                             List.of(),
                             null,
                             ignored -> {},
@@ -454,7 +456,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                 };
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         var relocationId = UUID.randomUUID();
-        byte[] saved =
+        WireRecord saved =
                 ZLinkAcceptedJournalTestRecords.actor("actor-a", 1, "saved", Map.of(), new byte[0]);
         var root =
                 decode(ZLinkCanonicalActorRelocationEnvelope.encode(
@@ -569,7 +571,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                 };
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
         var relocationId = UUID.randomUUID();
-        byte[] saved =
+        WireRecord saved =
                 ZLinkAcceptedJournalTestRecords.actor(
                         "actor-a", 1, "deferred", Map.of(), new byte[0]);
         var root =
@@ -855,11 +857,10 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                     .join();
             List<byte[]> stagedReplies = new CopyOnWriteArrayList<>();
             AtomicInteger stagedFailures = new AtomicInteger();
-            byte[] stagedRecord = acceptedSpotRequest(spotId, 5);
+            WireRecord stagedRecord = acceptedSpotRequest(spotId, 5);
             var stagedHeader =
                     new ZLinkServiceM6BWireCodec.SpotMessage(
                             true,
-                            0,
                             43L,
                             301,
                             303,
@@ -875,7 +876,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                             stagedHeader,
                             new byte[0],
                             () -> stagedRecord,
-                            stagedRecord.length,
+                            stagedRecord.size(),
                             List.of(wrongSourcePart),
                             null,
                             null,
@@ -888,7 +889,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                             stagedHeader,
                             new byte[0],
                             () -> stagedRecord,
-                            stagedRecord.length,
+                            stagedRecord.size(),
                             List.of(Message.from("target-staged-request")),
                             null,
                             reply -> {
@@ -898,7 +899,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                             ignored -> stagedFailures.incrementAndGet()));
             assertTrue(stagedReplies.isEmpty());
             assertEquals(0, stagedFailures.get());
-            byte[] relayed = acceptedSpotRequest(spotId, 4);
+            WireRecord relayed = acceptedSpotRequest(spotId, 4);
             recoveredEndpoint.stageRelayedRecord(request, relayed).toCompletableFuture().join();
             var completions =
                     recoveredEndpoint.prepareCompletions(request, List.of(relayed), Runnable::run);
@@ -1207,7 +1208,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                 "command 33 must echo the PREPARE targetAttemptGeneration");
     }
 
-    private static byte[] acceptedSpotRecord(String spotId, int value) {
+    private static WireRecord acceptedSpotRecord(String spotId, int value) {
         return ZLinkAcceptedJournalTestRecords.spot(
                 "source", spotId, 0, "packet-" + value, Map.of(), new byte[] {(byte) value});
     }

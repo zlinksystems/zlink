@@ -12,11 +12,12 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
-import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
+import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotCloseReason;
 import systems.zlink.framework.spots.ZLinkSpotClosingContext;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -482,23 +483,17 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
     @SuppressWarnings({"rawtypes", "unchecked"})
     CompletionStage<ZLinkSpotActorJoinResult> admitCanonicalActorJoin(
             ZLinkActorSpotRoutePackets.TransferRequest request,
-            RoutingId sourcePeerRid,
-            Message payload,
-            systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec.ActorJoin28
-                    canonicalJoin,
-            String requestContentType) {
+            ServiceWireV1.ActorJoin canonicalJoin,
+            byte[] payload) {
         return admitActorJoin(
                 () ->
                         host.actorAdmissions()
                                 .prepareCanonicalRoutedActor(
                                         request,
-                                        null,
-                                        sourcePeerRid,
                                         backendSpot.spotId(),
                                         host.spotFor(backendSpot.spotId()),
                                         canonicalJoin,
-                                        requestContentType,
-                                        payload.toByteArray(),
+                                        payload,
                                         host::actorJoinPreparationTime,
                                         actor -> host.notifySpotActorLifecycle(spot, actor, true),
                                         actorId ->
@@ -516,9 +511,8 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                                                                                                                 actorId,
                                                                                                                 ZLinkMessage
                                                                                                                         .fromEncoded(
-                                                                                                                                ZLinkMessagePayloads
-                                                                                                                                        .encoded(
-                                                                                                                                                payload),
+                                                                                                                                ZLinkEncodedPayloadAccess
+                                                                                                                                        .fromOwned(payload),
                                                                                                                                 host
                                                                                                                                         .serializerForSpot()))))));
     }

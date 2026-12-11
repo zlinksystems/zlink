@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -76,7 +77,6 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             harness.sourceFence(),
                             new ZLinkServiceM6BWireCodec.ActorMessage(
                                     false,
-                                    0,
                                     null,
                                     0,
                                     0,
@@ -438,12 +438,11 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 ZLinkInternalMeshNode.PeerAuthorityFence from,
                 String packetName,
                 AtomicReference<Throwable> failure) {
-            byte[] record = actorRecord(actorId, packetName);
+            WireRecord record = actorRecord(actorId, packetName);
             return endpoint.handleActor(
                     from,
                     new ZLinkServiceM6BWireCodec.ActorMessage(
                             false,
-                            0,
                             null,
                             0,
                             0,
@@ -469,7 +468,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
         }
     }
 
-    private static byte[] actorRecord(String actorId, String packetName) {
+    private static WireRecord actorRecord(String actorId, String packetName) {
         return ZLinkAcceptedJournalTestRecords.actor(
                 actorId, 0, packetName, Map.of(), new byte[] {1});
     }
@@ -524,7 +523,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             PreparedSpot spot,
                             List<QueuedTurn> dispatches,
                             String lane,
-                            java.util.function.Supplier<byte[]> record,
+                            java.util.function.Supplier<WireRecord> record,
                             long recordSizeHint,
                             java.util.function.Supplier<CompletionStage<Void>> turn,
                             CompletableFuture<Void> admission) {

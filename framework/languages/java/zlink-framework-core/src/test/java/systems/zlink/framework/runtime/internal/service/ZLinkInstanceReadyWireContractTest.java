@@ -23,7 +23,6 @@ final class ZLinkInstanceReadyWireContractTest {
     private static void assertCanonicalIntent(boolean instanceIntent) {
         var message =
                 new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                        0,
                         new ZLinkServiceM6BWireCodec.InstanceRouteFence(
                                 RoutingId.from("owner"),
                                 1,

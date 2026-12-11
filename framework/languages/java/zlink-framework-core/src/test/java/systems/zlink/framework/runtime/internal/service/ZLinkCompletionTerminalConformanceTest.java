@@ -32,7 +32,6 @@ final class ZLinkCompletionTerminalConformanceTest {
 
             ZLinkServiceM6BWireCodec.InstanceSpotMessage expected =
                     new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                            0,
                             new ZLinkServiceM6BWireCodec.InstanceRouteFence(
                                     RoutingId.from("target"),
                                     2,

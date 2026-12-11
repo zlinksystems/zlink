@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.internal.service;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -11,9 +12,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
+import zlink.framework.service.v1.ServiceWireV1;
+
 import java.util.Map;
 
 final class ZLinkActorFrozenFollowHopTest {
@@ -22,17 +24,13 @@ final class ZLinkActorFrozenFollowHopTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 2, 3, 4, 5, 6, 7, 8})
     void writesCanonicalHopMetadata(int hop) {
-        ByteBuffer record = ByteBuffer.wrap(encode(hop));
-        record.position(metadataOffset(record));
-        assertEquals(hop == 0 ? 0 : 1, record.get(), "metadata presence");
+        var record = encode(hop).header();
+        assertEquals(hop != 0, record.hasMetadata());
         if (hop != 0) {
-            assertEquals(1, record.get(), "metadata version");
-            assertEquals(1, record.get(), "metadata entry count");
-            byte[] key = new byte[Byte.toUnsignedInt(record.get())];
-            record.get(key);
-            assertEquals(HOP_KEY, new String(key, StandardCharsets.UTF_8));
-            assertEquals(1, record.getShort(), "metadata value length");
-            assertEquals('0' + hop, record.get(), "metadata value");
+            assertEquals(1, record.getMetadata().getItemsCount());
+            var entry = record.getMetadata().getItems(0);
+            assertEquals(HOP_KEY, entry.getKey());
+            assertEquals(Integer.toString(hop), entry.getValue());
         }
     }
 
@@ -73,9 +71,12 @@ final class ZLinkActorFrozenFollowHopTest {
     @Test
     void replacesTheHopOnRoutedFollowWithTheOtherRecordBytesIntact() {
         Map<String, String> metadata = Map.of("key", "value");
-        byte[] before = encode(7, metadata, true);
-        byte[] forwarded = ZLinkServiceFrozenRecordCodec.withActorMessageFollowHopCount(before, 8);
-        assertArrayEquals(encode(8, metadata, true), forwarded);
+        var before = encode(7, metadata, true);
+        var forwarded = ZLinkServiceFrozenRecordCodec.withActorMessageFollowHopCount(before, 8);
+        assertEquals(encode(8, metadata, true), forwarded);
+        assertSame(before.payload(), forwarded.payload());
+        assertEquals(before.header().toBuilder().clearMetadata().build(),
+                forwarded.header().toBuilder().clearMetadata().build());
         var decoded = ZLinkServiceFrozenRecordCodec.decodeActor(forwarded);
         assertEquals(8, decoded.messageFollowHopCount());
         assertEquals(metadata, decoded.metadata());
@@ -94,42 +95,25 @@ final class ZLinkActorFrozenFollowHopTest {
         assertThrows(IllegalArgumentException.class, () -> encode(0, Map.of(HOP_KEY, "8"), false));
     }
 
-    private static int metadataOffset(ByteBuffer record) {
-        int sourceLengthOffset = 2;
-        return sourceLengthOffset
-                + Short.BYTES
-                + Short.toUnsignedInt(record.getShort(sourceLengthOffset));
+    private static WireRecord receivedRecord(String hop) {
+        var base = encode(0);
+        var header = base.header().toBuilder()
+                .setMetadata(ServiceWireV1.MetadataFrame.newBuilder()
+                        .addItems(ServiceWireV1.MetadataEntry.newBuilder().setKey(HOP_KEY).setValue(hop)))
+                .build();
+        return new WireRecord(header, base.payload());
     }
 
-    private static byte[] receivedRecord(String hop) {
-        byte[] base = encode(0);
-        int offset = metadataOffset(ByteBuffer.wrap(base));
-        byte[] key = HOP_KEY.getBytes(StandardCharsets.UTF_8);
-        byte[] value = hop.getBytes(StandardCharsets.UTF_8);
-        return ByteBuffer.allocate(base.length + 5 + key.length + value.length)
-                .put(base, 0, offset)
-                .put((byte) 1) // metadata presence
-                .put((byte) 1) // metadata frame version
-                .put((byte) 1) // entry count
-                .put((byte) key.length)
-                .put(key)
-                .putShort((short) value.length)
-                .put(value)
-                .put(base, offset + 1, base.length - offset - 1)
-                .array();
-    }
-
-    private static byte[] encode(int hop) {
+    private static WireRecord encode(int hop) {
         return encode(hop, Map.of(), false);
     }
 
-    private static byte[] encode(int hop, Map<String, String> metadata, boolean request) {
+    private static WireRecord encode(int hop, Map<String, String> metadata, boolean request) {
         RoutingId rid = RoutingId.from("owner");
         var authority = new ZLinkInternalMeshNode.PeerAuthorityFence(rid, 1, "owner", 1);
         var operation =
                 new ZLinkServiceM6BWireCodec.ActorMessage(
                         request,
-                        0,
                         request ? 3L : null,
                         1,
                         2,
@@ -137,14 +121,12 @@ final class ZLinkActorFrozenFollowHopTest {
                         null,
                         new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                 new ZLinkBackendActorRef(rid, "actor", 1), 1, 1, 1));
-        var wire = new ZLinkServiceM6AWireCodec();
         return ZLinkServiceFrozenRecordCodec.encodeActor(
                 authority,
                 authority,
                 operation,
                 metadata,
-                wire.encodeApplicationPayload(
-                        new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                "packet", "application/json", new byte[] {1})));
+                new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                        "packet", "application/json", new byte[] {1}));
     }
 }

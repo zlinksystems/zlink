@@ -1,7 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
-import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -98,7 +98,6 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
 import systems.zlink.framework.runtime.messaging.ZLinkPacketNames;
 import systems.zlink.framework.runtime.messaging.ZLinkStringMessageSerializer;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -118,6 +117,7 @@ import systems.zlink.framework.spots.ZLinkSpotOutbound;
 import systems.zlink.framework.spots.ZLinkSpotPublisherClient;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -2327,7 +2327,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     ZLinkSpotRelocationReplyRoutes.Registration registerRelocationReply(
-            byte[] acceptedRecord,
+            WireRecord acceptedRecord,
             ZLinkBackendReceived received,
             String spotId,
             long objectGeneration) {
@@ -2335,7 +2335,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     ZLinkSpotRelocationReplyRoutes.LazyRegistration registerRelocationReplyLazy(
-            Supplier<byte[]> acceptedRecord,
+            Supplier<WireRecord> acceptedRecord,
             ZLinkBackendReceived received,
             String spotId,
             long objectGeneration) {
@@ -4311,7 +4311,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             long acceptedSessionSequence,
             ZLinkStreamHeader header,
             Message payload) {
-        byte[] acceptedRecord =
+        WireRecord acceptedRecord =
                 actorSessions
                         .runtime()
                         .encodeLocalSessionActorAccepted(
@@ -4334,7 +4334,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkStreamHeader header,
             Message payload,
             java.util.function.Consumer<LocalActorReply> submitReply) {
-        byte[] acceptedRecord =
+        WireRecord acceptedRecord =
                 actorSessions
                         .runtime()
                         .encodeLocalSessionActorAccepted(
@@ -4388,7 +4388,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     private CompletionStage<Optional<LocalActorReply>> dispatchLocalSessionActor(
             ZLinkBackendActorRef actorRef,
-            byte[] acceptedRecord,
+            WireRecord acceptedRecord,
             ZLinkStreamHeader header,
             Message payload,
             Instant receivedAt) {
@@ -4406,7 +4406,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkBackendActorRef actorRef,
             ZLinkStreamHeader header,
             Message payload,
-            byte[] acceptedJournalRecord) {
+            WireRecord acceptedJournalRecord) {
         return dispatchTransferBacklog(
                 actorRef, header, payload, acceptedJournalRecord, Instant.now());
     }
@@ -4415,7 +4415,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkBackendActorRef actorRef,
             ZLinkStreamHeader header,
             Message payload,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Instant receivedAt) {
         return actorSessions.dispatchTransferBacklog(
                 actorRef,
@@ -4432,7 +4432,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkBackendActorRef actorRef,
             ZLinkStreamHeader header,
             Message payload,
-            byte[] acceptedJournalRecord) {
+            WireRecord acceptedJournalRecord) {
         return dispatchMessageFollow(
                 actorRef, header, payload, acceptedJournalRecord, Instant.now());
     }
@@ -4441,7 +4441,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkBackendActorRef actorRef,
             ZLinkStreamHeader header,
             Message payload,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Instant receivedAt) {
         return actorSessions.dispatchMessageFollow(
                 actorRef,
@@ -5279,10 +5279,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
      * already-active target surface.
      */
     public CompletionStage<ZLinkSpotActorJoinResult> admitCanonicalActorJoin(
-            ServiceWirePilotCodec.ActorJoin28 join, RoutingId sourcePeerRid) {
+            ServiceWireV1.ActorJoin join, RoutingId sourcePeerRid, byte[] payload) {
         Objects.requireNonNull(join, "join");
-        ServiceWirePilotCodec.Fence target = join.targetSpot();
-        RoutingId targetNode = RoutingId.from(target.targetNodeRid());
+        var target = join.getTargetSpot();
+        RoutingId targetNode = RoutingId.from(target.getTargetNodeRid().toByteArray());
         if (!targetNode.equals(primaryNode.routingId())) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
@@ -5293,39 +5293,22 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 canonicalActorJoinRequest(join, sourcePeerRid, defaultRequestTimeout);
         return ZLinkHandlerStages.fromStageSupplier(
                 () -> {
-                    var activation = spotLifecycle.actorJoinTarget(target.id());
-                    if (activation.backendSpot.lifecycleGeneration() != target.generation()
-                            || (join.entry()
+                    var activation = spotLifecycle.actorJoinTarget(target.getSpotId());
+                    if (activation.backendSpot.lifecycleGeneration() != target.getSpotObjectGeneration()
+                            || (join.getEntry()
                                     ? !(activation instanceof EntrySpotActivation)
                                     : !(activation instanceof SpotActivation))) {
                         return CompletableFuture.failedFuture(
                                 new ZLinkFrameworkException(
                                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                                         "canonical actor Join target fence is unavailable: "
-                                                + target.id()));
+                                                + target.getSpotId()));
                     }
-                    if (activation instanceof EntrySpotActivation entry)
-                        return entry.admitCanonicalActorJoin(request, sourcePeerRid, join);
-                    SpotActivation spot = (SpotActivation) activation;
-                    Message payload =
-                            Message.from(
-                                    join.payload() == null
-                                            ? new byte[0]
-                                            : join.payload().payload());
-                    try {
-                        return spot.admitCanonicalActorJoin(
-                                        request,
-                                        sourcePeerRid,
-                                        payload,
-                                        join,
-                                        join.payload() == null
-                                                ? BINARY_CONTENT_TYPE
-                                                : join.payload().contentType())
-                                .whenComplete((ignored, error) -> payload.close());
-                    } catch (RuntimeException error) {
-                        payload.close();
-                        throw error;
+                    byte[] raw = payload == null ? new byte[0] : payload;
+                    if (activation instanceof EntrySpotActivation entry) {
+                        return entry.admitCanonicalActorJoin(request, join, raw);
                     }
+                    return ((SpotActivation) activation).admitCanonicalActorJoin(request, join, raw);
                 });
     }
 
@@ -5336,8 +5319,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
      */
     public CompletionStage<ZLinkInternalMeshNode.CanonicalActorJoinResponse>
             admitCanonicalActorJoinForServiceWire(
-                    ServiceWirePilotCodec.ActorJoin28 join, RoutingId sourcePeerRid) {
-        return admitCanonicalActorJoin(join, sourcePeerRid)
+                    ServiceWireV1.ActorJoin join, RoutingId sourcePeerRid, byte[] payload) {
+        return admitCanonicalActorJoin(join, sourcePeerRid, payload)
                 .thenApply(
                         result -> {
                             List<Message> reply =
@@ -5352,24 +5335,25 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     static ZLinkActorSpotRoutePackets.TransferRequest canonicalActorJoinRequest(
-            ServiceWirePilotCodec.ActorJoin28 join, RoutingId sourcePeerRid, Duration timeout) {
-        ServiceWirePilotCodec.Fence actor = join.actor();
-        RoutingId actorNode = RoutingId.from(actor.targetNodeRid());
+            ServiceWireV1.ActorJoin join, RoutingId sourcePeerRid, Duration timeout) {
+        var actor = join.getActor();
+        byte[] actorRid = actor.getTargetNodeRid().toByteArray();
+        RoutingId actorNode = RoutingId.from(actorRid);
         UUID handoffId =
                 ZLinkActorJoinRecoveryCodec.canonicalHandoffId(
-                        actor.targetNodeRid(),
-                        actor.id(),
-                        actor.generation(),
-                        actor.targetNodeGeneration(),
-                        join.correlation());
+                        actorRid,
+                        actor.getActorId(),
+                        actor.getActorObjectGeneration(),
+                        actor.getTargetNodeGeneration(),
+                        join.getCorrelation());
         return new ZLinkActorSpotRoutePackets.TransferRequest(
                 ZLinkActorSpotRoutePackets.ADMISSION_PHASE,
                 handoffId.toString(),
                 timeout.toMillis(),
-                actor.id(),
+                actor.getActorId(),
                 "",
                 actorNode,
-                actor.generation(),
+                actor.getActorObjectGeneration(),
                 sourcePeerRid == null ? actorNode : sourcePeerRid,
                 "canonical",
                 "canonical",
@@ -5386,9 +5370,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 0L,
                 null,
                 new byte[0],
-                actor.targetNodeGeneration(),
-                actor.expectedAuthorityOwnerGeneration(),
-                actor.expectedOwnerLeaseGeneration());
+                actor.getTargetNodeGeneration(),
+                actor.getExpectedAuthorityOwnerGeneration(),
+                actor.getExpectedOwnerLeaseGeneration());
     }
 
     Object localActorSpotSurface(ZLinkActor actor) {
@@ -7138,7 +7122,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     CompletionStage<Void> enqueueActorDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
