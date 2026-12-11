@@ -1207,8 +1207,8 @@ final class EntrySpotActorDispatchTests {
                             "follow-send",
                             "post-cut",
                             (headerFrame, payloadFrame) -> {
-                                redirects.incrementAndGet();
                                 forwarded.add(payloadFrame.toUtf8String());
+                                redirects.incrementAndGet();
                                 return true;
                             }));
 

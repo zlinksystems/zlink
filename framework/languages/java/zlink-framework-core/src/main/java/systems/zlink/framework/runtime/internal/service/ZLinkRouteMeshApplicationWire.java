@@ -329,6 +329,10 @@ public final class ZLinkRouteMeshApplicationWire {
         return ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(descriptor, payload);
     }
 
+    public static ZLinkFrameworkMultipartView ownedParts(PayloadDescriptor descriptor, Message payload) {
+        return ZLinkServiceM6AWireCodec.decodeOwnedApplicationPayloadView(descriptor, payload);
+    }
+
     public static ZLinkServiceM6AWireCodec.ApplicationPayload application(
             PayloadDescriptor descriptor, ByteBuffer payload) {
         return new ZLinkServiceM6AWireCodec.ApplicationPayload(

@@ -31,7 +31,7 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         reservation(),
                         1_900_000_000_000L);
 
-        var decoded = codec.decodeActorCreateHeader(codec.encodeActorCreateHeader(command));
+        var decoded = ZLinkControlWireTestDecoder.decodeActorCreateHeader(codec, codec.encodeActorCreateHeader(command));
 
         assertEquals(command, decoded);
     }
@@ -62,7 +62,7 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         reservation,
                         1_900_000_000_000L);
         assertEquals(
-                command, codec.decodeActorCreateHeader(codec.encodeActorCreateHeader(command)));
+                command, ZLinkControlWireTestDecoder.decodeActorCreateHeader(codec, codec.encodeActorCreateHeader(command)));
         var overbound = new ZLinkServiceM6BWireCodec.ActorCreate(highBit, highBit, 12,
                 RoutingId.from("source"), highBit, "actor-1", "player", reservation, 1_900_000_000_000L);
         assertThrows(ZLinkServiceWireException.class, () -> codec.encodeActorCreateHeader(overbound));

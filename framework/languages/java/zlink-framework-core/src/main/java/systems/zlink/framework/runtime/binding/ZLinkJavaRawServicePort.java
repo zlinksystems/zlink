@@ -843,6 +843,11 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                     : java.nio.ByteBuffer.wrap(frames.get(1));
         }
 
+        Message retainPayload() {
+            return frames == this ? received.parts().get(1).copy()
+                    : Message.from(frames.get(1));
+        }
+
         Received received() {
             return received;
         }

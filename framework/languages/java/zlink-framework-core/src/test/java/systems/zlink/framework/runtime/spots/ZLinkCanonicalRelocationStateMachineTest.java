@@ -1360,78 +1360,6 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
-    void completedStagePublishReentrySubmitsTheRetireEndpointOnlyOnce() throws Exception {
-        Fixture fixture = fixture();
-        AtomicReference<ZLinkSpotRetireControl.Target> target = new AtomicReference<>();
-        AtomicInteger publishes = new AtomicInteger();
-        AtomicBoolean reentered = new AtomicBoolean();
-        AtomicReference<CompletionStage<byte[]>> reentrantPublication = new AtomicReference<>();
-        ZLinkSpotRetireControl.StageRequest request = fixture.request(new byte[] {1});
-        byte[] publish = ZLinkSpotRetireControl.encodeFence(2, request.fence());
-        ZLinkSpotRetireControl.TargetEndpoint endpoint =
-                new ZLinkSpotRetireControl.TargetEndpoint() {
-                    @Override
-                    public CompletionStage<Void> stage(
-                            ZLinkSpotRetireControl.StageRequest request) {
-                        return CompletableFuture.completedFuture(null);
-                    }
-
-                    @Override
-                    public ZLinkTargetRelocationReplies prepareCompletions(
-                            ZLinkSpotRetireControl.StageRequest request,
-                            List<WireRecord> verifiedBatch,
-                            java.util.function.Consumer<Runnable> resubmit) {
-                        return ZLinkSpotRuntimeTestAccess.noAcceptedRelocationRequests(
-                                request, resubmit);
-                    }
-
-                    @Override
-                    public CompletionStage<Void> publish(
-                            ZLinkSpotRetireControl.StageRequest request,
-                            ZLinkTargetRelocationReplies completions) {
-                        publishes.incrementAndGet();
-                        if (reentered.compareAndSet(false, true)) {
-                            reentrantPublication.set(
-                                    target.get().handle(request.sourceNodeRid(), publish));
-                        }
-                        return CompletableFuture.completedFuture(null);
-                    }
-
-                    @Override
-                    public CompletionStage<Void> stageRelayedRecord(
-                            ZLinkSpotRetireControl.StageRequest request, WireRecord frozenRecord) {
-                        return CompletableFuture.completedFuture(null);
-                    }
-
-                    @Override
-                    public CompletionStage<Void> abort(
-                            ZLinkSpotRetireControl.StageRequest request) {
-                        return CompletableFuture.completedFuture(null);
-                    }
-                };
-        target.set(newRetireTarget(endpoint));
-
-        target.get()
-                .handle(request.sourceNodeRid(), ZLinkSpotRetireControl.encodeStage(request))
-                .toCompletableFuture()
-                .join();
-        CompletionStage<byte[]> firstPublication =
-                target.get().handle(request.sourceNodeRid(), publish);
-        firstPublication.toCompletableFuture().join();
-        reentrantPublication.get().toCompletableFuture().join();
-
-        assertEquals(
-                1,
-                publishes.get(),
-                "the completed stage's inline publish callback must observe the"
-                        + " already-claimed retire publication");
-        assertSame(
-                firstPublication,
-                reentrantPublication.get(),
-                "the reentry must share the exact retire publication stage");
-    }
-
-    @Test
     void completedReadyPrefixReentryArmsOneReadyPublicationForTheFence() throws Exception {
         Fixture fixture = fixture();
         var request = fixture.request(new byte[] {1});
@@ -1474,12 +1402,16 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         fixture.endpoint.onPublish =
                 () -> {
                     if (reentered.compareAndSet(false, true)) {
+                        var attempt = targetAttempt(fixture.target, request.fence());
+                        var publication = attempt.publication();
+                        assertNotNull(publication, "the owner claims publication before calling the endpoint");
                         fixture.target.applyRecord(request.sourceNodeRid(),
-                                        ZLinkCanonicalRelocationProtocol.buildCutover(
-                                                targetAttempt(fixture.target, request.fence()).receivedCutover()),
+                                        ZLinkCanonicalRelocationProtocol.buildCutover(attempt.receivedCutover()),
                                         null, com.google.protobuf.ByteString.EMPTY)
                                 .toCompletableFuture()
                                 .join();
+                        assertSame(publication, attempt.publication(),
+                                "reentry must preserve the exact owned publication stage");
                     }
                 };
 
@@ -2742,22 +2674,6 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         11,
                         ZLinkPlacementCapacityBundle.actor(1)),
                 Instant.now());
-    }
-
-    private static ZLinkSpotRetireControl.Target newRetireTarget(
-            ZLinkSpotRetireControl.TargetEndpoint endpoint) throws Exception {
-        var node =
-                (ZLinkInternalMeshNode)
-                        Proxy.newProxyInstance(
-                                ZLinkInternalMeshNode.class.getClassLoader(),
-                                new Class<?>[] {ZLinkInternalMeshNode.class},
-                                (proxy, method, arguments) -> {
-                                    if (method.getName().equals("setRelocationControlHandler")) {
-                                        return null;
-                                    }
-                                    throw new UnsupportedOperationException(method.getName());
-                                });
-        return ZLinkSpotRetireControl.install(node, endpoint, Runnable::run);
     }
 
     static ZLinkCanonicalRelocationStateMachine.TargetAttempt targetAttempt(

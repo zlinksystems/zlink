@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkControlWireTestDecoder;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -196,7 +197,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                             assertEquals(command, ZLinkJavaRawMeshNodeTesting.observedCommand(head));
                             assertEquals(
                                     command == ServiceWireConstants.COMMAND_ADMIT ? 1 : 2,
-                                    codec.decodeAdmission(head, command, localRid)
+                                    ZLinkControlWireTestDecoder.decodeAdmission(codec, head, command, localRid)
                                             .descriptorRevision());
                         }
                     }

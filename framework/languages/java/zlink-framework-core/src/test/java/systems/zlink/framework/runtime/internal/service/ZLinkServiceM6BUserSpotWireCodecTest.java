@@ -32,10 +32,10 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
 
         byte[] encoded = codec.encodeUserSpotCreateHeader(command);
 
-        assertEquals(command, codec.decodeUserSpotCreateHeader(encoded));
+        assertEquals(command, ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, encoded));
         assertArrayEquals(
                 encoded,
-                codec.encodeUserSpotCreateHeader(codec.decodeUserSpotCreateHeader(encoded)));
+                codec.encodeUserSpotCreateHeader(ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, encoded)));
     }
 
     @Test
@@ -53,9 +53,9 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
 
         byte[] encoded = codec.encodeUserSpotCloseHeader(command);
 
-        assertEquals(command, codec.decodeUserSpotCloseHeader(encoded));
+        assertEquals(command, ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, encoded));
         assertArrayEquals(
-                encoded, codec.encodeUserSpotCloseHeader(codec.decodeUserSpotCloseHeader(encoded)));
+                encoded, codec.encodeUserSpotCloseHeader(ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, encoded)));
     }
 
     @Test
@@ -84,7 +84,7 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                         reservation,
                         1_900_000_000_000L);
         assertEquals(
-                create, codec.decodeUserSpotCreateHeader(codec.encodeUserSpotCreateHeader(create)));
+                create, ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, codec.encodeUserSpotCreateHeader(create)));
         var close =
                 new ZLinkServiceM6BWireCodec.UserSpotClose(
                         Long.MAX_VALUE,
@@ -96,7 +96,7 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                                 "room", 25, RoutingId.from("target"), highBit, 27, "store-28"),
                         1_900_000_000_100L);
         assertEquals(
-                close, codec.decodeUserSpotCloseHeader(codec.encodeUserSpotCloseHeader(close)));
+                close, ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, codec.encodeUserSpotCloseHeader(close)));
         assertEquals(
                 Long.MAX_VALUE,
                 codec.decodeUserSpotCreateReply(
@@ -106,12 +106,12 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                 .toBuilder();
         createWire.getUserSpotCreateBuilder().setCorrelation(highBit);
         assertThrows(ZLinkServiceWireException.class,
-                () -> codec.decodeUserSpotCreateHeader(createWire.build().toByteArray()));
+                () -> ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, createWire.build().toByteArray()));
         var closeWire = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(codec.encodeUserSpotCloseHeader(close)))
                 .toBuilder();
         closeWire.getUserSpotCloseBuilder().setCorrelation(highBit);
         assertThrows(ZLinkServiceWireException.class,
-                () -> codec.decodeUserSpotCloseHeader(closeWire.build().toByteArray()));
+                () -> ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, closeWire.build().toByteArray()));
         assertThrows(ZLinkServiceWireException.class,
                 () -> codec.encodeUserSpotCreateReply(highBit, 107, 33, null));
     }
@@ -172,16 +172,16 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
 
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeUserSpotCreateHeader(Arrays.copyOf(create, create.length - 1)));
+                () -> ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, Arrays.copyOf(create, create.length - 1)));
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeUserSpotCloseHeader(Arrays.copyOf(close, close.length - 1)));
+                () -> ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, Arrays.copyOf(close, close.length - 1)));
 
         var missingTarget = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(close)).toBuilder();
         missingTarget.getUserSpotCloseBuilder().clearTarget();
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeUserSpotCloseHeader(missingTarget.build().toByteArray()));
+                () -> ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, missingTarget.build().toByteArray()));
     }
 
     @Test

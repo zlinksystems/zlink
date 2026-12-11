@@ -88,7 +88,7 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
                 new ZLinkServiceM6BWireCodec.BoundSessionBind(
                         Long.MAX_VALUE, route(), RoutingId.from("session"), true, 23);
         assertEquals(
-                bind, codec.decodeBoundSessionBindHeader(codec.encodeBoundSessionBindHeader(bind)));
+                bind, ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(codec, codec.encodeBoundSessionBindHeader(bind)));
         var overbound = new ZLinkServiceM6BWireCodec.BoundSessionBind(
                 highBit, route(), RoutingId.from("session"), true, 23);
         assertThrows(ZLinkServiceWireException.class, () -> codec.encodeBoundSessionBindHeader(overbound));
@@ -117,9 +117,9 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
                         8, route(), RoutingId.from("session"), false, 23);
 
         var decodedActive =
-                codec.decodeBoundSessionBindHeader(codec.encodeBoundSessionBindHeader(active));
+                ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(codec, codec.encodeBoundSessionBindHeader(active));
         var decodedTombstone =
-                codec.decodeBoundSessionBindHeader(codec.encodeBoundSessionBindHeader(tombstone));
+                ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(codec, codec.encodeBoundSessionBindHeader(tombstone));
 
         assertTrue(decodedActive.active());
         assertFalse(decodedTombstone.active());
@@ -149,21 +149,21 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
         assertEquals(
                 ServiceWireConstants.COMMAND_BOUND_SESSION_REPLACED,
                 ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded)).getCommandCase().getNumber());
-        assertEquals(replacement, codec.decodeBoundSessionReplaced(encoded));
+        assertEquals(replacement, ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, encoded));
         assertArrayEquals(
                 encoded,
-                codec.encodeBoundSessionReplaced(codec.decodeBoundSessionReplaced(encoded)));
+                codec.encodeBoundSessionReplaced(ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, encoded)));
 
         var zeroOwnerGeneration = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded)).toBuilder();
         zeroOwnerGeneration.getBoundSessionReplacedBuilder().getRetiredSessionBuilder()
                 .setSessionOwnerNodeGeneration(0);
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeBoundSessionReplaced(zeroOwnerGeneration.build().toByteArray()));
+                () -> ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, zeroOwnerGeneration.build().toByteArray()));
 
         byte[] trailing = Arrays.copyOf(encoded, encoded.length + 1);
         assertThrows(
-                ZLinkServiceWireException.class, () -> codec.decodeBoundSessionReplaced(trailing));
+                ZLinkServiceWireException.class, () -> ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, trailing));
     }
 
     @Test
@@ -188,19 +188,19 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
-                        codec.decodeBoundSessionBindHeader(
+                        ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(codec,
                                 Arrays.copyOf(truncated, truncated.length - 1)));
 
         byte[] trailing = Arrays.copyOf(truncated, truncated.length + 1);
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeBoundSessionBindHeader(trailing));
+                () -> ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(codec, trailing));
 
         var missingBindingCase = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(truncated)).toBuilder();
         missingBindingCase.getBoundSessionBindBuilder().getBindingBuilder().clearSelectedCase();
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeBoundSessionBindHeader(missingBindingCase.build().toByteArray()));
+                () -> ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(codec, missingBindingCase.build().toByteArray()));
     }
 
     private static ServiceWireV1.ServiceRecord spot(Long correlation, long high, long low, int hop,

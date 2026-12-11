@@ -435,11 +435,11 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
         assertEquals(1, adapter.decodeBoundSessionCloseReply(reply).correlation());
         assertThrows(ZLinkServiceWireException.class,
                 () -> adapter.decodeBoundSessionCloseReply(Arrays.copyOf(reply, reply.length + 1)));
-        assertEquals("player", adapter.decodeBoundSessionClose(bytes).actorId());
-        assertArrayEquals(bytes, adapter.encodeBoundSessionClose(adapter.decodeBoundSessionClose(bytes)));
+        assertEquals("player", ZLinkControlWireTestDecoder.decodeBoundSessionClose(adapter, bytes).actorId());
+        assertArrayEquals(bytes, adapter.encodeBoundSessionClose(ZLinkControlWireTestDecoder.decodeBoundSessionClose(adapter, bytes)));
         for (var malformed : rejected) {
             assertThrows(ZLinkServiceWireException.class,
-                    () -> adapter.decodeBoundSessionClose(fixtureFrames(malformed).getFirst()),
+                    () -> ZLinkControlWireTestDecoder.decodeBoundSessionClose(adapter, fixtureFrames(malformed).getFirst()),
                     malformed.required("name").asText());
         }
         assertThrows(ZLinkServiceWireException.class,
@@ -617,18 +617,18 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                 var relocation = new ZLinkServiceRelocationWireCodec();
                 yield relocation.encodeReplyRelay(relocation.decodeReplyRelay(bytes));
             }
-            case SESSION_RELOCATION_SEAL -> codec.encodeSessionRelocationSeal(codec.decodeSessionRelocationSeal(bytes));
+            case SESSION_RELOCATION_SEAL -> codec.encodeSessionRelocationSeal(ZLinkControlWireTestDecoder.decodeSessionRelocationSeal(codec, bytes));
             case SESSION_RELOCATION_SEALED ->
-                    codec.encodeSessionRelocationSealed(codec.decodeSessionRelocationSealed(bytes));
+                    codec.encodeSessionRelocationSealed(ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(codec, bytes));
             case SESSION_RELOCATION_ROUTE ->
-                    codec.encodeSessionRelocationRoute(codec.decodeSessionRelocationRoute(bytes));
+                    codec.encodeSessionRelocationRoute(ZLinkControlWireTestDecoder.decodeSessionRelocationRoute(codec, bytes));
             case REPLY_RELAY_ACK -> {
                 var relocation = new ZLinkServiceRelocationWireCodec();
                 yield relocation.encodeReplyRelayAck(relocation.decodeReplyRelayAck(bytes));
             }
-            case USER_SPOT_CREATE -> codec.encodeUserSpotCreateHeader(codec.decodeUserSpotCreateHeader(bytes));
-            case USER_SPOT_CLOSE -> codec.encodeUserSpotCloseHeader(codec.decodeUserSpotCloseHeader(bytes));
-            case ACTOR_CREATE -> codec.encodeActorCreateHeader(codec.decodeActorCreateHeader(bytes));
+            case USER_SPOT_CREATE -> codec.encodeUserSpotCreateHeader(ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, bytes));
+            case USER_SPOT_CLOSE -> codec.encodeUserSpotCloseHeader(ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, bytes));
+            case ACTOR_CREATE -> codec.encodeActorCreateHeader(ZLinkControlWireTestDecoder.decodeActorCreateHeader(codec, bytes));
             default -> throw new IllegalArgumentException("unknown command");
         };
     }
