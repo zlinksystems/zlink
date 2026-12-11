@@ -528,7 +528,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     {
         using var index = ReadJson("generated/fixtures/index.json");
         Assert.Equal(4, index.RootElement.GetProperty("version").GetInt32());
-        Assert.Equal(9, index.RootElement.GetProperty("fixtures").GetArrayLength());
+        Assert.Equal(10, index.RootElement.GetProperty("fixtures").GetArrayLength());
 
         var cases = new List<ConformanceCase>();
         foreach (var indexed in index.RootElement.GetProperty("fixtures").EnumerateArray())
@@ -582,7 +582,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             );
         }
 
-        Assert.Equal(123, cases.Count);
+        Assert.Equal(133, cases.Count);
         var operationCases = index
             .RootElement.GetProperty("operationCases")
             .EnumerateArray()
@@ -640,14 +640,21 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         if (kind == "command")
         {
             var frames = Frames(fixture, vector);
-            Assert.Equal(
-                frames,
-                GeneratedCommandRoundTrip(surface.GetProperty("commandId").GetInt32(), frames)
-            );
-            Assert.Equal(
-                frames,
-                PilotCommandRoundTrip(surface.GetProperty("commandId").GetInt32(), frames)
-            );
+            var commandId = surface.GetProperty("commandId").GetInt32();
+            if (commandId == 36)
+            {
+                var header = Assert.Single(frames);
+                Assert.Equal(
+                    header,
+                    ServiceWireCodec.EncodeBoundSessionSend36Header(
+                        ServiceWireCodec.DecodeBoundSessionSend36Header(header, Context),
+                        Context
+                    )
+                );
+                return;
+            }
+            Assert.Equal(frames, GeneratedCommandRoundTrip(commandId, frames));
+            Assert.Equal(frames, PilotCommandRoundTrip(commandId, frames));
             return;
         }
 
@@ -673,6 +680,12 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     {
         var commandId = surface.GetProperty("commandId").GetInt32();
         var frames = Frames(fixture, vector);
+        if (commandId == 36)
+        {
+            var header = Assert.Single(frames);
+            _ = ServiceWireCodec.DecodeBoundSessionSend36Header(header, Context);
+            return;
+        }
         var generatedRejected =
             Record.Exception(() => GeneratedCommandRoundTrip(commandId, frames)) is not null;
         var pilotRejected =
