@@ -150,10 +150,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       return retained_input_t{&original};
                   if (kind != protocol::command::instanceSpot)
                       return std::nullopt;
-                  activation = original.instance_spot
-                                 ? original.instance_spot->activation
-                                 : protocol::decode_instance_spot_activation_header (
-                                     protocol::message_bytes (original.parts ().front ()));
+                  activation = original.instance_spot->activation;
                   if (activation->target.authority_owner_generation == 0)
                       return std::nullopt;
                   instance_input_t input{
@@ -195,25 +192,12 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 const auto *instance = ready_input
                                          ? (ready_input->instance ? &*ready_input->instance : nullptr)
                                          : original->instance_spot.get ();
-                auto request = activation ? std::move (*activation)
-                               : instance ? instance->activation
-                                          : protocol::decode_instance_spot_activation_header (
-                                              protocol::message_bytes (parts.front ()));
-                auto metadata = instance ? instance->metadata : std::nullopt;
-                if (!instance && request.has_metadata)
-                    metadata = parts[1].to_bytes ();
-                auto application = [&] {
-                    const auto &body = parts.back ();
-                    if (!instance)
-                        return protocol::decode_application_payload (
-                          protocol::message_bytes (body), capture_flow ());
-                    if (instance->packet_name == protocol::framework_multipart_packet_name
-                        && instance->content_type == protocol::framework_multipart_content_type)
-                        return protocol::application_payload_t::from_parts (
-                          protocol::decode_service_multipart (body.copy ()));
-                    return protocol::application_payload_t{
-                      instance->packet_name, instance->content_type, body.to_bytes ()};
-                } ();
+                if (!instance)
+                    throw protocol::service_wire_error_t ("Instance Spot ingress projection is missing");
+                auto request = activation ? std::move (*activation) : instance->activation;
+                auto metadata = instance->metadata;
+                auto application = protocol::application_payload_t::from_service_frame (
+                  instance->packet_name, instance->content_type, parts.back ().copy ());
                 if (ready_input && !request.request) {
                     const auto &peer = ready_input->reply->source_routing_id;
                     const auto peer_generation = ready_input->peer_generation;
