@@ -10,13 +10,15 @@ zlink_sample_configure_port_pool java
 cd "$ROOT_DIR"
 
 SCENARIO=all
-TEST_SE_OWNER="${ZLINK_SAMPLE_ZW_TEST_SE_OWNER:-0}"
-TEST_HOLD_D1_SOURCE_LEAVE="${ZLINK_SAMPLE_ZW_TEST_HOLD_D1_SOURCE_LEAVE:-0}"
+TEST_SE_OWNER=0
+TEST_HOLD_D1_SOURCE_LEAVE=0
 G4_CHILD=0; G4_PROVEN=0; B8_CHILD=0; B8_PROVEN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --g4-child) G4_CHILD=1 ;;
     --b8-child) B8_CHILD=1 ;;
+    --test-se-owner) TEST_SE_OWNER=1 ;;
+    --test-hold-d1-source-leave) TEST_HOLD_D1_SOURCE_LEAVE=1 ;;
     full|all) SCENARIO=all ;;
     *) SCENARIO="$1" ;;
   esac
