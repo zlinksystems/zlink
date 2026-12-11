@@ -94,12 +94,6 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
     }
     const object_creation_key_t key{placement_object_kind_t::user_spot, *spot_id};
     object_reservation_fence_t fence;
-    const std::string creating_text =
-      "zlink:user-spot:creating:v1\n" + stable_type + "\n" + *spot_id;
-    std::vector<std::byte> creating_payload;
-    creating_payload.reserve (creating_text.size ());
-    for (const auto value : creating_text)
-        creating_payload.push_back (static_cast<std::byte> (static_cast<unsigned char> (value)));
     object_reserve_request_t reserve_request;
     reserve_request.operation_deadline =
       std::chrono::time_point_cast<std::chrono::system_clock::duration> (
@@ -111,7 +105,6 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
     reserve_request.intent.request_sha256 = sha256 (application_bytes);
     reserve_request.intent.request_encoded_size =
       static_cast<std::uint64_t> (application_bytes.size ());
-    reserve_request.creating_payload = creating_payload;
     reserve_request.capacity_bundle = {
       0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, stable_type, 1}};
     // Static coroutine with by-value inputs: a capturing coroutine lambda would read
@@ -144,6 +137,16 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                                   node_rid_t::from_string (placement_target->rid.to_string ()),
                                   placement_target->lifecycle_generation,
                                   {placement_target->owner_id, placement_target->lease_generation}};
+        const auto &target = reserve_request.target;
+        reserve_request.creating_payload = encode_user_spot_authority_payload (
+          {.state = user_spot_authority_state_t::creating,
+           .stable_type = stable_type,
+           .spot_id = *spot_id,
+           .owner_id = target.owner.owner_id,
+           .owner_lease_generation = static_cast<std::uint64_t> (target.owner.lease_generation),
+           .mesh_name = target.mesh_name,
+           .node_rid = target.node_rid,
+           .node_generation = target.node_lifecycle_generation});
     };
     object_reserve_result_t reserved;
     live_location_reader_t authority_reader (*_location_store);
