@@ -91,10 +91,10 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(null)]
+    [InlineData((byte)7)]
     public async Task Bound_push_completes_unavailable_when_its_selected_binding_is_removed(
-        bool unreliable
+        byte? channel
     )
     {
         var node = new CapturingSpotNode();
@@ -133,9 +133,11 @@ public sealed partial class EntrySpotActorDispatchTests
                 runtime.RemoveActorSessionBinding(actor.ActorId, token);
                 removed = true;
             });
-            var call = new ZLinkBoundSessionService(runtime).Create(actor.ActorId).Send(message);
-            if (unreliable)
-                call = call.Unreliable(7);
+            var call = new ZLinkBoundSessionService(runtime)
+                .Create(actor.ActorId)
+                .Send(message);
+            if (channel is { } unreliableChannel)
+                call = call.Unreliable(unreliableChannel);
 
             var completion = call.Async();
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
@@ -920,7 +922,7 @@ public sealed partial class EntrySpotActorDispatchTests
             get
             {
                 removeBinding();
-                return "unreliable-push";
+                return "bound-session-push";
             }
         }
     }
