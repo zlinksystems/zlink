@@ -3949,10 +3949,10 @@ zlink::message_t encode_actor_join_service_reply (
 
 std::pair<actor_join_reply_tail_t, std::optional<application_payload_t>>
 decode_actor_join_service_reply (std::uint64_t correlation,
-                                 const std::vector<std::vector<std::uint8_t>> &frames)
+                                 std::vector<zlink::message_t> frames)
 {
     pb::ServiceRecord record;
-    if (frames.empty () || !parse_service_record_head (frames.front (), record) || !record.has_reply ())
+    if (frames.empty () || !parse_service_record_head (message_bytes (frames.front ()), record) || !record.has_reply ())
         throw service_wire_error_t ("expected Actor Join reply");
     validate_application_reply (record, command::actorJoin, frames.size (),
                                 frames.size () == 2 ? std::optional{frames[1].size ()} : std::nullopt);
@@ -3979,7 +3979,8 @@ decode_actor_join_service_reply (std::uint64_t correlation,
     std::optional<application_payload_t> payload;
     if (reply.has_payload_descriptor ()) {
         const auto &descriptor = reply.payload_descriptor ();
-        payload.emplace (descriptor.packet_name (), descriptor.content_type (), frames[1]);
+        payload = application_payload_t::from_service_frame (
+          descriptor.packet_name (), descriptor.content_type (), std::move (frames[1]));
     }
     return {std::move (result), std::move (payload)};
 }
