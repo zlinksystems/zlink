@@ -16,6 +16,8 @@
 #include "wake_state_dump.hpp"
 
 #include "api/socket/socket_api_internal.hpp"
+#include "core/io_thread.hpp"
+#include "core/mailbox.hpp"
 #include "core/own.hpp"
 #include "core/pipe.hpp"
 #include "core/session_base.hpp"
@@ -23,12 +25,14 @@
 #include "sockets/common/socket_base.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef _WIN32
@@ -36,10 +40,18 @@
 #include <netinet/in.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <spawn.h>
 #include <unistd.h>
 #if defined __linux__
 #include <linux/sockios.h>
+#include <sys/prctl.h>
 #endif
+#endif
+#ifndef _WIN32
+extern char **environ;
 #endif
 #ifdef _WIN32
 #include <process.h>
@@ -116,7 +128,10 @@ class session_termination_test_access_t
             fionread (-1),
             nwrite (-1),
             local_port (0),
-            peer_port (0)
+            peer_port (0),
+            io_thread (NULL),
+            io_pending_hint (false),
+            io_load (-1)
         {
             memset (&eng, 0, sizeof (eng));
         }
@@ -129,6 +144,11 @@ class session_termination_test_access_t
         int nwrite;    //  bytes queued to send on this connection's fd
         int local_port;
         int peer_port;
+        //  Existing accessors only: mailbox_t::has_command_pending_hint (a
+        //  bool, not a length) and io_thread_t::get_load (poller load).
+        const void *io_thread;
+        bool io_pending_hint;
+        int io_load;
     };
 
     static pipe_view_t view_pipe (pipe_t *p_)
@@ -197,6 +217,12 @@ class session_termination_test_access_t
             }
             conn_view_t c;
             c.lane = static_cast<int> (session->_transport_lane);
+            if (session->_io_thread) {
+                c.io_thread = session->_io_thread;
+                c.io_pending_hint = session->_io_thread->get_mailbox ()
+                                      ->has_command_pending_hint ();
+                c.io_load = session->_io_thread->get_load ();
+            }
             c.session_pipe = view_pipe (session->_pipe);
             c.socket_pipe = view_pipe (session->_socket_pipe);
             asio_engine_t *const engine =
@@ -343,6 +369,234 @@ bool is_data_conn (const access_t::conn_view_t &c_)
 }
 }
 
+namespace
+{
+typedef std::chrono::steady_clock follow_clock_t;
+typedef access_t::conn_view_t cv_t;
+
+void dump_dir_path (char *path_, size_t size_, const char *name_)
+{
+    const char *dir = getenv ("ZLINK_WAKE_DUMP_DIR");
+    snprintf (path_, size_, "%s/%s", dir && *dir ? dir : ".", name_);
+}
+
+void emit_text (const std::string &text_)
+{
+    fputs (text_.c_str (), stdout);
+    fflush (stdout);
+    char name[64];
+    snprintf (name, sizeof (name), "wake-dump-%d.txt", (int) getpid ());
+    char path[1024];
+    dump_dir_path (path, sizeof (path), name);
+    FILE *f = fopen (path, "a");
+    if (f) {
+        fputs (text_.c_str (), f);
+        fclose (f);
+    }
+}
+
+#ifndef _WIN32
+//  Runs "<cmd>" through /bin/sh in a child of this process. Returns its pid
+//  or -1.
+pid_t spawn_shell (const std::string &cmd_)
+{
+    char *argv[] = {const_cast<char *> ("/bin/sh"), const_cast<char *> ("-c"),
+                    const_cast<char *> (cmd_.c_str ()), NULL};
+    pid_t pid = -1;
+    if (posix_spawn (&pid, "/bin/sh", NULL, NULL, argv, environ) != 0)
+        return -1;
+    return pid;
+}
+
+//  Waits for our own child up to timeout_ms_, then kills only that pid.
+void reap_child (long pid_, int timeout_ms_)
+{
+    if (pid_ <= 0)
+        return;
+    for (int waited = 0; waited <= timeout_ms_; waited += 50) {
+        int status = 0;
+        const pid_t r = waitpid (static_cast<pid_t> (pid_), &status, WNOHANG);
+        if (r == static_cast<pid_t> (pid_) || r < 0)
+            return;
+        std::this_thread::sleep_for (std::chrono::milliseconds (50));
+    }
+    kill (static_cast<pid_t> (pid_), SIGKILL);
+    int status = 0;
+    waitpid (static_cast<pid_t> (pid_), &status, 0);
+}
+#endif
+
+//  Process thread stacks. macOS: sample(1). Linux: gdb when installed.
+//  Returns the child pid (or -1). The child's output goes to the dump folder.
+long collect_stacks (int index_)
+{
+    const int pid = (int) getpid ();
+    char name[96];
+    snprintf (name, sizeof (name), "wake-stack-%d-%d.txt", pid, index_);
+    char file[1024];
+    dump_dir_path (file, sizeof (file), name);
+    std::string line;
+    long child = -1;
+#ifdef _WIN32
+    append (&line, "WAKE_STACK idx=%d pid=%d launched=0 reason=windows\n",
+            index_, pid);
+#else
+    std::string cmd;
+    char buf[2200];
+#if defined __APPLE__
+    snprintf (buf, sizeof (buf), "exec sample %d 1 -file '%s' >/dev/null 2>&1",
+              pid, file);
+    cmd = buf;
+#elif defined __linux__
+    //  gdb attaches to a non-child process only if ptrace is allowed.
+    prctl (PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+    if (system ("command -v gdb >/dev/null 2>&1") == 0) {
+        snprintf (buf, sizeof (buf),
+                  "exec gdb -batch -p %d -ex 'thread apply all bt' >'%s' 2>&1",
+                  pid, file);
+        cmd = buf;
+    }
+#endif
+    if (cmd.empty ()) {
+        append (&line,
+                "WAKE_STACK idx=%d pid=%d launched=0 reason=no_stack_tool\n",
+                index_, pid);
+    } else {
+        const pid_t c = spawn_shell (cmd);
+        child = static_cast<long> (c);
+        append (&line, "WAKE_STACK idx=%d pid=%d launched=%d file=%s\n", index_,
+                pid, c > 0 ? 1 : 0, file);
+    }
+#endif
+    emit_text (line);
+    return child;
+}
+
+struct prev_t
+{
+    prev_t () : bytes_read (0), peers (0), published (0), fionread (0)
+    {
+    }
+    uint64_t bytes_read, peers, published;
+    int fionread;
+};
+
+//  Post-failure follow-up: 2 stack collections (now, and 2 s later) and ten
+//  re-samples at 0.5 s of the server-side state. Called once per process.
+void wake_followup (const wake_dump_input_t &in_)
+{
+    const follow_clock_t::time_point t0 = follow_clock_t::now ();
+    const int samples = 10, interval_ms = 500, stack2_at = 4;
+    long stack_child[2] = {-1, -1};
+    stack_child[0] = collect_stacks (1);
+
+    socket_handle_t server_handle = as_socket_handle (in_.server);
+    std::map<int, prev_t> prev;
+    long long prev_fion_sum = -1;
+    for (int k = 1; k <= samples; ++k) {
+        std::this_thread::sleep_until (
+          t0 + std::chrono::milliseconds (interval_ms * k));
+        if (k == stack2_at) {
+#ifndef _WIN32
+            //  One tracer at a time: let the first collection finish.
+            reap_child (stack_child[0], 10000);
+#endif
+            stack_child[1] = collect_stacks (2);
+        }
+
+        std::vector<cv_t> conns;
+        access_t::collect (server_handle.socket, &conns);
+        size_t data = 0, read_pending = 0, fion_pos = 0, progressed = 0;
+        size_t credit_wait = 0, aw_pending = 0, rp_with_data = 0, stopped = 0;
+        long long fion_sum = 0;
+        std::map<const void *, const cv_t *> iot;
+        std::string detail;
+        size_t detail_lines = 0;
+        std::map<int, prev_t> cur;
+        for (size_t j = 0; j < conns.size (); ++j) {
+            const cv_t &c = conns[j];
+            if (!(c.has_engine && c.lane == 0 && c.local_port != 0))
+                continue;
+            ++data;
+            if (c.eng.read_pending)
+                ++read_pending;
+            const int fion = c.fionread > 0 ? c.fionread : 0;
+            if (fion > 0) {
+                ++fion_pos;
+                fion_sum += fion;
+                if (c.eng.read_pending)
+                    ++rp_with_data;
+            }
+            if (c.session_pipe.waiting_byte_credit)
+                ++credit_wait;
+            const bool aw = c.session_pipe.published_bytes_read
+                            > c.session_pipe.peers_bytes_read;
+            if (aw)
+                ++aw_pending;
+            if (c.eng.input_decoded_message_backpressure
+                || c.eng.input_decoder_allocation_backpressure)
+                ++stopped;
+            if (c.io_thread)
+                iot[c.io_thread] = &c;
+            prev_t now;
+            now.bytes_read = c.session_pipe.bytes_read;
+            now.peers = c.session_pipe.peers_bytes_read;
+            now.published = c.session_pipe.published_bytes_read;
+            now.fionread = fion;
+            cur[c.peer_port] = now;
+            std::map<int, prev_t>::const_iterator pit = prev.find (c.peer_port);
+            if (pit != prev.end ()
+                && (pit->second.bytes_read != now.bytes_read
+                    || pit->second.peers != now.peers
+                    || pit->second.published != now.published
+                    || pit->second.fionread != now.fionread))
+                ++progressed;
+            if ((fion > 0 || aw) && detail_lines < 6) {
+                ++detail_lines;
+                append (&detail,
+                        "WAKE_RESAMPLE_CONN k=%d peer_port=%d read_pending=%d "
+                        "fionread=%d last_read=%llu pending_rx=%llu",
+                        k, c.peer_port, c.eng.read_pending, c.fionread,
+                        (unsigned long long) c.eng.last_read_bytes,
+                        (unsigned long long) c.eng.total_pending_bytes);
+                put_pipe (&detail, "sess_pipe", c.session_pipe);
+                detail.append ("\n");
+            }
+        }
+        std::string out;
+        append (&out,
+                "WAKE_RESAMPLE k=%d t_ms=%lld server_data_conns=%zu "
+                "read_pending=%zu read_pending_with_fionread=%zu "
+                "fionread_positive=%zu fionread_sum=%lld "
+                "fionread_sum_delta=%lld progressed_vs_prev=%zu "
+                "session_wait_credit=%zu activate_write_pending=%zu "
+                "input_stopped=%zu io_threads=%zu",
+                k,
+                (long long) std::chrono::duration_cast<
+                  std::chrono::milliseconds> (follow_clock_t::now () - t0)
+                  .count (),
+                data, read_pending, rp_with_data, fion_pos, fion_sum,
+                prev_fion_sum < 0 ? 0 : fion_sum - prev_fion_sum, progressed,
+                credit_wait, aw_pending, stopped, iot.size ());
+        size_t ti = 0;
+        for (std::map<const void *, const cv_t *>::const_iterator it =
+               iot.begin ();
+             it != iot.end (); ++it, ++ti)
+            append (&out, " iothread%zu={mailbox_pending_hint=%d load=%d}", ti,
+                    it->second->io_pending_hint, it->second->io_load);
+        out.append ("\n");
+        out.append (detail);
+        emit_text (out);
+        prev.swap (cur);
+        prev_fion_sum = fion_sum;
+    }
+#ifndef _WIN32
+    reap_child (stack_child[0], 10000);
+    reap_child (stack_child[1], 10000);
+#endif
+}
+}
+
 void wake_state_dump (const wake_dump_input_t &in_)
 {
     std::atomic<bool> &once =
@@ -467,4 +721,9 @@ void wake_state_dump (const wake_dump_input_t &in_)
         fputs (out.c_str (), f);
         fclose (f);
     }
+
+    //  Only the drain failure gets the follow-up; it already runs after the
+    //  test decided it failed, so nothing here touches a passing run.
+    if (strcmp (in_.stage, "drain_eagain") == 0)
+        wake_followup (in_);
 }

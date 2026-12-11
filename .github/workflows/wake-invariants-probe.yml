@@ -55,7 +55,7 @@ jobs:
             "${{ matrix.sample }}" "$rc" "$outcome" \
             "$(ls probe-logs/wake-dump-*.txt 2>/dev/null | wc -l | tr -d ' ')" | tee probe-logs/result.txt
           grep -F ":${case_name}:" probe-logs/run-1-first-process.log || true
-          grep -h '^WAKE_DUMP' probe-logs/run-1-first-process.log | cut -c1-600 || true
+          grep -hE '^WAKE_(DUMP|DRAIN_PROFILE|RESAMPLE|STACK)' probe-logs/run-1-first-process.log | cut -c1-600 || true
           [ "$rc" -eq 0 ] && [ "$outcome" = PASS ]
       - uses: actions/upload-artifact@v4
         if: always()

@@ -875,6 +875,40 @@ void dump_wake_failure_state (
     wake_state_dump (input);
 }
 
+//  One line per drain, passing or failing: how many connections the server had
+//  read from, and how many records in total, 0.5/1/1.5/2 s into the drain loop.
+//  Compares passing runners with failing ones. Data comes from the per-recv
+//  timestamps the drain loop recorded in test-owned arrays.
+void print_drain_profile (const char *outcome_,
+                          const std::vector<int64_t> &first_recv_us_,
+                          const std::vector<uint32_t> &recv_us_,
+                          size_t drained_total_,
+                          int64_t drain_complete_us_,
+                          int drain_error_)
+{
+    const int64_t marks_ms[4] = {500, 1000, 1500, 2000};
+    size_t conns[4] = {0, 0, 0, 0};
+    size_t records[4] = {0, 0, 0, 0};
+    for (size_t i = 0; i < first_recv_us_.size (); ++i)
+        for (int m = 0; m < 4; ++m)
+            if (first_recv_us_[i] >= 0
+                && first_recv_us_[i] <= marks_ms[m] * 1000)
+                ++conns[m];
+    for (size_t i = 0; i < recv_us_.size (); ++i)
+        for (int m = 0; m < 4; ++m)
+            if (static_cast<int64_t> (recv_us_[i]) <= marks_ms[m] * 1000)
+                ++records[m];
+    printf ("WAKE_DRAIN_PROFILE outcome=%s drain_errno=%d "
+            "conns_read_0.5s=%zu conns_read_1s=%zu conns_read_1.5s=%zu "
+            "conns_read_2s=%zu records_0.5s=%zu records_1s=%zu "
+            "records_1.5s=%zu records_2s=%zu drained_total=%zu "
+            "recorded=%zu drain_complete_ms=%lld\n",
+            outcome_, drain_error_, conns[0], conns[1], conns[2], conns[3],
+            records[0], records[1], records[2], records[3], drained_total_,
+            recv_us_.size (), (long long) (drain_complete_us_ / 1000));
+    fflush (stdout);
+}
+
 void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
 {
     void *server = test_context_socket (ZLINK_SOCKET_DEALER);
@@ -1147,6 +1181,10 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
     size_t lwm_ready_clients = 0;
     int drain_error = 0;
     std::vector<size_t> drained (multi_dealer_count, 0);
+    //  Profile data, filled by the drain loop below (same thread as drained[]).
+    std::vector<int64_t> first_recv_us (multi_dealer_count, -1);
+    std::vector<uint32_t> recv_us;
+    std::chrono::steady_clock::time_point drain_loop_started;
     std::chrono::steady_clock::time_point drain_completed_at;
     const std::chrono::steady_clock::time_point drain_started =
       std::chrono::steady_clock::now ();
@@ -1181,6 +1219,8 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
             waiters_blocked = wait_until_poller_wait_is_active (pollers[i]);
 
         const int forced_dump_mode = forced_dump_failure_mode ();
+        recv_us.reserve (multi_dealer_count * lwm_drain_records * 8);
+        drain_loop_started = std::chrono::steady_clock::now ();
         while (lwm_ready_clients < multi_dealer_count) {
             const int recv_rc =
               zlink_recv (server, &payload[0], payload.size (), 0);
@@ -1204,6 +1244,15 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
                 drain_error = EPROTO;
                 break;
             }
+            if (recv_us.size () < recv_us.capacity ()) {
+                const int64_t us =
+                  std::chrono::duration_cast<std::chrono::microseconds> (
+                    std::chrono::steady_clock::now () - drain_loop_started)
+                    .count ();
+                recv_us.push_back (static_cast<uint32_t> (us));
+                if (drained[client_index] == 0)
+                    first_recv_us[client_index] = us;
+            }
             ++drained[client_index];
             if (drained[client_index] == lwm_drain_records)
                 ++lwm_ready_clients;
@@ -1214,6 +1263,13 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
             }
         }
         drain_completed_at = std::chrono::steady_clock::now ();
+        print_drain_profile (
+          drain_error == 0 ? "complete" : "failed", first_recv_us, recv_us,
+          drained_total,
+          std::chrono::duration_cast<std::chrono::microseconds> (
+            drain_completed_at - drain_loop_started)
+            .count (),
+          drain_error);
         if (drain_error != 0)
             dump_wake_failure_state (
               "drain_eagain", server, clients, drained, writable_tokens,
