@@ -101,8 +101,7 @@ int close_follows_session_delivery_submission ()
         auto push = runtime::mesh::service_mailbox_record_t::from_parts (
           "bound-session:" + actor.key, runtime::mesh::service_mailbox_domain_t::application,
           backend::materialize_binding_parts (
-            {runtime::protocol::encode_bound_session_send (send),
-             application.to_bytes ()}),
+            {runtime::protocol::encode_bound_session_send (send), application.to_bytes ()}),
           actor_rid.to_bytes (), std::nullopt, 17);
         if (!push.decode_bound_session_push (push.source_node_generation, false)
             || !owner->transport ().mailbox ().try_enqueue (std::move (push)))

@@ -58,12 +58,13 @@ TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
     auto stream = streams.open_session ("allocation");
     streams.attach_udp_transport (stream, {});
     auto owner = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
-      .mesh = {.descriptor = {.mesh_name = "allocation",
-                              .node_routing_id = zlink::routing_id_t::from ("session-owner").to_bytes (),
-                              .lifecycle_generation = 1,
-                              .descriptor_revision = 1,
-                              .advertised_endpoint = "tcp://127.0.0.1:0"},
-               .runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ()}});
+      .mesh = {
+        .descriptor = {.mesh_name = "allocation",
+                       .node_routing_id = zlink::routing_id_t::from ("session-owner").to_bytes (),
+                       .lifecycle_generation = 1,
+                       .descriptor_revision = 1,
+                       .advertised_endpoint = "tcp://127.0.0.1:0"},
+        .runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ()}});
     detail::actor_gateway_runtime_t gateway;
     gateway.bind_serializers (serializers);
     fw::dispatch_options_t options;
@@ -72,10 +73,11 @@ TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
     auto actors = gateway.manager ();
     detail::session_actor_manager_access_t::attach (actors, stream);
     detail::session_actor_manager_access_t::bind_disconnect (
-      actors, {}, {}, std::shared_ptr<stateful::stream_session_registry_t> (owner, &owner->sessions ()));
+      actors, {}, {},
+      std::shared_ptr<stateful::stream_session_registry_t> (owner, &owner->sessions ()));
     const std::string actor_id (209, 'a');
-    const auto actor = detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string ("node"), "player", actor_id, 1);
+    const auto actor = detail::actor_ref_access_t::make (fw::node_rid_t::from_string ("node"),
+                                                         "player", actor_id, 1);
     std::size_t writes = 0;
     streams.attach_transport_writer (
       stream, [&] (const detail::stream_header_t &header, const zlink::message_t &payload) {
@@ -94,8 +96,8 @@ TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
       actor, zlink::routing_id_t::from ("session-owner"), rid, 1, 3, 4, 5));
     const auto connection = owner->sessions ().open (rid.to_hex ());
     const auto [binding_error, binding] = owner->sessions ().bind_remote (
-      connection, {stateful::object_kind_t::actor, actor_id, 1, 3, "allocation", "node"},
-      2, 4, {}, 5);
+      connection, {stateful::object_kind_t::actor, actor_id, 1, 3, "allocation", "node"}, 2, 4, {},
+      5);
     ASSERT_EQ (binding_error, stateful::stateful_error_t::none);
     ASSERT_EQ (binding.binding_generation, 5);
 
@@ -108,7 +110,8 @@ TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
               std::optional<fw::task_t<void>> result;
               const auto push = [&] {
                   result.emplace (gateway.submit_session_owner_push (
-                    matched, std::move (packet_name), fw::stream_codec_t::json, payload, 17, reason));
+                    matched, std::move (packet_name), fw::stream_codec_t::json, payload, 17,
+                    reason));
               };
               if (measure)
                   allocations = count_allocations (push);
@@ -139,8 +142,9 @@ TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
 TEST (ActorHeaderAllocations, BoundSessionFrameCodecsDoNotAllocateCppStorage)
 {
     namespace protocol = fw::runtime::protocol;
-    const detail::stream_header_t header (detail::stream_message_kind_t::send,
-      fw::stream_codec_t::raw, detail::stream_header_flags_t::none, std::nullopt, "push");
+    const detail::stream_header_t header (
+      detail::stream_message_kind_t::send, fw::stream_codec_t::raw,
+      detail::stream_header_flags_t::none, std::nullopt, "push");
     const auto payload = zlink::message_t::from (std::string (512, 'r'));
     std::optional<zlink::message_t> encoded;
     const auto encode = [&] {
@@ -149,7 +153,8 @@ TEST (ActorHeaderAllocations, BoundSessionFrameCodecsDoNotAllocateCppStorage)
     };
     encode ();
     EXPECT_EQ (count_allocations (encode), 0u);
-    const auto decoded = protocol::decode_application_frame (protocol::message_bytes (*encoded), true);
+    const auto decoded =
+      protocol::decode_application_frame (protocol::message_bytes (*encoded), true);
     ASSERT_TRUE (decoded);
     const auto frame_bytes = std::get<std::span<const std::uint8_t>> (*decoded);
     const auto [received, body] = detail::stream_runtime_t::decode_frame (frame_bytes, false);
@@ -174,8 +179,8 @@ TEST (ActorHeaderAllocations, BoundSessionIngressKeepsSenderFlowWhenFlowTracingI
     for (const bool capture_flow : {true, false}) {
         auto record = mesh::service_mailbox_record_t::from_parts (
           "bound-session:actor", mesh::service_mailbox_domain_t::application,
-          {head.copy (), protocol::encode_application_payload_message (application)},
-          source, std::nullopt, 2);
+          {head.copy (), protocol::encode_application_payload_message (application)}, source,
+          std::nullopt, 2);
         ASSERT_TRUE (record.decode_bound_session_push (2, capture_flow));
         const auto &decoded = record.application.bound_session_push ()->frame.first;
         EXPECT_EQ (decoded.flow_id ().has_value (), capture_flow);
@@ -192,28 +197,31 @@ TEST (ActorHeaderAllocations, BoundSessionIngressRejectsPartCountWithoutCppAlloc
     const auto body = zlink::message_t::from ("part");
     const protocol::application_payload_t zero{
       std::string (protocol::framework_multipart_packet_name),
-      std::string (protocol::framework_multipart_content_type), {0, 0, 0, 0}};
+      std::string (protocol::framework_multipart_content_type),
+      {0, 0, 0, 0}};
     const auto two = protocol::application_payload_t::from_parts ({body.copy (), body.copy ()});
     for (const auto *input : {&zero, &two}) {
         auto record = mesh::service_mailbox_record_t::from_parts (
           "bound-session:actor", mesh::service_mailbox_domain_t::application,
-          {head.copy (), protocol::encode_application_payload_message (*input)},
-          source, std::nullopt, 2);
+          {head.copy (), protocol::encode_application_payload_message (*input)}, source,
+          std::nullopt, 2);
         bool accepted = true;
-        EXPECT_EQ (count_allocations ([&] { accepted = record.decode_bound_session_push (2, false); }), 0u);
+        EXPECT_EQ (
+          count_allocations ([&] { accepted = record.decode_bound_session_push (2, false); }), 0u);
         EXPECT_FALSE (accepted);
     }
 
-    const detail::stream_header_t stream_header (detail::stream_message_kind_t::send,
-      fw::stream_codec_t::raw, detail::stream_header_flags_t::none, std::nullopt, "push");
+    const detail::stream_header_t stream_header (
+      detail::stream_message_kind_t::send, fw::stream_codec_t::raw,
+      detail::stream_header_flags_t::none, std::nullopt, "push");
     detail::stream_runtime_t streams (std::make_shared<detail::stream_runtime_state_t> ());
     const auto frame = streams.encode_frame (stream_header, body).value ();
-    const auto application = protocol::application_payload_t::from_parts (
-      {zlink::message_t::from (frame)});
+    const auto application =
+      protocol::application_payload_t::from_parts ({zlink::message_t::from (frame)});
     auto record = mesh::service_mailbox_record_t::from_parts (
       "bound-session:actor", mesh::service_mailbox_domain_t::application,
-      {head.copy (), protocol::encode_application_payload_message (application)},
-      source, std::nullopt, 2);
+      {head.copy (), protocol::encode_application_payload_message (application)}, source,
+      std::nullopt, 2);
     std::optional<protocol::bound_session_send_t> decoded;
     const auto head_allocations = count_allocations ([&] {
         decoded.emplace (protocol::decode_bound_session_send (protocol::message_bytes (head)));

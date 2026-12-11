@@ -178,10 +178,12 @@ class stream_runtime_t
     static std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
     stream_submitter (std::shared_ptr<stream_state_t> state,
                       std::shared_ptr<stream_reply_submission_t> admission_reply = {});
-    static task_t<void> submit_stream_write (
-      const stream_t &stream, const stream_header_t &header, const zlink::message_t &payload,
-      const std::shared_ptr<stream_reply_submission_t> &admission_reply,
-      std::optional<message_flow_reason_t> *drop_reason);
+    static task_t<void>
+    submit_stream_write (const stream_t &stream,
+                         const stream_header_t &header,
+                         const zlink::message_t &payload,
+                         const std::shared_ptr<stream_reply_submission_t> &admission_reply,
+                         std::optional<message_flow_reason_t> *drop_reason);
     // The awaiting caller owns the optional outcome until the writer settles.
     static task_t<void>
     submit_bound_session_push (const stream_t &stream,

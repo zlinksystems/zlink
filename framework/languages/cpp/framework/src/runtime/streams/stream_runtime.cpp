@@ -999,7 +999,8 @@ static void check_stream_shutdown (const stream_state_t &state)
 }
 
 task_t<void> stream_runtime_t::submit_stream_write (
-  const stream_t &stream, const stream_header_t &submitted_header,
+  const stream_t &stream,
+  const stream_header_t &submitted_header,
   const zlink::message_t &submitted_payload,
   const std::shared_ptr<stream_reply_submission_t> &admission_reply,
   std::optional<message_flow_reason_t> *drop_reason)
@@ -1058,9 +1059,11 @@ stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
     };
 }
 
-task_t<void> stream_runtime_t::submit_bound_session_push (
-  const stream_t &stream, stream_header_t header, const zlink::message_t &payload,
-  std::optional<message_flow_reason_t> *drop_reason)
+task_t<void>
+stream_runtime_t::submit_bound_session_push (const stream_t &stream,
+                                             stream_header_t header,
+                                             const zlink::message_t &payload,
+                                             std::optional<message_flow_reason_t> *drop_reason)
 try {
     propagate_flow (header);
     return submit_stream_write (stream, header, payload, {}, drop_reason);
@@ -1715,10 +1718,11 @@ result_t<Frame> encode_stream_frame (const stream_header_t &header,
 
     const auto header_size = layout.value ().size;
     const auto payload_size = payload.size ();
-    const auto representable = stream_runtime_t::validate_frame_representation (header_size,
-                                                                               payload_size);
+    const auto representable =
+      stream_runtime_t::validate_frame_representation (header_size, payload_size);
     if (!representable)
-        return result_t<Frame>::failure (representable.error_kind (), representable.error ()->what ());
+        return result_t<Frame>::failure (representable.error_kind (),
+                                         representable.error ()->what ());
 
     constexpr auto prefix_size = stream_runtime_t::frame_prefix_size;
     const auto size = prefix_size + header_size + payload_size;
@@ -1740,16 +1744,14 @@ result_t<Frame> encode_stream_frame (const stream_header_t &header,
 }
 } // namespace
 
-result_t<std::vector<std::uint8_t>>
-stream_runtime_t::encode_frame (const stream_header_t &header,
-                                const zlink::message_t &payload,
-                                bool byte_stream_unreliable) const
+result_t<std::vector<std::uint8_t>> stream_runtime_t::encode_frame (
+  const stream_header_t &header, const zlink::message_t &payload, bool byte_stream_unreliable) const
 {
     return encode_stream_frame<std::vector<std::uint8_t>> (header, payload, byte_stream_unreliable);
 }
 
-result_t<zlink::message_t>
-stream_runtime_t::encode_frame_message (const stream_header_t &header, const zlink::message_t &payload)
+result_t<zlink::message_t> stream_runtime_t::encode_frame_message (const stream_header_t &header,
+                                                                   const zlink::message_t &payload)
 {
     return encode_stream_frame<zlink::message_t> (header, payload);
 }

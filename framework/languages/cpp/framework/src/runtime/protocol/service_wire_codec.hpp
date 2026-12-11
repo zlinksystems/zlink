@@ -1132,10 +1132,9 @@ zlink::message_t encode_application_payload_message (const application_payload_t
 zlink::message_t encode_application_frame (const zlink::message_t &frame);
 // The single-part result borrows the supplied wire message. A reliable multipart
 // result owns the reassembled frame.
-using application_frame_t =
-  std::variant<std::span<const std::uint8_t>, std::vector<std::uint8_t>>;
-std::optional<application_frame_t>
-decode_application_frame (std::span<const std::uint8_t> bytes, bool require_single_part);
+using application_frame_t = std::variant<std::span<const std::uint8_t>, std::vector<std::uint8_t>>;
+std::optional<application_frame_t> decode_application_frame (std::span<const std::uint8_t> bytes,
+                                                             bool require_single_part);
 zlink::message_t
 encode_application_envelope_message (std::size_t header_size,
                                      const std::function<void (std::span<std::byte>)> &write_header,

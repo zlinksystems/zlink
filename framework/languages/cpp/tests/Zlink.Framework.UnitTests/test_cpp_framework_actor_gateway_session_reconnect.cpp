@@ -133,26 +133,28 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
 
     auto old_client_received = std::make_shared<std::atomic_int> (0);
     auto new_client_received = std::make_shared<std::atomic_int> (0);
-    session_owner->configure_bound_session_operations ({
-      .bind = [] (const auto &, const auto &, auto, const auto &, auto) {
-          return task_t<host::bound_session_bind_operation_result_t> (
-            result_t<host::bound_session_bind_operation_result_t>::success (
-              host::bound_session_bind_operation_result_t{}));
-      },
-      .send = [old_client_received, new_client_received, old_connection, new_connection] (
-                const auto &, const auto &binding, auto frame, auto *) {
-          if (frame.first.packet_name ().empty () || frame.second.bytes ().empty ())
-              return task_t<void> (result_t<void>::failure (framework_error_kind_t::protocol_error,
-                                                          "record 36 payload was lost"));
-          if (binding.connection == old_connection)
-              old_client_received->fetch_add (1, std::memory_order_acq_rel);
-          if (binding.connection == new_connection)
-              new_client_received->fetch_add (1, std::memory_order_acq_rel);
-          return task_t<void> (result_t<void>::success ());
-      },
-      .replaced = [] (const auto &) {},
-      .commit_relocation_route = [] (const auto &, const auto &, const auto &) { return false; },
-      .prepare_relocation_target_route = [] (const auto &, auto) { return false; }});
+    session_owner->configure_bound_session_operations (
+      {.bind =
+         [] (const auto &, const auto &, auto, const auto &, auto) {
+             return task_t<host::bound_session_bind_operation_result_t> (
+               result_t<host::bound_session_bind_operation_result_t>::success (
+                 host::bound_session_bind_operation_result_t{}));
+         },
+       .send =
+         [old_client_received, new_client_received, old_connection,
+          new_connection] (const auto &, const auto &binding, auto frame, auto *) {
+             if (frame.first.packet_name ().empty () || frame.second.bytes ().empty ())
+                 return task_t<void> (result_t<void>::failure (
+                   framework_error_kind_t::protocol_error, "record 36 payload was lost"));
+             if (binding.connection == old_connection)
+                 old_client_received->fetch_add (1, std::memory_order_acq_rel);
+             if (binding.connection == new_connection)
+                 new_client_received->fetch_add (1, std::memory_order_acq_rel);
+             return task_t<void> (result_t<void>::success ());
+         },
+       .replaced = [] (const auto &) {},
+       .commit_relocation_route = [] (const auto &, const auto &, const auto &) { return false; },
+       .prepare_relocation_target_route = [] (const auto &, auto) { return false; }});
 
     // The gateway state outlives this scope, so the observer owns what it reads
     // and writes.
@@ -203,13 +205,14 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
             const auto encoded = stream_runtime_t::encode_frame_message (header, payload);
             const auto source_rid = zlink::routing_id_t::from ("actor-owner").to_bytes ();
             const protocol::bound_session_send_t send{
-              {std::string (actor.actor_id ().value ()), actor.object_generation (), source_rid,
-               19, current->authority_owner_generation, current->owner_lease_generation},
+              {std::string (actor.actor_id ().value ()), actor.object_generation (), source_rid, 19,
+               current->authority_owner_generation, current->owner_lease_generation},
               current->binding_generation};
             auto queued = mesh::service_mailbox_record_t::from_parts (
               "bound-session:two-host-reconnect", mesh::service_mailbox_domain_t::application,
               {protocol::encode_bound_session_send_message (send),
-               protocol::encode_application_frame (encoded.value ())}, source_rid, std::nullopt, 19);
+               protocol::encode_application_frame (encoded.value ())},
+              source_rid, std::nullopt, 19);
             if (!queued.decode_bound_session_push (19, false)
                 || !session_owner->transport ().mailbox ().try_enqueue (std::move (queued)))
                 throw framework_exception_t (framework_error_kind_t::protocol_error,

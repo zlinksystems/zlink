@@ -174,7 +174,8 @@ int slotless_terminal_reply_is_submitted_without_slot_lookup ()
     session_actor_manager_access_t::attach (manager, stream);
     const stream_header_t request (stream_message_kind_t::request, stream_codec_t::raw,
                                    stream_header_flags_t::has_request_seq, 1, "admission.rejected");
-    const auto reply = stream_runtime_t::make_terminal_header (stream_message_kind_t::error, request);
+    const auto reply =
+      stream_runtime_t::make_terminal_header (stream_message_kind_t::error, request);
     if (reply.actor_slot ())
         return 1;
     int submitted = 0;
@@ -392,16 +393,16 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
                 }))
                 return 6;
             const auto drops = std::count_if (
-              observations->events.begin (), observations->events.end (), [] (const auto &event) {
-                  return event.outcome == message_flow_outcome_t::dropped;
-              });
+              observations->events.begin (), observations->events.end (),
+              [] (const auto &event) { return event.outcome == message_flow_outcome_t::dropped; });
             if (drops != (fails ? 1 : 0))
                 return 7;
             if (fails) {
-                const auto drop = std::find_if (
-                  observations->events.begin (), observations->events.end (), [] (const auto &event) {
-                      return event.outcome == message_flow_outcome_t::dropped;
-                  });
+                const auto drop =
+                  std::find_if (observations->events.begin (), observations->events.end (),
+                                [] (const auto &event) {
+                                    return event.outcome == message_flow_outcome_t::dropped;
+                                });
                 if (drop->reason != message_flow_reason_t::target_closed
                     || drop->stream_session_id != expected_id)
                     return 7;

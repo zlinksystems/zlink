@@ -369,9 +369,9 @@ int session_bound_callback_policy ()
             next.session_routing_id = zlink::routing_id_t::from ("queued-session").to_bytes ();
             next.binding.generation = 21;
             queued.emplace (apply_bound_session_bind_async (
-              gateway.weak_state (), {}, spot_state, wire_actor, next,
-              incoming_owner, 9, incoming_owner_token, [] (auto, auto, auto) { return true; },
-              delays, std::chrono::milliseconds (2000)));
+              gateway.weak_state (), {}, spot_state, wire_actor, next, incoming_owner, 9,
+              incoming_owner_token, [] (auto, auto, auto) { return true; }, delays,
+              std::chrono::milliseconds (2000)));
         }
         const bool waited_for_gate = !pending.result_for (std::chrono::milliseconds (10));
         gate_release->complete (result_t<void>::success ());
@@ -683,8 +683,8 @@ int duplicate_bind_callback_policy ()
             }
         }
         auto pending = apply_bound_session_bind_async (
-          gateway.weak_state (), {}, spot_state, wire_actor, bind,
-          incoming_owner, test_case == case_t::same_session ? 5 : 9, incoming_owner_token,
+          gateway.weak_state (), {}, spot_state, wire_actor, bind, incoming_owner,
+          test_case == case_t::same_session ? 5 : 9, incoming_owner_token,
           std::move (submit_terminal_reply), delays, std::chrono::milliseconds (25));
         if (hold_disconnect && !gate_free) {
             const bool waited_for_gate =

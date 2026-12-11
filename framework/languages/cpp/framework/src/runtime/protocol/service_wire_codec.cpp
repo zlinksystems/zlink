@@ -3357,8 +3357,7 @@ struct envelope_part_t
         }
     }
 };
-template <std::size_t Count>
-struct envelope_parts_t
+template <std::size_t Count> struct envelope_parts_t
 {
     std::array<envelope_part_t, Count> messages;
     std::optional<std::string> flow_id;
@@ -3378,9 +3377,9 @@ encode_application_envelope_message (std::size_t header_size,
                                      std::optional<flow_origin_t> flow_origin)
 {
     envelope_parts_t<2> payload{{envelope_part_t{header_size, &write_header, {}},
-                              envelope_part_t{body.size (), nullptr, body}},
-                             flow_id,
-                             flow_origin};
+                                 envelope_part_t{body.size (), nullptr, body}},
+                                flow_id,
+                                flow_origin};
     return encode_application_payload_into<native_wire_writer_t> (payload).take ();
 }
 
@@ -3440,17 +3439,18 @@ auto decode_application_payload_bytes (std::span<const std::uint8_t> bytes,
 
 zlink::message_t encode_application_frame (const zlink::message_t &frame)
 {
-    const envelope_parts_t<1> payload{{envelope_part_t{frame.size (), nullptr, frame.bytes ()}},
-                                      std::nullopt, std::nullopt};
+    const envelope_parts_t<1> payload{
+      {envelope_part_t{frame.size (), nullptr, frame.bytes ()}}, std::nullopt, std::nullopt};
     return encode_application_payload_into<native_wire_writer_t> (payload).take ();
 }
 
-std::optional<application_frame_t>
-decode_application_frame (std::span<const std::uint8_t> bytes, bool require_single_part)
+std::optional<application_frame_t> decode_application_frame (std::span<const std::uint8_t> bytes,
+                                                             bool require_single_part)
 {
     return decode_application_payload_bytes (
-      bytes, false, [require_single_part] (auto packet, auto content, auto body, auto, auto)
-        -> std::optional<application_frame_t> {
+      bytes, false,
+      [require_single_part] (auto packet, auto content, auto body, auto,
+                             auto) -> std::optional<application_frame_t> {
           if (!framework_multipart_profile (packet, content))
               throw service_wire_error_t ("framework application payload profile is unsupported");
           application_frame_t frame;
@@ -3459,7 +3459,8 @@ decode_application_frame (std::span<const std::uint8_t> bytes, bool require_sing
             [&] (auto count) {
                 if (count > 1) {
                     auto &joined = frame.emplace<std::vector<std::uint8_t>> ();
-                    joined.reserve (body.size () - sizeof (std::uint32_t) * (1 + std::size_t{count}));
+                    joined.reserve (body.size ()
+                                    - sizeof (std::uint32_t) * (1 + std::size_t{count}));
                 }
             },
             [&] (auto part) {

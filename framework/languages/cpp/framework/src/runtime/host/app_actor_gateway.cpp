@@ -139,9 +139,8 @@ zlink::framework::task_t<zlink::framework::result_t<void>> send_bound_session_fr
           &actor_gateway_runtime, actor.actor_id ().value (), &*route->session_rid};
         auto stage_trace = detail::make_bound_session_send_stage_trace (stage_trace_context);
         const auto submitted = co_await owner->send_bound_session (
-          actor, route->node_rid, route->binding_generation,
-          route->authority_owner_generation, route->owner_lease_generation,
-          detail::encode_bound_session_frame (header, payload),
+          actor, route->node_rid, route->binding_generation, route->authority_owner_generation,
+          route->owner_lease_generation, detail::encode_bound_session_frame (header, payload),
           std::move (stage_trace), channel);
         co_return one_way_native_submit_result (submitted, "Framework Actor bound Session send");
     }
@@ -164,22 +163,20 @@ static void wire_bound_session_sender (
         const actor_ref_t &actor, std::uint64_t binding_generation, const stream_header_t &header,
         const zlink::message_t &payload, std::optional<std::uint8_t> channel) {
           return send_bound_session_from_app_task (
-            native_owner (), actor_gateway_runtime_t (lock_runtime_owner (weak_gateway)),
-            actor, binding_generation, header, payload.copy (), channel);
+            native_owner (), actor_gateway_runtime_t (lock_runtime_owner (weak_gateway)), actor,
+            binding_generation, header, payload.copy (), channel);
       });
 }
 
-task_t<void> submit_bound_session_frame (
-  const actor_gateway_runtime_t &gateway,
-  const runtime::protocol::bound_session_send_t &send,
-  const runtime::stateful::stream_binding_t &binding,
-  std::pair<stream_header_t, zlink::message_t> frame,
-  std::optional<message_flow_reason_t> *drop_reason)
+task_t<void> submit_bound_session_frame (const actor_gateway_runtime_t &gateway,
+                                         const runtime::protocol::bound_session_send_t &send,
+                                         const runtime::stateful::stream_binding_t &binding,
+                                         std::pair<stream_header_t, zlink::message_t> frame,
+                                         std::optional<message_flow_reason_t> *drop_reason)
 {
     auto &[header, payload] = frame;
-    return gateway.submit_session_owner_push (
-      binding, std::move (header).take_packet_name (), header.codec (), payload,
-      send.channel, drop_reason);
+    return gateway.submit_session_owner_push (binding, std::move (header).take_packet_name (),
+                                              header.codec (), payload, send.channel, drop_reason);
 }
 
 void configure_app_actor_gateway (
@@ -283,7 +280,8 @@ void configure_app_actor_gateway (
       });
     const auto native_owner = [weak_application_mesh = std::weak_ptr (application_mesh)] {
         return detail::lock_runtime_owner (weak_application_mesh)
-          ->native_node ().shared_from_this ();
+          ->native_node ()
+          .shared_from_this ();
     };
     wire_bound_session_sender (actor_gateway_runtime, native_owner);
     auto deliver_relay =
@@ -572,10 +570,8 @@ void configure_app_actor_gateway (
           }
           co_return std::nullopt;
       },
-      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (),
-       native_owner,
-       spot_state = (*application_mesh_registration)->spot_state,
-       delays = &_state->delays,
+      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (), native_owner,
+       spot_state = (*application_mesh_registration)->spot_state, delays = &_state->delays,
        callback_timeout = options.session_replacement_callback_timeout ()] (
         const runtime::protocol::bound_session_bind_t &bind,
         const zlink::routing_id_t &session_owner, std::uint64_t session_owner_generation,
@@ -588,18 +584,19 @@ void configure_app_actor_gateway (
               zlink::routing_id_t::from (bind.actor.target_node_routing_id).to_string ()),
             {}, bind.actor.actor_id, bind.actor.object_generation);
           return detail::apply_bound_session_bind_async (
-            weak_actor_gateway_runtime, native_owner, spot_state, actor, bind, session_owner, session_owner_generation, session_owner_token,
-            std::move (submit_terminal_reply), *delays, callback_timeout);
+            weak_actor_gateway_runtime, native_owner, spot_state, actor, bind, session_owner,
+            session_owner_generation, session_owner_token, std::move (submit_terminal_reply),
+            *delays, callback_timeout);
       },
-      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
-        const runtime::protocol::bound_session_send_t &send,
-        const runtime::stateful::stream_binding_t &binding,
-        std::pair<stream_header_t, zlink::message_t> frame,
-        std::optional<message_flow_reason_t> *drop_reason) {
+      [weak_actor_gateway_runtime =
+         actor_gateway_runtime.weak_state ()] (const runtime::protocol::bound_session_send_t &send,
+                                               const runtime::stateful::stream_binding_t &binding,
+                                               std::pair<stream_header_t, zlink::message_t> frame,
+                                               std::optional<message_flow_reason_t> *drop_reason) {
           auto actor_gateway = detail::actor_gateway_runtime_t (
             detail::lock_runtime_owner (weak_actor_gateway_runtime));
-          return submit_bound_session_frame (
-            actor_gateway, send, binding, std::move (frame), drop_reason);
+          return submit_bound_session_frame (actor_gateway, send, binding, std::move (frame),
+                                             drop_reason);
       },
       [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
         const runtime::protocol::bound_session_replaced_t &replacement) mutable {

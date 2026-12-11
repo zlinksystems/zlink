@@ -11,6 +11,6 @@ namespace zlink::framework::detail
 {
 
 zlink::message_t encode_bound_session_frame (const stream_header_t &header,
-                                                          const zlink::message_t &payload);
+                                             const zlink::message_t &payload);
 
 } // namespace zlink::framework::detail

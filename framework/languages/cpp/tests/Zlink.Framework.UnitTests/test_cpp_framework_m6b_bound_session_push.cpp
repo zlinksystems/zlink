@@ -92,13 +92,14 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
           session_actors, {}, {},
           std::shared_ptr<stateful::stream_session_registry_t> (target, &target->sessions ()));
         const auto gateway_state = session_gateway.weak_state ();
-        streams.attach_transport_writer (
-          stream, [&, gateway_state] (const detail::stream_header_t &header, const zlink::message_t &payload) {
-              assert (!gateway_state.lock ()->lane.is_on_lane ());
-              writes.push_back (header);
-              written_payloads.push_back (payload.to_string ());
-              return task_t<void> (result_t<void>::success ());
-          });
+        streams.attach_transport_writer (stream,
+                                         [&, gateway_state] (const detail::stream_header_t &header,
+                                                             const zlink::message_t &payload) {
+                                             assert (!gateway_state.lock ()->lane.is_on_lane ());
+                                             writes.push_back (header);
+                                             written_payloads.push_back (payload.to_string ());
+                                             return task_t<void> (result_t<void>::success ());
+                                         });
         session_gateway.bind_session_stream ("actor-a", stream, stream_codec_t::json,
                                              stream.session_id (), 5, actor_ref, 11);
         assert (session_gateway.record_bound_session_route (
@@ -143,33 +144,37 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     std::size_t expected_frame_count = 1;
     bool reject_submission = false;
     bool submission_at_capacity = false;
-    target->configure_bound_session_operations ({
-      .bind = [] (const auto &, const auto &, std::uint64_t, const auto &, auto) {
-          using binding_result_t = host::bound_session_bind_operation_result_t;
-          return task_t<binding_result_t> (result_t<binding_result_t>::success (binding_result_t{}));
-      },
-      .send = [&] (const protocol::bound_session_send_t &record,
-                    const stateful::stream_binding_t &matched,
-                    std::pair<detail::stream_header_t, zlink::message_t> frame,
-                    std::optional<message_flow_reason_t> *drop_reason) {
-          if (roundtrip)
-              return detail::submit_bound_session_frame (
-                session_gateway, record, matched, std::move (frame), drop_reason);
-          assert (frame.first.packet_name () == "push");
-          assert (frame.second.to_bytes () == payload);
-          if (compression)
-              assert (frame.first.flags () == detail::stream_header_flags_t::payload_compressed);
-          assert (!delivered);
-          delivered = record;
-          if (submission_at_capacity)
-              *drop_reason = message_flow_reason_t::backpressure;
-          return task_t<void> (reject_submission || submission_at_capacity
-            ? result_t<void>::failure (framework_error_kind_t::unavailable, "submission rejected")
-            : result_t<void>::success ());
-      },
-      .replaced = [] (const auto &) {},
-      .commit_relocation_route = [] (const auto &, const auto &, const auto &) { return false; },
-      .prepare_relocation_target_route = [] (const auto &, std::uint64_t) { return false; }});
+    target->configure_bound_session_operations (
+      {.bind =
+         [] (const auto &, const auto &, std::uint64_t, const auto &, auto) {
+             using binding_result_t = host::bound_session_bind_operation_result_t;
+             return task_t<binding_result_t> (
+               result_t<binding_result_t>::success (binding_result_t{}));
+         },
+       .send =
+         [&] (const protocol::bound_session_send_t &record,
+              const stateful::stream_binding_t &matched,
+              std::pair<detail::stream_header_t, zlink::message_t> frame,
+              std::optional<message_flow_reason_t> *drop_reason) {
+             if (roundtrip)
+                 return detail::submit_bound_session_frame (session_gateway, record, matched,
+                                                            std::move (frame), drop_reason);
+             assert (frame.first.packet_name () == "push");
+             assert (frame.second.to_bytes () == payload);
+             if (compression)
+                 assert (frame.first.flags () == detail::stream_header_flags_t::payload_compressed);
+             assert (!delivered);
+             delivered = record;
+             if (submission_at_capacity)
+                 *drop_reason = message_flow_reason_t::backpressure;
+             return task_t<void> (reject_submission || submission_at_capacity
+                                    ? result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                               "submission rejected")
+                                    : result_t<void>::success ());
+         },
+       .replaced = [] (const auto &) {},
+       .commit_relocation_route = [] (const auto &, const auto &, const auto &) { return false; },
+       .prepare_relocation_target_route = [] (const auto &, std::uint64_t) { return false; }});
     source->start ();
     target->start ();
     const auto target_rid = target->status ().routing_id ();
@@ -222,27 +227,34 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         };
         auto spots = std::make_shared<detail::spot_node_builder_state_t> ("record36");
         spots->actor_instances.emplace (
-          "player:actor-a", std::make_shared<actor_instance_t> (actor_gateway.actor_context (actor_ref)));
+          "player:actor-a",
+          std::make_shared<actor_instance_t> (actor_gateway.actor_context (actor_ref)));
         auto &factory = spots->actor_factories["player"];
         factory.actor_type = typeid (actor_instance_t);
-        factory.as_actor = [] (void *instance) { return static_cast<actor_instance_t *> (instance); };
+        factory.as_actor = [] (void *instance) {
+            return static_cast<actor_instance_t *> (instance);
+        };
         factory.duplicate_bind_is_default = true;
         factory.session_bound_is_default = true;
         std::mutex delays_mutex;
         detail::delay_owner_t delays (delays_mutex);
         unsigned terminal_replies = 0;
         const protocol::bound_session_bind_t bind{
-          1, {"actor-a", 1, source_rid, 2, 3, 4}, zlink::routing_id_t::from ("session").to_bytes (),
+          1,
+          {"actor-a", 1, source_rid, 2, 3, 4},
+          zlink::routing_id_t::from ("session").to_bytes (),
           {protocol::bound_session_binding_state_t::active, 5}};
         const auto bound = await_task (detail::apply_bound_session_bind_async (
-          actor_gateway.weak_state (), [source] { return source; }, spots, actor_ref, bind, target_rid,
-          target->status ().lifecycle_generation (), {"session-owner", 1},
+          actor_gateway.weak_state (), [source] { return source; }, spots, actor_ref, bind,
+          target_rid, target->status ().lifecycle_generation (), {"session-owner", 1},
           [&] (auto terminal, auto failure, auto tail) {
               ++terminal_replies;
-              assert (terminal == static_cast<std::uint32_t> (protocol::request_terminal_result::ok));
+              assert (terminal
+                      == static_cast<std::uint32_t> (protocol::request_terminal_result::ok));
               assert (failure == 0 && tail && tail->binding_generation == 5);
               return true;
-          }, delays, 2s));
+          },
+          delays, 2s));
         assert (bound.error == stateful::stateful_error_t::none && terminal_replies == 1);
         struct session_t final : packet_stream_session_t
         {
@@ -319,19 +331,22 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         return;
     }
     const detail::stream_header_t header (detail::stream_message_kind_t::send, stream_codec_t::json,
-                                          compression ? detail::stream_header_flags_t::payload_compressed
-                                                      : detail::stream_header_flags_t::none,
+                                          compression
+                                            ? detail::stream_header_flags_t::payload_compressed
+                                            : detail::stream_header_flags_t::none,
                                           std::nullopt, "push");
-    const auto valid_frame = streams.encode_frame (header, zlink::message_t::from (payload)).value ();
+    const auto valid_frame =
+      streams.encode_frame (header, zlink::message_t::from (payload)).value ();
     auto frame_bytes = std::span<const std::uint8_t> (valid_frame);
     const auto send_frame = [&] (const std::vector<std::uint8_t> &head) {
         delivered.reset ();
         protocol::application_payload_t application{
           std::string (protocol::framework_multipart_packet_name),
-          std::string (protocol::framework_multipart_content_type), {0, 0, 0, 0}};
+          std::string (protocol::framework_multipart_content_type),
+          {0, 0, 0, 0}};
         if (expected_frame_count == 1) {
-            application = protocol::application_payload_t::from_parts (
-              {zlink::message_t::from (frame_bytes)});
+            application =
+              protocol::application_payload_t::from_parts ({zlink::message_t::from (frame_bytes)});
         } else if (expected_frame_count == 2) {
             application = protocol::application_payload_t::from_parts (
               {zlink::message_t::from (frame_bytes.first (3)),
@@ -372,8 +387,9 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
             const auto dispatched = await_task (target->dispatch_ready (discard));
             acknowledge_delivery (clock::now () + 5s);
             const auto drops = observed->snapshot ().size ();
-            assert (ingress == (unreliable ? mesh::raw_mesh_pump_result_t::protocol_error
-                                           : mesh::raw_mesh_pump_result_t::application));
+            assert (ingress
+                    == (unreliable ? mesh::raw_mesh_pump_result_t::protocol_error
+                                   : mesh::raw_mesh_pump_result_t::application));
             assert (dispatched == (unreliable ? 0u : 1u));
             assert (delivered.has_value () == !unreliable);
             assert (drops == 0);
@@ -538,16 +554,17 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
             return zlink::framework::task_t<bind_result_t> (
               zlink::framework::result_t<bind_result_t>::success (bind_result_t{}));
         },
-      .send = [gateway, jobs] (const protocol::bound_session_send_t &send,
-                                const stateful::stream_binding_t &matched,
-                                std::pair<stream_header_t, zlink::message_t> frame,
-                                std::optional<message_flow_reason_t> *drop_reason) {
-          assert (jobs->snapshot ().permits_in_use == 0);
-          assert (frame.first.packet_name () == "ProjectionPush");
-          assert (frame.second.to_string () == "{}");
-          return detail::submit_bound_session_frame (
-            gateway, send, matched, std::move (frame), drop_reason);
-      },
+      .send =
+        [gateway, jobs] (const protocol::bound_session_send_t &send,
+                         const stateful::stream_binding_t &matched,
+                         std::pair<stream_header_t, zlink::message_t> frame,
+                         std::optional<message_flow_reason_t> *drop_reason) {
+            assert (jobs->snapshot ().permits_in_use == 0);
+            assert (frame.first.packet_name () == "ProjectionPush");
+            assert (frame.second.to_string () == "{}");
+            return detail::submit_bound_session_frame (gateway, send, matched, std::move (frame),
+                                                       drop_reason);
+        },
       .replaced = [] (const protocol::bound_session_replaced_t &) {},
       .commit_relocation_route = [] (const protocol::session_relocation_route_t &,
                                      const stateful::stream_binding_t &,
@@ -631,7 +648,7 @@ void verify_bound_session_push_admission_uses_only_session_owned_fields ()
         },
       .send =
         [&deliveries] (const protocol::bound_session_send_t &, const stateful::stream_binding_t &,
-                      auto, auto *) {
+                       auto, auto *) {
             deliveries.fetch_add (1, std::memory_order_acq_rel);
             return task_t<void> (result_t<void>::success ());
         },
@@ -643,9 +660,11 @@ void verify_bound_session_push_admission_uses_only_session_owned_fields ()
                                              std::uint64_t) { return true; }});
 
     const detail::stream_header_t header (detail::stream_message_kind_t::send, stream_codec_t::raw,
-                                          detail::stream_header_flags_t::none, std::nullopt, "push");
+                                          detail::stream_header_flags_t::none, std::nullopt,
+                                          "push");
     const auto application = protocol::encode_application_frame (
-      detail::stream_runtime_t::encode_frame_message (header, zlink::message_t::from ("{}")).value ());
+      detail::stream_runtime_t::encode_frame_message (header, zlink::message_t::from ("{}"))
+        .value ());
     const auto noop_dispatch = [] (const host::ready_record_t &, const host::receive_record_t &,
                                    std::vector<zlink::message_t>, auto) {};
     const auto push = [&] (std::uint64_t authority_owner_generation,
@@ -657,8 +676,7 @@ void verify_bound_session_push_admission_uses_only_session_owned_fields ()
         auto record = mesh::service_mailbox_record_t::from_parts (
           "bound-session:" + actor.key, mesh::service_mailbox_domain_t::application,
           zlink::framework::detail::backend::materialize_binding_parts (
-            {protocol::encode_bound_session_send (send),
-             application.to_bytes ()}),
+            {protocol::encode_bound_session_send (send), application.to_bytes ()}),
           actor_node.to_bytes (), std::nullopt, 13);
         assert (!record.decode_bound_session_push (0, false));
         assert (record.decode_bound_session_push (record.source_node_generation, false));

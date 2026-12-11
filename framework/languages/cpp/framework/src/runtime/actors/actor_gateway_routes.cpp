@@ -718,7 +718,8 @@ result_t<void> actor_gateway_runtime_t::bind_session_route (
        serializers = &serializers, route_channel_name = std::move (route_channel_name),
        target_node_rid = std::move (target_node_rid)] (
         std::string packet_name, stream_codec_t payload_codec, const zlink::message_t &payload,
-        std::optional<std::uint8_t> channel, std::optional<message_flow_reason_t> *) -> task_t<void> {
+        std::optional<std::uint8_t> channel,
+        std::optional<message_flow_reason_t> *) -> task_t<void> {
           // Session-Actor binding requires a native route for an unreliable push.
           if (channel)
               throw framework_exception_t (

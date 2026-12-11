@@ -24,7 +24,7 @@ namespace zlink::framework::detail
 {
 
 zlink::message_t encode_bound_session_frame (const stream_header_t &header,
-                                                          const zlink::message_t &payload)
+                                             const zlink::message_t &payload)
 {
     auto encoded_frame = stream_runtime_t::encode_frame_message (header, payload);
     if (!encoded_frame)
@@ -106,8 +106,7 @@ apply_bound_session_bind_async (
         const auto submitted = co_await owner->send_bound_session (
           actor, current_route->node_rid, current_route->binding_generation,
           current_route->authority_owner_generation, current_route->owner_lease_generation,
-          encode_bound_session_frame (header, payload), std::move (stage_trace),
-          channel);
+          encode_bound_session_frame (header, payload), std::move (stage_trace), channel);
         const auto result =
           one_way_native_submit_result (submitted, "Framework Actor bound Session send");
         if (!result)

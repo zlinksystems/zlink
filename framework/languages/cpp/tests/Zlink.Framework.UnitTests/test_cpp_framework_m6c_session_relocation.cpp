@@ -273,12 +273,11 @@ void test_application_relocation_remote_production_path (test_context_t &test,
             return framework::task_t<bind_result_t> (
               framework::result_t<bind_result_t>::success (bind_result_t{}));
         },
-      .send = [] (const protocol::bound_session_send_t &,
-                  const auto &,
-                  auto, auto *) {
-          return framework::task_t<void> (framework::result_t<void>::failure (
-            framework::framework_error_kind_t::unavailable, "no STREAM writer"));
-      },
+      .send =
+        [] (const protocol::bound_session_send_t &, const auto &, auto, auto *) {
+            return framework::task_t<void> (framework::result_t<void>::failure (
+              framework::framework_error_kind_t::unavailable, "no STREAM writer"));
+        },
       .replaced = [] (const protocol::bound_session_replaced_t &) {},
       .commit_relocation_route = [] (const protocol::session_relocation_route_t &,
                                      const stream_binding_t &,
@@ -392,10 +391,10 @@ void test_application_relocation_remote_production_path (test_context_t &test,
              },
            .send =
              [&] (const auto &record, const auto &, auto frame, auto *) {
-                 first_push_received.store (
-                   record.actor.actor_id == "production-remote-actor" && frame.first.packet_name () == "push"
-                     && frame.second.to_string () == "first-push-payload",
-                   std::memory_order_release);
+                 first_push_received.store (record.actor.actor_id == "production-remote-actor"
+                                              && frame.first.packet_name () == "push"
+                                              && frame.second.to_string () == "first-push-payload",
+                                            std::memory_order_release);
                  return framework::task_t<void> (framework::result_t<void>::success ());
              },
            .replaced = [&] (const auto &) { ++bound_session_callback_errors; },
@@ -757,7 +756,8 @@ void test_application_relocation_remote_production_path (test_context_t &test,
           detail::stream_message_kind_t::send, framework::stream_codec_t::raw,
           detail::stream_header_flags_t::none, std::nullopt, "push");
         const auto push_frame = detail::stream_runtime_t::encode_frame_message (
-          push_header, zlink::message_t::from ("first-push-payload")).value ();
+                                  push_header, zlink::message_t::from ("first-push-payload"))
+                                  .value ();
         const auto push = await_task (target.native_node ().send_bound_session (
           actor, session_owner.status ().routing_id (), session_binding.binding_generation, 2, 9,
           protocol::encode_application_frame (push_frame)));

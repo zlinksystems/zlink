@@ -56,9 +56,9 @@ void app_state_t::framework_assembly_t::bind_actor_gateway (
               return result_t<actor_ref_t>::failure (framework_error_kind_t::rejected,
                                                      "Actor creation was rejected");
           });
-        detail::configure_app_actor_gateway (
-          _state.get (), options, actor_gateway_runtime, mesh_node_service, application_mesh,
-          weak_mesh_nodes, request_timeout, application_mesh_registration);
+        detail::configure_app_actor_gateway (_state.get (), options, actor_gateway_runtime,
+                                             mesh_node_service, application_mesh, weak_mesh_nodes,
+                                             request_timeout, application_mesh_registration);
     }
 }
 

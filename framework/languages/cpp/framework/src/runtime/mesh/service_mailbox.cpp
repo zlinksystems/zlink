@@ -32,8 +32,8 @@ bool service_mailbox_record_t::decode_bound_session_push (std::uint64_t admitted
       (service_header ().flags & static_cast<std::uint8_t> (protocol::flag::unreliable)) != 0;
     // 02-session-actor-binding.en.md:331-336 requires one uncompressed STREAM frame for 0x10.
     // 06-wire-protocol.en.md:199-209 classifies malformed application frames at ingress.
-    const auto frame = protocol::decode_application_frame (
-      protocol::message_bytes (parts ().back ()), unreliable);
+    const auto frame =
+      protocol::decode_application_frame (protocol::message_bytes (parts ().back ()), unreliable);
     if (!frame)
         return false;
     auto send = protocol::decode_bound_session_send (protocol::message_bytes (parts ().front ()));
@@ -41,13 +41,16 @@ bool service_mailbox_record_t::decode_bound_session_push (std::uint64_t admitted
         || send.actor.target_node_generation != admitted_generation)
         return false;
     try {
-        auto decoded = std::visit ([capture_flow] (const auto &bytes) {
-            return detail::stream_runtime_t::decode_frame (
-              std::span<const std::uint8_t> (bytes), capture_flow);
-        }, *frame);
+        auto decoded = std::visit (
+          [capture_flow] (const auto &bytes) {
+              return detail::stream_runtime_t::decode_frame (std::span<const std::uint8_t> (bytes),
+                                                             capture_flow);
+          },
+          *frame);
         using detail::stream_header_flags_t;
-        if (unreliable && (decoded.first.flags () & stream_header_flags_t::payload_compressed)
-                            != stream_header_flags_t::none)
+        if (unreliable
+            && (decoded.first.flags () & stream_header_flags_t::payload_compressed)
+                 != stream_header_flags_t::none)
             return false;
         application.emplace_bound_session_push ({std::move (send), std::move (decoded)});
         return true;
