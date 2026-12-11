@@ -327,7 +327,8 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
               raw_mesh_pump_result_t::application);
         }
         if (control.has_actor_left () || control.has_actor_destroy ()
-            || control.has_bound_session_replaced ()) {
+            || control.has_bound_session_replaced () || control.has_session_relocation_route ()
+            || control.has_reply_relay () || control.has_reply_relay_ack ()) {
             const auto local = _topology.local_descriptor ();
             received->classify (header);
             received->service_control =
@@ -397,6 +398,52 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 std::nullopt, admitted->descriptor.lifecycle_generation,
                 std::pair{notice.original_operation.high, notice.original_operation.low}),
               raw_mesh_pump_result_t::infrastructure);
+        }
+        if (control.has_session_relocation_seal () || control.has_session_relocation_sealed ()) {
+            const auto local = _topology.local_descriptor ();
+            if (header.kind == protocol::command::sessionRelocationSeal) {
+                const auto seal = protocol::read_session_relocation_seal (
+                  control.session_relocation_seal ());
+                const auto expected_source_rid =
+                  seal.sender_role == protocol::relocation_role_t::source
+                    ? seal.actor.target_node_routing_id
+                    : seal.coordinator.node_routing_id;
+                const auto expected_source_generation =
+                  seal.sender_role == protocol::relocation_role_t::source
+                    ? seal.actor.target_node_generation
+                    : seal.coordinator.node_generation;
+                if (seal.session_owner_node_routing_id != local.node_routing_id
+                    || seal.session_owner_node_generation != local.lifecycle_generation
+                    || expected_source_rid != received->source_routing_id
+                    || expected_source_rid != admitted->descriptor.node_routing_id
+                    || expected_source_generation != admitted->descriptor.lifecycle_generation) {
+                    return reject ();
+                }
+                received->classify (header);
+                received->service_control =
+                  std::make_shared<const protocol::service_control_record_t> (
+                    std::move (service_ingress.record));
+                return enqueue_received (route_received (owner_key (local.node_routing_id),
+                                                         service_mailbox_domain_t::infrastructure,
+                                                         std::nullopt,
+                                                         admitted->descriptor.lifecycle_generation),
+                                         raw_mesh_pump_result_t::infrastructure);
+            }
+            if (header.kind == protocol::command::sessionRelocationSealed) {
+                const auto sealed = protocol::read_session_relocation_sealed (
+                  control.session_relocation_sealed ());
+                if (sealed.session_owner_node_routing_id != received->source_routing_id
+                    || sealed.session_owner_node_routing_id != admitted->descriptor.node_routing_id
+                    || sealed.session_owner_node_generation
+                         != admitted->descriptor.lifecycle_generation) {
+                    return reject ();
+                }
+                const auto operation = operation_id (sealed.relocation.high, sealed.relocation.low);
+                if (!_operations->complete (operation, received->parts ().front ().copy ())) {
+                    return reject ();
+                }
+                return raw_mesh_pump_result_t::infrastructure;
+            }
         }
         if (!legacy) {
             const ::zlink::framework::service::v1::MetadataFrame *metadata = nullptr;
@@ -577,62 +624,6 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                                                      service_mailbox_domain_t::infrastructure,
                                                      correlation),
                                      raw_mesh_pump_result_t::infrastructure);
-        }
-        if (header.kind == protocol::command::replyRelay
-            || header.kind == protocol::command::replyRelayAck
-            || header.kind == protocol::command::sessionRelocationRoute) {
-            const auto local = _topology.local_descriptor ();
-            return admit_control (local, admitted->descriptor,
-                                  route_received (owner_key (local.node_routing_id),
-                                                  service_mailbox_domain_t::infrastructure,
-                                                  std::nullopt,
-                                                  admitted->descriptor.lifecycle_generation));
-        }
-        if (header.kind == protocol::command::sessionRelocationSeal
-            || header.kind == protocol::command::sessionRelocationSealed) {
-            if (header.flags != 0 || received->parts ().size () != 1 || received->reply_token ()) {
-                return reject ();
-            }
-            const auto local = _topology.local_descriptor ();
-            if (header.kind == protocol::command::sessionRelocationSeal) {
-                const auto seal = protocol::decode_session_relocation_seal (
-                  protocol::message_bytes (received->parts ().front ()));
-                const auto expected_source_rid =
-                  seal.sender_role == protocol::relocation_role_t::source
-                    ? seal.actor.target_node_routing_id
-                    : seal.coordinator.node_routing_id;
-                const auto expected_source_generation =
-                  seal.sender_role == protocol::relocation_role_t::source
-                    ? seal.actor.target_node_generation
-                    : seal.coordinator.node_generation;
-                if (seal.session_owner_node_routing_id != local.node_routing_id
-                    || seal.session_owner_node_generation != local.lifecycle_generation
-                    || expected_source_rid != received->source_routing_id
-                    || expected_source_rid != admitted->descriptor.node_routing_id
-                    || expected_source_generation != admitted->descriptor.lifecycle_generation) {
-                    return reject ();
-                }
-                return enqueue_received (route_received (owner_key (local.node_routing_id),
-                                                         service_mailbox_domain_t::infrastructure,
-                                                         std::nullopt,
-                                                         admitted->descriptor.lifecycle_generation),
-                                         raw_mesh_pump_result_t::infrastructure);
-            }
-            if (header.kind == protocol::command::sessionRelocationSealed) {
-                const auto sealed = protocol::decode_session_relocation_sealed (
-                  protocol::message_bytes (received->parts ().front ()));
-                if (sealed.session_owner_node_routing_id != received->source_routing_id
-                    || sealed.session_owner_node_routing_id != admitted->descriptor.node_routing_id
-                    || sealed.session_owner_node_generation
-                         != admitted->descriptor.lifecycle_generation) {
-                    return reject ();
-                }
-                const auto operation = operation_id (sealed.relocation.high, sealed.relocation.low);
-                if (!_operations->complete (operation, received->parts ().front ().copy ())) {
-                    return reject ();
-                }
-                return raw_mesh_pump_result_t::infrastructure;
-            }
         }
         return reject ();
     }

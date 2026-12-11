@@ -281,9 +281,7 @@ struct service_mailbox_record_t
     }
     std::vector<zlink::message_t> take_parts ()
     {
-        auto parts = std::move (_received.parts ());
-        replace_parts ({});
-        return parts;
+        return std::exchange (_received.parts (), {});
     }
     const std::optional<zlink::routing_id_t> &routing_id () const noexcept
     {

@@ -5,6 +5,7 @@
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
@@ -363,7 +364,7 @@ raw_stateful_dispatch_t::register_accepted_ingress (const object_ref_t &owner,
     // Pending owns terminal identity and reply routing; the native turn owns body bytes.
     pending.frozen.application.reset ();
     pending.frozen.canonical_bytes.clear ();
-    pending.transport.replace_parts ({});
+    (void) pending.transport.take_parts ();
     try {
         _pending.emplace (admission.pending_key, std::move (pending));
     }
@@ -1768,11 +1769,11 @@ raw_relocation_replay_coordinator_t::process (const mesh::service_mailbox_record
         if (header.kind == protocol::command::replyRelay)
             co_return co_await process_reply_relay (
               record,
-              protocol::decode_reply_relay (protocol::message_bytes (record.parts ().front ())));
+              protocol::read_reply_relay (record.service_control->record.reply_relay ()));
         if (header.kind == protocol::command::replyRelayAck)
             co_return co_await process_reply_relay_ack (
-              record, protocol::decode_reply_relay_ack (
-                        protocol::message_bytes (record.parts ().front ())));
+              record, protocol::read_reply_relay_ack (
+                        record.service_control->record.reply_relay_ack ()));
     }
     catch (const protocol::service_wire_error_t &) {
         co_return raw_relocation_replay_result_t::invalid;
@@ -1979,18 +1980,11 @@ task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::proc
     if (!_transport->authenticates_relocation_reply (record, relay.coordinator))
         co_return raw_relocation_replay_result_t::stale_fence;
     std::optional<protocol::application_payload_t> reply;
-    if (record.parts ().size () == 2) {
-        try {
-            /* flow-correlation §4: reply flow pair is observation-only —
-             * skip validation/materialization at Off. */
-            reply = protocol::decode_application_payload (
-              protocol::message_bytes (record.parts ()[1]), capture_flow ());
-        }
-        catch (const protocol::service_wire_error_t &) {
-            co_return raw_relocation_replay_result_t::invalid;
-        }
-    } else if (record.parts ().size () != 1) {
-        co_return raw_relocation_replay_result_t::invalid;
+    const auto &wire = record.service_control->record.reply_relay ();
+    if (wire.has_payload_descriptor ()) {
+        const auto &descriptor = wire.payload_descriptor ();
+        reply = protocol::application_payload_t::from_service_frame (
+          descriptor.packet_name (), descriptor.content_type (), record.parts ()[1].copy ());
     }
     if ((relay.terminal_result == 0) != reply.has_value ()
         || (relay.terminal_result != 0

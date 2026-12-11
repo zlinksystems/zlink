@@ -1011,9 +1011,10 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
         co_return object_reserve_result_t{object_reserve_conflict_t{
           authority_missing_t{std::get<store_missing_t> (authority).store_now}}};
     auto creating_payload = request.creating_payload;
-    if (creation_target.owner.owner_id != request.target.owner.owner_id
-        || creation_target.owner.lease_generation != request.target.owner.lease_generation
-        || creation_target.node_lifecycle_generation != request.target.node_lifecycle_generation) {
+    const bool reselected = creation_target.owner.owner_id != request.target.owner.owner_id
+                            || creation_target.owner.lease_generation != request.target.owner.lease_generation
+                            || creation_target.node_lifecycle_generation != request.target.node_lifecycle_generation;
+    if (reselected) {
         if (request.key.kind == placement_object_kind_t::instance_spot) {
             auto instance = decode_instance_spot_authority_payload (creating_payload);
             if (!instance)
@@ -1063,6 +1064,17 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
       pending_object_creation_t{fence.reservation_id, request.intent.request_content_reference,
                                 request.intent.request_sha256,
                                 static_cast<std::uint32_t> (request.intent.request_encoded_size)}};
+    if (reselected) {
+        const auto identity =
+          authority_key_codec_detail::decode_authority_key (object_key (request.key));
+        try {
+            if (identity)
+                require_spot_authority_payload (creating, *identity);
+        }
+        catch (const std::invalid_argument &error) {
+            throw authority_data_loss (authority_key, error.what ());
+        }
+    }
     write_request.mutations.insert (
       write_request.mutations.begin (),
       store_put_t{authority_key, encode_authority (creating), std::nullopt});
