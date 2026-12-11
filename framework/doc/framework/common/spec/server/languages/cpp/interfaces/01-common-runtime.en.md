@@ -541,6 +541,7 @@ public:
  explicit worker_call_t(executor_t executor);
  worker_call_t &timeout (std::chrono::milliseconds value);
  task_t<TResult> async ();
+ TResult submit ();   // blocking; InvalidOperation in a runtime execution context (F2-a)
  task_t<TResult> yield ();
 };
 

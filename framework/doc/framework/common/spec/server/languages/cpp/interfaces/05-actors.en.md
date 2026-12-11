@@ -187,6 +187,7 @@ class actor_send_call_t {
 public:
  actor_send_call_t &metadata(std::string key, std::string value);
  task_t<void> async();
+ void submit();   // blocking; InvalidOperation in a runtime execution context (F2-a)
 };
 
 class actor_request_call_t {
@@ -196,6 +197,9 @@ public:
 
  template <typename TReply>
  request_task_t<TReply> async();
+
+ template <typename TReply>
+ TReply submit();   // blocking; InvalidOperation in a runtime execution context (F2-a)
 
  template <typename TReply>
  task_t<TReply> yield();
@@ -263,6 +267,7 @@ public:
 
  actor_create_call_t &timeout(std::chrono::milliseconds timeout);
  task_t<actor_create_result_t> async();
+ actor_create_result_t submit();   // blocking; InvalidOperation in a runtime execution context (F2-a)
  task_t<actor_create_result_t> yield();
 };
 
@@ -337,6 +342,11 @@ public:
  relay_request_call_t relay_request(const message_t &payload);
  relay_request_call_t relay_request(std::string packet_name, const message_t &payload);
  task_t<void> notify_disconnected();
+};
+
+class relay_request_call_t {
+public:
+    message_t submit();   // blocking; InvalidOperation in a runtime execution context (F2-a)
 };
 
 class session_actor_manager_t {
