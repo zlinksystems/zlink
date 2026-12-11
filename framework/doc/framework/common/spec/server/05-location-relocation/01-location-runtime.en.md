@@ -1354,7 +1354,7 @@ record, and `StoreVersion` all match.
 
 | Callback result | Result also recorded in the Location Store |
 |---|---|
-| Approved | `Creating → Ready`, converts secured space to in-use, and records `Created`. |
+| Approved | `Creating → Ready` and converts secured space to in-use. An Actor records `Created`. For a User Spot the `Ready` authority itself is the success record — a repeated creation request is answered `Created` when the authority is `Ready` and its ObjectGeneration equals the reserved one. |
 | Application decline | Deletes `Creating`, returns the space, and records `Rejected`. |
 | Exception | Deletes `Creating`, returns the space, and records a typed `Failed`. |
 | Framework processing failure before the callback | Cancels the same creation record and returns the space. Doesn't create a final application result. |
