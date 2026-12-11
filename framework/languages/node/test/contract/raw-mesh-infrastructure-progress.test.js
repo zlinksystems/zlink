@@ -8,7 +8,9 @@ const {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+const { encodeServiceRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+
 const {
   ZLinkRuntimeTaskRunner,
   ZLinkRuntimeTaskErrorSink
@@ -36,7 +38,7 @@ function harness(options = {}) {
     state: 'serving',
     securityIdentity: 'default',
     applicationVersion: 1n,
-    protocolCapabilities: [wire.M6A_SERVICE_WIRE_REQUIRED_CAPABILITY],
+    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
     objectRole: 'server',
     placementWeight: 100,
     activeCapacityLimit: 100,
@@ -134,7 +136,7 @@ test('backpressured control submission stays submitted when route absence settle
         : Promise.reject(cause)
     );
     try {
-      const result = await h.runtime.sendControl('peer', [wire.encodeReject(1)]);
+      const result = await h.runtime.sendControl('peer', [encodeServiceRecord('reject', { reason: 2 })]);
       assert.equal(result, true, `Backpressured must be submitted (late=${late})`);
       reject?.(cause);
       await turn();
@@ -233,7 +235,7 @@ test('pending reverse liveness SEND leaves another record receivable and bounds 
     assert.equal(completed, true);
     h.records.push({
       sourceRid: 'other-peer',
-      parts: [Buffer.from(wire.encodeReject(1))],
+      parts: [Buffer.from(encodeServiceRecord('reject', { reason: 2 }))],
       close() {}
     });
     let observed = 0;

@@ -52,13 +52,14 @@ for (const size of [0, 1, 1024, 4096, 70000]) {
 }
 
 test('ingress wire golden: node/channel routing headers and terminal reply', () => {
-  const id = 0x0102030405060708n;
-  assert.equal(wire.encodeNodeSendHeader().toString('hex'), '5a4d011000');
-  assert.equal(wire.encodeNodeRequestHeader(id).toString('hex'), '5a4d0111000102030405060708');
-  assert.equal(wire.encodeChannelSendHeader('echo').toString('hex'), '5a4d011200046563686f');
-  assert.equal(wire.encodeChannelRequestHeader(id, 'echo').toString('hex'), '5a4d0113000102030405060708046563686f');
-  assert.equal(wire.encodeReplyHeader(id).toString('hex'), '5a4d01140001020304050607080000000000000000');
-  assert.equal(wire.encodeReplyHeader(id, 104, 16).toString('hex'), '5a4d01140001020304050607080000006800000010');
+  const service = require('./helpers/route-mesh-wire');
+  const descriptor = { packetName: 'P', contentType: 'c' };
+  assert.equal(service.encodeNodeSendHeader(descriptor).toString('hex'), '82010812060a0150120163');
+  assert.equal(service.encodeNodeRequestHeader(1n, descriptor).toString('hex'), '8a010a08011a060a0150120163');
+  assert.equal(service.encodeChannelSendHeader('echo', descriptor).toString('hex'), '92010e0a046563686f12060a0150120163');
+  assert.equal(service.encodeChannelRequestHeader(1n, 'echo', descriptor).toString('hex'), '9a0110080112046563686f1a060a0150120163');
+  assert.equal(service.encodeReplyHeader(1n, 0, 0, descriptor).toString('hex'), 'a2011008011001220242002a060a0150120163');
+  assert.equal(service.encodeReplyHeader(1n, 104, 16).toString('hex'), 'a2010a08011069181122024200');
 });
 
 test('ingress wire golden: multipart packing and direct packing produce identical bytes', () => {

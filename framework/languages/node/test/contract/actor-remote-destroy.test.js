@@ -11,9 +11,7 @@ const {
 const telemetry = require('./helpers/telemetry-log-capture');
 const deferred = require('./helpers/deferred.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
-const {
-  SERVICE_WIRE_COMMAND_OFFSET
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-binary-primitives');
+const { decodeHeader } = require('./helpers/route-mesh-wire');
 const {
   decodeActorAuthorityPayload
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
@@ -131,7 +129,7 @@ test('remote destroy without admitted owner is Unavailable', { timeout: 15000 },
   assert.equal(
     submit.mock.calls.filter(
       ({ arguments: [, parts] }) =>
-        parts[0][SERVICE_WIRE_COMMAND_OFFSET] === M6bServiceWireCommand.actorDestroy
+        decodeHeader(parts[0]).command === M6bServiceWireCommand.actorDestroy
     ).length,
     0
   );

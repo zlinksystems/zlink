@@ -692,10 +692,11 @@ function nativeReplyParts(header, payload) {
 test('service reply allocates only its final multipart array', async (t) => {
   if (runAllocationTest(t)) return;
   const { fixture } = require('./fixtures/raw-mesh-close');
-  const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+  const wire = require('./helpers/route-mesh-wire');
   const f = fixture();
   const payload = Buffer.alloc(1024, 7);
-  const header = wire.encodeReplyHeader(1n, 0, 0);
+  const application = { packetName: 'P', contentType: 'c', payload };
+  const header = wire.encodeReplyHeader(1n, 0, 0, application);
   let captured;
   const request = {
     correlation: 1n,
@@ -703,7 +704,7 @@ test('service reply allocates only its final multipart array', async (t) => {
       captured = parts;
     }
   };
-  const reply = () => f.runtime.reply(request, payload);
+  const reply = () => f.runtime.reply(request, application);
   const control = () => nativeReplyParts(header, payload);
   try {
     for (let index = 0; index < 1000; index++) {

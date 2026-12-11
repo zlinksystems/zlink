@@ -4,7 +4,7 @@ const test = require('node:test');
 const {
   ZLinkNodeRawMeshBackend
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const wire = require('./helpers/route-mesh-wire');
 const constants = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
 const {
   ReadyDomain
@@ -94,7 +94,7 @@ test('multipart ingress materializes one final part array and retains borrowed p
   );
   const record = {
     owner: 'target',
-    domain: 'application',
+    domain: 'application', command: wire.M6aServiceWireCommand.nodeSend,
     sourceRoutingId: 'source',
     parts: [wire.encodeNodeSendHeader(), frame]
   };

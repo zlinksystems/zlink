@@ -14,11 +14,10 @@ import {
   RequestResult,
   SubmitResult
 } from '../../packages/framework/src/runtime/backend/runtime-values';
-import { SERVICE_WIRE_REQUIRED_CAPABILITY } from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
 import {
-  encodeRouteMeshAdmission,
-  M6aServiceWireCommand
-} from '../../packages/framework/src/runtime/foundation/service-wire-m6a-codec';
+  decodeRouteMeshIngress,
+  encodeRouteMeshAdmission
+} from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
 import type { ServiceNodeDescriptor } from '../../packages/framework/src/runtime/foundation/service-topology-registry';
 import type { RawServiceIngressRecord } from '../../packages/framework/src/runtime/foundation/raw-service-mesh-runtime';
 import {
@@ -46,7 +45,7 @@ function descriptor(rid: string): ServiceNodeDescriptor {
     state: 'serving',
     securityIdentity: 'default',
     applicationVersion: 1n,
-    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
+    protocolCapabilities: ['framework-service-v15'],
     objectRole: 'server',
     placementWeight: 100,
     activeCapacityLimit: 100,
@@ -90,16 +89,16 @@ async function fixture(discovery: 'newer' | 'older' | 'absent' = 'newer') {
   incoming.push({
     sourceRid: 'target',
     routeGeneration: 9n,
-    parts: [encodeRouteMeshAdmission(M6aServiceWireCommand.admit, descriptor('target'))],
+    parts: [encodeRouteMeshAdmission(2, descriptor('target'))],
     close() {}
   });
   assert.equal(await raw.pumpOne(), 'infrastructure');
   if (discovery === 'newer')
     raw.connectPeerByRoutingId('inproc://target', 'target', 'default', 11n);
-  let ingress!: Parameters<RawServiceMeshRuntime['setServiceIngress']>[0];
+  let ingress!: (record: Omit<RawServiceIngressRecord, 'wire'>) => ReturnType<Parameters<RawServiceMeshRuntime['setServiceIngress']>[0]>;
   const setServiceIngress = raw.setServiceIngress.bind(raw);
   raw.setServiceIngress = (handler, accepts) => {
-    ingress = handler;
+    ingress = (record) => handler({ ...record, ...decodeRouteMeshIngress(record.parts, record.requestSequence !== undefined) });
     setServiceIngress(handler, accepts);
   };
   const runtime = new ServiceStatefulRuntime(raw, 'source', 7n);
@@ -148,7 +147,7 @@ async function fixture(discovery: 'newer' | 'older' | 'absent' = 'newer') {
     actor,
     instance,
     reservation,
-    ingress: (record: RawServiceIngressRecord) => ingress(record),
+    ingress: (record: Omit<RawServiceIngressRecord, 'wire'>) => ingress(record),
     start(path: string, timeoutMs: number): Promise<unknown> {
       if (path === 'Spot')
         return runtime.requestToSpot('source-room', spot, payload, timeoutMs).promise;
@@ -346,10 +345,10 @@ for (const discovery of ['absent', 'newer'] as const) {
           requestSequence: 1n,
           reply() {},
           command: M6bServiceWireCommand.actorCreate,
-          flags: 0,
+
           parts: [encodeActorCreateHeader(record)],
           applicationJobOwner: owner
-        } as unknown as RawServiceIngressRecord;
+        } as Omit<RawServiceIngressRecord, 'wire'>;
         try {
           assert.equal(
             await f.ingress(ingress),
@@ -403,7 +402,7 @@ test('active bind resolves the received sender G without a discovery expectation
     });
     await f.ingress({
       command: M6bServiceWireCommand.boundSessionBind,
-      flags: 0,
+
       sourceRoutingId: 'target',
       sourceNodeGeneration: 8n,
       requestSequence: 1n,
@@ -421,7 +420,7 @@ test('active bind resolves the received sender G without a discovery expectation
           { state: 'active', generation: 1n }
         )
       ]
-    } as RawServiceIngressRecord);
+    } as Omit<RawServiceIngressRecord, 'wire'>);
     assert.equal(seen, 8n);
   } finally {
     f.close();
@@ -442,7 +441,7 @@ for (const senderGeneration of [7n, 8n]) {
       });
       await f.ingress({
         command: M6bServiceWireCommand.boundSessionReplaced,
-        flags: 0,
+
         sourceRoutingId: 'target',
         sourceNodeGeneration: senderGeneration,
         parts: [
@@ -463,7 +462,7 @@ for (const senderGeneration of [7n, 8n]) {
             }
           )
         ]
-      } as RawServiceIngressRecord);
+      } as Omit<RawServiceIngressRecord, 'wire'>);
       assert.equal(accepted, senderGeneration === 7n);
     } finally {
       f.close();
@@ -497,7 +496,7 @@ for (const senderGeneration of [7n, 8n]) {
       try {
         await f.ingress({
           command: M6bServiceWireCommand.boundSessionBind,
-          flags: 0,
+
           sourceRoutingId: 'target',
           sourceNodeGeneration: senderGeneration,
           requestSequence: 1n,
@@ -516,7 +515,7 @@ for (const senderGeneration of [7n, 8n]) {
               { state: 'tombstone', retiredGeneration: 3n }
             )
           ]
-        } as RawServiceIngressRecord);
+        } as Omit<RawServiceIngressRecord, 'wire'>);
       } finally {
         owner.close();
       }

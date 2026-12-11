@@ -11,7 +11,7 @@ const {
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
-const meshWire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const meshWire = require('./helpers/route-mesh-wire');
 const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const {

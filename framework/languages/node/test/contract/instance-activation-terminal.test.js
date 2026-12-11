@@ -14,7 +14,7 @@ const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/internal');
 const {
-  encodeMultipartApplicationPayload
+  encodeMultipartPayload
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const {
   encodeChannelEnvelopeParts
@@ -31,10 +31,7 @@ const {
   ZLinkRuntimeTaskRunner,
   ZLinkRuntimeTaskErrorSink
 } = require('../../packages/framework/dist/runtime/execution');
-const {
-  SERVICE_WIRE_COMMAND_OFFSET,
-  SERVICE_WIRE_FLAGS_OFFSET
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-binary-primitives');
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 
 function providerFailure(signal) {
   const repository = new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore());
@@ -260,15 +257,15 @@ for (const kind of ['deadline', 'rejected', 'shutdown']) {
                 'Factory rejected.'
               );
       const flow = { flowId: '019a0000-0000-7000-8000-000000000001', flowOrigin: 'Application' };
-      const payload = runWithFlow(flow, () =>
-        encodeMultipartApplicationPayload(
+      const payload = runWithFlow(flow, () => ({
+        payload: encodeMultipartPayload(
           encodeChannelEnvelopeParts(3, 'instance', 'Notice', {}).map((part) =>
             ZLinkBufferMessage.retainPayload(ZLinkBufferMessage.from(part))
-          ),
-          SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-          SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-        )
-      );
+          )
+        ),
+        packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+        contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+      }));
       const events = [];
       const reports = [];
       let finished;
@@ -302,8 +299,7 @@ for (const kind of ['deadline', 'rejected', 'shutdown']) {
                   sourceRoutingId: 'source',
                   sourceNodeGeneration: 1n,
                   parts,
-                  command: parts[0][SERVICE_WIRE_COMMAND_OFFSET],
-                  flags: parts[0][SERVICE_WIRE_FLAGS_OFFSET],
+                  ...decodeRouteMeshIngress(parts, false),
                   applicationJobOwner: owner
                 });
                 return true;
@@ -351,7 +347,7 @@ for (const kind of ['deadline', 'rejected', 'shutdown']) {
       };
       try {
         // Detached activation runs without the source ambient context.
-        await source.sendToMissingInstanceSpotFrame(record.target, payload, record.deadlineUnixMs);
+        await source.sendToMissingInstanceSpot(record.target, payload, record.deadlineUnixMs);
         await terminal;
         await new Promise((resolve) => setImmediate(resolve));
         assert.equal(events.length, 1);

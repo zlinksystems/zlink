@@ -3,7 +3,7 @@ const test = require('node:test');
 const {
   ServiceTopologyRegistry
 } = require('../../packages/framework/dist/runtime/foundation/service-topology-registry');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
 
 function descriptor(nodeRoutingId, notRequired) {
   return {
@@ -16,7 +16,7 @@ function descriptor(nodeRoutingId, notRequired) {
     state: 'serving',
     securityIdentity: 'default',
     applicationVersion: 1n,
-    protocolCapabilities: [wire.M6A_SERVICE_WIRE_REQUIRED_CAPABILITY],
+    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
     objectRole: notRequired ? 'client' : 'server',
     placementWeight: 100,
     activeCapacityLimit: 100,
@@ -47,7 +47,7 @@ for (const notRequired of [false, true]) {
       const peer = descriptor('peer', notRequired);
       const accepted = notRequired ? 'notRequired' : 'admitted';
       assert.equal(
-        registry.admit(peer, 'route', undefined, undefined, wire.M6aServiceWireCommand.hello),
+        registry.admit(peer, 'route', undefined, undefined, ServiceWireCommand.hello),
         accepted
       );
       let livenessCalls = 0;
@@ -60,7 +60,7 @@ for (const notRequired of [false, true]) {
           () => {
             livenessCalls++;
           },
-          wire.M6aServiceWireCommand[command]
+          ServiceWireCommand[command]
         ),
         rejected ?? accepted
       );
@@ -75,7 +75,7 @@ test('same revision compares parsed descriptor values before accepting idempoten
   const peer = descriptor('peer', false);
   peer.channels = [{ name: 'service', weight: 50 }];
   assert.equal(
-    registry.admit(peer, 'route', undefined, undefined, wire.M6aServiceWireCommand.hello),
+    registry.admit(peer, 'route', undefined, undefined, ServiceWireCommand.hello),
     'admitted'
   );
   const { meshName, channels, ...extension } = peer;
@@ -87,7 +87,7 @@ test('same revision compares parsed descriptor values before accepting idempoten
   };
   channels[0].weight = 75;
   assert.equal(
-    registry.admit(equivalent, 'route', undefined, undefined, wire.M6aServiceWireCommand.admit),
+    registry.admit(equivalent, 'route', undefined, undefined, ServiceWireCommand.admit),
     'admitted'
   );
   let livenessCalls = 0;
@@ -97,7 +97,7 @@ test('same revision compares parsed descriptor values before accepting idempoten
       'route',
       undefined,
       () => livenessCalls++,
-      wire.M6aServiceWireCommand.hello
+      ServiceWireCommand.hello
     ),
     'staleDescriptor'
   );

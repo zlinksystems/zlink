@@ -9,7 +9,7 @@ const {
 const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const wire = require('./helpers/route-mesh-wire');
 const {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration

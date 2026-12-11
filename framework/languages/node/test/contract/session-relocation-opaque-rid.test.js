@@ -1,3 +1,5 @@
+const relocationControlIngress = require('./helpers/relocation-control-ingress');
+const { decodeHeader } = require('./helpers/route-mesh-wire');
 const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const { createRelayHost } = require('./fixtures/relay-host');
@@ -157,17 +159,18 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
   const dispatch = (runtime, sourceNodeRid, bytes) =>
     runtime.tryHandleControl(
       'mesh',
-      {
+      relocationControlIngress({
         sourceNodeRid,
         parts: [{ data: () => Buffer.from(bytes), close() {} }]
-      },
+      }),
       abort.signal
     );
   const submit = (runtime, sourceNodeRid, bytes) => {
-    controls.push(bytes[3]);
-    if (bytes[3] === wire.M6bServiceWireCommand.sessionRelocationSeal && hooks.dropSeal?.())
+    const { command } = decodeHeader(bytes);
+    controls.push(command);
+    if (command === wire.M6bServiceWireCommand.sessionRelocationSeal && hooks.dropSeal?.())
       return SubmitResult.Ok;
-    if (bytes[3] === wire.M6bServiceWireCommand.sessionRelocationSealed)
+    if (command === wire.M6bServiceWireCommand.sessionRelocationSealed)
       responses.push(wire.decodeSessionRelocationSealed(bytes));
     const task = Promise.resolve(dispatch(runtime, sourceNodeRid, bytes));
     tasks.push(task);

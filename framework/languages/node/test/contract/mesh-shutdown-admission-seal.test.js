@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const framework = require('../../packages/framework/dist/internal');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const wire = require('./helpers/route-mesh-wire');
 
 test('discovery sends HELLO while Location Store admission is closed', async (t) => {
   const meshName = `peer-discovery-${process.pid}`;

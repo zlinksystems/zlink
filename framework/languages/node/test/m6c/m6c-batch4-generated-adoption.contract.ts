@@ -9,53 +9,29 @@ import {
   type CanonicalActorJoinRecoveryRequest
 } from '../../packages/framework/src/runtime/foundation/actor-join-recovery-codec';
 import {
+  decodeFrozenSavedWork,
+  encodeFrozenSavedWork,
   decodeStatefulHeader,
   encodeActorCreateHeader,
   encodeUserSpotCloseHeader,
   encodeUserSpotCreateHeader,
-  type ServiceActorCreateRecord,
-  type ServiceStatefulWireRecord,
-  type ServiceUserSpotCloseRecord,
-  type ServiceUserSpotCreateRecord
+  type ServiceStatefulWireRecord
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import {
-  decodeActorCreate49,
-  decodeUserSpotClose48,
-  decodeUserSpotCreate47,
-  decodeZljrRecordV1,
-  encodeActorCreate49,
-  encodeUserSpotClose48,
-  encodeUserSpotCreate47,
-  encodeZljrRecordV1
-} from '../../packages/framework/src/runtime/protocol/service_wire_pilot_codec.generated';
+  decodeServiceWireRecord,
+  parseServiceWireMessage
+} from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 
-interface GoldenEntry {
-  readonly name: string;
-  readonly hex: string;
+interface GoldenFixture {
+  readonly canonical: readonly { name: string; framesHex: readonly string[] }[];
+  readonly reject?: readonly { name: string; framesHex: readonly string[] }[];
 }
 
-interface CommandGolden {
-  readonly format: string;
-  readonly commandId: 47 | 48 | 49;
-  readonly canonical: GoldenEntry;
-  readonly malformed: readonly GoldenEntry[];
+function golden(name: string): GoldenFixture {
+  return JSON.parse(readFileSync(goldenPath(`${name}-v2.json`), 'utf8'));
 }
 
-interface ZljrGolden {
-  readonly canonical: GoldenEntry;
-  readonly malformed: readonly GoldenEntry[];
-}
-
-function commandGolden(name: string): CommandGolden {
-  return JSON.parse(readFileSync(goldenPath(`${name}.json`), 'utf8')) as CommandGolden;
-}
-
-function zljrGolden(): ZljrGolden {
-  return JSON.parse(readFileSync(goldenPath('zljr-v1.json'), 'utf8')) as ZljrGolden;
-}
-
-function handCommandRoundTrip(encoded: Uint8Array): Buffer {
-  const decoded = decodeStatefulHeader(encoded);
+function handCommandRoundTrip(decoded: ServiceStatefulWireRecord): Buffer {
   switch (decoded.kind) {
     case 'userSpotCreate':
       return encodeUserSpotCreateHeader(decoded);
@@ -68,94 +44,27 @@ function handCommandRoundTrip(encoded: Uint8Array): Buffer {
   }
 }
 
-function generatedCommandRoundTrip(command: 47 | 48 | 49, encoded: Uint8Array): Buffer {
-  switch (command) {
-    case 47:
-      return Buffer.from(encodeUserSpotCreate47(decodeUserSpotCreate47(encoded)));
-    case 48:
-      return Buffer.from(encodeUserSpotClose48(decodeUserSpotClose48(encoded)));
-    case 49:
-      return Buffer.from(encodeActorCreate49(decodeActorCreate49(encoded)));
+for (const name of ['user-spot-create', 'user-spot-close', 'actor-create']) {
+  const fixture = golden(name);
+  for (const entry of fixture.canonical) {
+    test(`Creation wire: ${entry.name}`, () => {
+      const parts = entry.framesHex.map((hex) => Buffer.from(hex, 'hex'));
+      const { value } = decodeServiceWireRecord(parts);
+      const projection = decodeStatefulHeader(value);
+      assert.deepEqual(handCommandRoundTrip(projection), parts[0]);
+      if (projection.kind === 'userSpotCreate' || projection.kind === 'actorCreate') {
+        assert.equal(projection.reservation.pendingCapacityDelta, 9);
+      } else {
+        assert.equal(projection.kind, 'userSpotClose');
+      }
+    });
+  }
+  for (const entry of fixture.reject ?? []) {
+    test(`Creation wire rejects ${entry.name}`, () => {
+      assert.throws(() => decodeServiceWireRecord(entry.framesHex.map((hex) => Buffer.from(hex, 'hex'))));
+    });
   }
 }
-
-function generatedCommandDecode(command: 47 | 48 | 49, encoded: Uint8Array): void {
-  switch (command) {
-    case 47:
-      decodeUserSpotCreate47(encoded);
-      return;
-    case 48:
-      decodeUserSpotClose48(encoded);
-      return;
-    case 49:
-      decodeActorCreate49(encoded);
-      return;
-  }
-}
-
-function assertCommandProjection(command: 47 | 48 | 49, decoded: ServiceStatefulWireRecord): void {
-  if (command === 47) {
-    assert.equal(decoded.kind, 'userSpotCreate');
-    const record = decoded as ServiceUserSpotCreateRecord;
-    const generated = decodeUserSpotCreate47(encodeUserSpotCreateHeader(record));
-    assert.equal(Buffer.from(generated.sourceNodeRid).toString('utf8'), record.sourceNodeRid);
-    assert.equal(
-      Buffer.from(generated.reservation.targetNodeRid).toString('utf8'),
-      record.reservation.targetNodeRid
-    );
-    assert.equal(
-      generated.reservation.pendingCapacityDelta,
-      record.reservation.pendingCapacityDelta
-    );
-    return;
-  }
-  if (command === 48) {
-    assert.equal(decoded.kind, 'userSpotClose');
-    const record = decoded as ServiceUserSpotCloseRecord;
-    const generated = decodeUserSpotClose48(encodeUserSpotCloseHeader(record));
-    assert.equal(Buffer.from(generated.sourceNodeRid).toString('utf8'), record.sourceNodeRid);
-    assert.equal(
-      generated.target.expectedAuthorityOwnerGeneration,
-      record.target.authorityOwnerGeneration
-    );
-    return;
-  }
-  assert.equal(decoded.kind, 'actorCreate');
-  const record = decoded as ServiceActorCreateRecord;
-  const generated = decodeActorCreate49(encodeActorCreateHeader(record));
-  assert.equal(Buffer.from(generated.sourceNodeRid).toString('utf8'), record.sourceNodeRid);
-  assert.equal(generated.reservation.pendingCapacityDelta, record.reservation.pendingCapacityDelta);
-}
-
-test('batch-4 commands 47, 48, and 49 hand/generated codecs match the complete golden frames', () => {
-  for (const name of ['user-spot-create-v1', 'user-spot-close-v1', 'actor-create-v1']) {
-    const golden = commandGolden(name);
-    const encoded = Buffer.from(golden.canonical.hex, 'hex');
-    const decoded = decodeStatefulHeader(encoded);
-    assertCommandProjection(golden.commandId, decoded);
-    assert.deepEqual(handCommandRoundTrip(encoded), encoded, `hand:${golden.canonical.name}`);
-    assert.deepEqual(
-      generatedCommandRoundTrip(golden.commandId, encoded),
-      encoded,
-      `generated:${golden.canonical.name}`
-    );
-  }
-});
-
-test('batch-4 commands 47, 48, and 49 hand/generated codecs reject the same malformed goldens', () => {
-  for (const name of ['user-spot-create-v1', 'user-spot-close-v1', 'actor-create-v1']) {
-    const golden = commandGolden(name);
-    for (const malformed of golden.malformed) {
-      const encoded = Buffer.from(malformed.hex, 'hex');
-      assert.throws(() => decodeStatefulHeader(encoded), Error, `hand:${malformed.name}`);
-      assert.throws(
-        () => generatedCommandDecode(golden.commandId, encoded),
-        Error,
-        `generated:${malformed.name}`
-      );
-    }
-  }
-});
 
 function goldenRecoveryRequest(): CanonicalActorJoinRecoveryRequest {
   return {
@@ -191,14 +100,6 @@ function goldenRecoveryRequest(): CanonicalActorJoinRecoveryRequest {
   };
 }
 
-function handRejectsZljr(encoded: Uint8Array): boolean {
-  try {
-    return decodeCanonicalActorJoinRecoverySavedWork(encoded) === undefined;
-  } catch {
-    return true;
-  }
-}
-
 test('ZLJR keeps absent reply metadata with a deferred completion operation', () => {
   const { replyContentType: _replyContentType, ...input } = goldenRecoveryRequest();
   input.reply = Buffer.alloc(0);
@@ -224,42 +125,42 @@ test('ZLJR preserves the fixed outer profile for a typed Join reply', () => {
   assert.deepEqual(recovery.reply, input.reply);
 });
 
-test('batch-4 ZLJR hand/generated codecs match the fixed 1958-byte golden record', () => {
-  const golden = zljrGolden().canonical;
-  const encoded = Buffer.from(golden.hex, 'hex');
-  assert.equal(encoded.byteLength, 1958);
-  assert.deepEqual(encodeCanonicalActorJoinRecoverySavedWork(goldenRecoveryRequest()), encoded);
-
-  const hand = decodeCanonicalActorJoinRecoverySavedWork(encoded);
-  assert.ok(hand);
-  assert.equal(hand.request.actorId, 'actor-a');
-  assert.deepEqual(hand.request.request, Buffer.from('{}'));
-  assert.deepEqual(hand.reply, Buffer.from('[]'));
-
-  const generated = decodeZljrRecordV1(encoded);
-  assert.equal(Buffer.from(generated.source.nodeRid).toString('utf8'), '737263');
-  assert.equal(
-    JSON.parse(Buffer.from(generated.metadata).toString('utf8')).Request.ActorId,
-    hand.request.actorId
-  );
-  assert.deepEqual(Buffer.from(encodeZljrRecordV1(generated)), encoded);
+test('deferred Actor Join recovery matches the case-15 v2 golden', () => {
+  const entry = golden('zljr').canonical[0]!;
+  const payload = Buffer.from(entry.framesHex[1]!, 'hex');
+  const header = parseServiceWireMessage('RelocationRecordHeader', Buffer.from(entry.framesHex[0]!, 'hex'));
+  const { record } = header.savedWork as { record: Record<string, unknown> };
+  const encoded = encodeCanonicalActorJoinRecoverySavedWork(goldenRecoveryRequest());
+  assert.deepEqual(encoded, encodeFrozenSavedWork(record, payload));
+  const recovery = decodeCanonicalActorJoinRecoverySavedWork(encoded);
+  assert.ok(recovery);
+  assert.equal(recovery.request.actorId, 'actor-a');
+  assert.deepEqual(recovery.request.request, Buffer.from('{}'));
+  assert.deepEqual(recovery.reply, Buffer.from('[]'));
+  assert.throws(() => decodeCanonicalActorJoinRecoverySavedWork(encoded.subarray(0, -1)));
+  const { record: frozen } = decodeFrozenSavedWork(encoded);
+  const body = frozen.body as { joinRelocationSavedWork: Record<string, unknown> };
+  const missingOperation = { ...body.joinRelocationSavedWork, operation: undefined };
+  assert.throws(() => decodeCanonicalActorJoinRecoverySavedWork(encodeFrozenSavedWork({
+    ...frozen, body: { joinRelocationSavedWork: missingOperation }
+  }, payload)));
 });
 
-test('batch-4 ZLJR generated codec round-trips request and reply above 1 MiB', () => {
-  const canonical = decodeZljrRecordV1(Buffer.from(zljrGolden().canonical.hex, 'hex'));
+test('Actor Join recovery round-trips request and reply above 1 MiB', () => {
   const request = Buffer.alloc(1024 * 1024 + 1, 0x5a);
   const reply = Buffer.alloc(1024 * 1024 + 1, 0xa5);
-
-  const restored = decodeZljrRecordV1(encodeZljrRecordV1({ ...canonical, request, reply }));
-
-  assert.deepEqual(Buffer.from(restored.request), request);
-  assert.deepEqual(Buffer.from(restored.reply), reply);
+  const restored = decodeCanonicalActorJoinRecoverySavedWork(encodeCanonicalActorJoinRecoverySavedWork({
+    ...goldenRecoveryRequest(), request, reply
+  }));
+  assert.deepEqual(restored?.request.request, request);
+  assert.deepEqual(restored?.reply, reply);
 });
 
-test('batch-4 ZLJR hand/generated codecs reject every adjudicated malformed record', () => {
-  for (const malformed of zljrGolden().malformed) {
-    const encoded = Buffer.from(malformed.hex, 'hex');
-    assert.equal(handRejectsZljr(encoded), true, `hand:${malformed.name}`);
-    assert.throws(() => decodeZljrRecordV1(encoded), Error, `generated:${malformed.name}`);
-  }
+test('Actor Join recovery keeps the absent deferred completion ID', () => {
+  const { operationId: _operationId, ...input } = goldenRecoveryRequest();
+  const restored = decodeCanonicalActorJoinRecoverySavedWork(encodeCanonicalActorJoinRecoverySavedWork(input));
+  assert.notEqual(restored, undefined);
+  assert.equal(restored?.operationId, undefined);
+  assert.equal(restored?.replyContentType, undefined);
+  assert.equal(restored?.reply.byteLength, 0);
 });

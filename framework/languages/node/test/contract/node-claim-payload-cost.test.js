@@ -2,12 +2,12 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { fixture } = require('./fixtures/raw-mesh-close');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const wire = require('./helpers/route-mesh-wire');
 const { SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
 const { ReadyDomain } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 
 function enqueue(f, parts, options = {}) {
-  f.runtime.mailbox.tryEnqueue({ owner: 'local', domain: 'application',
+  f.runtime.mailbox.tryEnqueue({ owner: 'local', domain: 'application', command: wire.M6aServiceWireCommand.nodeSend,
     parts: [wire.encodeNodeSendHeader(), wire.encodeMultipartApplicationPayload(parts, SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE)], ...options });
 }
 function receive(f, capacity = 4) {
@@ -52,7 +52,7 @@ test('malformed multipart releases its lease and leaves the following record rec
   try {
     const frame = wire.encodeMultipartApplicationPayload([Buffer.from('valid')], SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE);
     frame.writeUInt32BE(0xffffffff, frame.length - 9);
-    f.runtime.mailbox.tryEnqueue({ owner: 'local', domain: 'application', parts: [wire.encodeNodeSendHeader(), frame], applicationJob: { close() { closed++; } } });
+    f.runtime.mailbox.tryEnqueue({ owner: 'local', domain: 'application', command: wire.M6aServiceWireCommand.nodeSend, parts: [wire.encodeNodeSendHeader(), frame], applicationJob: { close() { closed++; } } });
     enqueue(f, [Buffer.from('next')]);
     const result = receive(f);
     assert.equal(closed, 1);
@@ -64,24 +64,22 @@ test('malformed multipart releases its lease and leaves the following record rec
 test('direct multipart decoding rejects every truncated frame and closes partial materialization', () => {
   const frame = wire.encodeMultipartApplicationPayload([Buffer.from('one'), Buffer.from('two')], SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE);
   for (let end = 0; end < frame.length; end++) {
-    assert.throws(() => wire.decodeMultipartApplicationParts(frame.subarray(0, end), part => part), wire.ServiceWireProtocolError);
+    assert.throws(() => require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec').decodeMultipartParts(frame.subarray(0, end), part => part), wire.ServiceWireProtocolError);
   }
   const mutations = [
     bytes => { bytes[0] = 0; },
-    bytes => { bytes[5] = 0; },
-    bytes => { bytes[6] ^= 1; },
     bytes => { bytes.writeUInt32BE(0, bytes.length - 18); },
     bytes => { bytes.writeUInt32BE(0xffffffff, bytes.length - 18); },
     bytes => { bytes.writeUInt32BE(0xffffffff, bytes.length - 14); }
   ];
   for (const mutate of mutations) {
     const bad = Buffer.from(frame); mutate(bad);
-    assert.throws(() => wire.decodeMultipartApplicationParts(bad, part => part), wire.ServiceWireProtocolError);
+    assert.throws(() => require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec').decodeMultipartParts(bad, part => part), wire.ServiceWireProtocolError);
   }
   const failure = new Error('materializer failed');
   const released = [];
   let created = 0;
-  assert.throws(() => wire.decodeMultipartApplicationParts(frame, part => {
+  assert.throws(() => require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec').decodeMultipartParts(frame, part => {
     if (created++ === 1) throw failure;
     return part;
   }, part => released.push(part.toString())), error => error === failure);
@@ -89,7 +87,7 @@ test('direct multipart decoding rejects every truncated frame and closes partial
   const backing = new Uint8Array(frame.length + 2);
   backing.set(frame, 1);
   const input = backing.subarray(1, frame.length + 1);
-  const parts = wire.decodeMultipartApplicationParts(input, part => part);
+  const parts = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec').decodeMultipartParts(input, part => part);
   assert.deepEqual(parts.map(part => part.toString()), ['one', 'two']);
   assert.strictEqual(parts[0].buffer, backing.buffer);
 });

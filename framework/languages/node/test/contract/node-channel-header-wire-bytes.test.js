@@ -71,10 +71,7 @@ test('service multipart keeps the generated header in scratch until the final fr
       1, 'echo', 'Echo', { body: '한글' }, 1000, undefined, undefined, 'c', false,
       undefined, forService
     );
-  const constants = require(`${dist}/runtime/foundation/service-wire-constants.generated`);
-  const expected = wire.encodeMultipartApplicationPayload(
-    encode(false), constants.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, constants.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-  );
+  const expected = wire.encodeMultipartPayload(encode(false));
   const original = Writer.prototype.finish;
   let ownedHeaderBuffers = 0;
   t.mock.method(Writer.prototype, 'finish', function (shared) {

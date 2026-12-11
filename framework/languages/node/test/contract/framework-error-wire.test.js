@@ -175,23 +175,22 @@ test('terminal-failure integrity predicate matches the schema exact pairs (round
   }
 });
 
-test('m6a reply codec rejects non-canonical terminal/failure pairs as protocol errors (round-14)', () => {
-  const {
-    encodeReplyHeader,
-    decodeReplyHeader,
-    ServiceWireProtocolError
-  } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
-  //  Encode enforces the schema rule.
-  assert.throws(() => encodeReplyHeader(1n, 104, 3), ServiceWireProtocolError);
-  //  Decode enforces it too: take a legal reply (107+33, formerly rejected by
-  //  the old table) and patch its failure code to a mismatched value.
+test('v2 reply completion rejects non-canonical terminal/failure pairs', () => {
+  const { encodeReplyHeader } = require('./helpers/route-mesh-wire');
+  const { decodeStatefulReply } =
+    require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+  const { ServiceWireValidationError } =
+    require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
   const legal = encodeReplyHeader(1n, 107, 33);
-  assert.deepEqual(decodeReplyHeader(legal).failureCode, 33);
-  const patched = Buffer.from(legal);
-  patched.writeUInt32BE(18, 5 + 12); // workerQueueFull pairs with 106, not 107
-  assert.throws(() => decodeReplyHeader(patched), ServiceWireProtocolError);
+  assert.equal(decodeStatefulReply([legal], 1n, 'nodeRequest').failureCode, 33);
+  for (const [terminal, failure] of [[104, 3], [107, 18]]) {
+    const invalid = encodeReplyHeader(1n, terminal, failure);
+    assert.throws(
+      () => decodeStatefulReply([invalid], 1n, 'nodeRequest'),
+      (error) => error instanceof ServiceWireValidationError && error.rule === 'terminal-failure-integrity'
+    );
+  }
 });
-
 test('every internal Framework error produces a canonical stateful wire reply', () => {
   for (const kind of Object.values(framework.ZLinkFrameworkInternalErrorKind)) {
     const error = framework.createInternalFrameworkException(kind, `injected ${kind}`);

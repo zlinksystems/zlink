@@ -46,18 +46,13 @@ import {
   decodeMaintenanceRelocationControl,
   decodeSessionRelocationSeal,
   decodeServiceWireFrozenRecord,
-  encodeMaintenanceRelocationControl,
+  encodeFrozenSavedWork,
+  encodeMaintenanceRelocationFrames,
   encodeMaintenanceReplyRelay,
   encodeMaintenanceReplyRelayAck,
   encodeSessionRelocationSeal,
   encodeServiceWireFrozenRecord
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
-import {
-  decodeReplyRelay33,
-  decodeReplyRelayAck46,
-  encodeReplyRelay33,
-  encodeReplyRelayAck46
-} from '../../packages/framework/src/runtime/protocol/service_wire_pilot_codec.generated';
 import {
   decodeRoutingId,
   encodeRoutingIdStorageHex
@@ -65,10 +60,10 @@ import {
 
 test('stateful service wire separates opaque routing IDs from canonical UTF-8 text', () => {
   const fixture = JSON.parse(
-    readFileSync(goldenPath('session-relocation-barrier-v1.json'), 'utf8')
-  ) as { readonly canonical: readonly { readonly command: number; readonly hex: string }[] };
+    readFileSync(goldenPath('session-relocation-barrier-v2.json'), 'utf8')
+  ) as { readonly canonical: readonly { readonly name: string; readonly framesHex: string[] }[] };
   const sealBytes = Buffer.from(
-    fixture.canonical.find((entry) => entry.command === 42)!.hex,
+    fixture.canonical.find((entry) => entry.name === 'sessionRelocationSeal')!.framesHex[0]!,
     'hex'
   );
   const seal = decodeSessionRelocationSeal(sealBytes);
@@ -223,194 +218,84 @@ test('ApplicationSignaled defer without active relocation completes before the n
   ]);
 });
 
-function frozenU16(value: number): Buffer {
-  const bytes = Buffer.alloc(2);
-  bytes.writeUInt16BE(value);
-  return bytes;
-}
-
-function frozenU32(value: number): Buffer {
-  const bytes = Buffer.alloc(4);
-  bytes.writeUInt32BE(value);
-  return bytes;
-}
-
-function frozenU64(value: bigint): Buffer {
-  const bytes = Buffer.alloc(8);
-  bytes.writeBigUInt64BE(value);
-  return bytes;
-}
-
-function frozenText8(value: string): Buffer {
-  const bytes = Buffer.from(value);
-  return Buffer.concat([Buffer.of(bytes.byteLength), bytes]);
-}
-
-function frozenText16(value: string): Buffer {
-  const bytes = Buffer.from(value);
-  return Buffer.concat([frozenU16(bytes.byteLength), bytes]);
-}
-
-function frozenBody16(value: Uint8Array): Buffer {
-  return Buffer.concat([frozenU16(value.byteLength), value]);
-}
-
-function frozenPayload(): Buffer {
-  const body = Buffer.concat([
-    frozenText8('Packet'),
-    frozenText8('application/json'),
-    frozenU32(2),
-    Buffer.of(1, 2)
-  ]);
-  return Buffer.concat([Buffer.of(1), frozenU32(body.byteLength), body]);
-}
-
-function frozenActorRef(actorId = 'actor'): Buffer {
-  return Buffer.concat([frozenText8(actorId), frozenU64(3n)]);
-}
-
-function frozenSpotRef(spotId = 'spot'): Buffer {
-  return Buffer.concat([frozenText8(spotId), frozenU64(4n)]);
-}
-
-function frozenActorRoute(): Buffer {
-  return Buffer.concat([
-    frozenActorRef(),
-    frozenText8('node-t'),
-    frozenU64(5n),
-    frozenU64(6n),
-    frozenU64(7n)
-  ]);
-}
-
-function frozenSpotRoute(): Buffer {
-  return Buffer.concat([
-    frozenSpotRef(),
-    frozenText8('node-t'),
-    frozenU64(5n),
-    frozenU64(6n),
-    frozenU64(7n)
-  ]);
-}
-
-function frozenSource(kind: number): Buffer {
-  const fields = [frozenText8('node-s'), frozenU64(8n), frozenText8('owner-s'), frozenU64(9n)];
-  if (kind === 2) fields.push(frozenText8('spot-s'));
-  else if (kind === 3 || kind === 4) {
-    fields.push(frozenActorRef('actor-s'));
-    if (kind === 4) {
-      fields.push(frozenText8('session-s'), frozenU64(10n), frozenU64(11n));
-    }
-  }
-  return Buffer.concat([Buffer.of(kind), frozenBody16(Buffer.concat(fields))]);
-}
+const frozenSourceBase = {
+  sourceNodeRid: Buffer.from('node-s'),
+  sourceNodeGeneration: 8n,
+  sourceOwnerId: 'owner-s',
+  sourceOwnerLeaseGeneration: 9n
+};
+const frozenSources = [
+  { case_1: frozenSourceBase },
+  { case_2: { ...frozenSourceBase, sourceSpotId: 'spot-s' } },
+  { case_3: { ...frozenSourceBase, sourceActorId: 'actor-s', sourceActorObjectGeneration: 3n } },
+  { case_4: {
+    ...frozenSourceBase, sourceActorId: 'actor-s', sourceActorObjectGeneration: 3n,
+    sourceSessionRid: Buffer.from('session-s'), sourceBindingGeneration: 10n, sourceSessionSequence: 11n
+  } }
+];
+const frozenPayloadDescriptor = { contentType: 'application/json', packetName: 'Packet' };
+const frozenRoute = {
+  targetNodeRid: Buffer.from('node-t'),
+  targetNodeGeneration: 5n,
+  expectedAuthorityOwnerGeneration: 6n,
+  expectedOwnerLeaseGeneration: 7n
+};
+const frozenActorRoute = { ...frozenRoute, actorId: 'actor', actorObjectGeneration: 3n };
+const frozenSpotRoute = { ...frozenRoute, spotId: 'spot', spotObjectGeneration: 4n };
 
 function frozenRecord(
   recordKind: number,
   sourceKind: number,
-  operationKind: number,
+  operationKind: number | undefined,
   operationLow: bigint,
   replyRouteId: bigint | undefined,
-  body: Uint8Array,
+  body: Record<string, unknown>,
   metadata = false
 ): Buffer {
-  const metadataFrame = metadata
-    ? Buffer.concat([Buffer.of(1, 1, 1), frozenText8('trace'), frozenText16('abc')])
-    : Buffer.of(0);
-  const reply = replyRouteId === undefined ? Buffer.alloc(0) : frozenU64(replyRouteId);
-  return Buffer.concat([
-    Buffer.of(recordKind),
-    frozenSource(sourceKind),
-    metadataFrame,
-    frozenU64(0n),
-    frozenU64(operationLow),
-    frozenU32(operationKind),
-    frozenBody16(reply),
-    body
-  ]);
+  const route = operationKind === 13 ? 5 : (operationKind ?? 0) - 1;
+  return encodeFrozenSavedWork({
+    source: frozenSources[sourceKind - 1],
+    operationKind,
+    operationId: operationKind === undefined ? undefined : { high: 0n, low: operationLow },
+    replyRoute: replyRouteId === undefined ? undefined : { [`case_${route}`]: { replyRouteId } },
+    body: { [`case_${recordKind}`]: body },
+    metadata: metadata ? { items: [{ key: 'trace', value: 'abc' }] } : undefined
+  }, body.payloadDescriptor === undefined ? Buffer.alloc(0) : Buffer.of(1, 2));
 }
 
 test('canonical frozen-record closed union validates all 14 bodies and bound-session request identity', () => {
-  const payload = frozenPayload();
-  const channelBody = Buffer.concat([frozenText8('channel'), payload]);
-  const spotBody = Buffer.concat([frozenSpotRoute(), payload]);
-  const actorBody = Buffer.concat([frozenActorRoute(), payload]);
-  const snapshot = Buffer.concat([frozenActorRef(), frozenSpotRef()]);
-  const instanceRoute = Buffer.concat([
-    frozenText8('node-t'),
-    frozenU64(5n),
-    frozenText8('spot-1'),
-    frozenText8('mesh'),
-    frozenText8('instance-type'),
-    frozenText8('descriptor-v1'),
-    frozenU64(1000n)
-  ]);
+  const payload = { payloadDescriptor: frozenPayloadDescriptor };
+  const channel = { ...payload, channelName: 'channel' };
+  const spot = { ...payload, targetSpot: frozenSpotRoute };
+  const actor = { ...payload, targetActor: frozenActorRoute };
   const records = [
-    frozenRecord(1, 1, 0, 0n, undefined, payload, true),
-    frozenRecord(2, 4, 1, 1n, 12n, payload, true),
-    frozenRecord(3, 2, 0, 0n, undefined, channelBody, true),
-    frozenRecord(4, 3, 2, 2n, 13n, channelBody, true),
-    frozenRecord(5, 1, 0, 3n, undefined, spotBody, true),
-    frozenRecord(6, 4, 3, 4n, 14n, spotBody, true),
-    frozenRecord(
-      7,
-      2,
-      0,
-      0n,
-      undefined,
-      Buffer.concat([frozenText8('channel'), frozenText8('topic'), payload]),
-      true
-    ),
-    frozenRecord(8, 1, 7, 5n, undefined, Buffer.concat([Buffer.of(1), frozenBody16(snapshot)])),
-    frozenRecord(9, 3, 0, 6n, undefined, actorBody, true),
-    frozenRecord(10, 4, 4, 7n, 15n, actorBody, true),
-    frozenRecord(
-      11,
-      3,
-      4,
-      8n,
-      16n,
-      Buffer.concat([frozenU32(0), frozenU32(0), Buffer.of(1), payload])
-    ),
-    frozenRecord(
-      12,
-      1,
-      0,
-      0n,
-      undefined,
-      Buffer.concat([Buffer.of(1), frozenBody16(frozenText8('node-t'))])
-    ),
-    frozenRecord(
-      13,
-      1,
-      0,
-      0n,
-      undefined,
-      Buffer.concat([
-        Buffer.of(4, 1),
-        frozenU64(4n),
-        frozenU64(5n),
-        Buffer.of(2),
-        frozenBody16(Buffer.concat([frozenText8('spot-1'), frozenU64(9n), frozenU64(10n)])),
-        frozenU32(0),
-        frozenU32(0)
-      ])
-    ),
-    frozenRecord(
-      14,
-      2,
-      12,
-      9n,
-      17n,
-      Buffer.concat([
-        Buffer.of(2),
-        frozenBody16(instanceRoute),
-        frozenU64(8n),
-        Buffer.of(2),
-        payload
-      ]),
-      true
-    )
+    frozenRecord(1, 1, undefined, 0n, undefined, payload, true),
+    frozenRecord(2, 4, 2, 1n, 12n, payload, true),
+    frozenRecord(3, 2, undefined, 0n, undefined, channel, true),
+    frozenRecord(4, 3, 3, 2n, 13n, channel, true),
+    frozenRecord(5, 1, undefined, 0n, undefined, spot, true),
+    frozenRecord(6, 4, 4, 4n, 14n, spot, true),
+    frozenRecord(7, 2, undefined, 0n, undefined, { ...channel, topic: 'topic' }, true),
+    frozenRecord(8, 1, 8, 5n, undefined, { control: { case_1: { current: {
+      actorId: 'actor', actorObjectGeneration: 3n, membershipSpotId: 'spot', membershipSpotObjectGeneration: 4n
+    } } } }),
+    frozenRecord(9, 3, undefined, 0n, undefined, actor, true),
+    frozenRecord(10, 4, 5, 7n, 15n, actor, true),
+    frozenRecord(11, 1, 5, 8n, 16n, { ...payload, terminalResult: 1 }),
+    frozenRecord(12, 1, undefined, 0n, undefined, { destination: { case_1: { targetNodeRid: Buffer.from('node-t') } } }),
+    frozenRecord(13, 1, undefined, 0n, undefined, { control: {
+      phase: 5, role: 2, relocation: { high: 4n, low: 5n },
+      object: { case_2: { spotId: 'spot-1', spotObjectGeneration: 9n, expectedAuthorityOwnerGeneration: 10n } },
+      terminalResult: 1
+    } }),
+    frozenRecord(14, 2, 13, 9n, 17n, {
+      ...payload, sourceNodeGeneration: 8n, operationKind: 3,
+      route: { case_2: {
+        targetNodeRid: Buffer.from('node-t'), targetNodeGeneration: 5n, targetSpotId: 'spot-1',
+        targetMeshName: 'mesh', stableType: 'instance-type', targetDescriptorVersion: 'descriptor-v1',
+        deadlineUnixMs: 1000n
+      } }
+    }, true)
   ];
   for (const [index, record] of records.entries()) {
     const decoded = decodeServiceWireFrozenRecord(record);
@@ -426,47 +311,37 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
   assert.equal(boundRequest.sourceSessionSequence, 11n);
   assert.equal(boundRequest.replyRouteId, 12n);
   assert.throws(() => encodeServiceWireFrozenRecord({ ...boundRequest, operationKind: 2 }));
-  assert.throws(() => decodeServiceWireFrozenRecord(frozenRecord(2, 4, 1, 0n, 12n, payload, true)));
-
-  const encodedData = encodeMaintenanceRelocationControl({
+  assert.throws(() => decodeServiceWireFrozenRecord(frozenRecord(2, 4, 2, 0n, 12n, payload, true)));
+  const frames = encodeMaintenanceRelocationFrames({
     kind: 'data',
     relocation: { high: 4n, low: 5n },
     targetAttemptGeneration: 6n,
     coordinator: {
-      ownerId: 'coordinator',
-      leaseGeneration: 7n,
-      nodeRid: 'node-a',
-      nodeGeneration: 11n,
-      expectedAuthorityStoreVersion: 'store-3'
+      ownerId: 'coordinator', leaseGeneration: 7n, nodeRid: 'node-a',
+      nodeGeneration: 11n, expectedAuthorityStoreVersion: 'store-3'
     },
     senderRole: 'source',
     object: {
-      kind: 'userSpot',
-      spotId: 'spot-1',
-      objectGeneration: 9n,
-      expectedAuthorityOwnerGeneration: 10n
+      kind: 'userSpot', spotId: 'spot-1', objectGeneration: 9n, expectedAuthorityOwnerGeneration: 10n
     },
     frozenRecord: boundRequest
   });
-  const decodedData = decodeMaintenanceRelocationControl(encodedData);
-  assert.equal(decodedData.kind, 'data');
-  if (decodedData.kind === 'data' && decodedData.frozenRecord !== undefined) {
-    assert.deepEqual(decodedData.frozenRecord.canonicalBytes, records[1]);
-  } else {
-    assert.fail('Command 31 did not preserve its canonical frozen record.');
-  }
+  const decoded = decodeMaintenanceRelocationControl(frames);
+  if (decoded.kind !== 'data') return assert.fail('Expected RelocationData.');
+  assert.deepEqual(decoded.frozenRecord.canonicalBytes, records[1]);
+  assert.equal(decoded.frozenRecord.applicationPayload?.bytes, frames[1]);
 });
 
 test('canonical command 33 and 46 match the shared reply-relay byte fixture', () => {
-  const fixture = JSON.parse(readFileSync(goldenPath('reply-relay-v1.json'), 'utf8')) as {
-    readonly canonical: readonly { readonly name: string; readonly hex: string }[];
+  const fixture = JSON.parse(readFileSync(goldenPath('reply-relay-v2.json'), 'utf8')) as {
+    readonly canonical: readonly { readonly name: string; readonly framesHex: readonly string[] }[];
   };
   const command33 = Buffer.from(
-    fixture.canonical.find((value) => value.name === 'maintenanceReplyRelay')!.hex,
+    fixture.canonical.find((value) => value.name === 'maintenanceReplyRelay')!.framesHex[0]!,
     'hex'
   );
   const command46 = Buffer.from(
-    fixture.canonical.find((value) => value.name === 'replyRelayAlreadyTerminalAck')!.hex,
+    fixture.canonical.find((value) => value.name === 'replyRelayAlreadyTerminalAck')!.framesHex[0]!,
     'hex'
   );
   const coordinator = {
@@ -496,7 +371,7 @@ test('canonical command 33 and 46 match the shared reply-relay byte fixture', ()
         terminalResult: 105,
         failureCode: 1
       }),
-    /typed failure/
+    /terminal-failure-integrity/
   );
   assert.throws(
     () =>
@@ -508,7 +383,7 @@ test('canonical command 33 and 46 match the shared reply-relay byte fixture', ()
           bytes: Buffer.from('{}')
         }
       }),
-    /failure payload/
+    /terminal-failure-integrity/
   );
 
   const successfulPayloadRelay = {
@@ -545,42 +420,19 @@ test('canonical command 33 and 46 match the shared reply-relay byte fixture', ()
         ...ack,
         replyRouteId: 0n
       }),
-    /reply route/
+    /nonzero-u64/
   );
   assert.throws(() => decodeMaintenanceReplyRelay([command33.subarray(0, -1)]));
   assert.throws(() => decodeMaintenanceReplyRelayAck(Buffer.concat([command46, Buffer.of(0)])));
 });
 
-test('batch-3 reply-relay hand/generated codecs are byte-equal and reject the same malformed bytes', () => {
-  const fixture = JSON.parse(readFileSync(goldenPath('reply-relay-v1.json'), 'utf8')) as {
-    readonly canonical: readonly { readonly name: string; readonly hex: string }[];
+test('active reply relay decoder rejects the v2 malformed vectors', () => {
+  const fixture = JSON.parse(readFileSync(goldenPath('reply-relay-v2.json'), 'utf8')) as {
+    reject: { framesHex: string[] }[];
   };
-  const command33 = Buffer.from(
-    fixture.canonical.find((value) => value.name === 'maintenanceReplyRelay')!.hex,
-    'hex'
-  );
-  const command46 = Buffer.from(
-    fixture.canonical.find((value) => value.name === 'replyRelayAlreadyTerminalAck')!.hex,
-    'hex'
-  );
-
-  const hand33 = encodeMaintenanceReplyRelay(decodeMaintenanceReplyRelay([command33]));
-  const generated33 = encodeReplyRelay33(decodeReplyRelay33([command33]));
-  assert.deepEqual(hand33, [command33]);
-  assert.equal(generated33.length, 1);
-  assert.deepEqual(Buffer.from(generated33[0]!), command33);
-
-  const hand46 = encodeMaintenanceReplyRelayAck(decodeMaintenanceReplyRelayAck(command46));
-  const generated46 = encodeReplyRelayAck46(decodeReplyRelayAck46(command46));
-  assert.deepEqual(hand46, command46);
-  assert.deepEqual(Buffer.from(generated46), command46);
-
-  const malformed33 = command33.subarray(0, -1);
-  const malformed46 = Buffer.concat([command46, Buffer.of(0)]);
-  assert.throws(() => decodeMaintenanceReplyRelay([malformed33]));
-  assert.throws(() => decodeReplyRelay33([malformed33]));
-  assert.throws(() => decodeMaintenanceReplyRelayAck(malformed46));
-  assert.throws(() => decodeReplyRelayAck46(malformed46));
+  for (const entry of fixture.reject) {
+    assert.throws(() => decodeMaintenanceReplyRelay(entry.framesHex.map((hex) => Buffer.from(hex, 'hex'))));
+  }
 });
 
 test('startup authority scan submits published Actor roots before admission', async () => {
@@ -841,14 +693,15 @@ test('relocation envelope preserves queued work and logical timers deterministic
 test('relocation envelope rejects malformed root and trailing stream bytes', () => {
   const encoded = encodeServiceRelocationEnvelope(relocationEnvelope(), 1n);
   const malformedRoot = Buffer.from(encoded);
-  malformedRoot[16] = 4;
+  // The root message must occupy the first stream record.
+  malformedRoot[1] = 0;
   assert.throws(
     () => decodeServiceRelocationEnvelope(malformedRoot, 1n),
-    /root object kind is invalid/
+    /relocation-stream|relocation-record|relocationRecordHeader/
   );
   assert.throws(
     () => decodeServiceRelocationEnvelope(Buffer.concat([encoded, Buffer.of(0)]), 1n),
-    /Trailing relocation envelope bytes/
+    /relocation-stream-trailing-bytes|relocation-record-header-size/
   );
 });
 
@@ -1504,15 +1357,9 @@ function relocationEnvelope(): ServiceRelocationEnvelope {
         queuedMessages: [
           {
             sequence: 1n,
-            payload: frozenRecord(
-              9,
-              1,
-              0,
-              1n,
-              undefined,
-              Buffer.concat([frozenActorRoute(), frozenPayload()]),
-              true
-            )
+            payload: frozenRecord(9, 1, undefined, 0n, undefined, {
+              targetActor: frozenActorRoute, payloadDescriptor: frozenPayloadDescriptor
+            }, true)
           }
         ],
         timers: []

@@ -1,3 +1,5 @@
+const relocationControlIngress = require('./helpers/relocation-control-ingress');
+const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { replyFixture } = require('./helpers/relocation-reply');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const routingIds = require('../../packages/framework/dist/runtime/routing-id');
@@ -23,14 +25,14 @@ const {
 } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 
 function deliver(runtime, sourceNodeRid, frames, sourceNodeGeneration) {
-  return runtime.tryHandleControl('mesh', {
+  return runtime.tryHandleControl('mesh', relocationControlIngress({
     sourceNodeRid,
     sourceNodeGeneration,
     parts: (Array.isArray(frames) ? frames : [frames]).map((frame) => ({
       data: () => Buffer.from(frame),
       close() {}
     }))
-  });
+  }));
 }
 
 async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEnabled = false) {
@@ -77,7 +79,7 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
     const { parts, reply } = submission;
     return {
       pending,
-      operation: wire.decodeStatefulHeader(parts[0]).operation,
+      operation: wire.decodeStatefulHeader(decodeServiceWireRecord(parts).value).operation,
       replyDirectly: () => reply([wire.encodeStatefulReply(pending.id, RequestResult.Ok, 0)])
     };
   }

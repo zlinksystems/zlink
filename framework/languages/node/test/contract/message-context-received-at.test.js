@@ -20,7 +20,7 @@ const {
 const {
   encodeChannelEnvelopeParts
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
-const serviceWire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const serviceWire = require('./helpers/route-mesh-wire');
 const {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME

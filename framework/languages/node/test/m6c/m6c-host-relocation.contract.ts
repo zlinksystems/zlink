@@ -1,3 +1,4 @@
+import { decodeServiceWireRecord } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { goldenPath } from '../../scripts/wire-paths';
 import {
   ZLinkInMemoryProviderLocationStore,
@@ -556,7 +557,7 @@ test('Session relocation is exact 42-to-43 and command 44 is one-way', async () 
   const dispatch = async (sourceNodeRid: string, bytes: Uint8Array) => {
     const part = Message.from(bytes);
     try {
-      return await runtime.tryHandleControl('mesh-a', {
+      return await deliverControl(runtime, 'mesh-a', {
         sourceNodeRid,
         parts: [part]
       } as never);
@@ -751,7 +752,7 @@ for (const restoreOutcome of ['ready', 'failed'] as const) {
     const dispatch = async (request: ServiceMaintenanceRelocationPrepare) => {
       const part = Message.from(encodeServiceRelocationControlRequest(request));
       try {
-        return await runtime.tryHandleControl('mesh-a', {
+        return await deliverControl(runtime, 'mesh-a', {
           kind: ReceiveKind.NodeRequest,
           sourceNodeRid: 'source',
           parts: [part],
@@ -828,7 +829,7 @@ test('the integrity fault gate fails the original Prepare with replayable DataLo
   const dispatch = async () => {
     const part = Message.from(encodeServiceRelocationControlRequest(prepare));
     try {
-      await runtime.tryHandleControl('mesh-a', {
+      await deliverControl(runtime, 'mesh-a', {
         kind: ReceiveKind.NodeRequest,
         sourceNodeRid: 'source',
         parts: [part],
@@ -3805,7 +3806,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   ) => {
     const part = Message.from(bytes);
     const delivery = Promise.resolve(
-      runtime.tryHandleControl('mesh-a', {
+      deliverControl(runtime, 'mesh-a', {
         kind: ReceiveKind.NodeSend,
         domain: ReadyDomain.Infrastructure,
         sourceNodeRid,
@@ -3941,7 +3942,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           timeoutMs
         );
         const delivery = Promise.resolve(
-          targetRuntime.tryHandleControl('mesh-a', {
+          deliverControl(targetRuntime, 'mesh-a', {
             kind: ReceiveKind.NodeRequest,
             sourceNodeRid: 'source',
             parts,
@@ -4374,7 +4375,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       peer.raw.setServiceIngress(async (record) => {
         const parts = record.parts.map((part) => Message.from(part));
         try {
-          const handled = await runtime.tryHandleControl('mesh-a', {
+          const handled = await deliverControl(runtime, 'mesh-a', {
             kind:
               record.requestSequence === undefined ? ReceiveKind.NodeSend : ReceiveKind.NodeRequest,
             domain: ReadyDomain.Infrastructure,
@@ -4641,7 +4642,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       );
       const replies: Buffer[] = [];
       try {
-        await targetRuntime.tryHandleControl('mesh-a', {
+        await deliverControl(targetRuntime, 'mesh-a', {
           kind: ReceiveKind.NodeRequest,
           sourceNodeRid: 'source',
           parts: [part],
@@ -4682,7 +4683,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       assert.ok(submittedSourceLeave, 'target must submit the original ActorLeft command');
       const part = Message.from(submittedSourceLeave);
       try {
-        return await sourceRuntime.tryHandleControl('mesh-a', {
+        return await deliverControl(sourceRuntime, 'mesh-a', {
           kind: ReceiveKind.NodeSend,
           domain: ReadyDomain.Infrastructure,
           sourceNodeRid: 'target',
@@ -5036,7 +5037,7 @@ async function dispatchRelocationControl(
   const part = Message.from(encodeServiceRelocationControlRequest(control));
   try {
     assert.equal(
-      await runtime.tryHandleControl('mesh-a', {
+      await deliverControl(runtime, 'mesh-a', {
         kind: ReceiveKind.NodeSend,
         sourceNodeRid,
         parts: [part]
@@ -5823,4 +5824,23 @@ function observeRelocationErrors(t: TestContext) {
       }
     }
   };
+}
+
+function deliverControl(
+  runtime: ZLinkHostServiceRelocationRuntime,
+  meshName: string,
+  record: Parameters<ZLinkHostServiceRelocationRuntime['tryHandleControl']>[1]
+) {
+  const parts = record.parts.map((part) => part.data());
+  const { value: wire } = decodeServiceWireRecord(parts);
+  return runtime.tryHandleControl(meshName, {
+    ...record,
+    serviceIngress: {
+      command: record.commandId ?? 0,
+      sourceRoutingId: record.sourceNodeRid ?? '',
+      sourceNodeGeneration: record.sourceNodeGeneration,
+      wire,
+      parts
+    }
+  });
 }
