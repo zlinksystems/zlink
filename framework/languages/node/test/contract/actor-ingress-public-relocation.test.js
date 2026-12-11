@@ -19,6 +19,7 @@ const {
 const {
   decodeStatefulHeader
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+const { decodeStreamHeader } = require('../../packages/framework/dist/runtime/streams/protocol');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 function deferred() {
   let resolve;
@@ -367,7 +368,18 @@ test(
         }
         return result;
       });
-      const entry = nodes.entryActivations.get(mesh).spotSerialExecutor;
+      const entryActivation = nodes.entryActivations.get(mesh);
+      const dispatchEntry = entryActivation.dispatchActorPacket.bind(entryActivation);
+      let disconnectQueued = false;
+      t.mock.method(entryActivation, 'dispatchActorPacket', (delivery, ...args) => {
+        const isDisconnect = delivery.actorId === actorId &&
+          decodeStreamHeader(delivery.parts[0].data()).name ===
+            'zlink.framework.actor.session_disconnected';
+        const result = dispatchEntry(delivery, ...args);
+        disconnectQueued ||= isDisconnect;
+        return result;
+      });
+      const entry = entryActivation.spotSerialExecutor;
       const executeEntry = entry.executeActor.bind(entry);
       t.mock.method(entry, 'executeActor', (id, ...args) => {
         const result = executeEntry(id, ...args);
@@ -390,7 +402,7 @@ test(
       );
       await client.close();
       await until(
-        () => directQueued >= 2 && (queued >= 1 || entryQueued >= 1),
+        () => directQueued >= 2 && (queued >= 1 || entryQueued >= 1) && disconnectQueued,
         'send, request and physical disconnect did not enter the previous owner FIFO'
       );
       release.resolve();
