@@ -786,7 +786,7 @@ task_t<bool> public_host_runtime_t::dispatch_bound_session_send (
 {
     if (!mailbox_record.service_control)
         co_return false;
-    const auto &wire = mailbox_record.service_control->bound_session_send ();
+    const auto &wire = mailbox_record.service_control->record.bound_session_send ();
     const auto record = protocol::read_bound_session_send (wire);
     if (mailbox_record.source_routing_id != record.actor.target_node_routing_id
         || mailbox_record.source_node_generation == 0
