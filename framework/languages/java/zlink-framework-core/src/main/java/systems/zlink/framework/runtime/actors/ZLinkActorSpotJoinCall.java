@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
+import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
@@ -51,7 +53,7 @@ import java.util.function.Function;
 
 final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
     private static final String CANONICAL_ACTOR_JOIN_PACKET_NAME = "ZLinkFrameworkActorJoinRequest";
-    private static final String CANONICAL_ACTOR_JOIN_CONTENT_TYPE = "application/json";
+    private static final String CANONICAL_ACTOR_JOIN_CONTENT_TYPE = ZLinkFrameworkJsonProfile.CONTENT_TYPE;
     private final ZLinkActorRuntime.DefaultActorContext context;
     private final String spotId;
     private final Message request;

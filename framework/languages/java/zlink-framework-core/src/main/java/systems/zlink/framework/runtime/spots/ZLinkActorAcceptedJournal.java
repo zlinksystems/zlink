@@ -4,7 +4,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
@@ -68,7 +67,7 @@ final class ZLinkActorAcceptedJournal {
             Optional<Long> replyRouteId,
             Map<String, String> metadata) {
         boolean request = replyRouteId.isPresent();
-        if (!ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME.equals(packetName)) {
+        if (!ZLinkServiceM6AWireCodec.multipartDescriptor().getPacketName().equals(packetName)) {
             return new DecodedApplication(
                     new ZLinkStreamHeader(
                             request ? ZLinkStreamMessageKind.REQUEST : ZLinkStreamMessageKind.SEND,

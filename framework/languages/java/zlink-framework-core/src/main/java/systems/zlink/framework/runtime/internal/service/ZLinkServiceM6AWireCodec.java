@@ -42,6 +42,7 @@ public final class ZLinkServiceM6AWireCodec {
                     Map.entry(RequestResult.INVALID_STATE.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_INVALID_STATE),
                     Map.entry(RequestResult.NOT_SUPPORTED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_SUPPORTED),
                     Map.entry(RequestResult.BACKPRESSURED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_BACKPRESSURED)));
+    // 07-service-wire-schema.ko.md:98. Map the native error IDs to the v2 enum.
     private static final WireStatuses<FrameworkErrorCode> FAILURES =
             new WireStatuses<>(Map.ofEntries(
                     Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_ROUTE_NOT_FOUND,
@@ -375,10 +376,11 @@ public final class ZLinkServiceM6AWireCodec {
                     .setOtherwiseCase(ServiceWireV1.RequestSpecificTail.OtherwiseCase.getDefaultInstance())
                     .build();
 
+    // 06-wire-protocol.ko.md:207–208
     private static final ServiceWireV1.PayloadDescriptor MULTIPART_DESCRIPTOR =
             ServiceWireV1.PayloadDescriptor.newBuilder()
-                    .setPacketName(ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME)
-                    .setContentType(ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE)
+                    .setPacketName("ZLinkFrameworkMultipart")
+                    .setContentType("application/x-zlink-multipart")
                     .build();
 
     public static byte[] encodeGenericReply(long correlation, int terminal, int failure) {
@@ -549,8 +551,8 @@ public final class ZLinkServiceM6AWireCodec {
         ByteBuffer multipart = ByteBuffer.allocate(multipartSize(parts));
         writeMultipart(multipart, parts);
         return new ApplicationPayload(
-                ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME,
-                ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE,
+                MULTIPART_DESCRIPTOR.getPacketName(),
+                MULTIPART_DESCRIPTOR.getContentType(),
                 multipart.flip());
     }
 
@@ -629,8 +631,8 @@ public final class ZLinkServiceM6AWireCodec {
 
     private static ZLinkFrameworkMultipartView decodeMultipartView(
             String packetName, String contentType, ByteBuffer reader, Message owner) {
-        if (!ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME.equals(packetName)
-                || !ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE.equals(contentType)) {
+        if (!MULTIPART_DESCRIPTOR.getPacketName().equals(packetName)
+                || !MULTIPART_DESCRIPTOR.getContentType().equals(contentType)) {
             throw protocol("framework application payload profile is unsupported");
         }
 

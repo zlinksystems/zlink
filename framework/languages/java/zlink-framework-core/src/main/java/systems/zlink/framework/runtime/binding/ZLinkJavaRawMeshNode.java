@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
 import com.google.protobuf.ByteString;
 import zlink.framework.service.v1.ServiceWireV1;
@@ -9554,7 +9556,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         if (contentType == null) {
             return Optional.empty();
         }
-        return "application/json".equals(contentType)
+        return ZLinkFrameworkJsonProfile.CONTENT_TYPE.equals(contentType)
                         || LEGACY_JSON_CONTENT_TYPE.equals(contentType)
                 ? Optional.of(ZLinkStreamCodec.JSON)
                 : Optional.empty();
