@@ -421,13 +421,9 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                 String endpoint = "inproc://invalid-admission-" + java.util.UUID.randomUUID();
                 localRouter.bind(endpoint);
                 remoteRouter.connect(endpoint);
-                var invalid =
-                        new systems.zlink.framework.runtime.internal.service.ZLinkServiceWireCodec()
-                                .encode(
-                                        new systems.zlink.framework.runtime.internal.service
-                                                .ZLinkServiceWireFrame(
-                                                ServiceWireConstants.COMMAND_ADMIT, 0, List.of()))
-                                .getFirst();
+                var invalid = zlink.framework.service.v1.ServiceWireV1.ServiceRecord.newBuilder()
+                        .setAdmit(zlink.framework.service.v1.ServiceWireV1.Admit.getDefaultInstance())
+                        .build().toByteArray();
                 remotePort
                         .send(remoteRouter, localRid, List.of(invalid))
                         .toCompletableFuture()
