@@ -16,6 +16,7 @@ import systems.zlink.contracts.sockets.DealerSocket;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.runtime.internal.binding.spot.RecordKind;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
@@ -194,10 +195,8 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
             try (var message = Message.from(payload)) {
                 send(
                         source,
-                        List.of(
-                                wire.encodeChannelSendHeader("orders", 0),
-                                ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(
-                                        List.of(message))));
+                        ZLinkRouteMeshApplicationWire.bytes(
+                                ZLinkRouteMeshApplicationWire.channel("orders", null), List.of(message)));
             }
         }
 

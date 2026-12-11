@@ -12,6 +12,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ActorRef;
 
 import java.util.Arrays;
+import java.util.List;
 
 final class ZLinkServiceM6BActorCreateWireCodecTest {
     private final ZLinkServiceM6BWireCodec codec = new ZLinkServiceM6BWireCodec();
@@ -51,7 +52,7 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         1);
         var command =
                 new ZLinkServiceM6BWireCodec.ActorCreate(
-                        highBit,
+                        Long.MAX_VALUE,
                         highBit,
                         12,
                         RoutingId.from("source"),
@@ -62,6 +63,9 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         1_900_000_000_000L);
         assertEquals(
                 command, codec.decodeActorCreateHeader(codec.encodeActorCreateHeader(command)));
+        var overbound = new ZLinkServiceM6BWireCodec.ActorCreate(highBit, highBit, 12,
+                RoutingId.from("source"), highBit, "actor-1", "player", reservation, 1_900_000_000_000L);
+        assertThrows(ZLinkServiceWireException.class, () -> codec.encodeActorCreateHeader(overbound));
     }
 
     @Test
@@ -83,16 +87,18 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
 
         var restored =
                 codec.decodeCreationOperationTerminal(durable, "game", RoutingId.from("target"));
-        byte[] first = codec.encodeActorCreateReply(101, restored);
-        byte[] retry = codec.encodeActorCreateReply(202, restored);
+        var first = codec.encodeActorCreateReply(101, restored);
+        var retry = codec.encodeActorCreateReply(202, restored);
 
         assertNotEquals(
-                codec.decodeActorCreateReply(first, "game").correlation(),
-                codec.decodeActorCreateReply(retry, "game").correlation());
+                codec.decodeActorCreateReply(first, "game", RoutingId.from("target")).correlation(),
+                codec.decodeActorCreateReply(retry, "game", RoutingId.from("target")).correlation());
         assertEquals(
                 terminal.creation(),
-                codec.decodeActorCreateReply(first, "game").terminal().creation());
+                codec.decodeActorCreateReply(first, "game", RoutingId.from("target")).terminal().creation());
         assertArrayEquals(application, restored.applicationPayloadFrame());
+        assertArrayEquals(application,
+                codec.decodeActorCreateReply(first, "game", RoutingId.from("target")).terminal().applicationPayloadFrame());
         assertArrayEquals(durable, codec.encodeCreationOperationTerminal(restored));
     }
 
@@ -113,13 +119,13 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                                 ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED,
                                 new ActorRef("actor-1", 9, "game", RoutingId.from("target"))),
                         null);
-        byte[] reply = codec.encodeActorCreateReply(101, terminal);
+        byte[] reply = codec.encodeActorCreateReply(101, terminal).getFirst();
         ZLinkServiceWireException failure =
                 assertThrows(
                         ZLinkServiceWireException.class,
                         () ->
                                 codec.decodeActorCreateReply(
-                                        Arrays.copyOf(reply, reply.length - 1), "game"));
+                                        List.of(Arrays.copyOf(reply, reply.length - 1)), "game", RoutingId.from("target")));
         assertTrue(failure instanceof IllegalArgumentException);
     }
 
@@ -152,7 +158,7 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                                 103,
                                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
                                         107, 3, null, null)),
-                        "game");
+                        "game", RoutingId.from("target"));
         assertEquals(103, failed.correlation());
         assertEquals(107, failed.terminal().terminalResult());
         assertEquals(3, failed.terminal().failureCode());

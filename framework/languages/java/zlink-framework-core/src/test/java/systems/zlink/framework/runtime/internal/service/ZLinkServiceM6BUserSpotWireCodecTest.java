@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 final class ZLinkServiceM6BUserSpotWireCodecTest {
@@ -73,7 +74,7 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                         1);
         var create =
                 new ZLinkServiceM6BWireCodec.UserSpotCreate(
-                        highBit,
+                        Long.MAX_VALUE,
                         highBit,
                         13,
                         RoutingId.from("source"),
@@ -86,7 +87,7 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                 create, codec.decodeUserSpotCreateHeader(codec.encodeUserSpotCreateHeader(create)));
         var close =
                 new ZLinkServiceM6BWireCodec.UserSpotClose(
-                        highBit,
+                        Long.MAX_VALUE,
                         highBit,
                         23,
                         RoutingId.from("source"),
@@ -97,10 +98,22 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
         assertEquals(
                 close, codec.decodeUserSpotCloseHeader(codec.encodeUserSpotCloseHeader(close)));
         assertEquals(
-                highBit,
+                Long.MAX_VALUE,
                 codec.decodeUserSpotCreateReply(
-                                codec.encodeUserSpotCreateReply(highBit, 107, 33, null))
+                                codec.encodeUserSpotCreateReply(Long.MAX_VALUE, 107, 33, null))
                         .correlation());
+        var createWire = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(codec.encodeUserSpotCreateHeader(create)))
+                .toBuilder();
+        createWire.getUserSpotCreateBuilder().setCorrelation(highBit);
+        assertThrows(ZLinkServiceWireException.class,
+                () -> codec.decodeUserSpotCreateHeader(createWire.build().toByteArray()));
+        var closeWire = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(codec.encodeUserSpotCloseHeader(close)))
+                .toBuilder();
+        closeWire.getUserSpotCloseBuilder().setCorrelation(highBit);
+        assertThrows(ZLinkServiceWireException.class,
+                () -> codec.decodeUserSpotCloseHeader(closeWire.build().toByteArray()));
+        assertThrows(ZLinkServiceWireException.class,
+                () -> codec.encodeUserSpotCreateReply(highBit, 107, 33, null));
     }
 
     @Test
@@ -164,12 +177,11 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                 ZLinkServiceWireException.class,
                 () -> codec.decodeUserSpotCloseHeader(Arrays.copyOf(close, close.length - 1)));
 
-        byte[] wrongVersion = close.clone();
-        int versionOffset = 5 + 8 + 8 + 8 + 1 + "source".length() + 8;
-        wrongVersion[versionOffset] = 2;
+        var missingTarget = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(close)).toBuilder();
+        missingTarget.getUserSpotCloseBuilder().clearTarget();
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeUserSpotCloseHeader(wrongVersion));
+                () -> codec.decodeUserSpotCloseHeader(missingTarget.build().toByteArray()));
     }
 
     @Test
@@ -213,23 +225,11 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                 ZLinkServiceWireException.class,
                 () -> codec.encodeUserSpotCreateReply(8, 106, 99, null));
 
-        //  The decode side shares the same predicate: patch the failure-code
-        //  byte of a legal failed reply (107+33 vs 107+34 differ only there)
-        //  into the mismatched pair 107+18.
         byte[] legal = codec.encodeUserSpotCreateReply(9, 107, 33, null);
-        byte[] sibling = codec.encodeUserSpotCreateReply(9, 107, 34, null);
-        int failureOffset = -1;
-        for (int index = 0; index < legal.length; index++) {
-            if (legal[index] != sibling[index]) {
-                failureOffset = index;
-                break;
-            }
-        }
-        assertTrue(failureOffset >= 0);
-        byte[] mismatched = legal.clone();
-        mismatched[failureOffset] = 18;
-        assertThrows(
-                ZLinkServiceWireException.class, () -> codec.decodeUserSpotCreateReply(mismatched));
+        var mismatched = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(legal)).toBuilder();
+        mismatched.getReplyBuilder().setFailureCodeValue(19);
+        assertThrows(ZLinkServiceWireException.class,
+                () -> codec.decodeUserSpotCreateReply(mismatched.build().toByteArray()));
     }
 
     private static ZLinkServiceM6BWireCodec.ReservationFence reservation() {

@@ -23,7 +23,6 @@ final class ZLinkCompletionTerminalConformanceTest {
         assertEquals(128, fixture.path("limits").path("operationIdBits").asInt());
         assertEquals(64, fixture.path("limits").path("replyRouteIdBits").asInt());
 
-        ZLinkServiceM6BWireCodec codec = new ZLinkServiceM6BWireCodec();
         for (JsonNode operation : fixture.path("operations")) {
             long high = Long.parseUnsignedLong(operation.path("operationId").path("high").asText());
             long low = Long.parseUnsignedLong(operation.path("operationId").path("low").asText());
@@ -51,8 +50,10 @@ final class ZLinkCompletionTerminalConformanceTest {
                             high,
                             low,
                             replyRoute);
+            var record = ZLinkRouteMeshApplicationWire.instance(expected, null);
+            var parsed = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(record.toByteArray()));
             ZLinkServiceM6BWireCodec.InstanceSpotMessage decoded =
-                    codec.decodeInstanceSpotHeader(codec.encodeInstanceSpotHeader(expected));
+                    ZLinkRouteMeshApplicationWire.instance(parsed.getInstanceSpot());
             assertEquals(high, decoded.operationHigh());
             assertEquals(low, decoded.operationLow());
             assertEquals(replyRoute, decoded.replyRouteId());

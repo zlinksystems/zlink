@@ -793,7 +793,11 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     public CompletionStage<Void> handleSessionRelocationRoute(
             RoutingId transportSource, byte[] command44) {
         var codec = new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec();
-        var command = codec.decodeSessionRelocationRoute(command44);
+        return handleSessionRelocationRoute(transportSource, codec.decodeSessionRelocationRoute(command44));
+    }
+
+    public CompletionStage<Void> handleSessionRelocationRoute(RoutingId transportSource,
+            ZLinkServiceM6BWireCodec.SessionRelocationRoute command) {
         RoutingId expectedSource =
                 command.action()
                                 == systems.zlink.framework.runtime.internal.service
@@ -855,7 +859,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
      */
     public CompletionStage<byte[]> handleSessionRelocationSeal(
             RoutingId transportSource, byte[] command42) {
-        var traceEnabled = flow.begin(ZLinkMessageFlowOutcome.DROPPED) != null;
         var codec = new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec();
         systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
                         .SessionRelocationSeal
@@ -872,6 +875,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     failure);
             throw failure;
         }
+        return handleSessionRelocationSeal(transportSource, command);
+    }
+
+    public CompletionStage<byte[]> handleSessionRelocationSeal(
+            RoutingId transportSource, ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
+        var traceEnabled = flow.begin(ZLinkMessageFlowOutcome.DROPPED) != null;
+        var codec = new ZLinkServiceM6BWireCodec();
         var received = receiveSessionRelocationSeal(transportSource, command, codec);
         if (!traceEnabled) return received;
         return received.whenComplete(

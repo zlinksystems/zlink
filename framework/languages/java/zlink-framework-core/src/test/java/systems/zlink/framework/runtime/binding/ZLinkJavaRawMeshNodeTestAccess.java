@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.binding;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceSpotFollow;
@@ -86,12 +87,12 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
 
     public static List<byte[]> instanceSpotFollowFrames(
             InstanceSpotFollow original, SpotRouteFence target, List<Message> parts) {
-        return new ZLinkServiceM6BWireCodec()
-                .encodeInstanceSpotFollow(
-                        original,
-                        target,
-                        new byte[0],
-                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(parts));
+        var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts);
+        return ZLinkRouteMeshApplicationWire.bytes(
+                ZLinkRouteMeshApplicationWire.follow(original, target, new byte[0],
+                        zlink.framework.service.v1.ServiceWireV1.PayloadDescriptor.newBuilder()
+                                .setPacketName(payload.packetName()).setContentType(payload.contentType()).build()),
+                payload.payload());
     }
 
     public static CompletionStage<Void> sendFrames(

@@ -5,76 +5,50 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
+import zlink.framework.service.v1.ServiceWireV1;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
-import java.util.Arrays;
+import java.util.List;
 
 final class ColdActivationDeadlineProbeTest {
     @Test
-    void targetAcceptsCanonicalColdActivationDeadline() throws Exception {
+    void targetAcceptsCanonicalColdActivationDeadline() {
         long deadline = System.currentTimeMillis() + 1000;
-        byte[] cold =
-                ServiceWireCodec.encodeInstanceRouteV1(
-                        new ServiceWireCodec.InstanceRouteV1ColdActivation(
-                                ServiceWireCodec.InstanceRouteKind.COLD_ACTIVATION,
-                                new ServiceWireCodec.Rid(RoutingId.from("owner").toBytes()),
-                                new ServiceWireCodec.NonzeroU64(1),
-                                new ServiceWireCodec.Text8("spot"),
-                                new ServiceWireCodec.Text8("mesh"),
-                                new ServiceWireCodec.Text8("type"),
-                                new ServiceWireCodec.Text8("descriptor"),
-                                new ServiceWireCodec.NonzeroU64(deadline)),
-                        null);
-        assertEquals(
-                deadline,
-                assertInstanceOf(
-                                ServiceWireCodec.InstanceRouteV1ColdActivation.class,
-                                ServiceWireCodec.decodeInstanceRouteV1(cold, null))
-                        .deadlineUnixMs()
-                        .value());
-        var codec = new ZLinkServiceM6BWireCodec();
-        byte[] ready =
-                codec.encodeInstanceSpotHeader(
-                        new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                                0,
-                                new ZLinkServiceM6BWireCodec.InstanceRouteFence(
-                                        RoutingId.from("owner"),
-                                        1,
-                                        "spot",
-                                        1,
-                                        "owner",
-                                        1,
-                                        1,
-                                        "version"),
-                                true,
-                                1,
-                                RoutingId.from("source"),
-                                null,
-                                true,
-                                1,
-                                1,
-                                1L));
-        int oldRouteEnd = 8 + Short.toUnsignedInt(ByteBuffer.wrap(ready, 6, 2).getShort());
-        var header = new ByteArrayOutputStream();
-        header.write(ready, 0, 5);
-        header.write(cold);
-        header.write(ready, oldRouteEnd, ready.length - oldRouteEnd);
-        assertDoesNotThrow(
-                () -> codec.decodeInstanceSpotHeader(header.toByteArray()),
-                "target decoder must accept canonical route kind 2 carrying the activation deadline");
-        var request = codec.decodeInstanceSpotHeader(header.toByteArray());
-        assertArrayEquals(header.toByteArray(), codec.encodeInstanceSpotHeader(request));
-        byte[] send = Arrays.copyOf(header.toByteArray(), header.size() - Long.BYTES);
-        send[send.length - 17] = 1;
-        var decodedSend = codec.decodeInstanceSpotHeader(send);
-        assertFalse(decodedSend.request());
-        assertEquals(1, decodedSend.operationHigh());
-        assertEquals(1, decodedSend.operationLow());
-        Arrays.fill(send, send.length - 16, send.length, (byte) 0);
-        assertThrows(
-                ZLinkServiceWireException.class,
-                () -> codec.decodeInstanceSpotHeader(send),
-                "cold send must retain a nonzero operation identity");
+        var cold = new ZLinkServiceM6BWireCodec.InstanceColdActivation(
+                RoutingId.from("owner"), 1, "spot", "mesh", "type", "descriptor", deadline);
+        var request = new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
+                0, cold, true, 1, RoutingId.from("source"), null, true, 1, 1, 1L);
+        try (var payload = Message.from("{}")) {
+            var frames = ZLinkRouteMeshApplicationWire.bytes(
+                    ZLinkRouteMeshApplicationWire.instance(request, new byte[0]), List.of(payload));
+            var record = assertDoesNotThrow(() -> read(frames.getFirst(), frames.get(1).length),
+                    "target decoder must accept canonical route case 2 carrying the activation deadline");
+            assertEquals(deadline, record.getInstanceSpot().getRoute().getCase2().getDeadlineUnixMs());
+            var decodedRequest = ZLinkRouteMeshApplicationWire.instance(record.getInstanceSpot());
+            assertArrayEquals(frames.getFirst(),
+                    ZLinkRouteMeshApplicationWire.instance(decodedRequest, new byte[0]).toByteArray());
+
+            var send = record.getInstanceSpot().toBuilder()
+                    .setOperationKind(ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND)
+                    .clearReplyRoute();
+            var sendRecord = record.toBuilder().setInstanceSpot(send).build();
+            var decodedSend = ZLinkRouteMeshApplicationWire.instance(
+                    read(sendRecord.toByteArray(), frames.get(1).length).getInstanceSpot());
+            assertFalse(decodedSend.request());
+            assertEquals(1, decodedSend.operationHigh());
+            assertEquals(1, decodedSend.operationLow());
+
+            send.setOperation(ServiceWireV1.OperationId.getDefaultInstance());
+            byte[] invalid = record.toBuilder().setInstanceSpot(send).build().toByteArray();
+            assertThrows(ZLinkServiceWireException.class, () -> read(invalid, frames.get(1).length),
+                    "cold send must retain a nonzero operation identity");
+        }
+    }
+
+    private static ServiceWireV1.ServiceRecord read(byte[] bytes, int payloadLength) {
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(bytes));
+        ZLinkServiceM6AWireCodec.validateRecord(record, 2, payloadLength);
+        return record;
     }
 }
