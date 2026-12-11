@@ -139,6 +139,11 @@ public sealed partial class BoundSessionSendIngressTests
                 advertised,
                 lifecycleGeneration: 11
             );
+            // The raw side finished its handshake; the node must have admitted it too
+            // before the node can send to it.
+            using var admitted = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (node.Status().AdmittedPeerCount < 1)
+                await Task.Delay(10, admitted.Token);
             return new RawIngressFixture(context, node, raw, monitor, completion, rawRid);
         }
 
