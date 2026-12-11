@@ -78,8 +78,8 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
             PerCallAllocation.MinWindow(
                 () =>
                 {
-                    using var head = Message.From(ZLinkServiceWireCodec.EncodeApplicationRecord(
-                        command, correlation, channel, null, 1));
+                    using var head = ZLinkServiceWireCodec.EncodeNativeApplicationHead(
+                        command, correlation, channel, null, 1);
                 },
                 WindowCalls,
                 warmup: Iterations
@@ -95,8 +95,7 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
             PerCallAllocation.MinWindow(
                 () =>
                 {
-                    using var head = Message.From(ZLinkServiceWireCodec.EncodeInstanceSpotReply(
-                        1, RequestResult.Ok, 0, null, Pb.MeshOperationKind.NodeRequest));
+                    using var head = ZLinkServiceWireCodec.EncodeNativeApplicationReply(1, null);
                 },
                 WindowCalls,
                 warmup: Iterations

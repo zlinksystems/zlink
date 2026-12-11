@@ -124,7 +124,7 @@ internal static class ZLinkClientServerControlProtocol
     )
     {
         record = null;
-        if (parts.Count == 0 || parts[0].Size > ServiceWireValidator.BOUNDS.descriptorEnvelopeBytes)
+        if (parts.Count == 0 || parts[0].Size is 0 or > ServiceWireValidator.BOUNDS.descriptorEnvelopeBytes)
             return false;
         return ZLinkServiceWireCodec.TryDecodeServiceRecord(
             parts[0].AsReadOnlySpan(), parts.Count, out record, out _

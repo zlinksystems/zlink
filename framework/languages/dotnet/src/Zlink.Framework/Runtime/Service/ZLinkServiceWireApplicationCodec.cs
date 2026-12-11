@@ -9,54 +9,118 @@ namespace Zlink.Framework.Runtime.Service;
 
 internal static partial class ZLinkServiceWireCodec
 {
+    [ThreadStatic]
+    private static ApplicationHeadWriter? _applicationHeadWriter;
+
     internal static byte[] EncodeApplicationRecord(
         Command command, ulong correlation, string? channel, Pb.MetadataFrame? metadata, long payloadBytes
-    )
-    {
-        var descriptor = FrameworkMultipartDescriptor();
-        var wire = command switch
-        {
-            Command.NodeSend => new Pb.ServiceRecord
-            {
-                NodeSend = new()
-                {
-                    Metadata = metadata,
-                    PayloadDescriptor = descriptor,
-                },
-            },
-            Command.NodeRequest => new Pb.ServiceRecord
-            {
-                NodeRequest = new()
-                {
-                    Correlation = correlation,
-                    Metadata = metadata,
-                    PayloadDescriptor = descriptor,
-                },
-            },
-            Command.ChannelSend => new Pb.ServiceRecord
-            {
-                ChannelSend = new() { ChannelName = channel!, PayloadDescriptor = descriptor },
-            },
-            Command.ChannelRequest => new Pb.ServiceRecord
-            {
-                ChannelRequest = new()
-                {
-                    Correlation = correlation, ChannelName = channel!, PayloadDescriptor = descriptor,
-                },
-            },
-            _ => throw new ArgumentOutOfRangeException(nameof(command)),
-        };
-        return EncodeApplicationRecord(wire, payloadBytes);
-    }
+    ) => WriteApplicationHead(command, correlation, channel, metadata, payloadBytes, WriteServiceHeadBytes);
+
+    internal static Message EncodeNativeApplicationHead(
+        Command command, ulong correlation, string? channel, Pb.MetadataFrame? metadata, long payloadBytes
+    ) => WriteApplicationHead(command, correlation, channel, metadata, payloadBytes, WriteNativeServiceHead);
+
+    private static T WriteApplicationHead<T>(
+        Command command, ulong correlation, string? channel, Pb.MetadataFrame? metadata, long payloadBytes,
+        Func<Pb.ServiceRecord, T> write
+    ) => (_applicationHeadWriter ??= new()).Write(command, correlation, channel, metadata, payloadBytes, write);
 
     internal static byte[] EncodeApplicationRecord(Pb.ServiceRecord wire, long payloadBytes)
+    {
+        ValidateApplicationRecord(wire, payloadBytes);
+        return WriteServiceHeadBytes(wire);
+    }
+
+    private static void ValidateApplicationRecord(Pb.ServiceRecord wire, long payloadBytes)
     {
         var context = new ValidatorContext { FrameCount = 2, PayloadBytes = payloadBytes };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
             throw new ArgumentException($"Invalid application record at {error.Field} ({error.Rule}).");
+    }
+
+    private static byte[] WriteServiceHeadBytes(Pb.ServiceRecord wire)
+    {
         var encoded = new byte[wire.CalculateSize()];
         wire.WriteTo(encoded.AsSpan());
         return encoded;
+    }
+
+    private static Message WriteNativeServiceHead(Pb.ServiceRecord wire)
+    {
+        var encoded = Message.Allocate(wire.CalculateSize());
+        try
+        {
+            wire.WriteTo(encoded.AsSpan());
+            return encoded;
+        }
+        catch
+        {
+            encoded.Dispose();
+            throw;
+        }
+    }
+
+    // Generated messages are scratch for synchronous validation and writing.
+    // Only the encoded head crosses the call boundary.
+    private sealed class ApplicationHeadWriter
+    {
+        private readonly Pb.ServiceRecord _wire = new();
+        private readonly Pb.NodeSend _nodeSend;
+        private readonly Pb.NodeRequest _nodeRequest;
+        private readonly Pb.ChannelSend _channelSend;
+        private readonly Pb.ChannelRequest _channelRequest;
+
+        internal ApplicationHeadWriter()
+        {
+            var descriptor = FrameworkMultipartDescriptor();
+            _nodeSend = new() { PayloadDescriptor = descriptor };
+            _nodeRequest = new() { PayloadDescriptor = descriptor };
+            _channelSend = new() { PayloadDescriptor = descriptor };
+            _channelRequest = new() { PayloadDescriptor = descriptor };
+        }
+
+        internal T Write<T>(
+            Command command, ulong correlation, string? channel, Pb.MetadataFrame? metadata, long payloadBytes,
+            Func<Pb.ServiceRecord, T> write
+        )
+        {
+            switch (command)
+            {
+                case Command.NodeSend:
+                    _nodeSend.Metadata = metadata;
+                    _wire.NodeSend = _nodeSend;
+                    break;
+                case Command.NodeRequest:
+                    _nodeRequest.Correlation = correlation;
+                    _nodeRequest.Metadata = metadata;
+                    _wire.NodeRequest = _nodeRequest;
+                    break;
+                case Command.ChannelSend:
+                    _channelSend.ChannelName = channel!;
+                    _wire.ChannelSend = _channelSend;
+                    break;
+                case Command.ChannelRequest:
+                    _channelRequest.Correlation = correlation;
+                    _channelRequest.ChannelName = channel!;
+                    _wire.ChannelRequest = _channelRequest;
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(command));
+            }
+
+            try
+            {
+                ValidateApplicationRecord(_wire, payloadBytes);
+                return write(_wire);
+            }
+            finally
+            {
+                _nodeSend.Metadata = null;
+                _nodeRequest.Metadata = null;
+                _channelSend.ChannelName = string.Empty;
+                _channelRequest.ChannelName = string.Empty;
+            }
+        }
     }
 
     internal static byte[] EncodeLogicalMulticastRecord(
