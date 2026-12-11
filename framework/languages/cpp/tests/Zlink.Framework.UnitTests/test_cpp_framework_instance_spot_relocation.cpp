@@ -129,7 +129,7 @@ void check_codec (test_context_t &test, bool request)
     test.require (decoded.application && decoded.application->packet_name () == "room-packet"
                     && decoded.application->payload_bytes () == std::vector<std::uint8_t>{3, 5, 8},
                   "kind 14 codec must project the Java application envelope");
-    test.require (wire::encode_frozen_record (decoded) == bytes,
+    test.require (::zlink::framework::tests::encode_saved_turn_fixture (decoded) == bytes,
                   "kind 14 canonical encode must preserve the protobuf fixture bytes");
     test.require (decoded.instance_route && decoded.instance_route->source_node_generation == 7
                     && decoded.instance_route->target.target_node_routing_id
@@ -152,12 +152,12 @@ void check_codec (test_context_t &test, bool request)
         typed.reply_route_id = decoded.reply_route_id;
         typed.body = wire::frozen_instance_spot_application_body_t{*decoded.instance_route, request,
                                                                    *decoded.application};
-        test.require (wire::encode_frozen_application_record (typed) == decoded,
+        test.require (::zlink::framework::tests::make_saved_application_fixture (typed) == decoded,
                       "typed kind 14 writer must reproduce the protobuf fixture bytes");
 
         const auto require_writer_rejected = [&] (auto invalid, const char *description) {
             try {
-                (void) wire::encode_frozen_application_record (std::move (invalid));
+                (void) ::zlink::framework::tests::make_saved_application_fixture (std::move (invalid));
                 test.require (false, description);
             }
             catch (const wire::service_wire_error_t &) {
@@ -268,11 +268,13 @@ void check_codec (test_context_t &test, bool request)
 void check_boundary_values (test_context_t &test)
 {
     wire::relocation_data_t boundary_record;
-    boundary_record.record = wire::decode_frozen_record (instance_saved_turn (false));
+    const auto saved = instance_saved_turn (false);
+    boundary_record.record = wire::decode_frozen_record (saved);
     stateful::relocation_boundary_checksum_t boundary_checksum;
     boundary_checksum.add (boundary_record);
-    // CRC-32C of the FrozenRecord protobuf in saved_turn_hex[0], excluding framing and payload.
-    test.require (boundary_checksum.value () == 0xf90bea10,
+    const auto expected = fw::tests::reference_boundary_crc32c (
+      fw::tests::saved_turn_record_bytes (saved));
+    test.require (boundary_checksum.value () == expected,
                   "cutover checksum must cover only the frozen record bytes");
     test.require (stateful::first_target_attempt_generation == 1,
                   "the first target attempt must use generation one");
@@ -337,7 +339,8 @@ void test_instance_spot_relocation (test_context_t &test)
           "target", mesh::service_mailbox_domain_t::infrastructure,
           fw::detail::backend::materialize_binding_parts (std::move (frames)), sender,
           std::nullopt, generation);
-        auto control = wire::relocation_service_record (header, &mailbox.parts ().at (1));
+        auto control = wire::relocation_service_record (
+          header, wire::message_bytes (mailbox.parts ().front ()), &mailbox.parts ().at (1));
         const auto &data_record = std::get<wire::relocation_data_t> (control);
         test.require (data_record.record.application->payload_view ().data ()
                         == wire::message_bytes (mailbox.parts ().at (1)).data (),
@@ -396,8 +399,8 @@ void test_instance_spot_relocation (test_context_t &test)
     test.require (receive (data) == replay_result::stale_fence,
                   "Command 31 must reject a different Spot incarnation");
     test.require (staged.size () == 2
-                    && wire::encode_frozen_record (staged[0]) == instance_saved_turn (false)
-                    && wire::encode_frozen_record (staged[1]) == instance_saved_turn (true),
+                    && ::zlink::framework::tests::encode_saved_turn_fixture (staged[0]) == instance_saved_turn (false)
+                    && ::zlink::framework::tests::encode_saved_turn_fixture (staged[1]) == instance_saved_turn (true),
                   "only the ordered pair of matching records may enter the boundary batch");
 
     unsigned replies = 0;
@@ -477,7 +480,7 @@ void test_handoff_native_reply (test_context_t &test)
     }
     const auto &restored = record->payload ();
     test.require (restored && restored->frozen_record
-                    && wire::encode_frozen_record (*restored->frozen_record) == canonical,
+                    && ::zlink::framework::tests::encode_saved_turn_fixture (*restored->frozen_record) == canonical,
                   "preparing a dispatch invocation must preserve the accepted wire record");
 }
 
@@ -776,7 +779,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
         route.target.owner_lease_generation =
           static_cast<std::uint64_t> (target_lease.lease_generation);
         route.target.store_version = original.ready.store_version;
-        return wire::encode_frozen_application_record (
+        return ::zlink::framework::tests::make_saved_application_fixture (
           {.kind = golden.kind,
            .source_kind = golden.source_kind,
            .source = sender,

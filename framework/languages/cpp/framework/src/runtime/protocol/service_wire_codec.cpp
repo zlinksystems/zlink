@@ -10,10 +10,11 @@
 
 #include "service_wire_validator.generated.hpp"
 
-#include <zlink/framework/detail/crc32c.hpp>
 #include <zlink/framework/detail/utf8.hpp>
 
 #include <google/protobuf/arena.h>
+#include <google/protobuf/io/coded_stream.h>
+#include <google/protobuf/wire_format_lite.h>
 
 #include <algorithm>
 #include <array>
@@ -476,11 +477,6 @@ decode_relocation_completion_reply (std::span<const std::byte> bytes)
                        std::vector<std::uint8_t> (body->begin (), body->end ()));
     }
     return {std::move (relay), std::move (reply)};
-}
-
-std::uint32_t relocation_checksum_crc32c (std::span<const std::uint8_t> payload) noexcept
-{
-    return zlink::framework::detail::crc32c (payload);
 }
 
 std::optional<frozen_target_identity_t>
@@ -1257,14 +1253,6 @@ application_payload_t::multipart_t retain_application_parts (zlink::message_t &&
 }
 
 } // namespace
-
-application_payload_t::multipart_t decode_application_parts (zlink::message_t &&bytes,
-                                                             bool capture_flow)
-{
-    return retain_application_parts (std::move (bytes), [capture_flow] (auto data, auto retain) {
-        return decode_application_parts_with (data, capture_flow, retain);
-    });
-}
 
 application_payload_t::multipart_t decode_service_multipart (zlink::message_t &&bytes)
 {
@@ -2052,7 +2040,10 @@ std::vector<std::uint8_t> encode_route_mesh_reply (
   command request, const reply_header_t &header, const application_payload_t *application,
   std::optional<std::size_t> payload_size)
 {
-    alignas (std::max_align_t) std::array<char, 512> arena_buffer;
+    // Initial scratch for the ServiceRecord, reply status and optional descriptor.
+    // Protobuf can allocate more space for larger replies.
+    constexpr std::size_t reply_arena_initial_block_bytes = 512;
+    alignas (std::max_align_t) std::array<char, reply_arena_initial_block_bytes> arena_buffer;
     google::protobuf::Arena arena (arena_buffer.data (), arena_buffer.size ());
     auto &record = *google::protobuf::Arena::CreateMessage<pb::ServiceRecord> (&arena);
     auto &reply = *record.mutable_reply ();
@@ -2549,21 +2540,12 @@ session_relocation_route_t decode_session_relocation_route (std::span<const std:
       read_service_control (bytes, command::sessionRelocationRoute).session_relocation_route ());
 }
 
-std::vector<std::uint8_t> encode_reply_relay (const reply_relay_t &record)
+namespace
 {
-    auto frames = encode_reply_relay_service_record (record, nullptr);
-    return std::move (frames.front ());
-}
-
-reply_relay_t decode_reply_relay (std::span<const std::uint8_t> bytes)
+std::size_t write_reply_relay_record (const reply_relay_t &value,
+                                     const application_payload_t *payload,
+                                     pb::ServiceRecord &record)
 {
-    return read_reply_relay (read_service_control (bytes, command::replyRelay).reply_relay ());
-}
-
-std::vector<std::vector<std::uint8_t>> encode_reply_relay_service_record (
-  const reply_relay_t &value, const application_payload_t *payload)
-{
-    pb::ServiceRecord record;
     auto &relay = *record.mutable_reply_relay ();
     relay.mutable_operation ()->set_high (value.operation.high);
     relay.mutable_operation ()->set_low (value.operation.low);
@@ -2579,15 +2561,42 @@ std::vector<std::vector<std::uint8_t>> encode_reply_relay_service_record (
     if (value.failure_code != framework_error_code::none)
         relay.set_failure_code (static_cast<pb::FrameworkErrorCode> (
           static_cast<std::uint32_t> (value.failure_code) + 1));
-    if (!payload)
-        return {serialize_service_record (record)};
-    auto &descriptor = *relay.mutable_payload_descriptor ();
-    descriptor.set_packet_name (payload->packet_name ());
-    descriptor.set_content_type (payload->content_type ());
-    auto body = encode_raw_application_payload (*payload);
-    validate_service_record (record, 2, body.size ());
-    auto head = record.SerializeAsString ();
-    return {{head.begin (), head.end ()}, std::move (body)};
+    std::optional<std::size_t> body_size;
+    if (payload) {
+        auto &descriptor = *relay.mutable_payload_descriptor ();
+        descriptor.set_packet_name (payload->packet_name ());
+        descriptor.set_content_type (payload->content_type ());
+        body_size = application_body_size (*payload);
+    }
+    validate_service_record (record, payload ? 2 : 1, body_size);
+    return body_size.value_or (0);
+}
+} // namespace
+
+std::size_t reply_relay_wire_size (const reply_relay_t &value,
+                                  const application_payload_t *payload)
+{
+    pb::ServiceRecord record;
+    const auto body_size = write_reply_relay_record (value, payload, record);
+    return record.ByteSizeLong () + body_size;
+}
+
+std::vector<std::vector<std::uint8_t>> encode_reply_relay_service_record (
+  const reply_relay_t &value, const application_payload_t *payload)
+{
+    pb::ServiceRecord record;
+    const auto body_size = write_reply_relay_record (value, payload, record);
+    std::vector<std::vector<std::uint8_t>> frames;
+    frames.reserve (payload ? 2 : 1);
+    frames.emplace_back (record.ByteSizeLong ());
+    if (!record.SerializeToArray (frames.front ().data (), static_cast<int> (frames.front ().size ())))
+        throw service_wire_error_t ("cannot serialize ReplyRelay");
+    if (payload) {
+        auto body = allocate_wire_buffer<std::vector<std::uint8_t>> (body_size);
+        append_application_body (body, *payload);
+        frames.push_back (std::move (body));
+    }
+    return frames;
 }
 
 reply_relay_t read_reply_relay (const pb::ReplyRelay &record)
@@ -2708,7 +2717,34 @@ encode_relocation_service_frames (const relocation_control_t &control)
     return frames;
 }
 
+namespace
+{
+template <class Visit>
+void visit_relocation_wire_field (std::span<const std::uint8_t> bytes, int field, Visit visit)
+{
+    using google::protobuf::internal::WireFormatLite;
+    google::protobuf::io::CodedInputStream input (bytes.data (), static_cast<int> (bytes.size ()));
+    const auto wanted = WireFormatLite::MakeTag (field, WireFormatLite::WIRETYPE_LENGTH_DELIMITED);
+    while (static_cast<std::size_t> (input.CurrentPosition ()) < bytes.size ()) {
+        const auto tag = input.ReadTag ();
+        if (tag != wanted) {
+            if (tag == 0 || !WireFormatLite::SkipField (&input, tag))
+                throw service_wire_error_t ("invalid relocation wire field");
+            continue;
+        }
+        int size = 0;
+        if (!input.ReadVarintSizeAsInt (&size))
+            throw service_wire_error_t ("invalid relocation wire field length");
+        const auto offset = static_cast<std::size_t> (input.CurrentPosition ());
+        if (static_cast<std::size_t> (size) > bytes.size () - offset || !input.Skip (size))
+            throw service_wire_error_t ("truncated relocation wire field");
+        visit (bytes.subspan (offset, static_cast<std::size_t> (size)));
+    }
+}
+} // namespace
+
 relocation_control_t relocation_service_record (const pb::ServiceRecord &record,
+                                                 std::span<const std::uint8_t> received_head,
                                                  const zlink::message_t *payload)
 {
     switch (record.command_case ()) {
@@ -2745,6 +2781,17 @@ relocation_control_t relocation_service_record (const pb::ServiceRecord &record,
             const auto &source = record.relocation_data ();
             auto value = read_relocation_identity<relocation_data_t> (source);
             value.record = read_frozen_service_record (source.record (), {}, nullptr, payload);
+            // Relocation cutover covers the FrozenRecord field bodies as received.
+            visit_relocation_wire_field (
+              received_head, pb::ServiceRecord::kRelocationDataFieldNumber, [&] (auto data) {
+                  visit_relocation_wire_field (
+                    data, pb::RelocationData::kRecordFieldNumber, [&] (auto frozen) {
+                        value.received_frozen_bytes.insert (value.received_frozen_bytes.end (),
+                                                            frozen.begin (), frozen.end ());
+                    });
+              });
+            if (value.received_frozen_bytes.empty ())
+                throw service_wire_error_t ("relocation data is missing its wire FrozenRecord");
             return value;
         }
         case pb::ServiceRecord::kRelocationState: {
@@ -2768,7 +2815,7 @@ relocation_control_t decode_relocation_service_reply (std::span<const std::uint8
             && record.command_case () != pb::ServiceRecord::kRelocationFailed))
         throw service_wire_error_t ("expected relocation prepare reply");
     validate_service_record (record, frame_count);
-    return relocation_service_record (record);
+    return relocation_service_record (record, head);
 }
 
 std::vector<std::uint8_t>

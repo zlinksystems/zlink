@@ -38,7 +38,8 @@ namespace zlink::framework::runtime::foundation
 result_t<zlink::message_t> completion_sink_t::take_frame (operation_terminal_t &terminal,
                                                         completion_payload_t payload)
 {
-    if (payload.reply_status () || payload.application) {
+    if (terminal == operation_terminal_t::completed
+        && (payload.reply_status () || payload.application)) {
         terminal = operation_terminal_t::protocol_error;
         return result_t<zlink::message_t>::failure (
           framework_error_kind_t::protocol_error, "Typed reply delivered to a frame-only completion");
