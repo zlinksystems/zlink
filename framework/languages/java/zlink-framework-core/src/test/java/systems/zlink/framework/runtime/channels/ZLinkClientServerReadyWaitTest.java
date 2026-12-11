@@ -437,14 +437,10 @@ final class ZLinkClientServerReadyWaitTest {
                                             case "request" -> {
                                                 @SuppressWarnings("unchecked")
                                                 List<Message> parts = (List<Message>) args[0];
-                                                if (ZLinkClientServerServiceWire.isControlFrame(
-                                                        parts.getFirst().toByteArray())) {
+                                                if (parts.size() == 1) {
                                                     assertInstanceOf(
-                                                            ZLinkClientServerServiceWire.Hello
-                                                                    .class,
-                                                            ZLinkClientServerServiceWire.decode(
-                                                                    parts.getFirst()
-                                                                            .toByteArray()));
+                                                            ZLinkClientServerServiceWire.Hello.class,
+                                                            ZLinkClientServerServiceWire.decode(parts));
                                                     assertEquals(channelTimeout, args[1]);
                                                     if (helloRequests.incrementAndGet() == 1) {
                                                         yield admission;
