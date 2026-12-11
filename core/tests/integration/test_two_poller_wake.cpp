@@ -576,6 +576,8 @@ void test_router_two_poller_pollin_wake ()
 #if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD && defined ZLINK_POLL_BASED_ON_POLL
 using zlink::poller_test_phase_t;
 
+const std::chrono::milliseconds primary_wake_timeout (500 * ZLINK_TEST_TIMEOUT_SCALE);
+
 struct wake_barrier_t
 {
     std::promise<void> arrived;
@@ -651,6 +653,7 @@ void open_primary_wake_fixture (int socket_type_, void *&sender_, void *&receive
     TEST_ASSERT_EQUAL_INT (0, zlink_poller_wait (poller_, &event, 1, 0, NULL));
 }
 
+// 회귀 방지(수정 전 실패를 결정적으로 재현하지 않음)
 void test_primary_ack_wake_interleavings ()
 {
     void *sender;
@@ -706,7 +709,7 @@ void test_primary_ack_wake_interleavings ()
             producer.barrier.release.set_value ();
             const bool sent = send.get ();
             consumer.barrier.release.set_value ();
-            const bool promptly_ready = wait.wait_for (std::chrono::milliseconds (500))
+            const bool promptly_ready = wait.wait_for (primary_wake_timeout)
                                         == std::future_status::ready;
             const int count = wait.get ();
             const bool received = count == 1 && event.events == ZLINK_POLLIN
@@ -734,6 +737,9 @@ void test_primary_ack_wake_interleavings ()
     TEST_ASSERT_TRUE_MESSAGE (failure.empty (), failure.c_str ());
 }
 
+// Queue the payload's read activation behind two full batches of commands.
+// A zero-timeout wait takes one batch before ACK and one after it, then returns.
+// Inspect the primary fd before another precheck can consume the activation.
 void test_primary_ack_rearms_after_command_batch_limit ()
 {
     void *sender;
@@ -745,13 +751,24 @@ void test_primary_ack_rearms_after_command_batch_limit ()
     zlink::command_t command = {};
     command.destination = socket;
     command.type = zlink::command_t::request_completion;
-    // First scan and the first post-ACK scan each exhaust one full batch.
     for (int i = 0; i < 2 * zlink::inbound_poll_rate; ++i)
         mailbox->send (command);
     const std::string payload = payload_for ("batch-limit", 0);
     TEST_ASSERT_TRUE (send_message (sender, payload));
     zlink_poller_event_t event = {};
+    struct pollfd fd = {mailbox->get_fd (), POLLIN, 0};
+    bool primary_acked = false;
+    zlink::test_set_poller_hook (
+      [] (poller_test_phase_t phase_, zlink::fd_t, void *data_) {
+          if (phase_ == poller_test_phase_t::after_primary_ack)
+              *static_cast<bool *> (data_) = true;
+      },
+      &primary_acked);
     const auto begin = std::chrono::steady_clock::now ();
+    const int initial_count = zlink_poller_wait (poller, &event, 1, 0, NULL);
+    const int readable_after_ack = poll (&fd, 1, 0);
+    zlink::test_set_poller_hook (NULL, NULL);
+
     const int count = zlink_poller_wait (poller, &event, 1, receive_wait_timeout_ms, NULL);
     const auto elapsed = std::chrono::steady_clock::now () - begin;
 
@@ -759,10 +776,14 @@ void test_primary_ack_rearms_after_command_batch_limit ()
     const bool received = receive_message (receiver, false, payload);
     test_context_socket_close_zero_linger (sender);
     test_context_socket_close_zero_linger (receiver);
+    TEST_ASSERT_EQUAL_INT (0, initial_count);
+    TEST_ASSERT_TRUE (primary_acked);
+    TEST_ASSERT_EQUAL_INT_MESSAGE (1, readable_after_ack, "primary mailbox was not re-signaled");
+    TEST_ASSERT_BITS_HIGH (POLLIN, fd.revents);
     TEST_ASSERT_EQUAL_INT (1, count);
     TEST_ASSERT_EQUAL_INT (ZLINK_POLLIN, event.events);
     TEST_ASSERT_TRUE (received);
-    TEST_ASSERT_TRUE (elapsed < std::chrono::milliseconds (500));
+    TEST_ASSERT_TRUE (elapsed < primary_wake_timeout);
 }
 
 void test_events_keeps_registered_primary_readable ()
