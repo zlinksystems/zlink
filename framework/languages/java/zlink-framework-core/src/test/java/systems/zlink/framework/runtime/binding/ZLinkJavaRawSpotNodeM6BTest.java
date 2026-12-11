@@ -3155,6 +3155,75 @@ final class ZLinkJavaRawSpotNodeM6BTest {
     }
 
     @Test
+    void followedBoundActorSendUsesCurrentBindingInsteadOfIngressOwner() throws Exception {
+        try (var context = Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            node.setRoutingId(RoutingId.from("follow-target"));
+            node.setBind("inproc://follow-target-" + System.nanoTime());
+            node.start();
+            var target = (ZLinkJavaRawSpotNode) node.spotNode();
+            ZLinkBackendActorRef actor;
+            try (Message create = Message.from("create")) {
+                actor = target.createActor("follow-actor", create);
+            }
+            target.rememberActorAuthority(actor, 41, 1, target.localNodeGeneration());
+            var route = new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                    actor, node.lifecycleGeneration(), 41, 1);
+            var session = RoutingId.from("follow-session");
+            assertTrue(acceptRemoteStreamBinding(target, RoutingId.from("session-owner"), 11,
+                    new ZLinkServiceM6BWireCodec.BoundSessionBind(1, route, session, true, 7)));
+            var relay = new ZLinkInternalMeshNode.PeerAuthorityFence(
+                    RoutingId.from("previous-actor-owner"), 23, "previous-owner", 1);
+            var delivered = new CompletableFuture<String>();
+            var deliveries = new AtomicInteger();
+            target.entrySpot().onDispatchEvent(info -> {
+                if (info.event() != ZLinkBackendSpotDispatchEvent.ACTOR_READABLE) return;
+                try {
+                    deliveries.incrementAndGet();
+                    delivered.complete(new String(
+                            info.actorMessages().getLast().message().toByteArray(), StandardCharsets.UTF_8));
+                } finally {
+                    info.actorMessages().forEach(ZLinkBackendActorReceived::close);
+                }
+            });
+            var current = new ZLinkServiceM6BWireCodec.BoundSessionTail(session, 7, 1);
+            try (var direct = Message.from("direct from wrong owner")) {
+                assertFalse(target.enqueueRemoteActor(relay, new ZLinkServiceM6BWireCodec.ActorMessage(
+                        false, null, 0, 0, 0, null, route, current),
+                        () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {1}),
+                        List.of(direct), null, null, null));
+            }
+            var failure = new CompletableFuture<Throwable>();
+            var follow = new ZLinkServiceM6BWireCodec.ActorMessage(
+                    false, null, 0, 0, 1, null, route, current);
+            try (var payload = Message.from("followed payload")) {
+                assertTrue(target.enqueueRemoteActor(relay, follow,
+                        () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {2}),
+                        List.of(payload), null, null, failure::complete));
+                assertEquals("followed payload", delivered.get(1, TimeUnit.SECONDS));
+            }
+            assertFalse(failure.isDone());
+
+            var mismatches = List.of(
+                    new ZLinkServiceM6BWireCodec.BoundSessionTail(session, 8, 2),
+                    new ZLinkServiceM6BWireCodec.BoundSessionTail(RoutingId.from("old-session"), 7, 2));
+            for (var mismatch : mismatches) {
+                var rejected = new CompletableFuture<Throwable>();
+                try (var payload = Message.from("stale binding")) {
+                    assertTrue(target.enqueueRemoteActor(relay,
+                            new ZLinkServiceM6BWireCodec.ActorMessage(
+                                    false, null, 0, 0, 1, null, route, mismatch),
+                            () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {3}),
+                            List.of(payload), null, null, rejected::complete));
+                }
+                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        assertInstanceOf(ZLinkFrameworkException.class, rejected.getNow(null)).kind());
+            }
+            assertEquals(1, deliveries.get());
+        }
+    }
+
+    @Test
     void duplicateBindCallbackAcceptsRejectsTimesOutAndDefaultsToLaterSession() throws Exception {
         try (var context = Zlink.createContext();
                 var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
