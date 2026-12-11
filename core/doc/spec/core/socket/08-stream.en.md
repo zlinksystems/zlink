@@ -157,8 +157,9 @@ without endpoint side effects. The connect token's format, verification and cons
   and no unidirectional streams. Stream read boundaries are unrelated to frame boundaries. The receive, send, completion and connection-termination contracts, and SNDHWM, RCVHWM and WRITABLE, are the same as for a TCP connection
   (`zlink_send_rid`, `zlink_stream_recv_packet`).
 - **Events:** when the QUIC handshake (TLS 1.3, ALPN, peer DATAGRAM support check) completes, `ZLINK_EVENT_ACCEPTED` and `ZLINK_EVENT_CONNECTION_READY` are raised (at the same point as for a TLS connection);
-  a closed connection raises `ZLINK_EVENT_DISCONNECTED`. If the peer does not advertise DATAGRAM (`max_datagram_frame_size`) or the ALPN differs, the handshake fails
-  with `ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL` (errno `EPROTO`) without a routing ID. With client certificate verification enabled, a verification failure is `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH` (`EACCES`), as for TLS.
+  a closed connection raises `ZLINK_EVENT_DISCONNECTED`. If the peer does not advertise DATAGRAM (`max_datagram_frame_size`), the handshake fails
+  with `ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL` (errno `EPROTO`) without a routing ID. A connection attempt with a different ALPN is
+  refused by the QUIC layer before a connection exists, so the server raises no Core event; the peer sees a handshake failure. With client certificate verification enabled, a verification failure is `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH` (`EACCES`), as for TLS.
   A rejected connect token is not a Core event: the Framework closes that routing ID as an authentication failure (as for TLS and WSS).
 - **Close:** once a connection is closed, a new send to its routing ID fails with `ENOTCONN` and pending unreliable messages are dropped. Reliable sends already accepted follow `ZLINK_OPT_LINGER`.
   `zlink_close` returns at once as it does today, and `zlink_ctx_term` returns after the QUIC shutdown of every `udp://` connection completes. With a finite LINGER, connections still open when it expires are closed silently.

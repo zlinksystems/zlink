@@ -150,8 +150,9 @@ UDP는 PACKET 수신 모드에서만 쓴다. RAW mode에서 `udp://`를 bind하�
   단방향 stream은 허용하지 않는다. stream의 읽기 경계와 frame 경계는 서로 상관없다. 수신·송신·완료·연결 종료와 SNDHWM·RCVHWM·WRITABLE 계약은 TCP 연결과 같다
   (`zlink_send_rid`, `zlink_stream_recv_packet`).
 - **이벤트:** QUIC 핸드셰이크(TLS 1.3, ALPN, 상대 DATAGRAM 지원 확인)가 끝나면 `ZLINK_EVENT_ACCEPTED`와 `ZLINK_EVENT_CONNECTION_READY`(TLS 연결과 같은 시점),
-  끊기면 `ZLINK_EVENT_DISCONNECTED`이다. 상대가 DATAGRAM(`max_datagram_frame_size`)을 광고하지 않거나 ALPN이 다르면 핸드셰이크 실패이고
-  routing ID 없는 `ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL`(errno `EPROTO`)이다. client 인증서 검증을 켠 경우의 실패는 TLS와 같이 `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH`(`EACCES`)이다.
+  끊기면 `ZLINK_EVENT_DISCONNECTED`이다. 상대가 DATAGRAM(`max_datagram_frame_size`)을 광고하지 않으면 핸드셰이크 실패이고
+  routing ID 없는 `ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL`(errno `EPROTO`)이다. ALPN이 다른 접속은 QUIC 계층이 연결을 만들기 전에
+  거절하므로 서버 Core 이벤트가 없고, 상대는 핸드셰이크 실패를 받는다. client 인증서 검증을 켠 경우의 실패는 TLS와 같이 `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH`(`EACCES`)이다.
   접속 토큰 거절은 Core 이벤트가 아니다 — Framework가 인증 실패로 그 routing ID를 끊는다(TLS·WSS와 같음).
 - **종료:** 연결을 닫으면 그 routing ID의 새 송신은 `ENOTCONN`이고 대기 중인 비신뢰 건은 버린다. 이미 받은 신뢰 송신은 `ZLINK_OPT_LINGER`를 따른다.
   `zlink_close`는 지금처럼 바로 돌아오고, `zlink_ctx_term`은 모든 `udp://` 연결의 QUIC 종료 완료 뒤 돌아온다. LINGER가 유한하면 그 시간이 지나 남은 연결을 조용히 닫는다.
