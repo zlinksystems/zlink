@@ -540,9 +540,7 @@ final class ZLinkBoundSessionSendCallContractTest {
         assertTrue(submission.isCompletedExceptionally());
         var failure = assertThrows(CompletionException.class, submission::join);
         assertEquals(
-                channel < 0
-                        ? ZLinkFrameworkErrorKind.NOT_FOUND
-                        : ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                ZLinkFrameworkErrorKind.INVALID_OPERATION,
                 ((ZLinkFrameworkException) failure.getCause()).kind());
         assertEquals(0, sends.get());
     }
