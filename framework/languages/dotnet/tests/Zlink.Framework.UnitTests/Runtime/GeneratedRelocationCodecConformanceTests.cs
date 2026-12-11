@@ -15,7 +15,7 @@ public sealed class GeneratedRelocationCodecConformanceTests
     {
         var golden = ReadLogicalGolden();
         using var validator = new ServiceWireValidator.RelocationStreamValidator(
-            (ulong)golden.Length, ZLinkCrc32C.Compute(golden)
+            (ulong)golden.Length, ReferenceCrc32C(golden)
         );
         Assert.Null(validator.Push(golden));
         Assert.Null(validator.Finish());
@@ -52,7 +52,7 @@ public sealed class GeneratedRelocationCodecConformanceTests
     public async Task DirectTree_PublishesOnlyAfterValidatingTheLastChunk()
     {
         var bytes = ReadLogicalGolden();
-        var checksum = ZLinkCrc32C.Compute(bytes);
+        var checksum = ReferenceCrc32C(bytes);
         using var accepted = new ZLinkRelocationChunkAssembler((ulong)bytes.Length, (uint)bytes.Length, checksum);
         using var rejected = new ZLinkRelocationChunkAssembler((ulong)bytes.Length, (uint)bytes.Length, checksum ^ 1U);
         for (var index = 0; index < bytes.Length - 1; index++)
@@ -83,37 +83,8 @@ public sealed class GeneratedRelocationCodecConformanceTests
     {
         var logicalStream = ReadLogicalGolden();
         var inventory = Enumerable.Range(0, 32).Select(static value => (byte)value).ToArray();
-        var checksum = ZLinkCrc32C.Compute(logicalStream);
-        var chunk = ZLinkServiceDurableEnvelope.Encode(
-            ServiceWireValidator.DURABLE.RelocationDataChunkV2,
-            new Pb.RelocationDataChunkV2
-            {
-                Order = 0,
-                Data = ByteString.CopyFrom(logicalStream),
-            }
-        );
-        var manifest = ZLinkServiceDurableEnvelope.Encode(
-            ServiceWireValidator.DURABLE.RelocationManifestV2,
-            new Pb.RelocationManifestV2
-            {
-                TotalLength = (ulong)logicalStream.Length,
-                TotalChecksumCrc32C = checksum,
-                InventoryDigestSha256 = ByteString.CopyFrom(inventory),
-                Chunks = new()
-                {
-                    Items =
-                    {
-                        new Pb.RelocationChunkEntryV1
-                        {
-                            Order = 0,
-                            Reference = "chunk-0",
-                            Length = (ulong)logicalStream.Length,
-                            ChecksumCrc32C = checksum,
-                        },
-                    },
-                },
-            }
-        );
+        var chunk = ReadCanonicalDurableGolden("relocation-data-chunk-v2");
+        var manifest = ReadCanonicalDurableGolden("relocation-manifest-v2");
 
         var writer = new GoldenTreeStore();
         var envelope = ZLinkRelocationEnvelopeCodec.DecodeOwned(logicalStream, inventory);
@@ -126,8 +97,11 @@ public sealed class GeneratedRelocationCodecConformanceTests
         Assert.Equal(chunk, writer.Payloads["chunk-0"]);
         Assert.Equal(manifest, writer.Payloads["manifest"]);
 
+        var reader = new GoldenTreeStore();
+        reader.Seed("chunk-0", chunk);
+        reader.Seed("manifest", manifest);
         var decoded = await ZLinkRelocationTreeStore.ReadAsync(
-            writer, "manifest", ZLinkCrc32C.Compute(manifest), CancellationToken.None
+            reader, "manifest", ReferenceCrc32C(manifest), CancellationToken.None
         );
         Assert.Equal(logicalStream, decoded.Envelope.CanonicalLogicalStream.ToArray());
         Assert.Equal(inventory, decoded.Envelope.InventoryDigest.ToArray());
@@ -137,11 +111,32 @@ public sealed class GeneratedRelocationCodecConformanceTests
         legacy.Seed("manifest", oldManifest);
         var failure = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
             ZLinkRelocationTreeStore.ReadAsync(
-                legacy, "manifest", ZLinkCrc32C.Compute(oldManifest), CancellationToken.None
+                legacy, "manifest", ReferenceCrc32C(oldManifest), CancellationToken.None
             ).AsTask()
         );
         Assert.IsType<InvalidDataException>(failure.InnerException);
         Assert.Contains("formatVersion", failure.InnerException.Message, StringComparison.Ordinal);
+    }
+
+    internal static uint ReferenceCrc32C(ReadOnlySpan<byte> bytes)
+    {
+        const uint polynomial = 0x82f63b78;
+        var remainder = uint.MaxValue;
+        foreach (var value in bytes)
+        {
+            remainder ^= value;
+            for (var bit = 0; bit < 8; bit++)
+                remainder = (remainder >> 1) ^ ((remainder & 1) == 0 ? 0U : polynomial);
+        }
+        return ~remainder;
+    }
+
+    internal static byte[] ReadCanonicalDurableGolden(string name)
+    {
+        var path = Common.FrameworkTestEnvironment.GetWirePath($"golden/{name}.json");
+        using var fixture = JsonDocument.Parse(File.ReadAllText(path));
+        return Convert.FromHexString(fixture.RootElement.GetProperty("canonical")[0]
+            .GetProperty("hex").GetString()!);
     }
 
     private static byte[] ReadGolden(string name, string property) =>
@@ -203,7 +198,7 @@ public sealed class GeneratedRelocationCodecConformanceTests
             return ValueTask.FromResult(
                 new ZLinkRelocationStored(
                     reference,
-                    ZLinkCrc32C.Compute(bytes),
+                    ReferenceCrc32C(bytes),
                     now + retention,
                     now
                 )

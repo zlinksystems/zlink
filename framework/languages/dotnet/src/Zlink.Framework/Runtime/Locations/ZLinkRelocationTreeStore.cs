@@ -43,8 +43,6 @@ internal static partial class ZLinkRelocationTreeStore
 
     private const int FrameHeaderBytes = 11;
     private const int FrameChecksumBytes = 4;
-    // Order and data tags plus the maximum varint lengths for their uint32 values.
-    private const int ChunkBodyOverheadBytes = 2 + 2 * 5;
     private const int InventoryDigestBytes = 32;
     private const int MaxManifestBytes = 64 * 1024 * 1024;
     private const int MaxReferenceBytes = ServiceWireValidator.BOUNDS.relocationReferenceBytes;
@@ -139,9 +137,7 @@ internal static partial class ZLinkRelocationTreeStore
                 cancellationToken.ThrowIfCancellationRequested();
                 var order = firstOrder + batch.Count;
                 var dataLength = checked((int)Math.Min(ChunkBytes, logicalLength - input.Position));
-                var encodedLength = checked(
-                    ServiceWireValidator.DURABLE_OVERHEAD + ChunkBodyOverheadBytes + dataLength
-                );
+                var encodedLength = MeasureChunkEncodedLength(checked((uint)order), dataLength);
                 if (batch.Count != 0 && batchBytes > MaxComponentIoBytes - encodedLength)
                     break;
                 var data = new byte[dataLength];
@@ -471,12 +467,11 @@ internal static partial class ZLinkRelocationTreeStore
         long bytes = 0;
         while (firstIndex + count < componentCount && count < MaxConcurrentComponentIo)
         {
-            var dataLength = checked((long)dataLengthAt(firstIndex + count));
+            var index = firstIndex + count;
+            var dataLength = checked((int)dataLengthAt(index));
             if (dataLength is < 1 or > ChunkBytes)
                 throw new ArgumentOutOfRangeException(nameof(dataLengthAt));
-            var encodedLength = checked(
-                dataLength + ServiceWireValidator.DURABLE_OVERHEAD + ChunkBodyOverheadBytes
-            );
+            var encodedLength = MeasureChunkEncodedLength(checked((uint)index), dataLength);
             if (count != 0 && bytes > MaxComponentIoBytes - encodedLength)
                 break;
             bytes = checked(bytes + encodedLength);
@@ -484,6 +479,16 @@ internal static partial class ZLinkRelocationTreeStore
         }
         return count;
     }
+
+    private static int MeasureChunkEncodedLength(uint order, int dataLength) =>
+        checked(
+            ServiceWireValidator.DURABLE_OVERHEAD
+            + CodedOutputStream.ComputeTagSize(Pb.RelocationDataChunkV2.OrderFieldNumber)
+            + CodedOutputStream.ComputeUInt32Size(order)
+            + CodedOutputStream.ComputeTagSize(Pb.RelocationDataChunkV2.DataFieldNumber)
+            + CodedOutputStream.ComputeLengthSize(dataLength)
+            + dataLength
+        );
 
     private static async ValueTask<DecodedChunk> ReadChunkAsync(
         IZLinkRelocationRepository store,

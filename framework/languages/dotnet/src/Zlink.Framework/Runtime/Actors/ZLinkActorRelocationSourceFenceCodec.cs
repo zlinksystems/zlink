@@ -8,10 +8,7 @@ internal sealed record ZLinkActorRelocationSourceFence(
     ulong OwnerLeaseGeneration,
     RoutingId NodeRid,
     ulong NodeGeneration
-)
-{
-    internal ReadOnlyMemory<byte> LegacyRemoteJoinRecovery { get; init; }
-}
+);
 
 internal static class ZLinkActorRelocationSourceFenceCodec
 {
@@ -61,22 +58,14 @@ internal static class ZLinkActorRelocationSourceFenceCodec
             var offset = 0;
             if (ReadU32(encoded, ref offset) != Magic)
                 throw new InvalidDataException();
-            var version = ReadU8(encoded, ref offset);
-            if (version is not (1 or 2))
-                throw new InvalidDataException();
+            if (ReadU8(encoded, ref offset) != Version)
+                throw new InvalidDataException("The standalone Actor source fence version is invalid.");
             var ownerLength = ReadU16(encoded, ref offset);
             var owner = StrictUtf8.GetString(Read(encoded, ref offset, ownerLength));
             var ownerLease = ReadU64(encoded, ref offset);
             var nodeLength = ReadU8(encoded, ref offset);
             var nodeRid = RoutingId.From(Read(encoded, ref offset, nodeLength));
             var nodeGeneration = ReadU64(encoded, ref offset);
-            ReadOnlyMemory<byte> legacyRemoteJoinRecovery = default;
-            if (version == 2)
-            {
-                var legacyRecoveryLength = checked((int)ReadU32(encoded, ref offset));
-                legacyRemoteJoinRecovery = Read(encoded, ref offset, legacyRecoveryLength)
-                    .ToArray();
-            }
             if (
                 offset != encoded.Length
                 || string.IsNullOrWhiteSpace(owner)
@@ -86,10 +75,7 @@ internal static class ZLinkActorRelocationSourceFenceCodec
                 || nodeGeneration == 0
             )
                 throw new InvalidDataException();
-            return new ZLinkActorRelocationSourceFence(owner, ownerLease, nodeRid, nodeGeneration)
-            {
-                LegacyRemoteJoinRecovery = legacyRemoteJoinRecovery,
-            };
+            return new ZLinkActorRelocationSourceFence(owner, ownerLease, nodeRid, nodeGeneration);
         }
         catch (Exception exception)
             when (exception

@@ -1,5 +1,3 @@
-using Google.Protobuf;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Text.Json;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Messaging;
@@ -15,12 +13,18 @@ namespace Zlink.Framework.UnitTests.Runtime;
 /// </summary>
 public sealed class SessionOwnerIdentityContractTests
 {
-    private static readonly ServiceWireCodec.DecodeContext Context = new(
-        null,
-        null,
-        null,
-        4294966774L,
-        uint.MaxValue
+    // protoc fixtures use the owner identities in session-owner-identity-v1.json.
+    private static readonly (string Replaced, string Close) ExactOwner = (
+        "9a03610a240a076163746f722d6110011a0a6163746f722d6e6f64652102000000000000002803300412390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120062a0973657373696f6e2d613007",
+        "b20348080912076163746f722d61180122390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120062a0973657373696f6e2d613007"
+    );
+    private static readonly (string Replaced, string Close) DifferentOwnerId = (
+        "9a03620a240a076163746f722d6110011a0a6163746f722d6e6f646521020000000000000028033004123a0a0c73657373696f6e2d6e6f64651105000000000000001a1273657373696f6e2d686f73742d6f7468657220062a0973657373696f6e2d613007",
+        "b20349080912076163746f722d611801223a0a0c73657373696f6e2d6e6f64651105000000000000001a1273657373696f6e2d686f73742d6f7468657220062a0973657373696f6e2d613007"
+    );
+    private static readonly (string Replaced, string Close) LeaseGenerationEqualsNodeGeneration = (
+        "9a03610a240a076163746f722d6110011a0a6163746f722d6e6f64652102000000000000002803300412390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120052a0973657373696f6e2d613007",
+        "b20348080912076163746f722d61180122390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120052a0973657373696f6e2d613007"
     );
 
     [Fact]
@@ -72,7 +76,7 @@ public sealed class SessionOwnerIdentityContractTests
                 )
             )
         );
-        Assert.Equal(ExpectedV2(root.GetProperty("accepted"), "command51Hex").ToByteArray(), replaced);
+        Assert.Equal(Convert.FromHexString(ExactOwner.Replaced), replaced);
         var close = ZLinkServiceWireCodec.EncodeBoundSessionClose(
             new ServiceWireCodec.BoundSessionClose54(
                 0,
@@ -88,68 +92,15 @@ public sealed class SessionOwnerIdentityContractTests
                 )
             )
         );
-        Assert.Equal(ExpectedV2(root.GetProperty("accepted"), "command54Hex").ToByteArray(), close);
+        Assert.Equal(Convert.FromHexString(ExactOwner.Close), close);
 
-        // The Session owner accepts only an exact match with its current values.
-        Assert.True(Identifies(local, root.GetProperty("accepted"), "command51Hex"));
-        Assert.True(Identifies(local, root.GetProperty("accepted"), "command54Hex"));
-        foreach (var rejected in root.GetProperty("rejected").EnumerateArray())
-        {
-            Assert.False(Identifies(local, rejected, "command51Hex"));
-            Assert.False(Identifies(local, rejected, "command54Hex"));
-        }
+        Assert.True(Identifies(local, ExactOwner.Replaced, replacement: true));
+        Assert.True(Identifies(local, ExactOwner.Close, replacement: false));
+        Assert.False(Identifies(local, DifferentOwnerId.Replaced, replacement: true));
+        Assert.False(Identifies(local, DifferentOwnerId.Close, replacement: false));
+        Assert.False(Identifies(local, LeaseGenerationEqualsNodeGeneration.Replaced, replacement: true));
+        Assert.False(Identifies(local, LeaseGenerationEqualsNodeGeneration.Close, replacement: false));
     }
-
-    private static byte[] Hex(JsonElement commands, string field) =>
-        Convert.FromHexString(commands.GetProperty(field).GetString()!);
-
-    private static Pb.ServiceRecord ExpectedV2(JsonElement commands, string field)
-    {
-        var bytes = Hex(commands, field);
-        if (field == "command51Hex")
-        {
-            var legacy = ServiceWireCodec.DecodeBoundSessionReplaced51(bytes, Context);
-            var actor = legacy.ActorAuthority;
-            return new()
-            {
-                BoundSessionReplaced = new()
-                {
-                    ActorAuthority = new()
-                    {
-                        ActorId = actor.Actor.ActorId.Value,
-                        ActorObjectGeneration = actor.Actor.ObjectGeneration.Value,
-                        TargetNodeRid = ByteString.CopyFrom(actor.TargetNodeRid.Value),
-                        TargetNodeGeneration = actor.TargetNodeGeneration.Value,
-                        ExpectedAuthorityOwnerGeneration = actor.ExpectedAuthorityOwnerGeneration.Value,
-                        ExpectedOwnerLeaseGeneration = actor.ExpectedOwnerLeaseGeneration.Value,
-                    },
-                    RetiredSession = ExpectedFence(legacy.RetiredSession),
-                },
-            };
-        }
-        var close = ServiceWireCodec.DecodeBoundSessionClose54(bytes, Context);
-        return new()
-        {
-            BoundSessionClose = new()
-            {
-                ActorId = close.Actor.ActorId.Value,
-                ActorObjectGeneration = close.Actor.ObjectGeneration.Value,
-                Correlation = close.Correlation.Value,
-                Session = ExpectedFence(close.Session),
-            },
-        };
-    }
-
-    private static Pb.RetiredBoundSessionRouteFence ExpectedFence(ServiceWireCodec.RetiredBoundSessionRouteFence fence) =>
-        new()
-        {
-            SessionOwnerNodeRid = ByteString.CopyFrom(fence.SessionOwnerNodeRid.Value),
-            SessionOwnerNodeGeneration = fence.SessionOwnerNodeGeneration.Value,
-            SessionOwnerId = fence.SessionOwnerId.Value,
-            SessionOwnerLeaseGeneration = fence.SessionOwnerLeaseGeneration.Value,
-            SessionRid = ByteString.CopyFrom(fence.SessionRid.Value),
-            RetiredBindingGeneration = fence.RetiredBindingGeneration.Value,
-        };
 
     [Fact]
     public void A_missing_Session_owner_descriptor_travels_as_Unavailable()
@@ -180,18 +131,16 @@ public sealed class SessionOwnerIdentityContractTests
 
     private static bool Identifies(
         ZLinkServiceWireCodec.RequestSourceFence local,
-        JsonElement commands,
-        string field
+        string golden,
+        bool replacement
     )
     {
-        var expected = ExpectedV2(commands, field);
-        var bytes = expected.ToByteArray();
-        if (field == "command51Hex")
+        var bytes = Convert.FromHexString(golden);
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, 1, out var wire, out _));
+        if (replacement)
         {
-            Assert.True(
-                ZLinkServiceWireCodec.TryDecodeBoundSessionReplaced(bytes, out var record, out _)
-            );
-            var retired = record.RetiredSession;
+            Assert.NotNull(wire.BoundSessionReplaced);
+            var retired = ZLinkServiceWireCodec.ProjectBoundSessionReplaced(wire.BoundSessionReplaced).RetiredSession;
             return local.IdentifiesSessionOwner(
                 retired.SessionOwnerNodeRid,
                 retired.SessionOwnerNodeGeneration,
@@ -199,7 +148,7 @@ public sealed class SessionOwnerIdentityContractTests
                 retired.SessionOwnerLeaseGeneration
             );
         }
-        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, 1, out var wire, out _));
+        Assert.NotNull(wire.BoundSessionClose);
         var session = ZLinkServiceWireCodec.ProjectBoundSessionClose(wire.BoundSessionClose).Session;
         return local.IdentifiesSessionOwner(
             RoutingId.From(session.SessionOwnerNodeRid.Value),

@@ -128,9 +128,7 @@ internal static partial class ZLinkRelocationTreeStore
                     var dataLength = checked(
                         (int)Math.Min(ChunkBytes, input.Length - input.Position)
                     );
-                    var encodedLength = checked(
-                        ServiceWireValidator.DURABLE_OVERHEAD + ChunkBodyOverheadBytes + dataLength
-                    );
+                    var encodedLength = MeasureChunkEncodedLength(checked((uint)globalOrder), dataLength);
                     if (
                         pending.Count == MaxConcurrentComponentIo
                         || pending.Count != 0 && pendingBytes > MaxComponentIoBytes - encodedLength

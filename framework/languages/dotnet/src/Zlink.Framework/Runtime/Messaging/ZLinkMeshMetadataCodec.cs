@@ -5,6 +5,8 @@ using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.Runtime.Protocol.ChannelHeaderV1;
 
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.Runtime.Messaging;
 
 // RouteMesh 10.0.0 send/receive application-metadata wire codec (S8-06A).
@@ -32,6 +34,18 @@ internal static class ZLinkMeshMetadataCodec
     internal static readonly IComparer<string> Utf8ByteComparer = Comparer<string>.Create(
         CompareUtf8CodePoints
     );
+
+    internal static Pb.MetadataFrame? CreateWireMetadata(ZLinkMessageMetadata metadata)
+    {
+        if (metadata.Values.Count == 0)
+            return null;
+        var frame = new Pb.MetadataFrame();
+        frame.Items.AddRange(
+            metadata.Values.OrderBy(static pair => pair.Key, Utf8ByteComparer)
+                .Select(static pair => new Pb.MetadataEntry { Key = pair.Key, Value = pair.Value })
+        );
+        return frame;
+    }
 
     private static int CompareUtf8CodePoints(string left, string right)
     {

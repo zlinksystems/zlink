@@ -1934,13 +1934,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             sourceFence = ZLinkActorRelocationSourceFenceCodec.Decode(
                 recovery.MembershipMutation.Span
             );
-            if (
-                !recovery.OperationRecovery.IsEmpty || !sourceFence.LegacyRemoteJoinRecovery.IsEmpty
-            )
-                remoteJoinRecovery = ZLinkActorRemoteJoinRecoveryCodec.Decode(
-                    recovery.OperationRecovery.Span,
-                    sourceFence.LegacyRemoteJoinRecovery.Span
-                );
+            if (!recovery.OperationRecovery.IsEmpty)
+                remoteJoinRecovery = ZLinkActorRemoteJoinRecoveryCodec.Decode(recovery.OperationRecovery.Span);
         }
         // The canonical kind-1 state body deliberately has no ZLRP field.
         // Decoding that empty legacy field fails at its first read with

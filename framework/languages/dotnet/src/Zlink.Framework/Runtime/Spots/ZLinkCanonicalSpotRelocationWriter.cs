@@ -1,15 +1,13 @@
+using Google.Protobuf;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
-using Wire = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec;
 
 namespace Zlink.Framework.Runtime.Spots;
 
 internal static class ZLinkCanonicalSpotRelocationWriter
 {
-    private static readonly Wire.DecodeContext WireContext =
-        ZLinkRelocationEnvelopeCodec.FrozenWireContext(int.MaxValue);
-
     internal static ZLinkRelocationEnvelope CreateInitial(
         ZLinkRelocationEnvelope inventory,
         string spotId,
@@ -58,8 +56,12 @@ internal static class ZLinkCanonicalSpotRelocationWriter
             foreach (var job in participant.AcceptedJobs.OrderBy(static job => job.AcceptedSequence))
             {
                 if (participant == spot)
-                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, participantId, job.AcceptedSequence,
-                        ZLinkFrozenRecordCodec.Encode(CreateAcceptedRecord(job, spotId, spot, targetNodeRid)));
+                {
+                    var work = CreateAcceptedRecord(job, spotId, spot, targetNodeRid);
+                    ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(
+                        stream, participantId, job.AcceptedSequence, (work.Head, work.Payload)
+                    );
+                }
                 else
                     ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, participantId, job);
             }
@@ -139,18 +141,7 @@ internal static class ZLinkCanonicalSpotRelocationWriter
         };
     }
 
-    internal static byte[] EncodeAcceptedJob(
-        ZLinkRelocationQueuedJob job,
-        string targetSpotId,
-        ZLinkRelocationParticipantEnvelope spot,
-        RoutingId targetNodeRid
-    ) =>
-        Wire.EncodeFrozenRecord(
-            CreateAcceptedRecord(job, targetSpotId, spot, targetNodeRid),
-            WireContext
-        );
-
-    private static Wire.FrozenRecord CreateAcceptedRecord(
+    internal static ZLinkServiceWireCodec.FrozenRecord CreateAcceptedRecord(
         ZLinkRelocationQueuedJob job,
         string targetSpotId,
         ZLinkRelocationParticipantEnvelope spot,
@@ -173,106 +164,97 @@ internal static class ZLinkCanonicalSpotRelocationWriter
                 "Canonical accepted application payload must contain header and body parts."
             );
         var request = journal.ReplyRouteId != 0;
-        // Preserve the pre-existing ordinary Spot journal representation.
-        var rid = new Wire.Rid(
-            ready is null ? RoutingId.From(source.NodeRid) : RoutingId.FromHex(source.NodeRid)
-        );
-        var generation = new Wire.NonzeroU64(source.NodeGeneration);
-        Wire.FrozenSourceIdentity sourceIdentity = string.IsNullOrEmpty(journal.SpotId)
-            ? new Wire.FrozenSourceIdentityCase0(
-                Wire.FrozenSourceKind.Node,
-                rid,
-                generation,
-                new(source.OwnerId),
-                new(source.OwnerLeaseGeneration)
-            )
-            : new Wire.FrozenSourceIdentityCase1(
-                Wire.FrozenSourceKind.Spot,
-                rid,
-                generation,
-                new(source.OwnerId),
-                new(source.OwnerLeaseGeneration),
-                new(journal.SpotId)
-            );
-        Wire.MetadataFrame? metadata =
-            journal.Metadata.Values.Count == 0
+        var sourceRid = ByteString.CopyFrom(RoutingId.FromHex(source.NodeRid).ToBytes());
+        var record = new Pb.FrozenRecord
+        {
+            Source = string.IsNullOrEmpty(journal.SpotId)
+                ? new()
+                {
+                    Case1 = new()
+                    {
+                        SourceNodeRid = sourceRid,
+                        SourceNodeGeneration = source.NodeGeneration,
+                        SourceOwnerId = source.OwnerId,
+                        SourceOwnerLeaseGeneration = source.OwnerLeaseGeneration,
+                    },
+                }
+                : new()
+                {
+                    Case2 = new()
+                    {
+                        SourceNodeRid = sourceRid,
+                        SourceNodeGeneration = source.NodeGeneration,
+                        SourceOwnerId = source.OwnerId,
+                        SourceOwnerLeaseGeneration = source.OwnerLeaseGeneration,
+                        SourceSpotId = journal.SpotId,
+                    },
+                },
+            OperationId = journal.OperationId == default
                 ? null
-                : new(
-                    journal
-                        .Metadata.Values.OrderBy(static pair => pair.Key, StringComparer.Ordinal)
-                        .Select(static pair => new Wire.MetadataEntry(
-                            new(pair.Key),
-                            new(pair.Value)
-                        ))
-                        .ToArray()
-                );
-        var hasMetadata = metadata.HasValue ? Wire.Bool8.True : Wire.Bool8.False;
-        var operation = new Wire.OperationIdOrZero(
-            new(journal.OperationId.High),
-            new(journal.OperationId.Low)
-        );
+                : new() { High = journal.OperationId.High, Low = journal.OperationId.Low },
+            Metadata = ZLinkMeshMetadataCodec.CreateWireMetadata(journal.Metadata),
+        };
+        var targetRid = ByteString.CopyFrom(targetNodeRid.ToBytes());
         if (ready is { } authority)
-            return new(
-                Wire.MeshRecordKind.InstanceSpotActivation,
-                sourceIdentity,
-                hasMetadata,
-                metadata,
-                operation,
-                request ? Wire.MeshOperationKind.InstanceSpotRequest : Wire.MeshOperationKind.None,
-                request
-                    ? new Wire.FrozenReplyRouteCase4(new(journal.ReplyRouteId))
-                    : new Wire.FrozenReplyRouteOtherwise(),
-                new Wire.FrozenRecordBodyCase13(
-                    new Wire.InstanceRouteV1Case0(
-                        Wire.InstanceRouteKind.Ready,
-                        new(targetNodeRid),
-                        new(journal.TargetNodeGeneration),
-                        new(targetSpotId),
-                        new(
-                            new(spot.ObjectGeneration),
-                            new(authority.OwnerId),
-                            new(journal.AuthorityOwnerGeneration),
-                            new(journal.OwnerLeaseGeneration),
-                            new(authority.StoreVersion)
-                        ),
-                        journal.InstanceIntent ? Wire.Bool8.True : Wire.Bool8.False
-                    ),
-                    new(journal.SourceNodeGeneration),
-                    request ? Wire.InstanceOperationKind.Request : Wire.InstanceOperationKind.Send,
-                    Wire.DecodeApplicationPayloadEnvelopeV1(
-                        ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
-                            journal.Parts
-                        ),
-                        WireContext
-                    )
-                )
-            );
+        {
+            record.Body = new()
+            {
+                Case14 = new()
+                {
+                    Route = new()
+                    {
+                        Case1 = new()
+                        {
+                            TargetNodeRid = targetRid,
+                            TargetNodeGeneration = journal.TargetNodeGeneration,
+                            TargetSpotId = targetSpotId,
+                            Authority = new()
+                            {
+                                ObjectGeneration = spot.ObjectGeneration,
+                                OwnerId = authority.OwnerId,
+                                AuthorityOwnerGeneration = journal.AuthorityOwnerGeneration,
+                                LeaseGeneration = journal.OwnerLeaseGeneration,
+                                StoreVersion = authority.StoreVersion,
+                            },
+                            InstanceIntent = journal.InstanceIntent,
+                        },
+                    },
+                    SourceNodeGeneration = journal.SourceNodeGeneration,
+                    OperationKind = request ? Pb.InstanceOperationKind.Request : Pb.InstanceOperationKind.Send,
+                    PayloadDescriptor = ZLinkServiceWireCodec.FrameworkMultipartDescriptor(),
+                },
+            };
+            if (request)
+            {
+                record.OperationKind = Pb.MeshOperationKind.InstanceSpotRequest;
+                record.ReplyRoute = new() { Case5 = new() { ReplyRouteId = journal.ReplyRouteId } };
+            }
+            return new(record, ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(journal.Parts));
+        }
+
         var header = ZLinkEnvelopeCodec.DecodeHeader(journal.Parts[0].Span, validateFlow: true);
-        var payload = new Wire.ApplicationPayloadEnvelopeV1(
-            new(header.MessageName),
-            new(header.ContentType),
-            new(journal.Parts[1].ToArray())
-        );
-        var fence = new Wire.SpotRouteFence(
-            new(new(targetSpotId), new(spot.ObjectGeneration)),
-            new(RoutingId.From(targetNodeRid.ToHex())),
-            new(journal.TargetNodeGeneration),
-            new(journal.AuthorityOwnerGeneration),
-            new(journal.OwnerLeaseGeneration)
-        );
-        return new(
-            request ? Wire.MeshRecordKind.SpotRequest : Wire.MeshRecordKind.SpotSend,
-            sourceIdentity,
-            hasMetadata,
-            metadata,
-            operation,
-            request ? Wire.MeshOperationKind.SpotRequest : Wire.MeshOperationKind.None,
-            request
-                ? new Wire.FrozenReplyRouteCase2(new(journal.ReplyRouteId))
-                : new Wire.FrozenReplyRouteOtherwise(),
-            request
-                ? new Wire.FrozenRecordBodyCase5(fence, payload)
-                : new Wire.FrozenRecordBodyCase4(fence, payload)
-        );
+        var descriptor = new Pb.PayloadDescriptor
+        {
+            PacketName = header.MessageName,
+            ContentType = header.ContentType,
+        };
+        var fence = new Pb.SpotRouteFence
+        {
+            SpotId = targetSpotId,
+            SpotObjectGeneration = spot.ObjectGeneration,
+            TargetNodeRid = targetRid,
+            TargetNodeGeneration = journal.TargetNodeGeneration,
+            ExpectedAuthorityOwnerGeneration = journal.AuthorityOwnerGeneration,
+            ExpectedOwnerLeaseGeneration = journal.OwnerLeaseGeneration,
+        };
+        record.Body = request
+            ? new() { Case6 = new() { TargetSpot = fence, PayloadDescriptor = descriptor } }
+            : new() { Case5 = new() { TargetSpot = fence, PayloadDescriptor = descriptor } };
+        if (request)
+        {
+            record.OperationKind = Pb.MeshOperationKind.SpotRequest;
+            record.ReplyRoute = new() { Case3 = new() { ReplyRouteId = journal.ReplyRouteId } };
+        }
+        return new(record, journal.Parts[1]);
     }
 }
