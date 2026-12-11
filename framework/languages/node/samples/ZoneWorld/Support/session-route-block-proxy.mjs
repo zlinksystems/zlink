@@ -98,7 +98,8 @@ function pump(source, sink, direction) {
 
 function isSessionRelocationRoute(parts) {
   try {
-    return decodeServiceWireRecord(parts).value.command === 'sessionRelocationRoute';
+    const { command: serviceRecordCase } = decodeServiceWireRecord(parts).value;
+    return serviceRecordCase === 'sessionRelocationRoute';
   } catch (error) {
     if (error instanceof ServiceWireParseError || error instanceof ServiceWireValidationError) {
       return false;
