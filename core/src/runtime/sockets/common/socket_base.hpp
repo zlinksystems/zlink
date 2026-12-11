@@ -1082,7 +1082,11 @@ class socket_base_t : public own_t,
     bool copy_last_recv_source_rid (zlink_routing_id_t *out_) const;
     const zlink_routing_id_t *last_recv_source_rid_view () const;
     socket_base_t *detach_monitor_socket (bool send_monitor_stopped_event_ = true);
-    void arm_send_recovery_after_backpressure ();
+    // Every submit that ends BACKPRESSURED arms recovery here. A ROUTER reply
+    // passes its source RID so readiness follows that RID's write credit;
+    // NULL checks the whole socket.
+    void arm_send_recovery_after_backpressure (
+      const zlink_routing_id_t *route_rid_or_null_ = NULL);
 
   protected:
     // The caller owns socket receive state through the lifecycle turn.
