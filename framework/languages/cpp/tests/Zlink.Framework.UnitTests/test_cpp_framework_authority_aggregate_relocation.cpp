@@ -276,6 +276,33 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
             expect_committed_relocation (*snapshot);
         }
         {
+            SCOPED_TRACE ("committed participant payload missing");
+            const store_key_t authority_row{original_key};
+            const auto before = std::get<store_found_t> (
+              provider.read (authority_row).result ().value ()).value;
+            const auto &payload_row = item.at ("participantPayloadRow");
+            const store_key_t payload_key{payload_row.at ("key").get<std::string> ()};
+            ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+              provider.write ({{}, {store_delete_t{payload_key}}}).result ().value ()));
+            const auto missing = repository.read_authority (authority_key).result ();
+            ASSERT_FALSE (missing);
+            EXPECT_EQ (missing.error_kind (), framework_error_kind_t::data_lost);
+            const auto deleted = repository.compare_exchange_authority (
+              authority_key, before.version.value, authority_delete_t{}).result ();
+            ASSERT_FALSE (deleted);
+            EXPECT_EQ (deleted.error_kind (), framework_error_kind_t::data_lost);
+            const auto after = std::get<store_found_t> (
+              provider.read (authority_row).result ().value ()).value;
+            EXPECT_EQ (before.version.value, after.version.value);
+            EXPECT_EQ (before.bytes, after.bytes);
+
+            ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+              provider.write ({{}, {store_put_t{
+                payload_key, zlink::framework::tests::from_hex (
+                               payload_row.at ("hex").get<std::string> ()), {}}}})
+                .result ().value ()));
+        }
+        {
             SCOPED_TRACE ("after v11 conversion");
             repository.ensure_store_format ({}).result ().value ();
             const auto normalized = repository.read_authority (authority_key).result ().value ();
