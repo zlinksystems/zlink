@@ -118,7 +118,6 @@ function fixture({
                 'actor-a',
                 [
                   {
-                    payloadBytes: 0,
                     drain: () => assert.fail('sealed Actor drained a captured packet'),
                     reject: (error) => rejectedPrefix.push(error)
                   }
