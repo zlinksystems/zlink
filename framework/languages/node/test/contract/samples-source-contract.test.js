@@ -1287,9 +1287,9 @@ test('node client scenarios follow the common sample document order', () => {
     'client1.expectNone<PlayerJoinedNotify>',
     'client1MatchRes.roomId.length > 0',
     '4-6. player-2 joins the same room',
-    'client1, PlayerJoinedNotify, signal',
-    'BingoGameStartedNotify, signal)',
-    'BingoGameStartedNotify, signal)',
+    'client1, PacketNames.playerJoinedNotify, PlayerJoinedNotify, signal',
+    'client1, PacketNames.gameStartedNotify, BingoGameStartedNotify, signal)',
+    'client2, PacketNames.gameStartedNotify, BingoGameStartedNotify, signal)',
     'const [client2MatchRes] = await Promise.all([',
     "client2\n        .request(new MatchBingoReq({ mode: 'two-player' }))",
     'client2.expectNone<PlayerJoinedNotify>',
@@ -1301,7 +1301,8 @@ test('node client scenarios follow the common sample document order', () => {
     'requireSameDraw(client1Draw.payload, client2Draw.payload, drawTask.drawSeq)',
     '9. Both clients receive the final finished state',
     'client1EndedTask',
-    'ended.status === BingoRoomStatus.Finished'
+    'ended.status === BingoRoomStatus.Finished',
+    'const wait = client.waitFor(packetName);'
   ]);
 
   assertOrdered('TicTacToe.Ts/Client/tictactoe-client-scenario.ts', ticTacToeClient, [
