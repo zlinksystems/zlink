@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -57,6 +57,15 @@ if (args.length === 0) {
       join(directory, protobufModule),
       schema
     );
+    // Independent builds can load this schema in the same process. Keep the
+    // generated nested calls on the schema instance that owns their codecs.
+    const modulePath = join(directory, protobufModule);
+    const generatedModule = readFileSync(modulePath, 'utf8');
+    const sharedRoot = 'var $root = $protobuf.roots["zlink-service-wire"] || ($protobuf.roots["zlink-service-wire"] = {});';
+    if (!generatedModule.includes(sharedRoot)) {
+      throw new Error('Unexpected protobufjs service wire root declaration.');
+    }
+    writeFileSync(modulePath, generatedModule.replace(sharedRoot, 'var $root = {};'));
     run('protobufjs-cli/bin/pbjs', ...flags, '-o', documentedModule, schema);
     run('protobufjs-cli/bin/pbts', '-o', join(directory, protobufTypes), documentedModule);
     run(

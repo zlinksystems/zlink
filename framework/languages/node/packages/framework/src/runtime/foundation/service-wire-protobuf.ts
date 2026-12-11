@@ -70,8 +70,8 @@ for (const name of [
   };
 }
 
-export function receivedServiceWireBytes(message: object): Uint8Array | undefined {
-  return receivedMessages.get(message);
+export function receivedServiceWireBytes(message: object | null | undefined): Uint8Array | undefined {
+  return message == null ? undefined : receivedMessages.get(message);
 }
 
 // A generated ldelim can shift its body when the length prefix grows.
