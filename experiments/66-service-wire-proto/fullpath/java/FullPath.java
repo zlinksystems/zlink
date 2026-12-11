@@ -22,8 +22,23 @@ import static systems.zlink.framework.runtime.internal.service.Rules.*;
 
 final class FullPath {
     private record Fence(String id, ByteString node, long generation, long nodeGeneration, long authority, long lease) {}
+    // Packet name / content type as the consumer sees them (lengths and first chars). Set where today's receive result
+    // carries them: join (pilot decode envelope) and reply (envelope header scan).
+    private record Descriptor(int packetLength, int contentLength, char packetFirst, char contentFirst) {
+        static Descriptor of(String packet, String content) {
+            return new Descriptor(packet.length(), content.length(), packet.charAt(0), content.charAt(0));
+        }
+    }
+    // payload = the original owned frame: today the application payload envelope, pass 5 the raw payload bytes.
     private record Projection(int command, int connection, byte[] payload, long correlation,
-                              long high, long low, long attempt, Fence first, Fence second) {}
+                              long high, long low, long attempt, Fence first, Fence second, Descriptor descriptor) {
+        Projection withDescriptor(Descriptor value) {
+            return new Projection(command, connection, payload, correlation, high, low, attempt, first, second, value);
+        }
+        Projection withoutPayload() {
+            return new Projection(command, connection, null, correlation, high, low, attempt, first, second, descriptor);
+        }
+    }
     private record Peer(ByteString rid, long generation, int serial) {}
     private record Fixture(String label, List<byte[]> today, List<byte[]> pass, ByteString rid, long generation) {}
 
@@ -111,16 +126,16 @@ final class FullPath {
     }
     private static Projection actor(int command, Peer peer, byte[] payload, long correlation, long high, long low, Fence target) {
         check(matches(peer, target.node(), target.nodeGeneration()), "target-node-fence");
-        return new Projection(command, peer.serial(), payload, correlation, high, low, 0, target, null);
+        return new Projection(command, peer.serial(), payload, correlation, high, low, 0, target, null, null);
     }
     private static Projection join(Peer peer, byte[] payload, long correlation, Fence actor, Fence spot) {
         check(matches(peer, actor.node(), actor.nodeGeneration()), "admitted-source-fence");
-        return new Projection(28, peer.serial(), payload, correlation, 0, 0, 0, actor, spot);
+        return new Projection(28, peer.serial(), payload, correlation, 0, 0, 0, actor, spot, null);
     }
     private static Projection reply(Peer peer, byte[] payload, long correlation, long terminal, long failure) {
         check(correlation == 3, "reply-correlation");
         check((terminal == 0) == (payload != null), "reply-payload");
-        return new Projection(20, peer.serial(), payload, correlation, terminal, failure, 0, null, null);
+        return new Projection(20, peer.serial(), payload, correlation, terminal, failure, 0, null, null, null);
     }
     private static Projection receivePass(List<byte[]> frames, Peer peer) throws IOException {
         var record = ServiceRecord.parseFrom(frames.getFirst());
@@ -129,32 +144,34 @@ final class FullPath {
             case ACTOR_SEND -> {
                 check(frames.size() == 2, "actorSend");
                 var v = record.getActorSend();
-                validateActorSend(v);
+                validateActorSend(v, frames.size() == 2);
                 yield actor(24, peer, payload, 0, v.getOperation().getHigh(), v.getOperation().getLow(), copy(v.getTargetActor()));
             }
             case ACTOR_REQUEST -> {
                 check(frames.size() == 2, "actorRequest");
                 var v = record.getActorRequest();
-                validateActorRequest(v);
+                validateActorRequest(v, frames.size() == 2);
                 yield actor(25, peer, payload, v.getCorrelation(), v.getOperation().getHigh(), v.getOperation().getLow(), copy(v.getTargetActor()));
             }
             case ACTOR_JOIN -> {
                 check(frames.size() <= 2, "actorJoin");
                 var v = record.getActorJoin();
-                validateActorJoin(v);
-                // Same payload work as the runtime join receive (the pilot codec decodes the payload
-                // envelope of frames[1]): decode it with the generated envelope decoder, result discarded
-                // apart from presence (today's join.payload() == null test).
-                var envelope = frames.size() == 2 ? ServiceWireCodec.decodeApplicationPayloadEnvelopeV1(frames.get(1), CONTEXT) : null;
-                yield join(peer, envelope == null ? null : payload, v.getCorrelation(), copy(v.getActor()), copy(v.getTargetSpot()));
+                validateActorJoin(v, frames.size() == 2);
+                // Pass 5 (O-17): the payload frame is raw bytes and the descriptor is in the head, so there is no envelope
+                // to decode; the payload stays the original owned frame (presence = frames.size() == 2).
+                var projected = join(peer, payload, v.getCorrelation(), copy(v.getActor()), copy(v.getTargetSpot()));
+                yield v.hasPayloadDescriptor() ? projected.withDescriptor(
+                    Descriptor.of(v.getPayloadDescriptor().getPacketName(), v.getPayloadDescriptor().getContentType())) : projected;
             }
             case REPLY -> {
                 check(frames.size() <= 2, "reply");
                 var v = record.getReply();
-                validateReply(v);
+                validateReply(v, frames.size() == 2);
                 var projected = reply(peer, payload, v.getCorrelation(), v.getTerminalResultValue() - 1, v.getFailureCodeValue() - 1);
-                if (payload != null) scanReplyEnvelope(ByteBuffer.wrap(payload));
-                yield projected;
+                // The runtime's envelope header scan has no pass 5 counterpart: packet name and content type are head
+                // fields (validated by validateReply) and the frame is the application payload itself.
+                yield payload == null ? projected : projected.withDescriptor(
+                    Descriptor.of(v.getPayloadDescriptor().getPacketName(), v.getPayloadDescriptor().getContentType()));
             }
             case RELOCATION_PREPARE -> {
                 check(frames.size() == 1, "relocationPrepare");
@@ -188,12 +205,12 @@ final class FullPath {
                 var second = new Fence(c.getCoordinatorOwnerId(), ByteString.copyFrom(c.getCoordinatorNodeRid().asReadOnlyByteBuffer()),
                     c.getCoordinatorLeaseGeneration(), c.getCoordinatorNodeGeneration(), 0, 0);
                 yield new Projection(40, peer.serial(), null, 0, v.getRelocation().getHigh(),
-                    v.getRelocation().getLow(), v.getTargetAttemptGeneration(), first, second);
+                    v.getRelocation().getLow(), v.getTargetAttemptGeneration(), first, second, null);
             }
             default -> throw new IllegalArgumentException("ServiceRecord");
         };
     }
-    // Runtime receive-time decode, mirrored (p66c main 5a5ee62607). Frame-count checks stay as in pass 4.
+    // Runtime receive-time decode, mirrored (p66c main 5a5ee62607). Frame-count checks are unchanged from pass 4.
     // Common claim step for every record: wire.decodeHeader(head) (ZLinkJavaRawMeshNode.java:6407-6409).
 
     // Port of ZLinkServiceM6AWireCodec.decodeFrameworkMultipartFrameView(ByteBuffer) up to the part table
@@ -201,13 +218,14 @@ final class FullPath {
     // payload carries the fixture profile, not the framework-multipart profile, so the runtime's profile check
     // and part-table walk (:600-625) are not reproduced (미확인: cost of the part walk for real multipart replies).
     // Called by both sides on the reply payload frame.
-    static void scanReplyEnvelope(ByteBuffer frame) {
+    static Descriptor scanReplyEnvelope(ByteBuffer frame) {
         ByteBuffer reader = frame.slice().order(java.nio.ByteOrder.BIG_ENDIAN);
         if (scanU8(reader) != 1) throw new IllegalArgumentException("invalid application payload version");
         if (scanU32(reader) != reader.remaining()) throw new IllegalArgumentException("application payload body length mismatch");
-        scanText8(reader);
-        scanText8(reader);
+        String packet = scanText8(reader);
+        String content = scanText8(reader);
         if (scanU32(reader) != reader.remaining()) throw new IllegalArgumentException("application payload length mismatch");
+        return Descriptor.of(packet, content);
     }
     private static int scanU8(ByteBuffer input) {
         if (input.remaining() < 1) throw new IllegalArgumentException("truncated");
@@ -274,7 +292,8 @@ final class FullPath {
                 // (ZLinkJavaRawMeshNode.java:8540; frame-count check :8531-8535).
                 check(frames.size() <= 2, "actorJoin");
                 var v = ServiceWirePilotCodec.decodeActorJoin28(frames);
-                return join(peer, v.payload() == null ? null : frames.getLast(), v.correlation(), copy(v.actor()), copy(v.targetSpot()));
+                var projected = join(peer, v.payload() == null ? null : frames.getLast(), v.correlation(), copy(v.actor()), copy(v.targetSpot()));
+                return v.payload() == null ? projected : projected.withDescriptor(Descriptor.of(v.payload().packetName(), v.payload().contentType()));
             }
             case ServiceWireConstants.COMMAND_REPLY -> {
                 // Generic reply completion (ZLinkJavaRawMeshNode.java:5815-5850): frame count 1..2, 21-byte head
@@ -283,8 +302,9 @@ final class FullPath {
                 check(head.length == 21, "reply-head");
                 var v = RuntimePort.decodeReplyHeader(ByteBuffer.wrap(head));
                 if ((v.terminalResult() == 0) != (frames.size() == 2)) throw new IllegalArgumentException("reply-payload");
-                if (v.terminalResult() == 0) scanReplyEnvelope(ByteBuffer.wrap(frames.getLast()));
-                return reply(peer, v.terminalResult() == 0 ? frames.getLast() : null, v.correlation(), v.terminalResult(), v.failureCode());
+                var scanned = v.terminalResult() == 0 ? scanReplyEnvelope(ByteBuffer.wrap(frames.getLast())) : null;
+                return reply(peer, v.terminalResult() == 0 ? frames.getLast() : null, v.correlation(), v.terminalResult(), v.failureCode())
+                    .withDescriptor(scanned);
             }
             case ServiceWireConstants.COMMAND_RELOCATION_PREPARE -> {
                 // Receive-time decode of the prepare record: validateCanonicalRelocationControl(head) then
@@ -302,7 +322,7 @@ final class FullPath {
                 var second = new Fence(v.coordinatorOwnerId(), coordinatorRid, v.coordinatorLeaseGeneration(),
                     v.coordinatorNodeGeneration(), 0, 0);
                 return new Projection(40, peer.serial(), null, 0, v.id().getMostSignificantBits(), v.id().getLeastSignificantBits(),
-                    v.targetAttemptGeneration(), first, second);
+                    v.targetAttemptGeneration(), first, second, null);
             }
             default -> throw new IllegalArgumentException("header");
         }
@@ -311,13 +331,20 @@ final class FullPath {
         return f == null ? 0 : f.id().length() ^ f.id().charAt(0) ^ f.node().byteAt(0)
             ^ f.generation() ^ f.nodeGeneration() ^ f.authority() ^ f.lease();
     }
-    private static long touch(Projection value) {
+    // payloadSize: the owned payload frame size (today: envelope frame, pass 5: raw bytes); the correctness runs pass the
+    // raw size for both sides so that the checksums are comparable.
+    private static long touch(Projection value, long payloadSize) {
+        var d = value.descriptor();
         return value.command() ^ value.connection() ^ value.correlation() ^ value.high()
             ^ value.low() ^ value.attempt() ^ touchFence(value.first()) ^ touchFence(value.second())
-            ^ (value.payload() == null ? 0 : value.payload().length);
+            ^ payloadSize ^ (d == null ? 0 : d.packetLength() ^ d.contentLength() ^ d.packetFirst() ^ d.contentFirst());
     }
 
     private static long mailbox(Fixture row, boolean today, int connections, int iterations, boolean measure)
+        throws IOException, InterruptedException {
+        return mailbox(row, today, connections, iterations, measure, false);
+    }
+    private static long mailbox(Fixture row, boolean today, int connections, int iterations, boolean measure, boolean normalize)
         throws IOException, InterruptedException {
         final int capacity = 256;
         var peers = IntStream.range(0, connections).mapToObj(i -> new Peer(row.rid(), row.generation(), i)).toArray(Peer[]::new);
@@ -326,6 +353,7 @@ final class FullPath {
         var consumed = new AtomicInteger();
         var ready = new CountDownLatch(1);
         var checksum = new long[1];
+        final long rawSize = row.pass().size() > 1 ? row.pass().get(1).length : 0;
         var consumer = new Thread(() -> {
             ready.countDown();
             for (int i = 0; i < iterations; ++i) {
@@ -335,7 +363,7 @@ final class FullPath {
                     Thread.yield();
                 }
                 int slot = i % capacity;
-                checksum[0] += touch(queue[slot]);
+                checksum[0] += touch(queue[slot], normalize ? rawSize : (queue[slot].payload() == null ? 0 : queue[slot].payload().length));
                 queue[slot] = null;
                 consumed.setRelease(i + 1);
             }
@@ -359,7 +387,7 @@ final class FullPath {
         }
         if (measure) {
             double seconds = (System.nanoTime() - start) / 1e9;
-            System.out.printf(Locale.ROOT, "%s %s %d %.2f %.4f %s%n", row.label(), today ? "today" : "pass4",
+            System.out.printf(Locale.ROOT, "%s %s %d %.2f %.4f %s%n", row.label(), today ? "today" : "pass5",
                 connections, iterations / seconds, seconds * 1e6 / iterations, Long.toUnsignedString(checksum[0]));
         }
         return checksum[0];
@@ -376,7 +404,8 @@ final class FullPath {
         String[] fields = line.split("\t");
         var today = Arrays.stream(fields[2].split(",")).map(HEX::parseHex).toList();
         byte[] head = HEX.parseHex(fields[3]);
-        var pass = today.size() > 1 ? List.of(head, today.getLast()) : List.of(head);
+        // column 7: raw application payload (the pass 5 payload frame), '-' when the record has none
+        var pass = fields[6].equals("-") ? List.of(head) : List.of(head, HEX.parseHex(fields[6]));
         return new Fixture(fields[0] + " " + fields[1], today, pass,
             ByteString.copyFrom(HEX.parseHex(fields[4])), Long.parseLong(fields[5]));
     }
@@ -385,7 +414,7 @@ final class FullPath {
         check(fixtures.size() == 9, "fixtures");
         if (args.length == 4 && args[0].equals("--measure")) {
             int count = Integer.parseInt(args[1]), iterations = Integer.parseInt(args[2]);
-            boolean todayFirst = args[3].equals("today-first");
+            boolean todayFirst = args[3].equals("today-first");  // else pass5-first
             for (var row : fixtures)
                 for (boolean today : new boolean[]{todayFirst, !todayFirst}) {
                     warmup(row, today, count, iterations);
@@ -398,14 +427,17 @@ final class FullPath {
             var peer = new Peer(row.rid(), row.generation(), 0);
             var today = receiveToday(row.today(), peer);
             var pass = receivePass(row.pass(), peer);
-            check(today.equals(pass) && (row.pass().size() == 1 || pass.payload() == row.pass().get(1)), "projection");
+            // The projections match except for the owned payload frame: today holds the envelope frame, pass 5 the raw one.
+            check(today.withoutPayload().equals(pass.withoutPayload())
+                && pass.payload() == (row.pass().size() > 1 ? row.pass().get(1) : null)
+                && today.payload() == (row.today().size() > 1 ? row.today().getLast() : null), "projection");
             check(Arrays.equals(ServiceRecord.parseFrom(row.pass().getFirst()).toByteArray(), row.pass().getFirst()), "protobuf round-trip");
             var legacy = ServiceWireCodec.decodeCommand(row.today(), CONTEXT);
             var reencoded = ServiceWireCodec.encodeCommandFrames(legacy, CONTEXT);
             check(reencoded.size() == row.today().size(), "today round-trip frame count");
             for (int i = 0; i < reencoded.size(); ++i) check(Arrays.equals(reencoded.get(i), row.today().get(i)), "today round-trip bytes");
             for (int count : new int[]{1, 4})
-                check(mailbox(row, true, count, 513, false) == mailbox(row, false, count, 513, false), "mailbox");
+                check(mailbox(row, true, count, 513, false, true) == mailbox(row, false, count, 513, false, true), "mailbox");
             System.out.println("round-trip " + row.label());
         }
         var negatives = Files.readAllLines(Path.of("invalid.tsv"));

@@ -3,11 +3,15 @@ package zlink.framework.service.v1;
 
 option csharp_namespace = "Zlink.Framework.Runtime.Protocol.ServiceWireV1";
 
-// DRAFT: one ServiceRecord protobuf frame carries head and metadata; the application payload is a separate opaque frame.
-// Decode/encode fields in number order for byte-identical C++/.NET/Java/Node golden output.
-// Unknown fields are skipped; duplicate singular fields use last-wins. No map or extensions.
+// DRAFT pass 5 (#66 p66n). One ServiceRecord protobuf frame is the head of every service wire record.
+// The application payload, when a command carries one, is a separate frame of raw serializer bytes (no envelope).
+// Packet name and content type travel in the head: each payload-carrying command has a PayloadDescriptor field.
+// Field numbers: dense from 1 in declaration order in every message (0.38.0 is the first protobuf edition).
+// Exception: ServiceRecord field numbers are the command identities (command IDs) and are not renumbered.
+// Unknown fields are skipped. No map or extensions.
 
 message ServiceRecord {
+  // Unused command IDs stay reserved and match the command table in spec 06 §3 (PM 12-11 11:29 KST, O-3 exception).
   reserved 7 to 15;
   reserved 32;
   reserved 35;
@@ -62,6 +66,8 @@ message ServiceRecord {
 
 // /commands/0; command ID 1; payload frame forbidden.
 message Hello {
+  // wire_major is a validator/spec constant: the only accepted value is 2 (bytes changed without compatibility in 0.38.0).
+  // Capability string "framework-service-v15" is likewise a validator/spec constant checked at admission; it is not a field.
   // small value — framework/languages/cpp/framework/src/runtime/protocol/service_wire_codec.cpp:476
   uint32 wire_major = 1;
   // service-admission; /commands/0/body/0
@@ -102,6 +108,8 @@ message LivenessAck {
 message NodeSend {
   // metadata-frame: message presence means metadata frame content exists; absent means no metadata.
   MetadataFrame metadata = 1;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (always for this command).
+  PayloadDescriptor payload_descriptor = 2;
 }
 
 // /commands/7; command ID 17; payload frame required.
@@ -110,14 +118,16 @@ message NodeRequest {
   uint64 correlation = 1;
   // metadata-frame: message presence means metadata frame content exists; absent means no metadata.
   MetadataFrame metadata = 2;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (always for this command).
+  PayloadDescriptor payload_descriptor = 3;
 }
 
 // /commands/8; command ID 18; payload frame required.
 message ChannelSend {
   // text8; /commands/8/body/0
   string channel_name = 1;
-  // metadata-frame: message presence means metadata frame content exists; absent means no metadata.
-  MetadataFrame metadata = 2;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (always for this command).
+  PayloadDescriptor payload_descriptor = 2;
 }
 
 // /commands/9; command ID 19; payload frame required.
@@ -126,8 +136,8 @@ message ChannelRequest {
   uint64 correlation = 1;
   // text8; /commands/9/body/1
   string channel_name = 2;
-  // metadata-frame: message presence means metadata frame content exists; absent means no metadata.
-  MetadataFrame metadata = 3;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (always for this command).
+  PayloadDescriptor payload_descriptor = 3;
 }
 
 // /commands/10; command ID 20; payload frame optional.
@@ -140,6 +150,8 @@ message Reply {
   FrameworkErrorCode failure_code = 3;
   // request-specific-tail; /commands/10/body/3
   RequestSpecificTail tail = 4;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (optional for this command).
+  PayloadDescriptor payload_descriptor = 5;
 }
 
 // /commands/11; command ID 21; payload frame required.
@@ -152,8 +164,8 @@ message SpotSend {
   string source_spot_id = 3;
   // spot-route-fence; /commands/11/body/3
   SpotRouteFence target_spot = 4;
-  // metadata-frame: message presence means metadata frame content exists; absent means no metadata.
-  MetadataFrame metadata = 5;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (always for this command).
+  PayloadDescriptor payload_descriptor = 5;
 }
 
 // /commands/12; command ID 22; payload frame required.
@@ -168,8 +180,8 @@ message SpotRequest {
   string source_spot_id = 4;
   // spot-route-fence; /commands/12/body/4
   SpotRouteFence target_spot = 5;
-  // metadata-frame: message presence means metadata frame content exists; absent means no metadata.
-  MetadataFrame metadata = 6;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (always for this command).
+  PayloadDescriptor payload_descriptor = 6;
 }
 
 // /commands/13; command ID 23; payload frame required.
@@ -182,6 +194,8 @@ message LogicalMulticast {
   string source_spot_id = 3;
   // metadata-frame: message presence means metadata frame content exists; absent means no metadata.
   MetadataFrame metadata = 4;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (always for this command).
+  PayloadDescriptor payload_descriptor = 5;
 }
 
 // /commands/14; command ID 24; payload frame required.
@@ -195,13 +209,12 @@ message ActorSend {
   // actor-route-fence; /commands/14/body/3
   ActorRouteFence target_actor = 4;
   // optional-bound-session-tail; /commands/14/body/4
+  // presence of this message replaces the former boundSession and sourceSpotId bools (all-or-none is structural).
   OptionalBoundSessionTail bound_session_tail = 5;
   // metadata-frame: message presence means metadata frame content exists; absent means no metadata.
   MetadataFrame metadata = 6;
-  // boundSession: bool — meaningful command control bit; /flags
-  bool bound_session = 7;
-  // sourceSpotId: bool — meaningful command control bit; /flags
-  bool source_spot_id = 8;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (always for this command).
+  PayloadDescriptor payload_descriptor = 7;
 }
 
 // /commands/15; command ID 25; payload frame required.
@@ -217,13 +230,12 @@ message ActorRequest {
   // actor-route-fence; /commands/15/body/4
   ActorRouteFence target_actor = 5;
   // optional-bound-session-tail; /commands/15/body/5
+  // presence of this message replaces the former boundSession and sourceSpotId bools (all-or-none is structural).
   OptionalBoundSessionTail bound_session_tail = 6;
   // metadata-frame: message presence means metadata frame content exists; absent means no metadata.
   MetadataFrame metadata = 7;
-  // boundSession: bool — meaningful command control bit; /flags
-  bool bound_session = 8;
-  // sourceSpotId: bool — meaningful command control bit; /flags
-  bool source_spot_id = 9;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (always for this command).
+  PayloadDescriptor payload_descriptor = 8;
 }
 
 // /commands/16; command ID 26; payload frame forbidden.
@@ -253,23 +265,25 @@ message ActorJoin {
   optional bool entry = 3;
   // spot-route-fence; /commands/18/body/3
   SpotRouteFence target_spot = 4;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (optional for this command).
+  PayloadDescriptor payload_descriptor = 5;
 }
 
 // /commands/19; command ID 29; payload frame forbidden.
 message ActorLeft {
   // actor-ref; /commands/19/body/0
   // text8; /types/69/fields/0
-  string actor_id = 4;
+  string actor_id = 1;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 actor_object_generation = 5;
+  uint64 actor_object_generation = 2;
   // spot-membership; /commands/19/body/1
   // spot-ref; /types/74/fields/0
   // text8; /types/70/fields/0
-  string previous_membership_spot_id = 6;
+  string previous_membership_spot_id = 3;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 previous_membership_spot_object_generation = 7;
+  uint64 previous_membership_spot_object_generation = 4;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
-  uint64 current_authority_owner_generation = 3;
+  uint64 current_authority_owner_generation = 5;
 }
 
 // /commands/20; command ID 30; payload frame forbidden.
@@ -316,6 +330,8 @@ message ReplyRelay {
   RequestTerminalResult terminal_result = 4;
   // framework-error-code; /commands/22/body/4
   FrameworkErrorCode failure_code = 5;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (optional for this command).
+  PayloadDescriptor payload_descriptor = 6;
 }
 
 // /commands/23; command ID 34; payload frame forbidden.
@@ -346,25 +362,27 @@ message BoundSessionSend {
   optional uint32 channel = 3;
   // unreliable: bool — meaningful command control bit; /flags
   bool unreliable = 4;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (always for this command).
+  PayloadDescriptor payload_descriptor = 5;
 }
 
 // /commands/25; command ID 37; payload frame forbidden.
 message ActorJoined {
   // actor-ref; /commands/25/body/0
   // text8; /types/69/fields/0
-  string actor_id = 5;
+  string actor_id = 1;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 actor_object_generation = 6;
+  uint64 actor_object_generation = 2;
   // optional-spot-membership; /commands/25/body/1
-  OptionalSpotMembership previous_membership = 2;
+  OptionalSpotMembership previous_membership = 3;
   // spot-membership; /commands/25/body/2
   // spot-ref; /types/74/fields/0
   // text8; /types/70/fields/0
-  string current_membership_spot_id = 7;
+  string current_membership_spot_id = 4;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 current_membership_spot_object_generation = 8;
+  uint64 current_membership_spot_object_generation = 5;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
-  uint64 current_authority_owner_generation = 4;
+  uint64 current_authority_owner_generation = 6;
 }
 
 // /commands/26; command ID 38; payload frame forbidden.
@@ -398,6 +416,8 @@ message InstanceSpot {
   InstanceReplyRoute reply_route = 7;
   // metadata-frame: message presence means metadata frame content exists; absent means no metadata.
   MetadataFrame metadata = 8;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (always for this command).
+  PayloadDescriptor payload_descriptor = 9;
 }
 
 // /commands/28; command ID 40; payload frame forbidden.
@@ -492,23 +512,23 @@ message SessionRelocationRoute {
   RelocationRole sender_role = 3;
   // actor-ref; /commands/31/body/3
   // text8; /types/69/fields/0
-  string actor_id = 12;
+  string actor_id = 4;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 actor_object_generation = 13;
+  uint64 actor_object_generation = 5;
   // rid; /commands/31/body/4
-  bytes session_owner_node_rid = 5;
+  bytes session_owner_node_rid = 6;
   // random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
-  fixed64 session_owner_node_generation = 6;
+  fixed64 session_owner_node_generation = 7;
   // text8; /commands/31/body/6
-  string session_owner_id = 7;
+  string session_owner_id = 8;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
-  uint64 session_owner_lease_generation = 8;
+  uint64 session_owner_lease_generation = 9;
   // rid; /commands/31/body/8
-  bytes session_rid = 9;
+  bytes session_rid = 10;
   // counter — framework/languages/cpp/framework/src/runtime/stateful/stream_session_registry.cpp:302
-  uint64 binding_generation = 10;
+  uint64 binding_generation = 11;
   // session-relocation-route-update; /commands/31/body/10
-  SessionRelocationRouteUpdate route = 11;
+  SessionRelocationRouteUpdate route = 12;
 }
 
 // /commands/32; command ID 46; payload frame forbidden.
@@ -640,11 +660,11 @@ message BoundSessionClose {
   uint64 correlation = 1;
   // actor-ref; /commands/40/body/1
   // text8; /types/69/fields/0
-  string actor_id = 4;
+  string actor_id = 2;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 actor_object_generation = 5;
+  uint64 actor_object_generation = 3;
   // retired-bound-session-route-fence; /commands/40/body/2
-  RetiredBoundSessionRouteFence session = 3;
+  RetiredBoundSessionRouteFence session = 4;
 }
 
 // /commands/41; command ID 55; payload frame required.
@@ -666,17 +686,17 @@ message InstanceSpotFollow {
   SpotRouteFence target_spot = 7;
   // metadata-frame: message presence means metadata frame content exists; absent means no metadata.
   MetadataFrame metadata = 8;
+  // payload-descriptor: packet name and content type of the raw payload frame; presence means the payload frame is present (always for this command).
+  PayloadDescriptor payload_descriptor = 9;
 }
 
-// /types/25; application-payload-envelope-v1, kind=versioned-length-delimited.
-message ApplicationPayloadEnvelopeV1 {
+// Packet name and content type of an application payload (replaces the former application payload envelope type; /types/25 body 0 and 1).
+// The payload itself is raw serializer bytes in its own frame (or, in a relocation record, after the record header).
+message PayloadDescriptor {
   // packet-name; /types/25/body/0
   string packet_name = 1;
   // content-type; /types/25/body/1
   string content_type = 2;
-  // application-payload-bytes; /types/25/body/2
-  // optional distinguishes absent from valid empty/zero; /types/25/body/2
-  optional bytes payload = 3;
 }
 
 // /types/27; metadata-entry, kind=struct.
@@ -796,13 +816,13 @@ message ActorJoinReplyTail {
   message Case1 {
     // spot-ref; /types/43/cases/0/fields/0
     // text8; /types/70/fields/0
-    string spot_id = 4;
+    string spot_id = 1;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-    uint64 spot_object_generation = 5;
+    uint64 spot_object_generation = 2;
     // counter — framework/languages/cpp/framework/src/runtime/spots/spot_route_internal_dispatcher.cpp:508
-    uint64 membership_epoch = 2;
+    uint64 membership_epoch = 3;
     // length — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_actor_join_admission.cpp:240
-    optional uint32 receive_chunk_limit_bytes = 3;
+    optional uint32 receive_chunk_limit_bytes = 4;
   }
   // Case 2 when {"joinResult":"rejected"}; source condition maps to this oneof case; /types/43/cases/1
   message Case2 {
@@ -1090,17 +1110,17 @@ message ActorCreateTerminal {
   message Case1 {
     // actor-ref; /types/71/cases/0/fields/0
     // text8; /types/69/fields/0
-    string actor_id = 2;
+    string actor_id = 1;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-    uint64 actor_object_generation = 3;
+    uint64 actor_object_generation = 2;
   }
   // Case 2 when {"createResult":"created"}; source condition maps to this oneof case; /types/71/cases/1
   message Case2 {
     // actor-ref; /types/71/cases/1/fields/0
     // text8; /types/69/fields/0
-    string actor_id = 2;
+    string actor_id = 1;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-    uint64 actor_object_generation = 3;
+    uint64 actor_object_generation = 2;
   }
   // Case 3 when {"createResult":"rejected"}; source condition maps to this oneof case; /types/71/cases/2
   message Case3 {
@@ -1113,15 +1133,17 @@ message ActorCreateTerminal {
 }
 
 // /types/72; creation-operation-terminal-v1, kind=versioned-length-delimited.
-message CreationOperationTerminalV1 {
+message CreationOperationTerminalV2 {
   // request-terminal-result; /types/72/body/0
   RequestTerminalResult terminal_result = 1;
   // framework-error-code; /types/72/body/1
   FrameworkErrorCode failure_code = 2;
   // actor-create-terminal; /types/72/body/3
-  ActorCreateTerminal creation = 4;
-  // application-payload-envelope-v1; /types/72/body/5
-  ApplicationPayloadEnvelopeV1 application_payload = 6;
+  ActorCreateTerminal creation = 3;
+  // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+  PayloadDescriptor payload_descriptor = 4;
+  // raw serializer bytes of the application payload, stored inline because this is a Store value, not a framed record.
+  optional bytes payload = 5;
 }
 
 // /types/73; optional-spot-ref, kind=conditional-union.
@@ -1133,9 +1155,9 @@ message OptionalSpotRef {
   message Case2 {
     // spot-ref; /types/73/cases/1/fields/0
     // text8; /types/70/fields/0
-    string spot_id = 2;
+    string spot_id = 1;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-    uint64 spot_object_generation = 3;
+    uint64 spot_object_generation = 2;
   }
   oneof selected_case {
     Case1 case_1 = 1;
@@ -1153,9 +1175,9 @@ message OptionalSpotMembership {
     // spot-membership; /types/75/cases/1/fields/0
     // spot-ref; /types/74/fields/0
     // text8; /types/70/fields/0
-    string membership_spot_id = 2;
+    string membership_spot_id = 1;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-    uint64 membership_spot_object_generation = 3;
+    uint64 membership_spot_object_generation = 2;
   }
   oneof selected_case {
     Case1 case_1 = 1;
@@ -1290,7 +1312,7 @@ message ObjectCreationTargetV1 {
 }
 
 // /types/83; instance-activation-recovery-v1, kind=struct.
-message InstanceActivationRecoveryV1 {
+message InstanceActivationRecoveryV2 {
   // text8; /types/83/fields/0
   string target_spot_id = 1;
   // text8; /types/83/fields/1
@@ -1309,19 +1331,21 @@ message InstanceActivationRecoveryV1 {
   fixed64 source_node_generation = 8;
   // text8; /types/83/fields/9
   // optional distinguishes absent from valid empty/zero; /types/83/fields/9
-  optional string source_spot_id = 10;
+  optional string source_spot_id = 9;
   // instance-operation-kind; /types/83/fields/10
-  InstanceOperationKind operation_kind = 11;
+  InstanceOperationKind operation_kind = 10;
   // operation-id; /types/83/fields/11
-  OperationId operation = 12;
+  OperationId operation = 11;
   // instance-reply-route; /types/83/fields/12
-  InstanceReplyRoute reply_route = 13;
+  InstanceReplyRoute reply_route = 12;
   // timestamp — framework/languages/cpp/framework/src/runtime/host/app_instance_spot.cpp:395
-  uint64 deadline_unix_ms = 14;
+  uint64 deadline_unix_ms = 13;
   // metadata-frame; /types/83/fields/15
-  MetadataFrame metadata = 16;
-  // application-payload-envelope-v1; /types/83/fields/16
-  ApplicationPayloadEnvelopeV1 application_payload = 17;
+  MetadataFrame metadata = 14;
+  // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+  PayloadDescriptor payload_descriptor = 15;
+  // raw serializer bytes of the application payload, stored inline because this is a Store value, not a framed record.
+  optional bytes payload = 16;
 }
 
 // /types/84; object-reservation-fence, kind=struct.
@@ -1404,6 +1428,7 @@ message MaintenanceAggregateParticipantV1 {
   // authority-store-version; /types/89/fields/1
   string expected_store_version = 2;
   // aggregate-participant-mutation-bytes; /types/89/fields/2
+  // O-26: long-lived Store value, format unchanged (not protobuf); opaque bytes here, format owned by 08-json-storage-formats.
   bytes mutation = 3;
 }
 
@@ -1421,64 +1446,64 @@ message MaintenanceAggregateV1 {
   uint64 aggregate_generation = 2;
   // spot-ref; /types/91/body/2
   // text8; /types/70/fields/0
-  string owner_spot_id = 6;
+  string owner_spot_id = 3;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 owner_spot_object_generation = 7;
+  uint64 owner_spot_object_generation = 4;
   // aggregate-participant-vector; /types/91/body/3
-  AggregateParticipantVector participants = 4;
+  AggregateParticipantVector participants = 5;
   // sha256-bytes; /types/91/body/4
-  bytes inventory_digest_sha256 = 5;
+  bytes inventory_digest_sha256 = 6;
 }
 
 // /types/92; actor-route-fence, kind=struct.
 message ActorRouteFence {
   // actor-ref; /types/92/fields/0
   // text8; /types/69/fields/0
-  string actor_id = 6;
+  string actor_id = 1;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 actor_object_generation = 7;
+  uint64 actor_object_generation = 2;
   // rid; /types/92/fields/1
-  bytes target_node_rid = 2;
+  bytes target_node_rid = 3;
   // random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
-  fixed64 target_node_generation = 3;
+  fixed64 target_node_generation = 4;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
-  uint64 expected_authority_owner_generation = 4;
+  uint64 expected_authority_owner_generation = 5;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
-  uint64 expected_owner_lease_generation = 5;
+  uint64 expected_owner_lease_generation = 6;
 }
 
 // /types/93; spot-route-fence, kind=struct.
 message SpotRouteFence {
   // spot-ref; /types/93/fields/0
   // text8; /types/70/fields/0
-  string spot_id = 6;
+  string spot_id = 1;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 spot_object_generation = 7;
+  uint64 spot_object_generation = 2;
   // rid; /types/93/fields/1
-  bytes target_node_rid = 2;
+  bytes target_node_rid = 3;
   // random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
-  fixed64 target_node_generation = 3;
+  fixed64 target_node_generation = 4;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
-  uint64 expected_authority_owner_generation = 4;
+  uint64 expected_authority_owner_generation = 5;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
-  uint64 expected_owner_lease_generation = 5;
+  uint64 expected_owner_lease_generation = 6;
 }
 
 // /types/94; user-spot-close-fence-v1, kind=versioned-length-delimited.
 message UserSpotCloseFenceV1 {
   // spot-ref; /types/94/body/0
   // text8; /types/70/fields/0
-  string spot_id = 6;
+  string spot_id = 1;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 spot_object_generation = 7;
+  uint64 spot_object_generation = 2;
   // rid; /types/94/body/1
-  bytes target_node_rid = 2;
+  bytes target_node_rid = 3;
   // random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
-  fixed64 target_node_generation = 3;
+  fixed64 target_node_generation = 4;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
-  uint64 expected_authority_owner_generation = 4;
+  uint64 expected_authority_owner_generation = 5;
   // authority-store-version; /types/94/body/4
-  string expected_store_version = 5;
+  string expected_store_version = 6;
 }
 
 // /types/95; message-follow-route, kind=conditional-union.
@@ -1523,21 +1548,21 @@ message RelocationObjectIdentity {
   message Case1 {
     // actor-ref; /types/97/cases/0/fields/0
     // text8; /types/69/fields/0
-    string actor_id = 3;
+    string actor_id = 1;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-    uint64 actor_object_generation = 4;
+    uint64 actor_object_generation = 2;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
-    uint64 expected_authority_owner_generation = 2;
+    uint64 expected_authority_owner_generation = 3;
   }
   // Case 2 when {"objectKind":"userSpot"}; source condition maps to this oneof case; /types/97/cases/1
   message Case2 {
     // spot-ref; /types/97/cases/1/fields/0
     // text8; /types/70/fields/0
-    string spot_id = 3;
+    string spot_id = 1;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-    uint64 spot_object_generation = 4;
+    uint64 spot_object_generation = 2;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
-    uint64 expected_authority_owner_generation = 2;
+    uint64 expected_authority_owner_generation = 3;
   }
   // Case 3 when {"objectKind":"instanceSpot"}; source condition maps to this oneof case; /types/97/cases/2
   message Case3 {
@@ -1565,11 +1590,11 @@ message ActorAuthorityIdentity {
   ActorAuthorityState state = 3;
   // spot-ref; /types/98/fields/3
   // text8; /types/70/fields/0
-  string current_spot_id = 6;
+  string current_spot_id = 4;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 current_spot_object_generation = 7;
+  uint64 current_spot_object_generation = 5;
   // actor-spot-kind; /types/98/fields/4
-  ActorSpotKind current_spot_kind = 5;
+  ActorSpotKind current_spot_kind = 6;
 }
 
 // /types/99; instance-authority-identity, kind=conditional-union.
@@ -2009,15 +2034,15 @@ message SendReadyDestination {
 message ActorMembershipSnapshot {
   // actor-ref; /types/127/fields/0
   // text8; /types/69/fields/0
-  string actor_id = 3;
+  string actor_id = 1;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 actor_object_generation = 4;
+  uint64 actor_object_generation = 2;
   // spot-membership; /types/127/fields/1
   // spot-ref; /types/74/fields/0
   // text8; /types/70/fields/0
-  string membership_spot_id = 5;
+  string membership_spot_id = 3;
   // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-  uint64 membership_spot_object_generation = 6;
+  uint64 membership_spot_object_generation = 4;
 }
 
 // /types/128; optional-actor-membership-snapshot, kind=conditional-union.
@@ -2098,17 +2123,17 @@ message RequestSpecificTail {
   message Case1 {
     // actor-ref; /types/131/cases/0/fields/0
     // text8; /types/69/fields/0
-    string actor_id = 6;
+    string actor_id = 1;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-    uint64 actor_object_generation = 7;
+    uint64 actor_object_generation = 2;
     // text8; /types/131/cases/0/fields/1
-    string spot_id = 2;
+    string spot_id = 3;
     // counter — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_actor_join.cpp:52
-    uint64 spot_generation = 3;
+    uint64 spot_generation = 4;
     // counter — framework/languages/cpp/framework/src/runtime/spots/spot_route_internal_dispatcher.cpp:508
-    uint64 membership_epoch = 4;
+    uint64 membership_epoch = 5;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
-    uint64 authority_owner_generation = 5;
+    uint64 authority_owner_generation = 6;
   }
   // Case 2 when {"originalOperationKind":"actorJoin","terminalResult":"ok"}; source condition maps to this oneof case; /types/131/cases/1
   message Case2 {
@@ -2133,9 +2158,9 @@ message RequestSpecificTail {
     UserSpotCreateResult create_result = 1;
     // spot-ref; /types/131/cases/4/fields/1
     // text8; /types/70/fields/0
-    string spot_id = 3;
+    string spot_id = 2;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-    uint64 spot_object_generation = 4;
+    uint64 spot_object_generation = 3;
   }
   // Case 6 when {"originalOperationKind":"userSpotClose","terminalResult":"ok"}; source condition maps to this oneof case; /types/131/cases/5
   message Case6 {
@@ -2165,41 +2190,41 @@ message RequestSpecificTail {
 message FrozenRecordBody {
   // Case 1 when {"recordKind":"nodeSend"}; source condition maps to this oneof case; /types/132/cases/0
   message Case1 {
-    // application-payload-envelope-v1; /types/132/cases/0/fields/0
-    ApplicationPayloadEnvelopeV1 payload = 1;
+    // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+    PayloadDescriptor payload_descriptor = 1;
   }
   // Case 2 when {"recordKind":"nodeRequest"}; source condition maps to this oneof case; /types/132/cases/1
   message Case2 {
-    // application-payload-envelope-v1; /types/132/cases/1/fields/0
-    ApplicationPayloadEnvelopeV1 payload = 1;
+    // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+    PayloadDescriptor payload_descriptor = 1;
   }
   // Case 3 when {"recordKind":"channelSend"}; source condition maps to this oneof case; /types/132/cases/2
   message Case3 {
     // text8; /types/132/cases/2/fields/0
     string channel_name = 1;
-    // application-payload-envelope-v1; /types/132/cases/2/fields/1
-    ApplicationPayloadEnvelopeV1 payload = 2;
+    // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+    PayloadDescriptor payload_descriptor = 2;
   }
   // Case 4 when {"recordKind":"channelRequest"}; source condition maps to this oneof case; /types/132/cases/3
   message Case4 {
     // text8; /types/132/cases/3/fields/0
     string channel_name = 1;
-    // application-payload-envelope-v1; /types/132/cases/3/fields/1
-    ApplicationPayloadEnvelopeV1 payload = 2;
+    // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+    PayloadDescriptor payload_descriptor = 2;
   }
   // Case 5 when {"recordKind":"spotSend"}; source condition maps to this oneof case; /types/132/cases/4
   message Case5 {
     // spot-route-fence; /types/132/cases/4/fields/0
     SpotRouteFence target_spot = 1;
-    // application-payload-envelope-v1; /types/132/cases/4/fields/1
-    ApplicationPayloadEnvelopeV1 payload = 2;
+    // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+    PayloadDescriptor payload_descriptor = 2;
   }
   // Case 6 when {"recordKind":"spotRequest"}; source condition maps to this oneof case; /types/132/cases/5
   message Case6 {
     // spot-route-fence; /types/132/cases/5/fields/0
     SpotRouteFence target_spot = 1;
-    // application-payload-envelope-v1; /types/132/cases/5/fields/1
-    ApplicationPayloadEnvelopeV1 payload = 2;
+    // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+    PayloadDescriptor payload_descriptor = 2;
   }
   // Case 7 when {"recordKind":"spotMulticast"}; source condition maps to this oneof case; /types/132/cases/6
   message Case7 {
@@ -2207,8 +2232,8 @@ message FrozenRecordBody {
     string channel_name = 1;
     // text8; /types/132/cases/6/fields/1
     string topic = 2;
-    // application-payload-envelope-v1; /types/132/cases/6/fields/2
-    ApplicationPayloadEnvelopeV1 payload = 3;
+    // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+    PayloadDescriptor payload_descriptor = 3;
   }
   // Case 8 when {"recordKind":"spotControl"}; source condition maps to this oneof case; /types/132/cases/7
   message Case8 {
@@ -2219,15 +2244,15 @@ message FrozenRecordBody {
   message Case9 {
     // actor-route-fence; /types/132/cases/8/fields/0
     ActorRouteFence target_actor = 1;
-    // application-payload-envelope-v1; /types/132/cases/8/fields/1
-    ApplicationPayloadEnvelopeV1 payload = 2;
+    // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+    PayloadDescriptor payload_descriptor = 2;
   }
   // Case 10 when {"recordKind":"actorRequest"}; source condition maps to this oneof case; /types/132/cases/9
   message Case10 {
     // actor-route-fence; /types/132/cases/9/fields/0
     ActorRouteFence target_actor = 1;
-    // application-payload-envelope-v1; /types/132/cases/9/fields/1
-    ApplicationPayloadEnvelopeV1 payload = 2;
+    // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+    PayloadDescriptor payload_descriptor = 2;
   }
   // Case 11 when {"recordKind":"completion"}; source condition maps to this oneof case; /types/132/cases/10
   message Case11 {
@@ -2235,8 +2260,8 @@ message FrozenRecordBody {
     RequestTerminalResult terminal_result = 1;
     // framework-error-code; /types/132/cases/10/fields/1
     FrameworkErrorCode failure_code = 2;
-    // application-payload-envelope-v1; /types/132/cases/10/fields/3
-    ApplicationPayloadEnvelopeV1 payload = 4;
+    // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+    PayloadDescriptor payload_descriptor = 3;
   }
   // Case 12 when {"recordKind":"sendReady"}; source condition maps to this oneof case; /types/132/cases/11
   message Case12 {
@@ -2256,8 +2281,8 @@ message FrozenRecordBody {
     fixed64 source_node_generation = 2;
     // instance-operation-kind; /types/132/cases/13/fields/2
     InstanceOperationKind operation_kind = 3;
-    // application-payload-envelope-v1; /types/132/cases/13/fields/3
-    ApplicationPayloadEnvelopeV1 payload = 4;
+    // payload-descriptor: packet name and content type (was application-payload-envelope-v1 packet_name/content_type); the payload bytes are raw, not in this message.
+    PayloadDescriptor payload_descriptor = 4;
   }
   oneof selected_case {
     Case1 case_1 = 1;
@@ -2315,9 +2340,9 @@ message FrozenSourceIdentity {
     uint64 source_owner_lease_generation = 4;
     // actor-ref; /types/133/cases/2/fields/4
     // text8; /types/69/fields/0
-    string source_actor_id = 6;
+    string source_actor_id = 5;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-    uint64 source_actor_object_generation = 7;
+    uint64 source_actor_object_generation = 6;
   }
   // Case 4 when {"sourceKind":"boundSession"}; source condition maps to this oneof case; /types/133/cases/3
   message Case4 {
@@ -2331,15 +2356,15 @@ message FrozenSourceIdentity {
     uint64 source_owner_lease_generation = 4;
     // actor-ref; /types/133/cases/3/fields/4
     // text8; /types/69/fields/0
-    string source_actor_id = 9;
+    string source_actor_id = 5;
     // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
-    uint64 source_actor_object_generation = 10;
+    uint64 source_actor_object_generation = 6;
     // rid; /types/133/cases/3/fields/5
-    bytes source_session_rid = 6;
+    bytes source_session_rid = 7;
     // counter — framework/languages/cpp/framework/src/runtime/stateful/stream_session_registry.cpp:302
-    uint64 source_binding_generation = 7;
+    uint64 source_binding_generation = 8;
     // counter — framework/languages/cpp/framework/src/runtime/stateful/stream_session_registry.cpp:470
-    uint64 source_session_sequence = 8;
+    uint64 source_session_sequence = 9;
   }
   oneof selected_case {
     Case1 case_1 = 1;
@@ -2394,15 +2419,15 @@ message FrozenRecord {
   // frozen-source-identity; /types/135/fields/1
   FrozenSourceIdentity source = 2;
   // metadata-frame; /types/135/fields/3
-  MetadataFrame metadata = 4;
+  MetadataFrame metadata = 3;
   // operation-id-or-zero; /types/135/fields/4
-  OperationIdOrZero operation_id = 5;
+  OperationIdOrZero operation_id = 4;
   // mesh-operation-kind; /types/135/fields/5
-  MeshOperationKind operation_kind = 6;
+  MeshOperationKind operation_kind = 5;
   // frozen-reply-route; /types/135/fields/6
-  FrozenReplyRoute reply_route = 7;
+  FrozenReplyRoute reply_route = 6;
   // frozen-record-body; /types/135/fields/7
-  FrozenRecordBody body = 8;
+  FrozenRecordBody body = 7;
 }
 
 // /types/136; instance-route-v1, kind=conditional-union.
@@ -2546,7 +2571,7 @@ message AuthorityActivationRecoveryState {
 }
 
 // /types/140; authority-payload-v1, kind=struct.
-message AuthorityPayloadV1 {
+message AuthorityPayloadV2 {
   // authority-operation-kind; /types/140/fields/0
   AuthorityOperationKind operation_kind = 1;
   // authority-object-identity; /types/140/fields/1
@@ -2577,12 +2602,6 @@ message SavedWorkEntry {
   FrozenRecord record = 3;
 }
 
-// /types/142; saved-work-vector, kind=vector.
-message SavedWorkVector {
-  // saved-work-entry; source count and version bytes are replaced by repeated field boundaries.
-  repeated SavedWorkEntry items = 1;
-}
-
 // /types/145; relocation-chunk-entry-v1, kind=struct.
 message RelocationChunkEntryV1 {
   // ordinal — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:110
@@ -2602,7 +2621,7 @@ message RelocationChunkVectorV1 {
 }
 
 // /types/147; relocation-manifest-v1, kind=struct.
-message RelocationManifestV1 {
+message RelocationManifestV2 {
   // small value — framework/languages/dotnet/src/Zlink.Framework/Runtime/Locations/ZLinkRelocationTreeStore.cs:510
   optional uint32 logical_format_version = 1;
   // length — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:86
@@ -2616,7 +2635,7 @@ message RelocationManifestV1 {
 }
 
 // /types/148; relocation-data-chunk-v1, kind=struct.
-message RelocationDataChunkV1 {
+message RelocationDataChunkV2 {
   // ordinal — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:110
   optional uint32 order = 1;
   // durable-blob; /types/148/fields/1
@@ -2631,9 +2650,7 @@ message RelocationApplicationState {
   }
   // Case 2 when {"hasState":"true"}; source condition maps to this oneof case; /types/149/cases/1
   message Case2 {
-    // durable-state-blob; /types/149/cases/1/fields/0
-    // optional distinguishes absent from valid empty/zero; /types/149/cases/1/fields/0
-    optional bytes payload = 1;
+    // presence of state: the state bytes are raw payload bytes after the RelocationRecordHeader (payload_length may be 0 for an empty state).
   }
   oneof selected_case {
     Case1 case_1 = 1;
@@ -2647,12 +2664,6 @@ message RelocationParticipantApplicationState {
   uint64 participant_id = 1;
   // relocation-application-state; /types/150/fields/1
   RelocationApplicationState application_state = 2;
-}
-
-// /types/151; relocation-participant-application-state-vector, kind=vector.
-message RelocationParticipantApplicationStateVector {
-  // relocation-participant-application-state; source count and version bytes are replaced by repeated field boundaries.
-  repeated RelocationParticipantApplicationState items = 1;
 }
 
 // /types/152; relocation-timer-registration, kind=struct.
@@ -2680,12 +2691,6 @@ message RelocationTimerRegistration {
   optional uint64 next_scheduled_at_unix_milliseconds = 10;
 }
 
-// /types/153; relocation-timer-registration-vector, kind=vector.
-message RelocationTimerRegistrationVector {
-  // relocation-timer-registration; source count and version bytes are replaced by repeated field boundaries.
-  repeated RelocationTimerRegistration items = 1;
-}
-
 // /types/154; relocation-pending-timer-tick, kind=struct.
 message RelocationPendingTimerTick {
   // ordinal — framework/languages/cpp/framework/src/runtime/stateful/maintenance_runtime.cpp:1590
@@ -2702,12 +2707,6 @@ message RelocationPendingTimerTick {
   optional uint64 scheduled_at_unix_milliseconds = 6;
   // count — framework/languages/cpp/framework/src/runtime/stateful/maintenance_runtime.cpp:1684
   optional uint64 skipped_ticks = 7;
-}
-
-// /types/155; relocation-pending-timer-tick-vector, kind=vector.
-message RelocationPendingTimerTickVector {
-  // relocation-pending-timer-tick; source count and version bytes are replaced by repeated field boundaries.
-  repeated RelocationPendingTimerTick items = 1;
 }
 
 // /types/156; relocation-session-binding, kind=struct.
@@ -2728,29 +2727,44 @@ message RelocationSessionBinding {
   uint64 binding_generation = 7;
 }
 
-// /types/157; relocation-session-binding-vector, kind=vector.
-message RelocationSessionBindingVector {
-  // relocation-session-binding; source count and version bytes are replaced by repeated field boundaries.
-  repeated RelocationSessionBinding items = 1;
+// Relocation logical stream record (option D, replaces RelocationEnvelopeV1 and all vector framing).
+// Stream layout, repeated until the stream ends:
+//   [varint length][RelocationRecordHeader (length bytes)][payload_length raw bytes]
+// The varint is the protobuf base-128 length of the header. The header is at most about 8.3 KiB (largest: saved work entry of kind instanceSpotActivation).
+// payload_length raw bytes follow the header unframed (no length prefix of their own); they are 0 when the record has no raw payload.
+// The stream is cut into transfer chunks at any byte boundary; a record may span chunks. The receiver parses one header at a time and
+// buffers one record payload at a time (per-record buffer). CRC-32C is computed over all stream bytes, headers and payloads, and verified once.
+// Record order, the single root record first, counts, and participant ordering are validator/runtime rules, not schema.
+// The record kind is the oneof case; the frame is classified by receive kind/channel, with no per-record magic.
+message RelocationRecordHeader {
+  // Number of raw payload bytes that follow this header. Meaning per record kind:
+  //   application_state case_2: the application state bytes (case_1: must be 0)
+  //   saved_work: the frozen record application payload when its body has a payload_descriptor (otherwise 0)
+  //   root, timer_registration, pending_timer_tick, session_binding: must be 0
+  uint64 payload_length = 1;
+  oneof record {
+    // First record: relocation identity and application version (the former RelocationEnvelopeV1 root fields).
+    RelocationStreamRoot root = 2;
+    // /types/150; one participant application state.
+    RelocationParticipantApplicationState application_state = 3;
+    // /types/141; one saved work entry (frozen record).
+    SavedWorkEntry saved_work = 4;
+    // /types/152; one timer registration.
+    RelocationTimerRegistration timer_registration = 5;
+    // /types/154; one pending timer tick.
+    RelocationPendingTimerTick pending_timer_tick = 6;
+    // /types/156; one session binding.
+    RelocationSessionBinding session_binding = 7;
+  }
 }
 
-// /types/158; relocation-envelope-v1, kind=struct.
-message RelocationEnvelopeV1 {
+// Root fields of the former RelocationEnvelopeV1 (/types/158 fields 0..2), carried as the first record of the stream.
+message RelocationStreamRoot {
   // relocation-id; /types/158/fields/0
   RelocationId relocation = 1;
   // relocation-object-identity; /types/158/fields/1
   RelocationObjectIdentity object = 2;
   // signed value — framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp:130
   optional sint64 application_version = 3;
-  // relocation-participant-application-state-vector; /types/158/fields/3
-  RelocationParticipantApplicationStateVector application_states = 4;
-  // saved-work-vector; /types/158/fields/4
-  SavedWorkVector saved_work = 5;
-  // relocation-timer-registration-vector; /types/158/fields/5
-  RelocationTimerRegistrationVector timer_registrations = 6;
-  // relocation-pending-timer-tick-vector; /types/158/fields/6
-  RelocationPendingTimerTickVector pending_timer_ticks = 7;
-  // relocation-session-binding-vector; /types/158/fields/7
-  RelocationSessionBindingVector session_bindings = 8;
 }
 

@@ -47,14 +47,16 @@ const commands = { 20: 'reply', 24: 'actorSend', 25: 'actorRequest', 28: 'actorJ
 const cap = name => name[0].toUpperCase() + name.slice(1);
 const unhex = hex => Buffer.from(hex, 'hex');
 const rows = fs.readFileSync(path.join(__dirname, '../fixtures.tsv'), 'utf8').trim().split('\n').map(line => {
-  const [command, variant, frames, head, id, generation] = line.split('\t');
+  // Column 7 is the raw application payload ('-' when the record has no payload frame). Pass 5 (O-17) sends it as
+  // its own frame with the descriptor in the head; today's last frame is the application payload envelope.
+  const [command, variant, frames, head, id, generation, raw] = line.split('\t');
   const today = frames.split(',').map(unhex);
-  const payload = today.length === 1 ? undefined : today.at(-1);
+  const payload = raw === '-' ? undefined : unhex(raw);
   return { command, variant, today, pass: payload === undefined ? [unhex(head)] : [unhex(head), payload],
-    payload, id: unhex(id), generation: BigInt(generation) };
+    payload, todayPayload: today.length === 1 ? undefined : today.at(-1), id: unhex(id), generation: BigInt(generation) };
 });
 
-// Pass 4 reads the protobuf message fields; today reads the records the runtime receive path produces
+// Pass 5 reads the protobuf message fields; today reads the records the runtime receive path produces
 // (decodeStatefulHeader, ActorJoin28 -> statefulActorJoinFromCanonical, decodeServiceRelocationControlRequest).
 // Today-side routing ids are ZLinkOpaqueRoutingId objects (toBytes) or, for actorJoin, utf8 strings that are lossy
 // for non-utf8 ids; for actorJoin the node bytes are taken from the canonical record kept in `raw`.
@@ -102,7 +104,7 @@ const joinFromCanonical = value => ({
 
 function receive(row, peer, today, frames = today ? row.today : row.pass) {
   const head = frames[0];
-  let command, value;
+  let command, value, descriptor;
   const payload = frames[1];
   if (today) {
     // Runtime receive: raw-service-mesh-runtime.ts:1301-1321 decodeHeader, then processApplicationReceived ->
@@ -118,11 +120,16 @@ function receive(row, peer, today, frames = today ? row.today : row.pass) {
         break;
       case 'actorJoin':
         value = joinFromCanonical(pilot.decodeActorJoin28(frames));
+        // The decode above already produced the envelope fields; they are the consumer's packet name / content type.
+        if (value.raw.payload) descriptor = [value.raw.payload.packetName, value.raw.payload.contentType];
         break;
       case 'reply':
         // Reply completion: service-stateful-runtime.ts:5837-5838 decodeStatefulReply + decodeApplicationPayload (copy).
         value = runtime.stateful.decodeStatefulReply(head, 3n, 'actorRequest', frames.length >= 2);
-        if (payload !== undefined) runtime.m6a.decodeApplicationPayload(payload);
+        if (payload !== undefined) {
+          const decoded = runtime.m6a.decodeApplicationPayload(payload);
+          descriptor = [decoded.packetName, decoded.contentType];
+        }
         break;
       case 'relocationPrepare':
         // host/service-relocation-host-runtime.ts:1207 decodeServiceRelocationControlRequest(payload).
@@ -136,11 +143,12 @@ function receive(row, peer, today, frames = today ? row.today : row.pass) {
     check(frames.length <= 2 && (command !== 'relocationPrepare' || frames.length === 1)
       && (!(command === 'actorSend' || command === 'actorRequest') || frames.length === 2), command);
     value = record[command];
-    rules['validate' + cap(command)](value);
-    // Same payload work as the runtime receive path (see the today branch above); results are discarded.
-    if (payload !== undefined) {
-      if (command === 'reply') runtime.m6a.decodeApplicationPayload(payload);
-      else legacy.decodeApplicationPayloadEnvelopeV1(payload, context);
+    // Pass 5: no envelope exists. The head carries payload_descriptor and the validator checks
+    // "descriptor present <=> payload frame present"; the payload frame stays the original owned bytes.
+    rules['validate' + cap(command)](value, payload !== undefined);
+    // The consumer reads the descriptor for the same commands whose today receive result carries it (join, reply).
+    if ((command === 'actorJoin' || command === 'reply') && value.payloadDescriptor) {
+      descriptor = [value.payloadDescriptor.packetName, value.payloadDescriptor.contentType];
     }
   }
   let correlation = value.correlation === undefined ? 0n : number(value.correlation);
@@ -206,15 +214,19 @@ function receive(row, peer, today, frames = today ? row.today : row.pass) {
       low = BigInt(today ? value.failureCode : value.failureCode - 1);
     }
   }
-  return { command, correlation, primary, secondary, high, low, attempt, payload, connection: peer.serial };
+  return { command, correlation, primary, secondary, high, low, attempt, payload, descriptor, connection: peer.serial };
 }
 
 function peers(row, count) {
   return Array.from({ length: count }, (_, serial) => ({ id: row.id, generation: row.generation, serial }));
 }
-function touch(record) {
+// payloadLength: the owned payload frame length (today: envelope frame, pass 5: raw bytes). The correctness runs pass
+// the raw length for both sides so that the two checksums are comparable; the measured runs use the frame length.
+function touch(record, payloadLength = record.payload?.length ?? 0) {
   let hash = Number(BigInt.asUintN(32, record.correlation ^ record.high ^ record.low ^ record.attempt))
-    ^ record.connection ^ record.command.length ^ (record.payload?.length ?? 0);
+    ^ record.connection ^ record.command.length ^ payloadLength;
+  if (record.descriptor) hash ^= record.descriptor[0].length ^ record.descriptor[1].length
+    ^ record.descriptor[0].charCodeAt(0) ^ record.descriptor[1].charCodeAt(0);
   for (const fence of [record.primary, record.secondary]) {
     if (fence) hash ^= fence.id.length ^ fence.id.charCodeAt(0) ^ fence.node[0]
       ^ Number(BigInt.asUintN(32, fence.generation ^ fence.nodeGeneration ^ fence.authority ^ fence.lease));
@@ -222,7 +234,7 @@ function touch(record) {
   return hash;
 }
 
-async function mailbox(row, today, count, iterations, measure) {
+async function mailbox(row, today, count, iterations, measure, normalize = false) {
   const admitted = peers(row, count);
   const queue = Array(256);
   let offered = 0, consumed = 0, checksum = 0;
@@ -239,7 +251,7 @@ async function mailbox(row, today, count, iterations, measure) {
     function drain() {
       for (; consumed < offered; consumed++) {
         const slot = consumed % queue.length;
-        checksum = (checksum + touch(queue[slot])) | 0;
+        checksum = (checksum + (normalize ? touch(queue[slot], row.payload?.length ?? 0) : touch(queue[slot]))) | 0;
         queue[slot] = undefined;
       }
       if (consumed === iterations) resolve();
@@ -249,7 +261,7 @@ async function mailbox(row, today, count, iterations, measure) {
   });
   if (measure) {
     const elapsed = performance.now() - start;
-    console.log(row.command, row.variant, today ? 'today' : 'pass4', count,
+    console.log(row.command, row.variant, today ? 'today' : 'pass5', count,
       (iterations * 1000 / elapsed).toFixed(2), (elapsed * 1000 / iterations).toFixed(4), checksum);
   }
   return checksum;
@@ -259,7 +271,7 @@ async function main() {
   const [mode, connections, iterations, order] = process.argv.slice(2);
   if (mode === '--measure') {
     for (const row of rows) {
-      for (const today of order === 'pass4-first' ? [false, true] : [true, false]) {
+      for (const today of order === 'pass5-first' ? [false, true] : [true, false]) {
         await mailbox(row, today, +connections, Math.min(+iterations, 10000), false);
         await mailbox(row, today, +connections, +iterations, true);
       }
@@ -269,15 +281,17 @@ async function main() {
   assert.equal(mode, undefined);
   for (const row of rows) {
     const [peer] = peers(row, 1);
-    assert.deepEqual(receive(row, peer, true), receive(row, peer, false));
+    const strip = ({ payload, ...rest }) => rest;
+    assert.deepEqual(strip(receive(row, peer, true)), strip(receive(row, peer, false)));
     assert.equal(receive(row, peer, false).payload, row.payload);
-    assert.equal(receive(row, peer, true).payload, row.payload);
+    assert.equal(receive(row, peer, true).payload, row.todayPayload);
+    assert.equal(receive(row, peer, true).descriptor?.length, receive(row, peer, false).descriptor?.length);
     const current = legacy['decode' + cap(row.command) + 'Command'](row.today, context);
     assert.deepEqual(legacy['encode' + cap(row.command) + 'Command'](current, context).map(Buffer.from), row.today);
     const pass = proto.ServiceRecord.decode(row.pass[0]);
     assert.deepEqual(Buffer.from(proto.ServiceRecord.encode(pass).finish()), row.pass[0]);
     for (const count of [1, 4]) {
-      assert.equal(await mailbox(row, true, count, 513, false), await mailbox(row, false, count, 513, false));
+      assert.equal(await mailbox(row, true, count, 513, false, true), await mailbox(row, false, count, 513, false, true));
     }
     console.log('round-trip', row.command, row.variant);
   }

@@ -58,11 +58,24 @@ struct Fence {
     uint64_t generation{}, node_generation{}, authority{}, lease{};
     bool operator==(const Fence&) const = default;
 };
+// Packet name / content type as the consumer sees them (size and first byte; the scratch message is reused, so no
+// string copy). Set where today's receive result carries them: join (pilot decode envelope) and reply (payload scan).
+struct Descriptor {
+    uint32_t packet_size{}, content_size{};
+    uint8_t packet_first{}, content_first{};
+    bool operator==(const Descriptor&) const = default;
+};
+Descriptor describe(std::string_view packet, std::string_view content) {
+    return {static_cast<uint32_t>(packet.size()), static_cast<uint32_t>(content.size()),
+            packet.empty() ? uint8_t{} : static_cast<uint8_t>(packet.front()),
+            content.empty() ? uint8_t{} : static_cast<uint8_t>(content.front())};
+}
 struct Projection {
     int command{};
     uint64_t correlation{}, high{}, low{}, attempt{};
     Fence primary, secondary;
-    Frame payload;
+    Descriptor descriptor;
+    Frame payload;  // the original owned frame: today = application payload envelope, pass 5 = raw payload bytes
     unsigned connection{};
     bool operator==(const Projection&) const = default;
 };
@@ -141,7 +154,26 @@ std::string_view read_text8_view(std::span<const uint8_t> bytes, size_t& offset)
     offset += length;
     return value;
 }
-size_t application_payload_hwm_bytes(std::span<const uint8_t> bytes) {
+// Pass 5 has no envelope: packet name and content type come from the head's payload_descriptor and the frame is the
+// application payload itself. This is the tail of application_payload_hwm_bytes below (multipart part-table walk or the
+// payload length), so both paths end in the same scan.
+size_t application_bytes_of(std::string_view packet_name, std::string_view content_type, std::span<const uint8_t> application) {
+    if (packet_name != "ZLinkFrameworkMultipart" || content_type != "application/x-zlink-multipart")
+        return application.size();
+    size_t multipart_offset = 0;
+    const auto count = read_u32(application, multipart_offset);
+    check(count != 0 && count <= (application.size() - multipart_offset) / 4, "framework multipart part count is invalid");
+    size_t application_bytes = 0;
+    for (uint32_t index = 0; index != count; ++index) {
+        const auto part_bytes = read_u32(application, multipart_offset);
+        check(part_bytes <= application.size() - multipart_offset, "framework multipart part is truncated");
+        if (index + 1 == count) application_bytes = part_bytes;
+        multipart_offset += part_bytes;
+    }
+    check(multipart_offset == application.size(), "framework multipart payload has trailing bytes");
+    return application_bytes;
+}
+size_t application_payload_hwm_bytes(std::span<const uint8_t> bytes, Descriptor* descriptor = nullptr) {
     check(bytes.size() >= 5 && (bytes[0] == 1 || bytes[0] == 2), "invalid application payload version");
     const bool has_flow = bytes[0] == 2;
     size_t offset = 1;
@@ -162,20 +194,8 @@ size_t application_payload_hwm_bytes(std::span<const uint8_t> bytes) {
         body_offset += flow_length + 1;
     }
     check(body_offset == body.size(), "application payload has trailing fields");
-    if (packet_name != "ZLinkFrameworkMultipart" || content_type != "application/x-zlink-multipart")
-        return payload_length;
-    size_t multipart_offset = 0;
-    const auto count = read_u32(application, multipart_offset);
-    check(count != 0 && count <= (application.size() - multipart_offset) / 4, "framework multipart part count is invalid");
-    size_t application_bytes = 0;
-    for (uint32_t index = 0; index != count; ++index) {
-        const auto part_bytes = read_u32(application, multipart_offset);
-        check(part_bytes <= application.size() - multipart_offset, "framework multipart part is truncated");
-        if (index + 1 == count) application_bytes = part_bytes;
-        multipart_offset += part_bytes;
-    }
-    check(multipart_offset == application.size(), "framework multipart payload has trailing bytes");
-    return application_bytes;
+    if (descriptor) *descriptor = describe(packet_name, content_type);
+    return application_bytes_of(packet_name, content_type, application);
 }
 
 struct Scratch {
@@ -212,7 +232,7 @@ Projection project(const pb::ServiceRecord& record, const Frames& frames, const 
         case pb::ServiceRecord::kActorSend: {
             check(frames.size() == 2, "actorSend");
             const auto& v = record.actor_send();
-            validateActorSend(v);
+            validateActorSend(v, frames.size() == 2);
             out.primary = fence(v.target_actor());
             out.high = v.operation().high();
             out.low = v.operation().low();
@@ -222,7 +242,7 @@ Projection project(const pb::ServiceRecord& record, const Frames& frames, const 
         case pb::ServiceRecord::kActorRequest: {
             check(frames.size() == 2, "actorRequest");
             const auto& v = record.actor_request();
-            validateActorRequest(v);
+            validateActorRequest(v, frames.size() == 2);
             out.primary = fence(v.target_actor());
             out.correlation = v.correlation();
             out.high = v.operation().high();
@@ -233,10 +253,11 @@ Projection project(const pb::ServiceRecord& record, const Frames& frames, const 
         case pb::ServiceRecord::kActorJoin: {
             check(frames.size() <= 2, "actorJoin");
             const auto& v = record.actor_join();
-            validateActorJoin(v);
-            // The runtime decodes the join payload envelope at receive (raw_mesh_node_receive.cpp:420 decode_actor_join_28,
-            // pilot codec); pass 4 does the same envelope decode so both sides do the same payload work.
-            if (frames.size() == 2) decoded(wire::decode_application_payload_envelope_v1(*frames[1], legacy_context).error);
+            validateActorJoin(v, frames.size() == 2);
+            // Pass 5 (O-17): no envelope on the wire, so nothing to decode here; the payload frame stays the original owned
+            // bytes and the descriptor is read from the head (the consumer touches it like today's decoded envelope fields).
+            if (v.has_payload_descriptor())
+                out.descriptor = describe(v.payload_descriptor().packet_name(), v.payload_descriptor().content_type());
             out.primary = fence(v.actor());
             out.secondary = fence(v.target_spot());
             out.correlation = v.correlation();
@@ -246,13 +267,17 @@ Projection project(const pb::ServiceRecord& record, const Frames& frames, const 
         case pb::ServiceRecord::kReply: {
             check(frames.size() <= 2, "reply");
             const auto& v = record.reply();
-            validateReply(v);
+            validateReply(v, frames.size() == 2);
             out.correlation = v.correlation();
             out.high = v.terminal_result() - 1;
             out.low = v.failure_code() - 1;
             check(out.correlation == 3, "reply-correlation");
             check((out.high == 0) == bool(out.payload), "reply-payload");
-            if (out.payload) application_payload_hwm_bytes(*out.payload);  // same scan as the runtime reply completion
+            if (out.payload) {  // same scan as the runtime reply completion (raw_mesh_node_owner.cpp:901), descriptor from the head
+                const auto& d = v.payload_descriptor();
+                application_bytes_of(d.packet_name(), d.content_type(), *out.payload);
+                out.descriptor = describe(d.packet_name(), d.content_type());
+            }
             break;
         }
         case pb::ServiceRecord::kRelocationPrepare: {
@@ -353,6 +378,7 @@ Projection receive_today(const Frames& frames, const Peer& peer) {
             out.secondary = fence(v.target_spot);
             out.correlation = v.correlation;
             if (frames.size() == 2) out.payload = frames[1];
+            if (v.payload) out.descriptor = describe(v.payload->packet_name, v.payload->content_type);
             check(matches(*peer, out.primary.node, out.primary.node_generation), "admitted-source-fence");
             break;
         }
@@ -375,7 +401,7 @@ Projection receive_today(const Frames& frames, const Peer& peer) {
                 check(frames.size() == 1, "failed request reply cannot carry a payload");
             } else {
                 check(frames.size() == 2, "successful request reply must carry a payload");
-                application_payload_hwm_bytes(*frames[1]);
+                application_payload_hwm_bytes(*frames[1], &out.descriptor);
                 out.payload = frames[1];
             }
             out.correlation = correlation;
@@ -445,15 +471,18 @@ Projection receive_pass(const Frames& frames, const Peer& peer, bool reply_path 
     return project(parse(*frames.front(), peer), frames, peer);
 }
 
-uint64_t touch(const Projection& record) {
+// payload_size: the owned payload frame size (today: envelope frame, pass 5: raw bytes); the correctness runs pass the
+// raw size for both sides so the checksums are comparable.
+uint64_t touch(const Projection& record, size_t payload_size) {
     auto value = record.command ^ record.correlation ^ record.high ^ record.low ^ record.attempt ^ record.connection;
     for (const auto* f : {&record.primary, &record.secondary})
         if (!f->id.empty())
             value ^= f->id.size() ^ f->id.front() ^ f->node.front() ^ f->generation ^ f->node_generation ^ f->authority ^ f->lease;
-    return value ^ (record.payload ? record.payload->size() : 0);
+    const auto& d = record.descriptor;
+    return value ^ payload_size ^ d.packet_size ^ d.content_size ^ d.packet_first ^ d.content_first;
 }
 
-uint64_t mailbox(const Fixture& fixture, bool today, unsigned connections, size_t iterations, bool measure) {
+uint64_t mailbox(const Fixture& fixture, bool today, unsigned connections, size_t iterations, bool measure, bool normalize = false) {
     std::vector<Peer> peers;
     for (unsigned i = 0; i < connections; ++i)
         peers.push_back(std::make_shared<Admission>(Admission{fixture.rid, fixture.generation, i}));
@@ -463,6 +492,7 @@ uint64_t mailbox(const Fixture& fixture, bool today, unsigned connections, size_
     alignas(64) std::atomic<size_t> consumed{0};
     std::atomic<bool> cancelled{false};
     uint64_t checksum = 0;
+    const size_t raw_size = fixture.pass.size() > 1 ? fixture.pass[1]->size() : 0;
     std::barrier ready(2);
     std::jthread consumer([&] {
         ready.arrive_and_wait();
@@ -472,7 +502,7 @@ uint64_t mailbox(const Fixture& fixture, bool today, unsigned connections, size_
                 std::this_thread::yield();
             }
             auto& slot = queue[i % capacity];
-            checksum += touch(slot);
+            checksum += touch(slot, normalize ? raw_size : (slot.payload ? slot.payload->size() : 0));
             slot = {};
             consumed.store(i + 1, std::memory_order_release);
         }
@@ -495,7 +525,7 @@ uint64_t mailbox(const Fixture& fixture, bool today, unsigned connections, size_
     consumer.join();
     if (measure) {
         const auto secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        std::cout << fixture.label << ' ' << (today ? "today" : "pass4") << ' ' << connections
+        std::cout << fixture.label << ' ' << (today ? "today" : "pass5") << ' ' << connections
                   << ' ' << iterations / secs << ' ' << secs * 1e6 / iterations << ' ' << checksum << '\n';
     }
     return checksum;
@@ -524,6 +554,7 @@ void scratch_tests(const Fixture& fixture) {
     join->set_correlation(join->correlation() - 1);
     join->mutable_actor()->set_actor_id("other");
     join->mutable_actor()->set_actor_object_generation(8);
+    join->clear_payload_descriptor();  // the replacement record has no payload frame
     auto encoded = different.SerializeAsString();
     Frames next{std::make_shared<const Bytes>(bytes(encoded))};
     const auto second = receive_pass(next, peer);
@@ -573,14 +604,15 @@ int main(int argc, char** argv) {
             Fixture row{f[0] + " " + f[1], {}, {}, unhex(f[4]), std::stoull(f[5]), f[0] == "reply"};
             for (const auto& part : split(f[2], ',')) row.today.push_back(std::make_shared<const Bytes>(unhex(part)));
             row.pass.push_back(std::make_shared<const Bytes>(unhex(f[3])));
-            if (row.today.size() > 1) row.pass.push_back(row.today.back());
+            // column 7: raw application payload (pass 5 payload frame), '-' when the record has none
+            if (f[6] != "-") row.pass.push_back(std::make_shared<const Bytes>(unhex(f[6])));
             fixtures.push_back(std::move(row));
         }
         check(fixtures.size() == 9, "fixtures");
         if (argc == 5 && std::string_view(argv[1]) == "--measure") {
             const auto connections = std::stoul(argv[2]);
             const auto iterations = std::stoull(argv[3]);
-            const bool today_first = std::string_view(argv[4]) == "today-first";
+            const bool today_first = std::string_view(argv[4]) == "today-first";  // else pass5-first
             for (const auto& row : fixtures)
                 for (bool today : {today_first, !today_first}) {
                     mailbox(row, today, connections, std::min<size_t>(10000, iterations), false);
@@ -593,7 +625,11 @@ int main(int argc, char** argv) {
             auto peer = std::make_shared<Admission>(Admission{row.rid, row.generation, 0});
             const auto today = receive_today(row.today, peer);
             const auto pass = receive_pass(row.pass, peer, row.reply);
-            check(today == pass && (row.pass.size() == 1 || pass.payload == row.pass[1]), "projection");
+            // The projections match except for the owned payload frame: today holds the envelope frame, pass 5 the raw one.
+            auto without_payload = [](Projection p) { p.payload = nullptr; return p; };
+            check(without_payload(today) == without_payload(pass)
+                && pass.payload == (row.pass.size() > 1 ? row.pass[1] : nullptr)
+                && today.payload == (row.today.size() > 1 ? row.today.back() : nullptr), "projection");
             if (row.reply) {
                 const auto lifetime = scratch.lifetime;
                 const auto prior = scratch.message ? scratch.message->SerializeAsString() : std::string();
@@ -604,8 +640,8 @@ int main(int argc, char** argv) {
             }
             check(bytes(parse_fresh(*row.pass[0]).SerializeAsString()) == *row.pass[0], "protobuf round-trip");
             for (unsigned connections : {1, 4})
-                check(mailbox(row, true, connections, 513, false) ==
-                      mailbox(row, false, connections, 513, false), "mailbox");
+                check(mailbox(row, true, connections, 513, false, true) ==
+                      mailbox(row, false, connections, 513, false, true), "mailbox");
             std::cout << "round-trip " << row.label << '\n';
         }
         scratch_tests(fixtures[6]);

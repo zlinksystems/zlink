@@ -5,10 +5,10 @@ target=${1:?expected cpp, dotnet, java or node}
 mkdir -p ".build/$target"
 case "$target" in
   cpp)
-    : "${PASS4_CPP_DIR:?set directory with generated C++ sources}"
+    : "${PASS5_CPP_DIR:?set directory with generated C++ sources}"
     python3 generate-rules.py cpp .build/cpp/rules.inc
     cmake -S cpp -B .build/cpp -DCMAKE_BUILD_TYPE=Release \
-      -DPASS4_CPP_DIR="$PASS4_CPP_DIR" -DRULES_DIR="$PWD/.build/cpp" \
+      -DPASS5_CPP_DIR="$PASS5_CPP_DIR" -DRULES_DIR="$PWD/.build/cpp" \
       -DLOCAL_PROTOBUF="${LOCAL_PROTOBUF:-OFF}" -DCMAKE_PREFIX_PATH="${PROTOBUF_CPP_CMAKE_DIR:-}" ${PROTOBUF_CPP_CMAKE_DIR:+-Dprotobuf_DIR="$PROTOBUF_CPP_CMAKE_DIR"}
     cmake --build .build/cpp --parallel
     ;;

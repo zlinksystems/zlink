@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Emit typed pass 4 validators for the measured command and reply contexts."""
+"""Emit typed pass 5 validators for the measured command and reply contexts."""
 import re
 import sys
 from pathlib import Path
@@ -9,8 +9,22 @@ from pathlib import Path
 rules = {}
 
 
+# Commands whose payload frame is checked together with the head: the validator takes payloadFrame (frame present).
+payload_rules = set()
+
+
 def validator(name, fields):
     rules[name] = fields
+
+
+def payload_descriptor():
+    """Pass 5 (O-17): packet name and content type are in the head; presence <=> payload frame present."""
+    payload_rules.add(current)
+    return [
+        ("payload-descriptor", "?payload_descriptor == payloadFrame"),
+        ("packet-name", "!?payload_descriptor || text(@payload_descriptor.packet_name, 1, 255)"),
+        ("content-type", "!?payload_descriptor || text(@payload_descriptor.content_type, 1, 255)"),
+    ]
 
 
 for name, field in (("ActorRouteFence", "actor"), ("SpotRouteFence", "spot")):
@@ -34,6 +48,7 @@ validator("OptionalBoundSessionTail", [
     ("nonzero-u64", "nz(@source_binding_generation) && nz(@source_session_sequence)"),
 ])
 for name in ("ActorSend", "ActorRequest"):
+    current = name
     validator(name, ([("nonzero-u64", "nz(@correlation)")] if name == "ActorRequest" else []) + [
         ("operation-id", "?operation"),
         ("", "validateOperationId(@operation)"),
@@ -43,11 +58,10 @@ for name in ("ActorSend", "ActorRequest"):
         ("", "validateOptionalActorRef(@source_actor)"),
         ("actor-route-fence", "?target_actor"),
         ("", "validateActorRouteFence(@target_actor)"),
-        (name[0].lower() + name[1:], "@bound_session == @source_spot_id"),
-        (name, "?bound_session_tail == @bound_session"),
         ("", "if (?bound_session_tail) validateOptionalBoundSessionTail(@bound_session_tail)"),
         ("", "if (?metadata) validateMetadata(@metadata)"),
-    ])
+    ] + payload_descriptor())
+current = "ActorJoin"
 validator("ActorJoin", [
     ("nonzero-u64", "nz(@correlation)"),
     ("bool8", "?entry"),
@@ -55,14 +69,15 @@ validator("ActorJoin", [
     ("", "validateActorRouteFence(@actor)"),
     ("spot-route-fence", "?target_spot"),
     ("", "validateSpotRouteFence(@target_spot)"),
-])
+] + payload_descriptor())
+current = "Reply"
 validator("Reply", [
     ("nonzero-u64", "nz(@correlation)"),
     ("request-terminal-result", "^terminal_result == 1 || (^terminal_result >= 102 && ^terminal_result <= 114)"),
     ("framework-error-code", "(^failure_code >= 1 && ^failure_code <= 23) || (^failure_code >= 34 && ^failure_code <= 36)"),
     ("terminal-failure-integrity", "terminalFailure(^terminal_result, ^failure_code)"),
     ("request-specific-tail", "?tail && ?tail.otherwise_case"),
-])
+] + payload_descriptor())
 validator("RelocationCoordinatorFence", [
     ("text8", "text(@coordinator_owner_id, 1, 255)"),
     ("nonzero-u64", "nz(@coordinator_lease_generation) && nz(@coordinator_node_generation)"),
@@ -152,11 +167,12 @@ if lang == "java":
               "final class Rules {"]
 for name, checks in rules.items():
     if lang == "cpp":
-        signature = f"void validate{name}(const pb::{name}& value)"
+        signature = f"void validate{name}(const pb::{name}& value" + (", bool payloadFrame)" if name in payload_rules else ")")
     elif lang == "js":
-        signature = f"function validate{name}(value)"
+        signature = f"function validate{name}(value" + (", payloadFrame)" if name in payload_rules else ")")
     else:
-        signature = f"static void validate{name}({name} value)"
+        flag = "boolean" if lang == "java" else "bool"
+        signature = f"static void validate{name}({name} value" + (f", {flag} payloadFrame)" if name in payload_rules else ")")
     lines.append(signature + " {")
     for rule, expression in checks:
         code = render(expression, lang)

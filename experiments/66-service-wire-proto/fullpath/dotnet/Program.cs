@@ -9,8 +9,16 @@ using Wire = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec;
 static partial class FullPath
 {
     sealed record Fence(string Id, ByteString Node, ulong Generation, ulong NodeGeneration, ulong Authority, ulong Lease);
+    // Packet name / content type as the consumer sees them (lengths and first chars). Set where today's receive result
+    // carries them: join (pilot decode envelope). The .NET reply scan (ZLinkApplicationPayloadEnvelopeCodec.cs:240) only
+    // compares bytes in place and returns no names, so reply carries none on either side.
+    sealed record Descriptor(int PacketLength, int ContentLength, char PacketFirst, char ContentFirst)
+    {
+        public static Descriptor Of(string packet, string content) => new(packet.Length, content.Length, packet[0], content[0]);
+    }
+    // Payload = the original owned frame: today the application payload envelope, pass 5 the raw payload bytes.
     sealed record Projection(int Command, int Connection, byte[]? Payload, ulong Correlation = 0,
-        ulong High = 0, ulong Low = 0, ulong Attempt = 0, Fence? First = null, Fence? Second = null);
+        ulong High = 0, ulong Low = 0, ulong Attempt = 0, Fence? First = null, Fence? Second = null, Descriptor? Described = null);
     sealed record Peer(ByteString Rid, ulong Generation, int Serial);
     sealed record Fixture(string Label, byte[][] Today, byte[][] Pass, ByteString Rid, ulong Generation);
     static readonly Wire.DecodeContext Context = new(Wire.MeshOperationKind.ActorRequest, null, null, 65000, 65536);
@@ -86,27 +94,30 @@ static partial class FullPath
             case ServiceRecord.CommandOneofCase.ActorSend:
                 check(frames.Length == 2, "actorSend");
                 var send = record.ActorSend;
-                validateActorSend(send);
+                validateActorSend(send, frames.Length == 2);
                 return Actor(24, peer, payload!, 0, send.Operation.High, send.Operation.Low, Copy(send.TargetActor));
             case ServiceRecord.CommandOneofCase.ActorRequest:
                 check(frames.Length == 2, "actorRequest");
                 var request = record.ActorRequest;
-                validateActorRequest(request);
+                validateActorRequest(request, frames.Length == 2);
                 return Actor(25, peer, payload!, request.Correlation, request.Operation.High, request.Operation.Low, Copy(request.TargetActor));
             case ServiceRecord.CommandOneofCase.ActorJoin:
                 check(frames.Length <= 2, "actorJoin");
                 var join = record.ActorJoin;
-                validateActorJoin(join);
-                // Same payload work as today (pilot DecodeActorJoin28 decodes the payload envelope at receive):
-                // generated application-payload-envelope decoder on frames[1], result discarded.
-                if (frames.Length == 2) RuntimePort.Sink ^= Wire.DecodeApplicationPayloadEnvelopeV1(frames[1], Context).Payload.Value.Length != 0;
-                return Join(peer, payload, join.Correlation, Copy(join.Actor), Copy(join.TargetSpot));
+                validateActorJoin(join, frames.Length == 2);
+                // Pass 5 (O-17): the payload frame is raw bytes and the descriptor is in the head; there is no envelope to
+                // decode. The frame stays the original owned bytes; the consumer reads the descriptor from the head.
+                return Join(peer, payload, join.Correlation, Copy(join.Actor), Copy(join.TargetSpot)) with
+                {
+                    Described = join.PayloadDescriptor is { } d ? Descriptor.Of(d.PacketName, d.ContentType) : null
+                };
             case ServiceRecord.CommandOneofCase.Reply:
                 check(frames.Length <= 2, "reply");
                 var reply = record.Reply;
-                validateReply(reply);
-                // Same payload scan as today (CompleteOperation); terminal result is the wire value (enum minus 1).
-                RuntimePort.CompleteReplyPayload((int)reply.TerminalResult - 1, frames);
+                validateReply(reply, frames.Length == 2);
+                // Same scan decision as today (CompleteOperation), with the packet name and content type taken from the
+                // head descriptor instead of an envelope; terminal result is the wire value (enum minus 1).
+                RuntimePort.CompleteReplyPayload((int)reply.TerminalResult - 1, frames, reply.PayloadDescriptor);
                 return ReplyProjection(peer, payload, reply.Correlation, (ulong)reply.TerminalResult - 1, (ulong)reply.FailureCode - 1);
             case ServiceRecord.CommandOneofCase.RelocationPrepare:
                 check(frames.Length == 1, "relocationPrepare");
@@ -165,12 +176,15 @@ static partial class FullPath
                     new(join.Actor.ActorId, ByteString.CopyFrom(join.Actor.NodeRid.ToBytes()), join.Actor.Generation,
                         join.ActorNodeGeneration, join.ActorAuthority, join.ActorLease),
                     new(join.TargetSpotId, ByteString.CopyFrom(join.TargetNodeRid.ToBytes()), join.TargetSpotGeneration,
-                        join.TargetNodeGeneration, join.TargetAuthority, join.TargetLease));
+                        join.TargetNodeGeneration, join.TargetAuthority, join.TargetLease)) with
+                {
+                    Described = canonical.Payload is { } envelope ? Descriptor.Of(envelope.PacketName, envelope.ContentType) : null
+                };
             case ServiceWireConstants.Command.Reply:
                 // ZLinkManagedMeshNode.cs:7340 TryDecodeReply(head) then CompleteOperation :13172 (payload frame scan)
                 check(frames.Length <= 2, "reply");
                 check(RuntimePort.TryDecodeReply(head, out var reply), "reply");
-                RuntimePort.CompleteReplyPayload(reply.TerminalResult, frames);
+                RuntimePort.CompleteReplyPayload(reply.TerminalResult, frames, null);
                 return ReplyProjection(peer, frames.Length == 2 ? frames[1] : null,
                     reply.Correlation, (ulong)reply.TerminalResult, reply.FailureCode);
             case ServiceWireConstants.Command.RelocationPrepare:
@@ -198,12 +212,15 @@ static partial class FullPath
     static ulong TouchFence(Fence? value) => value == null ? 0
         : (ulong)value.Id.Length ^ value.Id[0] ^ value.Node[0] ^ value.Generation
             ^ value.NodeGeneration ^ value.Authority ^ value.Lease;
-    static ulong Touch(Projection value) => (ulong)value.Command ^ (ulong)value.Connection ^ value.Correlation
-        ^ value.High ^ value.Low ^ value.Attempt ^ TouchFence(value.First) ^ TouchFence(value.Second)
-        ^ (ulong)(value.Payload?.Length ?? 0);
+    // payloadSize: the owned payload frame size (today: envelope frame, pass 5: raw bytes); the correctness runs pass the
+    // raw size for both sides so that the checksums are comparable.
+    static ulong Touch(Projection value, ulong payloadSize) => (ulong)value.Command ^ (ulong)value.Connection ^ value.Correlation
+        ^ value.High ^ value.Low ^ value.Attempt ^ TouchFence(value.First) ^ TouchFence(value.Second) ^ payloadSize
+        ^ (value.Described is { } d ? (ulong)(d.PacketLength ^ d.ContentLength ^ d.PacketFirst ^ d.ContentFirst) : 0);
 
-    static ulong Mailbox(Fixture row, bool today, int connections, int iterations, bool measure)
+    static ulong Mailbox(Fixture row, bool today, int connections, int iterations, bool measure, bool normalize = false)
     {
+        var rawSize = (ulong)(row.Pass.Length > 1 ? row.Pass[1].Length : 0);
         const int Capacity = 256;
         var peers = Enumerable.Range(0, connections).Select(i => new Peer(row.Rid, row.Generation, i)).ToArray();
         var queue = new Projection?[Capacity];
@@ -222,7 +239,8 @@ static partial class FullPath
                     Thread.Yield();
                 }
                 int slot = i % Capacity;
-                checksum += Touch(queue[slot]!);
+                var item = queue[slot]!;
+                checksum += Touch(item, normalize ? rawSize : (ulong)(item.Payload?.Length ?? 0));
                 queue[slot] = null;
                 Volatile.Write(ref consumed, i + 1);
             }
@@ -249,7 +267,7 @@ static partial class FullPath
         if (measure)
         {
             var seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
-            Console.WriteLine(FormattableString.Invariant($"{row.Label} {(today ? "today" : "pass4")} {connections} {iterations / seconds:F2} {seconds * 1e6 / iterations:F4} {checksum}"));
+            Console.WriteLine(FormattableString.Invariant($"{row.Label} {(today ? "today" : "pass5")} {connections} {iterations / seconds:F2} {seconds * 1e6 / iterations:F4} {checksum}"));
         }
         return checksum;
     }
@@ -259,7 +277,8 @@ static partial class FullPath
         var fields = line.Split('\t');
         var today = fields[2].Split(',').Select(Convert.FromHexString).ToArray();
         var head = Convert.FromHexString(fields[3]);
-        return new(fields[0] + " " + fields[1], today, today.Length > 1 ? [head, today[^1]] : [head],
+        // column 7: raw application payload (the pass 5 payload frame), '-' when the record has none
+        return new(fields[0] + " " + fields[1], today, fields[6] == "-" ? [head] : [head, Convert.FromHexString(fields[6])],
             ByteString.CopyFrom(Convert.FromHexString(fields[4])), ulong.Parse(fields[5]));
     }
 
@@ -270,7 +289,7 @@ static partial class FullPath
         if (args is ["--measure", var n, var limit, var order])
         {
             int connections = int.Parse(n), iterations = int.Parse(limit);
-            bool todayFirst = order == "today-first";
+            bool todayFirst = order == "today-first";  // else pass5-first
             foreach (var row in fixtures)
                 foreach (bool today in new[] { todayFirst, !todayFirst })
                 {
@@ -288,10 +307,13 @@ static partial class FullPath
             var peer = new Peer(row.Rid, row.Generation, 0);
             var a = ReceiveToday(row.Today, peer);
             var b = ReceivePass(row.Pass, peer);
-            check(a == b && (row.Pass.Length == 1 || ReferenceEquals(b.Payload, row.Pass[1])), "projection");
+            // The projections match except for the owned payload frame: today holds the envelope frame, pass 5 the raw one.
+            check(a with { Payload = null } == b with { Payload = null }
+                && ReferenceEquals(b.Payload, row.Pass.Length > 1 ? row.Pass[1] : null)
+                && ReferenceEquals(a.Payload, row.Today.Length > 1 ? row.Today[^1] : null), "projection");
             check(ServiceRecord.Parser.ParseFrom(row.Pass[0]).ToByteArray().AsSpan().SequenceEqual(row.Pass[0]), "protobuf round-trip");
             foreach (int connections in new[] { 1, 4 })
-                check(Mailbox(row, true, connections, 513, false) == Mailbox(row, false, connections, 513, false), "mailbox");
+                check(Mailbox(row, true, connections, 513, false, true) == Mailbox(row, false, connections, 513, false, true), "mailbox");
             Console.WriteLine($"round-trip {row.Label}");
         }
         var negatives = File.ReadAllLines("invalid.tsv");

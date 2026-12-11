@@ -175,10 +175,16 @@ static class RuntimePort
     // a header-level scan first (:240 TryGetFrameworkMultipartPayloadOffset), the multipart split (:472) only when it matches.
     // Otherwise (not Ok) the record must have exactly one part. The per-operation tail decoders are pending-operation
     // specific and not ported (the harness has no pending operations).
-    internal static bool CompleteReplyPayload(int terminalResult, byte[][] frames)
+    // descriptor == null: today (the payload frame is an envelope, header scan below). Pass 5 (O-17): the frame is the raw
+    // application payload and the packet name / content type come from the head descriptor; the same profile test decides
+    // whether the multipart split runs (TryGetFrameworkMultipartPayloadOffset compares the same two names).
+    internal static bool CompleteReplyPayload(int terminalResult, byte[][] frames, Zlink.Framework.Runtime.Protocol.ServiceWireV1.PayloadDescriptor? descriptor)
     {
         var decoded = terminalResult == 0 && frames.Length == 2
-            ? TryDecodeFrameworkMultipart(frames[1])
+            ? descriptor is null ? TryDecodeFrameworkMultipart(frames[1])
+                : descriptor.PacketName == ServiceWireConstants.FrameworkMultipartPacketName
+                    && descriptor.ContentType == ServiceWireConstants.FrameworkMultipartContentType
+                    && TryDecodeMultipart(frames[1])
             : frames.Length == 1;
         Sink ^= decoded;
         return decoded;

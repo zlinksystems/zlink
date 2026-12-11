@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Full-path record harness (#66 pass 4 vs today's codec). Run on ws1 only by the supervisor.
+# Full-path record harness (#66 pass 5 vs today's codec). Run on ws1 only by the supervisor.
 # usage: run-ws1-fullpath.sh [iterations=100000] [rounds=4]
-#   rounds must be even: odd rounds run today-first, even rounds pass4-first, so both orders are equally often.
+#   rounds must be even: odd rounds run today-first, even rounds pass5-first, so both orders are equally often.
 #   The summary reports, per cell, the median and the min-max over the rounds (summarize-fullpath.py).
 # env: CPP_PROTOC (protoc 33.5), JAVA_PROTOC (protoc 30.2), DOTNET_PROTOC (protoc 25.1, default nuget grpc.tools 2.62.0),
 #      PROTOBUF_CPP_CMAKE_DIR (Conan generators dir with protobuf-config.cmake 6.33.5), PROTOBUF_JAVA_JAR (protobuf-java 4.30.2)
@@ -11,7 +11,7 @@ iterations=${1:-100000}
 rounds=${2:-4}
 [[ "$iterations" =~ ^[1-9][0-9]*$ ]] || { echo "iterations must be a positive integer" >&2; exit 2; }
 [[ "$rounds" =~ ^[1-9][0-9]*$ ]] || { echo "rounds must be a positive integer" >&2; exit 2; }
-(( rounds % 2 == 0 )) || { echo "rounds must be even (alternating today-first / pass4-first)" >&2; exit 2; }
+(( rounds % 2 == 0 )) || { echo "rounds must be even (alternating today-first / pass5-first)" >&2; exit 2; }
 : "${CPP_PROTOC:?set to Conan protobuf/6.33.5 bin/protoc}"
 : "${JAVA_PROTOC:?set to Maven protoc 30.2 linux-x86_64 executable}"
 : "${PROTOBUF_CPP_CMAKE_DIR:?set to the locked Conan generators directory containing protobuf-config.cmake}"
@@ -28,12 +28,12 @@ exec flock /tmp/zlink-measure-p66.lock bash -euo pipefail -c '
   iterations=$1
   rounds=$2
   "$HOME/bin/ws1-runner-idle.sh"
-  # protoc 33.5 generated C++ for the pass 4 schema and the raw result lines, kept out of the tree
-  PASS4_CPP_DIR=$(mktemp -d /tmp/p66-fullpath-cpp.XXXXXX)
+  # protoc 33.5 generated C++ for the pass 5 schema and the raw result lines, kept out of the tree
+  PASS5_CPP_DIR=$(mktemp -d /tmp/p66-fullpath-cpp.XXXXXX)
   RAW=$(mktemp /tmp/p66-fullpath-raw.XXXXXX)
-  export PASS4_CPP_DIR
-  trap "rm -rf \"$PASS4_CPP_DIR\" \"$RAW\"" EXIT
-  "$CPP_PROTOC" -I . --cpp_out="$PASS4_CPP_DIR" service-wire-v1.proto
+  export PASS5_CPP_DIR
+  trap "rm -rf \"$PASS5_CPP_DIR\" \"$RAW\"" EXIT
+  "$CPP_PROTOC" -I . --cpp_out="$PASS5_CPP_DIR" service-wire-v1.proto
   ./build.sh cpp
   ./build.sh dotnet
   ./build.sh java
@@ -46,7 +46,7 @@ exec flock /tmp/zlink-measure-p66.lock bash -euo pipefail -c '
     "$@" | sed "s/^/$lang $round $order /" | tee -a "$RAW"
   }
   for ((round = 1; round <= rounds; round++)); do
-    if (( round % 2 )); then order=today-first; else order=pass4-first; fi
+    if (( round % 2 )); then order=today-first; else order=pass5-first; fi
     for connections in 1 4; do
       echo "round $round order $order connections $connections"
       run_lang cpp .build/cpp/fullpath --measure "$connections" "$iterations" "$order"
