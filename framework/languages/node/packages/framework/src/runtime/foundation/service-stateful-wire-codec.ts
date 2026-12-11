@@ -1,4 +1,3 @@
-import { OperationKind } from './service-runtime-contracts';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 import { zlink } from '../protocol/generated/service-wire-v1';
 import type { ServiceMetadataWire } from './service-metadata-codec';
@@ -2063,8 +2062,7 @@ function projectFrozenRecord(
     ...(followHop === undefined ? {} : { messageFollowHopCount: Number(followHop.value) }),
     operationId,
     operationKind: wire.operationKind === undefined ? 0 : serviceWireEnumOrdinal(
-      wire.operationKind as number, 'fromWire',
-      MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST, OperationKind.NodeRequest
+      wire.operationKind as number, 'fromWire'
     ),
     ...(replyRouteId === undefined ? {} : { replyRouteId }),
     ...(target === undefined ? {} : { target }),

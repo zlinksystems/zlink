@@ -23,32 +23,26 @@ export const ServiceWireCommand = Object.fromEntries(
 
 const { FrameworkErrorCode, RequestTerminalResult } = zlink.framework.service.v1;
 // 07-service-wire-schema.ko.md:98 reserves enum zero for UNSPECIFIED.
-export function serviceWireEnumOrdinal(
-  value: number,
-  direction: 'fromWire' | 'toWire',
-  wireAnchor: number,
-  nativeAnchor = 0
-): number {
-  const offset = wireAnchor - nativeAnchor;
-  return direction === 'fromWire' ? value - offset : value + offset;
+const serviceWireEnumOffset = RequestTerminalResult.REQUEST_TERMINAL_RESULT_OK - RequestResult.Ok;
+
+export function serviceWireEnumOrdinal(value: number, direction: 'fromWire' | 'toWire'): number {
+  return direction === 'fromWire' ? value - serviceWireEnumOffset : value + serviceWireEnumOffset;
 }
 
 export function toWireTerminalResult(result: number): number {
-  return serviceWireEnumOrdinal(result, 'toWire', RequestTerminalResult.REQUEST_TERMINAL_RESULT_OK, RequestResult.Ok);
+  return serviceWireEnumOrdinal(result, 'toWire');
 }
 
 export function fromWireTerminalResult(result: number): number {
-  return serviceWireEnumOrdinal(result, 'fromWire', RequestTerminalResult.REQUEST_TERMINAL_RESULT_OK, RequestResult.Ok);
+  return serviceWireEnumOrdinal(result, 'fromWire');
 }
 
-const firstFailure = FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND;
-
 export function toWireFailureCode(code: number): number | undefined {
-  return code === 0 ? undefined : serviceWireEnumOrdinal(code, 'toWire', firstFailure, 1);
+  return code === 0 ? undefined : serviceWireEnumOrdinal(code, 'toWire');
 }
 
 export function fromWireFailureCode(code: number | undefined): number {
-  return code === undefined ? 0 : serviceWireEnumOrdinal(code, 'fromWire', firstFailure, 1);
+  return code === undefined ? 0 : serviceWireEnumOrdinal(code, 'fromWire');
 }
 
 export const ServiceWireFrameworkErrorCode = {
