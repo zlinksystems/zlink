@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createRelayHost } = require('./fixtures/relay-host');
 const test = require('node:test');
 const { ZLinkUnhandledDispatchAction } = require('../../packages/framework/dist');
 const { Message, SubmitResult } = require('@zlink-systems/zlink');
@@ -14,7 +15,8 @@ const {
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
 const {
-  ZLinkSpotNodeRuntimeManager
+  ZLinkSpotNodeRuntimeManager,
+  createFrameworkRegistration
 } = require('../../packages/framework/dist/internal');
 const {
   ZLinkChannelRequestDispatcher,
@@ -247,18 +249,15 @@ for (const request of [true, false]) {
 }
 
 test('ActorRequest preserves the typed host admission rejection', async () => {
-  const { ZLinkFrameworkRuntimeHost } = require('../../packages/framework/dist/internal');
-  const host = Object.create(ZLinkFrameworkRuntimeHost.prototype);
-  host.flowCreationEnabled = () => false;
-  host.spotManager = new DefaultZLinkSpotManager({
+  const { host, admission } = createRelayHost({ registration: createFrameworkRegistration() });
+  host.setSpotManager(new DefaultZLinkSpotManager({
     detachedTaskRunner: {},
     dispatchEntryActorDelivery() {
       assert.fail('sealed ingress ran the Actor request');
     }
-  });
-  host.admission = new ZLinkRuntimeAdmissionGate();
-  host.admission.register('relay');
-  host.admission.seal('relay', ZLinkFrameworkInternalErrorKind.RuntimeShutdown);
+  }));
+  admission.register('relay');
+  admission.seal('relay', ZLinkFrameworkInternalErrorKind.RuntimeShutdown);
   const parts = [
     Message.from(stream.encodeStreamHeader({
       kind: stream.ZLinkStreamMessageKind.Request,
