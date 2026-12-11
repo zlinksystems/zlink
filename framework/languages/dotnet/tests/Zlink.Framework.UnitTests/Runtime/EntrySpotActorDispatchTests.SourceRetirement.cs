@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Systems.Zlink;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -880,6 +881,91 @@ public sealed partial class EntrySpotActorDispatchTests
             {
                 await state.InvalidateRuntimeGenerationAfterDispatchesAsync();
             }
+        }
+    }
+
+    [Fact]
+    public async Task ReturningTarget_BoundSessionPushBeforeNativeRefInstallation_IsUnavailable()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, source) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var state = runtime.GetOrCreateActorState(source.ActorId);
+            var sessionRid = RoutingId.From("returning-session");
+            state.BindNativeActorRef(source);
+            state.BindSession(
+                source.NodeRid,
+                sessionRid,
+                ZLinkActorBoundSessionBindingToken.Native(sessionRid),
+                objectGeneration: source.Generation,
+                authorityOwnerGeneration: 1,
+                meshName: ZLinkMeshName.FromBoundary("entry", "meshName"),
+                ownerLeaseGeneration: 1
+            );
+            var target = source with { NodeRid = RoutingId.From("first-target") };
+            state.Handoff.BeginCapture();
+            _ = state.Handoff.CutoverCaptureToMessageFollow(
+                0,
+                source,
+                target,
+                "entry",
+                1,
+                1,
+                1,
+                2,
+                1,
+                2,
+                TimeSpan.FromSeconds(1)
+            );
+            state.RetireMigratedActorInstance(source);
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var creationStarted = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var releaseCreation = new ManualResetEventSlim();
+            node.BeforeCreateReservedActor = () =>
+            {
+                creationStarted.SetResult();
+                releaseCreation.Wait(timeout.Token);
+            };
+            var activation = runtime
+                .PrepareReservedActorAsync(
+                    source.ActorId,
+                    "probe",
+                    ZLinkMessage.Empty,
+                    source.Generation,
+                    3,
+                    timeout.Token
+                )
+                .AsTask();
+            ZLinkFrameworkException failure;
+            try
+            {
+                await creationStarted.Task.WaitAsync(timeout.Token);
+                Assert.Equal(source, Assert.Single(node.DestroyedActors));
+                Assert.Null(state.NativeActorRef);
+                Assert.True(state.TryGetBoundSessionForOutbound(out _));
+                using var frame = Message.From("push");
+                failure = Assert.Throws<ZLinkFrameworkException>(() =>
+                    runtime.SendActorBoundSession(source.ActorId, [frame])
+                );
+            }
+            finally
+            {
+                releaseCreation.Set();
+                await activation;
+                runtime.PublishReservedActor(source.ActorId);
+            }
+
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+            Assert.Equal(source, state.NativeActorRef);
+            Assert.Null(state.RetiredLocalActorRef);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
         }
     }
 
