@@ -54,20 +54,20 @@ set(SOURCES
     sliding_window_extremum.c
 )
 
-add_library(core STATIC ${SOURCES})
+add_library(${QUIC_CORE_TARGET} ${QUIC_LIBRARY_TYPE} ${SOURCES})
 
 if(NOT QUIC_BUILD_SHARED)
-    target_compile_definitions(core PUBLIC QUIC_BUILD_STATIC)
+    target_compile_definitions(${QUIC_CORE_TARGET} PUBLIC QUIC_BUILD_STATIC)
 endif()
 
-target_link_libraries(core PUBLIC inc)
+target_link_libraries(${QUIC_CORE_TARGET} PUBLIC inc)
 
-target_link_libraries(core PRIVATE warnings main_binary_link_args)
+target_link_libraries(${QUIC_CORE_TARGET} PRIVATE warnings main_binary_link_args)
 
-set_property(TARGET core PROPERTY FOLDER "${QUIC_FOLDER_PREFIX}libraries")
+set_property(TARGET ${QUIC_CORE_TARGET} PROPERTY FOLDER "${QUIC_FOLDER_PREFIX}libraries")
 
 if (MSVC AND NOT QUIC_SANITIZER_ACTIVE)
-    target_compile_options(core PRIVATE /analyze)
+    target_compile_options(${QUIC_CORE_TARGET} PRIVATE /analyze)
 endif()
 
 # Special scoped down static lib for fuzzing dependencies

@@ -21,3 +21,6 @@ extracted source root with `patch -p1`.
 1. [0001-disable-linux-recv-gro.patch](patches/0001-disable-linux-recv-gro.patch)
    clears only receive coalescing after Linux epoll datapath feature detection.
    SHA-256 `71c0a0feec49118fe3c5383eb32780adc1a3bf02caf789d3a39d3f007d53cd86`.
+2. [0002-embed-in-zlink.patch](patches/0002-embed-in-zlink.patch)
+   provides object targets for static embedding and uses Core's OpenSSL targets.
+   SHA-256 `5f312dee257e7c6134fb36b6767155800eed23e0a2a2ebdba11e78f53e5cf763`.
