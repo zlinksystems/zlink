@@ -38,8 +38,8 @@ struct relocation_payload_manifest_t
                             const relocation_payload_manifest_t &) = default;
 };
 
-// Cutover CRC-32C covers the canonical FrozenRecord messages in relay order.
-// Each message contributes its bytes without the command header, framing, or payload.
+// Cutover CRC-32C covers FrozenRecord field bodies in relay order.
+// Source uses its protobuf serialization. Target supplies the received bytes.
 using relocation_crc32c_accumulator_t = zlink::framework::detail::crc32c_accumulator_t;
 inline constexpr std::uint64_t first_target_attempt_generation = 1;
 

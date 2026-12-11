@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
 #include "../support/m6c_task.hpp"
@@ -215,7 +216,7 @@ void test_boundary_application_preserves_original_reply (test_context_t &test,
           {"ActorPacket", "application/json", {static_cast<std::uint8_t> (id)}}};
         return destination
           .stage_relocated (
-            relocated, {0, protocol::encode_frozen_application_record (record).canonical_bytes},
+            relocated, {0, ::zlink::framework::tests::make_saved_application_fixture (record).canonical_bytes},
             [] (const auto &) { return true; })
           .result ()
           .value ();

@@ -1796,7 +1796,7 @@ raw_mesh_node_owner_t::send_to_spot_result (const std::vector<std::uint8_t> &tar
         (const auto &application, std::size_t bytes) {
           return protocol::encode_route_mesh_spot (route, application, bytes);
       },
-      std::move (application_payload), {}, false, std::nullopt, target.target_node_generation);
+      std::move (application_payload), {}, false, target.target_node_generation);
 }
 
 task_t<bool>
@@ -1863,7 +1863,7 @@ task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_to_actor_result (
          std::move (bound_session_source)}] (const auto &application, std::size_t bytes) {
           return protocol::encode_route_mesh_actor (route, application, bytes);
       },
-      std::move (application_payload), {}, false, std::nullopt, target.target_node_generation);
+      std::move (application_payload), {}, false, target.target_node_generation);
 }
 
 task_t<bool> raw_mesh_node_owner_t::request_to_actor (

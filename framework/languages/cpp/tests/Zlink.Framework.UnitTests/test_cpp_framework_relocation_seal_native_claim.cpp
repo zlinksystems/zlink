@@ -23,7 +23,6 @@
 #include <gtest/gtest.h>
 #include "runtime/protocol/service_record_codec.hpp"
 
-#include <service_wire_pilot_codec.hpp>
 #include <atomic>
 #include <chrono>
 #include <functional>

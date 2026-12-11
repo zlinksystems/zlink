@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
 #include "../support/m6c_task.hpp"
@@ -360,7 +361,8 @@ void test_relocation_hold_restores_without_dedicated_limits (test_context_t &tes
           {"held-actor", 5, node_rid, 1, 1, 19},
           {protocol::framework_multipart_packet_name, protocol::framework_multipart_content_type,
            multipart ({'h', 'e', 'l', 'd'})}};
-        return protocol::encode_frozen_record (protocol::encode_frozen_application_record (held));
+        return ::zlink::framework::tests::encode_saved_turn_fixture (
+          protocol::summarize_frozen_application_record (held));
     }();
     stateful_object_runtime_t failed_capture;
     const auto failed_spot =

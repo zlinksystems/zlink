@@ -681,7 +681,7 @@ void verify_aggregate_saved_request_terminal_identity ()
         request.reply_route_id = index + 77;
         request.body = protocol::frozen_actor_application_body_t{
           {owner.key, 1, {'s'}, 1, 1, 1}, {"Request", "application/json", {0x41}}};
-        requests.push_back (protocol::encode_frozen_application_record (request));
+        requests.push_back (protocol::summarize_frozen_application_record (request));
         frozen.push_back ({owner, "actor", {}, {{index + 1, {}, 0, {}, requests.back ()}}, {}});
     }
     const stateful::object_ref_t spot{
@@ -812,7 +812,7 @@ void verify_restored_request_completes_local_native_alias ()
     auto accepted = stateful::accepted_actor_record (
       header, source,
       protocol::application_payload_t::from_parts ({zlink::message_t::from ("request")}), true);
-    const auto request = protocol::encode_frozen_application_record (accepted);
+    const auto request = protocol::summarize_frozen_application_record (accepted);
     protocol::relocation_prepare_t prepare;
     prepare.relocation = {0x2507, 0x88};
     prepare.target_attempt_generation = 1;

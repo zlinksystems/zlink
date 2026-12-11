@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/frozen_record_fixture.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -549,7 +550,7 @@ void verify_record_payload_is_exclusive ()
         rejected = true;
     }
     assert (rejected); // Retaining only the header still validates the trailing body frame.
-    const auto original = protocol::encode_frozen_application_record (accepted);
+    const auto original = zlink::framework::tests::make_saved_application_fixture (accepted);
     runtime::serial_application_record_t record;
     record.payload ().emplace ();
     record.payload ()->sequence = 19;
@@ -569,7 +570,8 @@ void verify_record_payload_is_exclusive ()
     assert (record.invocation ()->first.to_bytes () == bytes ("encoded body"));
     auto &frozen = record.payload ();
     assert (!record.invocation () && frozen && frozen->sequence == 19);
-    const auto roundtrip = protocol::encode_frozen_application_record (*frozen->application_record);
+    const auto roundtrip =
+      zlink::framework::tests::make_saved_application_fixture (*frozen->application_record);
     assert (roundtrip == original && terminals == 0);
     assert (record.complete_native (std::nullopt));
     assert (!record.complete_native (std::nullopt) && terminals == 1);

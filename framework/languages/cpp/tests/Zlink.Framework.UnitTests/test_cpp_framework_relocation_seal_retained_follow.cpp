@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/frozen_record_fixture.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/stateful_object_sync.hpp"
@@ -575,18 +576,18 @@ TEST (FrameworkRelocationSealContract, accepted_follow_preserves_actor_and_spot_
     EXPECT_EQ (actor_record.message_follow_hop_count, 7);
     EXPECT_EQ (spot_record.message_follow_hop_count, 8);
     for (const auto &record : {actor_record, spot_record}) {
-        const auto frozen = protocol::encode_frozen_application_record (record);
+        const auto frozen = ::zlink::framework::tests::make_saved_application_fixture (record);
         const auto decoded = protocol::decode_frozen_record (frozen.canonical_bytes);
         EXPECT_EQ (decoded.message_follow_hop_count,
                    protocol::summarize_frozen_application_record (record).message_follow_hop_count);
         EXPECT_EQ (decoded.operation, record.operation);
         auto oversized = record;
         oversized.metadata.push_back ({"oversized", std::string (protocol::metadataBytes, 'x')});
-        EXPECT_THROW (protocol::encode_frozen_application_record (oversized),
+        EXPECT_THROW (::zlink::framework::tests::make_saved_application_fixture (oversized),
                       protocol::service_wire_error_t);
         auto invalid = record;
         invalid.message_follow_hop_count = 9;
-        EXPECT_THROW (protocol::encode_frozen_application_record (invalid),
+        EXPECT_THROW (::zlink::framework::tests::make_saved_application_fixture (invalid),
                       protocol::service_wire_error_t);
     }
     actor.message_follow_hop_count = 0;
@@ -858,7 +859,7 @@ TEST (FrameworkRelocationSealContract, committed_payload_release_keeps_later_fol
           route.packet_name, route.content_type, std::move (wire.body_parts ().back ()));
         stateful::turn_record_t record;
         record.sequence = operation;
-        record.payload = protocol::encode_frozen_application_record (
+        record.payload = ::zlink::framework::tests::make_saved_application_fixture (
                            stateful::accepted_spot_record (header, source, application, true))
                            .canonical_bytes;
         return record;
