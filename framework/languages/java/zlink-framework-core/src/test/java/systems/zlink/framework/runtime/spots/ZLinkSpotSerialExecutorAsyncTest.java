@@ -8,11 +8,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
+import systems.zlink.framework.runtime.actors.ZLinkActorSerialExecutor;
+
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -257,6 +266,161 @@ final class ZLinkSpotSerialExecutorAsyncTest {
         } finally {
             release.complete(null);
             caller.closeAsync();
+        }
+    }
+
+    // R6 (serial-executor spec 07:80-83): clearing the child-queue map and completing its queues
+    // must move together. The injected delay is a state-lane executor that, while the clearing
+    // turn is being scheduled, admits one actor-queue lookup behind it: that turn runs after the
+    // map was cleared and before the lane closes, so the queue it creates is never closed.
+    @Test
+    void closeCompletesActorQueueCreatedBetweenMapClearAndLaneClose() throws Exception {
+        var holder = new AtomicReference<ZLinkSpotSerialExecutor>();
+        var armed = new AtomicBoolean();
+        var lookup = new AtomicReference<CompletionStage<ZLinkActorSerialExecutor>>();
+        Executor laneExecutor =
+                command -> {
+                    if (armed.compareAndSet(true, false)) {
+                        lookup.set(holder.get().claimActorQueue("late"));
+                    }
+                    ForkJoinPool.commonPool().execute(command);
+                };
+        var serials = externalActorSpot(new ZLinkStateLane(laneExecutor));
+        holder.set(serials);
+        armed.set(true);
+        serials.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertFalse(armed.get(), "delay injection did not fire");
+        assertTrue(
+                serials.actorQueues.isEmpty(),
+                "actor queue map is not empty after close: " + serials.actorQueues.keySet());
+        // A lookup after the clearing turn is refused, as .NET refuses after completion.
+        assertEquals(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                failureKind(lookup.get().toCompletableFuture()),
+                "late lookup must fail with SHUTTING_DOWN");
+    }
+
+    // Same window for the timer-queue map: the clearing turn also clears timerQueues, so a timer
+    // lookup admitted behind it must be refused (.NET completes _timerLanes with _actorLanes,
+    // ZLinkSpotSerialExecutor.cs:1949-1957). The hook releases the clearing turn first and then
+    // submits the lookup from the closing thread, so it is always queued behind that turn and
+    // ahead of the lane close.
+    @Test
+    void closeRefusesTimerQueueLookupBetweenMapClearAndLaneClose() throws Exception {
+        var holder = new AtomicReference<ZLinkSpotSerialExecutor>();
+        var armed = new AtomicBoolean();
+        var lookup = new AtomicReference<CompletionStage<Void>>();
+        Executor laneExecutor =
+                command -> {
+                    ForkJoinPool.commonPool().execute(command);
+                    if (armed.compareAndSet(true, false)) {
+                        lookup.set(
+                                holder.get()
+                                        .executeTimer(
+                                                "late",
+                                                ignored -> CompletableFuture.completedFuture(null)));
+                    }
+                };
+        var serials = externalActorSpot(new ZLinkStateLane(laneExecutor));
+        holder.set(serials);
+        armed.set(true);
+        serials.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertFalse(armed.get(), "delay injection did not fire");
+        assertEquals(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                failureKind(lookup.get().toCompletableFuture()),
+                "late timer lookup must fail with SHUTTING_DOWN");
+    }
+
+    // Control: a queue that existed before close leaves the map with the close.
+    @Test
+    void closeCompletesActorQueueCreatedBeforeClose() throws Exception {
+        var serials = externalActorSpot(new ZLinkStateLane());
+        ZLinkActorSerialExecutor early =
+                serials.claimActorQueue("early").toCompletableFuture().get(5, TimeUnit.SECONDS);
+        serials.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertTrue(serials.actorQueues.isEmpty());
+        assertTrue(early != null);
+    }
+
+    // R24 (spec 07:284): close() takes no new submissions. The Spot queue uses an external
+    // executor, as the production Spot does.
+    @Test
+    void closeRejectsSubmissionToExternalExecutorSpotQueue() throws Exception {
+        var spotQueue =
+                new ZLinkSerialExecutionQueue(Runnable::run, ZLinkExecutionLanePolicy.spot());
+        var serials =
+                new ZLinkSpotSerialExecutor(
+                        spotQueue,
+                        new ZLinkSerialExecutionQueue(
+                                Runnable::run, ZLinkExecutionLanePolicy.spot()),
+                        Runnable::run,
+                        ZLinkUserSpotExecutionMode.PER_ACTOR,
+                        false,
+                        new ZLinkStateLane());
+        serials.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertTrue(rejected(operation -> spotQueue.enqueue(operation, null)), "Spot queue accepted work after close");
+    }
+
+    // Control: with an owned executor close() does reject (shutdown), so the check can fail.
+    @Test
+    void closeRejectsSubmissionToOwnedExecutorSpotQueue() throws Exception {
+        var spotQueue = new ZLinkSerialExecutionQueue(ZLinkExecutionLanePolicy.spot());
+        var serials =
+                new ZLinkSpotSerialExecutor(
+                        spotQueue,
+                        new ZLinkSerialExecutionQueue(
+                                Runnable::run, ZLinkExecutionLanePolicy.spot()),
+                        Runnable::run,
+                        ZLinkUserSpotExecutionMode.PER_ACTOR,
+                        false,
+                        new ZLinkStateLane());
+        serials.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertTrue(rejected(operation -> spotQueue.enqueue(operation, null)));
+    }
+
+    private static ZLinkSpotSerialExecutor externalActorSpot(ZLinkStateLane lane) {
+        return new ZLinkSpotSerialExecutor(
+                new ZLinkSerialExecutionQueue(Runnable::run, ZLinkExecutionLanePolicy.spot()),
+                new ZLinkSerialExecutionQueue(Runnable::run, ZLinkExecutionLanePolicy.spot()),
+                Runnable::run,
+                ZLinkUserSpotExecutionMode.PER_ACTOR,
+                false,
+                lane);
+    }
+
+    private static ZLinkFrameworkErrorKind failureKind(CompletableFuture<?> stage) throws Exception {
+        try {
+            stage.get(5, TimeUnit.SECONDS);
+        } catch (java.util.concurrent.ExecutionException failure) {
+            Throwable cause = failure.getCause();
+            while (cause instanceof java.util.concurrent.CompletionException && cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            return ((ZLinkFrameworkException) cause).kind();
+        }
+        throw new AssertionError("expected a failure");
+    }
+
+    /** True only for the Framework rejection that a sealed queue produces, with no execution. */
+    private static boolean rejected(
+            java.util.function.Function<
+                            java.util.function.Supplier<CompletionStage<Void>>,
+                            CompletionStage<Void>>
+                    submit)
+            throws Exception {
+        var ran = new AtomicBoolean();
+        CompletionStage<Void> stage =
+                submit.apply(
+                        () -> {
+                            ran.set(true);
+                            return CompletableFuture.completedFuture(null);
+                        });
+        try {
+            return failureKind(stage.toCompletableFuture()) == ZLinkFrameworkErrorKind.REJECTED
+                    && !ran.get();
+        } catch (AssertionError accepted) {
+            return false;
         }
     }
 }

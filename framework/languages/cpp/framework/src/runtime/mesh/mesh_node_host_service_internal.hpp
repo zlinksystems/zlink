@@ -126,7 +126,8 @@ void trace_mesh_application (std::string_view stage,
                              std::size_t parts,
                              std::string_view detail = {});
 
-void reject_application_request (const host::receive_record_t &record,
+void reject_application_request (host::record_kind_t kind,
+                                 const host::reply_token_t &reply_token,
                                  std::vector<zlink::message_t> parts,
                                  framework_error_kind_t error_kind,
                                  std::string message);

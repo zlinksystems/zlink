@@ -20,6 +20,7 @@ import {
 } from '../backend/mesh-completion-table';
 import {
   RequestResult,
+  isZLinkBackendResultError,
   type ZLinkBackendMessageLike as MessageLike
 } from '../backend/runtime-values';
 import type { ZLinkDispatchErrorReporter } from '../channels';
@@ -831,7 +832,10 @@ function missingInstanceRequestFailure(
   failureCode: number,
   cause?: unknown
 ): ZLinkFrameworkException {
-  const canonical = isCanonicalWireReplyTerminal(result, failureCode);
+  //  A native binding terminal is not a wire reply, so the wire integrity rule does not apply;
+  //  both sources share the one classification below.
+  const canonical =
+    isZLinkBackendResultError(cause) || isCanonicalWireReplyTerminal(result, failureCode);
   const wireKind = canonical
     ? internalFrameworkErrorKindFromWireReply(result, failureCode)
     : undefined;

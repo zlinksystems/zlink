@@ -38,7 +38,10 @@ class ZLinkStreamReaderLivenessTest {
                     }
                 };
         var closedReasons = new CopyOnWriteArrayList<String>();
-        try (var metrics = ZLinkStreamRuntimeIngressTest.installClosedMetricSink(closedReasons)) {
+        var closeReasonRecorded = new CountDownLatch(1);
+        try (var metrics =
+                ZLinkStreamRuntimeIngressTest.installClosedMetricSink(
+                        closedReasons, closeReasonRecorded::countDown)) {
             var runtime = fixture.startDeterministic(stream, clock);
             try {
                 assertTrue(pollEntered.await(5, TimeUnit.SECONDS));
@@ -60,7 +63,8 @@ class ZLinkStreamReaderLivenessTest {
                     assertEquals(List.of(), closedReasons);
                 } else {
                     releasePoll.countDown();
-                    stream.awaitReaderProgress();
+                    // The timeout path submits the closing send before recording the reason.
+                    assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
                     assertEquals(1, stream.sessionClosingSends.get());
                     assertEquals(List.of("heartbeat_timeout"), closedReasons);
                 }
