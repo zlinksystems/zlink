@@ -146,7 +146,7 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
         pipe_t::transport_read_t credit;
         QUIC_BUFFER buffer;
         std::unique_ptr<QUIC_BUFFER[]> extra_buffers;
-        size_t remaining = 1;
+        size_t remaining = 0;
         std::list<send_t>::iterator position;
     };
 
@@ -234,25 +234,31 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
             pending->position = pending;
             const size_t size = pending->message.size ();
             const size_t count = quic::send_buffer_count (size);
-            // StreamSend takes a uint32_t count. A PACKET frame's u16 header
-            // and u32 body lengths require at most two descriptors.
-            zlink_assert (count <= UINT32_MAX);
             QUIC_BUFFER *buffers = &pending->buffer;
             if (count > 1) {
                 pending->extra_buffers.reset (new (std::nothrow) QUIC_BUFFER[count]);
                 buffers = pending->extra_buffers.get ();
             }
-            QUIC_STATUS status = QUIC_STATUS_OUT_OF_MEMORY;
             if (buffers) {
                 quic::make_send_buffers (
                   static_cast<uint8_t *> (pending->message.data ()), size, buffers);
-                status = owner._api->StreamSend (
-                  stream, buffers, static_cast<uint32_t> (count),
-                  QUIC_SEND_FLAG_NONE, &*pending);
+                // MsQuic caps each request's total length at UINT32_MAX
+                // (api.c:1199-1211). It appends requests in submission order
+                // (api.c:1249-1263) and assigns consecutive stream offsets
+                // in that order (stream_send.c:608-634,552-553).
+                // Completion callbacks post commands to this I/O thread.
+                while (pending->remaining < count) {
+                    const auto status = owner._api->StreamSend (
+                      stream, buffers + pending->remaining, 1,
+                      QUIC_SEND_FLAG_NONE, &*pending);
+                    if (QUIC_FAILED (status))
+                        break;
+                    ++pending->remaining;
+                }
             }
-            if (QUIC_FAILED (status)) {
+            if (pending->remaining != count) {
                 fail_stream ();
-                sends.erase (pending);
+                release_completed_send (*pending);
                 return;
             }
         }
@@ -267,15 +273,22 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
         shutdown (QUIC_CONNECTION_SHUTDOWN_FLAG_NONE);
     }
 
+    bool release_completed_send (send_t &send_)
+    {
+        if (send_.remaining != 0)
+            return false;
+        sends.erase (send_.position);
+        return true;
+    }
+
     void complete_send (send_t &send_, bool canceled_)
     {
         if (canceled_ && !closing)
             fail_stream ();
+        zlink_assert (send_.remaining > 0);
         send_.remaining = quic::remaining_after_send_complete (send_.remaining);
-        if (send_.remaining != 0)
-            return;
-        sends.erase (send_.position);
-        restart_output ();
+        if (release_completed_send (send_))
+            restart_output ();
     }
 
     const endpoint_uri_pair_t &get_endpoint () const override { return endpoint; }
