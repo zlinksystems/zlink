@@ -24,6 +24,13 @@ Web builds do not use this connector. Unity WebGL and Godot Web use the
 The file number identifies the same chapter in every language. Chapters 1 to 7 are
 shared across all five.
 
+## Actors on a chat connection {#chat-connection-actors}
+
+When a connection binds one Actor per channel, use each Actor's [handle](05-receiving.en.md#82-get-handles-from-the-bound-notice) to send messages to its channel.
+The application can keep a default Actor in the Entry Spot bound throughout the connection to handle channel lists and join requests before any channel is joined and after all channels have been left.
+When several Actors are bound, select the default Actor by its handle as well.
+See the [server guide](../server/README.en.md#chat-client-actors) for the binding and cleanup sequence.
+
 ## Related Documents
 
 - Public contract: [`.NET` public contract](../../../common/spec/stream-connector/languages/dotnet/03-stream-connector.en.md)

@@ -248,20 +248,26 @@ test('redis Location Store reuses a Lua script and recovers after SCRIPT FLUSH',
   const fixture = await redisFixture(t);
   if (fixture === undefined) return;
   const prefix = testPrefix('script-cache');
-  const store = new redisLocations.ZLinkRedisLocationStore({ url: fixture.url, keyPrefix: prefix });
+  // The Store gets its own client, and only that client's EVAL/EVALSHA
+  // commands are counted. Redis INFO commandstats is server-global, so other
+  // clients of the shared test Redis would otherwise inflate the counts.
+  const storeClient = await connectTestRedis(t);
+  const sent = { eval: 0, evalsha: 0 };
+  const sendCommand = storeClient.sendCommand.bind(storeClient);
+  storeClient.sendCommand = (args, options) => {
+    const name = String(args[0]).toUpperCase();
+    if (name === 'EVAL') sent.eval += 1;
+    else if (name === 'EVALSHA') sent.evalsha += 1;
+    return sendCommand(args, options);
+  };
+  const store = new redisLocations.ZLinkRedisLocationStore({ client: storeClient, keyPrefix: prefix });
   const subject = key('script-cache/subject');
   const put = bytes => store.write({
     conditions: [], mutations: [{ kind: 'put', key: subject, bytes }]
   });
-  const scriptCalls = async () => {
-    const stats = await fixture.client.info('commandstats');
-    return {
-      eval: Number(/^cmdstat_eval:calls=(\d+)/m.exec(stats)?.[1] ?? 0),
-      evalsha: Number(/^cmdstat_evalsha:calls=(\d+)/m.exec(stats)?.[1] ?? 0)
-    };
-  };
-  const assertCalls = async (phase, before, expected) => {
-    const after = await scriptCalls();
+  const scriptCalls = () => ({ ...sent });
+  const assertCalls = (phase, before, expected) => {
+    const after = scriptCalls();
     const calls = { eval: after.eval - before.eval, evalsha: after.evalsha - before.evalsha };
     t.diagnostic(`${phase}: EVAL=${calls.eval}, EVALSHA=${calls.evalsha}`);
     assert.deepEqual(calls, expected, phase);
@@ -269,25 +275,26 @@ test('redis Location Store reuses a Lua script and recovers after SCRIPT FLUSH',
 
   try {
     assert.equal((await put(Buffer.from('initial'))).kind, 'applied');
-    const warm = await scriptCalls();
+    const warm = scriptCalls();
     for (let index = 0; index < 3; index += 1) {
       assert.equal((await put(Buffer.from(`warm-${index}`))).kind, 'applied');
     }
-    await assertCalls('warm cache', warm, { eval: 0, evalsha: 3 });
+    assertCalls('warm cache', warm, { eval: 0, evalsha: 3 });
 
     await fixture.client.scriptFlush('SYNC');
-    const cold = await scriptCalls();
+    const cold = scriptCalls();
     const payload = Buffer.from([0, 255, 17]);
     assert.equal((await put(payload)).kind, 'applied');
-    await assertCalls('after SCRIPT FLUSH', cold, { eval: 1, evalsha: 1 });
+    assertCalls('after SCRIPT FLUSH', cold, { eval: 1, evalsha: 1 });
     assert.equal(await fixture.client.get(`${prefix}:{zlink-location-v3}:opaque:sequence`), '5');
     assert.deepEqual(Buffer.from((await store.read(subject)).value.bytes), payload);
 
-    const rewarmed = await scriptCalls();
+    const rewarmed = scriptCalls();
     assert.equal((await put(payload)).kind, 'applied');
-    await assertCalls('repopulated cache', rewarmed, { eval: 0, evalsha: 1 });
+    assertCalls('repopulated cache', rewarmed, { eval: 0, evalsha: 1 });
   } finally {
     await store.dispose();
+    await storeClient.quit();
     await cleanup(fixture.client, prefix);
     await fixture.client.quit();
   }

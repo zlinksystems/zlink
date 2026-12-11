@@ -40,7 +40,6 @@ import {
 } from '../channels/channel-envelope';
 import { SPOT_DIRECT_ENVELOPE } from '../channels/spot-direct-envelope';
 import { createInboundFlow, runWithFlow } from '../diagnostics/flow-context';
-import { zlinkMetadataByteLength, zlinkSerialWorkOptions } from '../execution/serial-work-size';
 import { resolveLifecycleHandler } from '../handlers/handler-instance-scope';
 import type { ZLinkSpotHandlerRegistration } from './spot-handler-registry';
 import { resolveMessageTypeForDecode } from '../../contracts/Common/HandlerMessageType';
@@ -181,11 +180,7 @@ export class ZLinkSpotRoutePacketDispatch {
                 releaseApplicationJobPermitBeforeHandler();
                 response = await handler.handle(spot, payload, context);
               }
-            },
-            zlinkSerialWorkOptions(
-              envelope.payload.byteLength,
-              zlinkMetadataByteLength(envelope.header.metadata)
-            )
+            }
           )
         );
       } finally {
@@ -305,11 +300,7 @@ export class ZLinkSpotRoutePacketDispatch {
               releaseApplicationJobPermitBeforeHandler();
               response = await handler.handle(spot, envelope.payload, handlerContext);
             }
-          },
-          zlinkSerialWorkOptions(
-            received.parts[0]?.size() ?? 0,
-            zlinkMetadataByteLength(envelope.metadata)
-          )
+          }
         )
       );
       if (replyable) {

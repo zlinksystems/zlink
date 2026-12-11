@@ -100,6 +100,7 @@ need them.
     | Optional package | When to add |
     |---|---|
     | `Zlink.Framework.Locations.Redis` | Using a Redis location store |
+    | `Zlink.Framework.Locations.Postgresql` | Using a PostgreSQL location store |
     | `Zlink.Framework.Codecs.MessagePack` | In place of the default JSON codec |
 
     A host that is not ASP.NET Core installs `Zlink.Framework` and starts the host in code. The

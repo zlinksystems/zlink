@@ -953,6 +953,10 @@ def synchronize_framework(
 # templates. The Java file owns both the Java and the Kotlin templates.
 TEMPLATE_FRAMEWORK_KEY = "ZLINK_TEMPLATE_FRAMEWORK_VERSION"
 TEMPLATE_BINDING_KEY = "ZLINK_TEMPLATE_BINDING_VERSION"
+TEMPLATE_DOTNET_NETWORK_SYNC_KEYS = {
+    "ZLINK_TEMPLATE_NETWORK_SYNC_VERSION": "network_sync",
+    "ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION": "network_sync_binding",
+}
 # C++ templates take the binding from the Framework prebuilt, so they pin no binding.
 TEMPLATE_BINDING_LANGUAGES = ("dotnet", "java", "node")
 
@@ -965,10 +969,13 @@ CONNECTOR_EXAMPLES = "framework/templates/connector-examples"
 CONNECTOR_EXAMPLE_VERSIONS = f"{CONNECTOR_EXAMPLES}/TEMPLATE_VERSIONS"
 
 
-def read_template_versions(relative: str, pins_binding: bool) -> dict[str, str]:
+def read_template_versions(
+    relative: str, pins_binding: bool, extra_keys: dict[str, str] | None = None,
+) -> dict[str, str]:
     keys = {TEMPLATE_FRAMEWORK_KEY: "framework"}
     if pins_binding:
         keys[TEMPLATE_BINDING_KEY] = "binding"
+    keys.update(extra_keys or {})
     layout = ", ".join(f"{key}=X.Y.Z" for key in keys)
     values: dict[str, str] = {}
     for line in (REPO_ROOT / relative).read_text(encoding="utf-8").splitlines():
@@ -990,7 +997,9 @@ def template_versions() -> dict[str, dict[str, str]]:
     """Read the language-owned genre template pins."""
     return {
         language: read_template_versions(
-            template_versions_path(language), language in TEMPLATE_BINDING_LANGUAGES
+            template_versions_path(language),
+            language in TEMPLATE_BINDING_LANGUAGES,
+            TEMPLATE_DOTNET_NETWORK_SYNC_KEYS if language == "dotnet" else None,
         )
         for language in FRAMEWORK_LANGUAGES
     }
@@ -1054,17 +1063,17 @@ TEMPLATE_CONFIG_FIELDS = {
     ),
 }
 
-# Opt-in packages follow the release versions independently of the template defaults.
+# The opt-in Network Sync packages use separately owned published template pins.
 TEMPLATE_DOTNET_FRAMEWORK_PINS = {
     "framework/languages/dotnet/templates/fps-entry-lobby": (
         TemplateField(
             "Directory.Packages.props",
-            "framework",
+            "network_sync",
             rf"(<NetworkSyncPackageVersion>)(?P<version>{SEMVER})(</NetworkSyncPackageVersion>)",
         ),
         TemplateField(
             "Directory.Packages.props",
-            "binding",
+            "network_sync_binding",
             rf"(<NetworkSyncBindingVersion>)(?P<version>{SEMVER})(</NetworkSyncBindingVersion>)",
         ),
     ),
@@ -1356,18 +1365,18 @@ def synchronize_connector_examples(sync: Synchronizer, pins: dict[str, str], loc
 
 
 def synchronize_template_versions(
-    write: bool, local_packages: bool = False, dotnet_release: dict[str, str] | None = None,
+    write: bool, local_packages: bool = False,
 ) -> tuple[dict[str, dict[str, str]], list[Path]]:
     templates = template_versions()
     sync = Synchronizer(write)
     synchronize_templates(sync, templates)
-    if dotnet_release is not None:
+    if "dotnet" in templates:
         for template, fields in TEMPLATE_DOTNET_FRAMEWORK_PINS.items():
             for field in fields:
                 sync.regex(
                     f"{template}/my-game/{field.relative}",
                     field.pattern,
-                    lambda match, version=dotnet_release[field.kind]: replace_version_group(match, version),
+                    lambda match, version=templates["dotnet"][field.kind]: replace_version_group(match, version),
                     field.expected,
                 )
     for template in TEMPLATE_NODE_LOCKS:
@@ -1753,9 +1762,7 @@ def synchronize(
     )
     framework_sync = Synchronizer(write)
     synchronize_framework(framework_sync, frameworks, local_packages)
-    templates, template_changed = synchronize_template_versions(
-        write, local_packages, {"framework": frameworks["dotnet"], "binding": bindings["dotnet"]}
-    )
+    templates, template_changed = synchronize_template_versions(write, local_packages)
     node_lock = "framework/languages/node/package-lock.json"
     node_lock_path = REPO_ROOT / node_lock
     packages = json.loads(node_lock_path.read_text(encoding="utf-8"))["packages"]

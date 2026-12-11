@@ -1,0 +1,13 @@
+<Project>
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <ProjectReference Include="$(MSBuildThisFileDirectory)../../src/Zlink.Framework.Locations.Postgresql.Admin/Zlink.Framework.Locations.Postgresql.Admin.csproj" ReferenceOutputAssembly="false" />
+    <Compile Include="$(MSBuildThisFileDirectory)PostgresqlTestDatabase.cs" Link="Common/PostgresqlTestDatabase.cs" />
+  </ItemGroup>
+  <Target Name="CopyPostgresqlAdminToolForProcessTests" AfterTargets="Build">
+    <ItemGroup>
+      <PostgresqlAdminToolFiles Include="$(MSBuildThisFileDirectory)../../src/Zlink.Framework.Locations.Postgresql.Admin/bin/$(Configuration)/$(TargetFramework)/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PostgresqlAdminToolFiles)" DestinationFolder="$(OutDir)admin-tool" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

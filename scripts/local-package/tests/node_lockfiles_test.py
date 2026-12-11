@@ -98,6 +98,9 @@ class NodeLockfileTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.game = self.root / TEMPLATE / 'my-game'
         self.lock_path = self.root / LOCK
+        owner = self.root / sync_version.CONNECTOR_EXAMPLE_VERSIONS
+        owner.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SOURCE / sync_version.CONNECTOR_EXAMPLE_VERSIONS, owner)
         self.registry = Registry()
         self.addCleanup(self.registry.close)
         self.registry.package(FRAMEWORK, '9.9.1', {BINDING: '8.8.0', DEPENDENCY: '1.0.0'})
@@ -124,6 +127,8 @@ class NodeLockfileTests(unittest.TestCase):
         )}).start()
         patch.object(sync_version, 'template_directories', return_value=[TEMPLATE]).start()
         patch.object(sync_version, 'TEMPLATE_NODE_LOCKS', (TEMPLATE,)).start()
+        patch.object(sync_version, 'CONNECTOR_EXAMPLE_FIELDS', ()).start()
+        patch.object(sync_version, 'CONNECTOR_EXAMPLE_LOCKS', ()).start()
         patch.object(sync_version, 'TEMPLATE_DOCUMENTS', ()).start()
         patch.object(sync_version, 'TEMPLATE_DOCUMENT_MENTIONS', {TEMPLATE: ()}).start()
         manifest = {'name': 'fixture-consumer', 'version': '1.0.0', 'dependencies': {
