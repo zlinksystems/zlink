@@ -1436,13 +1436,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_compile_definitions(test_cpp_framework_service_wire_codec PRIVATE
     ZLINK_SESSION_OWNER_IDENTITY_FIXTURE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/fixtures/session-owner-identity-v1.json"
     ZLINK_SESSION_DISCONNECTED_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/session-disconnected-v1.json"
-    ZLINK_BOUND_SESSION_REPLACED_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/bound-session-replaced-v1.json"
-    ZLINK_REPLY_RELAY_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/reply-relay-v1.json"
+    ZLINK_SERVICE_CONTROL_V2_GOLDEN_DIR="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden"
     ZLINK_INSTANCE_ACTIVATION_RECOVERY_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/instance-activation-recovery-v2.json"
     ZLINK_RELOCATION_CONTROL_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/relocation-control-v1.json"
-    ZLINK_SESSION_RELOCATION_BARRIER_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/session-relocation-barrier-v1.json"
-    ZLINK_USER_SPOT_CREATE_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/user-spot-create-v1.json"
-    ZLINK_USER_SPOT_CLOSE_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/user-spot-close-v1.json"
     ZLINK_ACTOR_CREATE_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/actor-create-v1.json"
     ZLINK_ZLJR_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/zljr-v2.json"
     ZLINK_ACTOR_JOIN_REQUEST_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/actor-join-request-v1.json"
@@ -1509,21 +1505,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     NAME test_cpp_framework_service_wire_proto_roundtrip
     COMMAND test_cpp_framework_service_wire_proto_roundtrip
     LABELS "framework-unit;framework-foundation;protocol"
-    TIMEOUT 30)
-
-  add_executable(test_cpp_framework_service_wire_codec_generated
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_codec_generated.cpp)
-  target_compile_features(test_cpp_framework_service_wire_codec_generated PRIVATE cxx_std_20)
-  target_include_directories(test_cpp_framework_service_wire_codec_generated PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-  target_compile_definitions(test_cpp_framework_service_wire_codec_generated PRIVATE
-    ZLINK_SERVICE_WIRE_FIXTURE_INDEX_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/fixtures/index.json")
-  target_link_libraries(test_cpp_framework_service_wire_codec_generated PRIVATE
-    nlohmann_json::nlohmann_json)
-  zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_service_wire_codec_generated
-    COMMAND test_cpp_framework_service_wire_codec_generated
-    LABELS "framework-unit;protocol"
     TIMEOUT 30)
 
   add_executable(test_cpp_framework_endpoint_notation
