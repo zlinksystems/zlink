@@ -1992,8 +1992,8 @@ export class DefaultZLinkSpotManager {
       metadata: envelope.header.metadata,
       workOptions: zlinkSerialWorkOptions(
         envelope.payload.byteLength,
-        (record.applicationMetadata && receivedServiceWireBytes(record.applicationMetadata)?.byteLength)
-          ?? zlinkMetadataByteLength(envelope.header.metadata)
+        receivedServiceWireBytes(record.applicationMetadata)?.byteLength ??
+          zlinkMetadataByteLength(envelope.header.metadata)
       )
     };
     flowIfEnabled(tracer, ZLinkMessageFlowOutcome.Received, undefined, inboundFlow?.flowId)?.trace({
@@ -2160,8 +2160,8 @@ export class DefaultZLinkSpotManager {
                 : undefined,
             workOptions: zlinkSerialWorkOptions(
               envelope.payload.byteLength,
-              (record.applicationMetadata && receivedServiceWireBytes(record.applicationMetadata)?.byteLength)
-          ?? zlinkMetadataByteLength(envelope.header.metadata)
+              receivedServiceWireBytes(record.applicationMetadata)?.byteLength ??
+                zlinkMetadataByteLength(envelope.header.metadata)
             )
           };
           // Spot messaging §7 step 3: an Instance intent request that reaches an
