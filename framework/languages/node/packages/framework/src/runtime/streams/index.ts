@@ -792,7 +792,7 @@ export class ZLinkStreamBindingRuntime {
     await this.boundActorRelay.notifyPhysicalDisconnect(context);
   }
 
-  async sendBoundSession(
+  sendBoundSession(
     actorId: string,
     message: unknown,
     packetName: string | undefined,
@@ -800,7 +800,7 @@ export class ZLinkStreamBindingRuntime {
     signal?: AbortSignal,
     unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
-    return await this.boundSessions.sendBoundSession(
+    return this.boundSessions.sendBoundSession(
       actorId,
       message,
       packetName,
@@ -810,7 +810,7 @@ export class ZLinkStreamBindingRuntime {
     );
   }
 
-  async submitLocalBoundSession(
+  submitLocalBoundSession(
     actorId: string,
     message: unknown,
     packetName: string | undefined,
@@ -818,7 +818,7 @@ export class ZLinkStreamBindingRuntime {
     signal?: AbortSignal,
     unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
-    return await this.boundSessions.submitLocalBoundSession(
+    return this.boundSessions.submitLocalBoundSession(
       actorId,
       message,
       packetName,
@@ -862,7 +862,7 @@ export class ZLinkStreamBindingRuntime {
     );
   }
 
-  async sendNativeBoundSession(
+  sendNativeBoundSession(
     node: ZLinkBackendActorSessionNode,
     actorRef: ActorRef,
     message: unknown,
@@ -871,7 +871,7 @@ export class ZLinkStreamBindingRuntime {
     signal?: AbortSignal,
     unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
-    return await this.boundSessions.sendNativeBoundSession(
+    return this.boundSessions.sendNativeBoundSession(
       node,
       actorRef,
       message,

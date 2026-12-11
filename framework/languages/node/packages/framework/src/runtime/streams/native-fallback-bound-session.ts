@@ -2,6 +2,7 @@ import { requireUnreliableChannel } from './session-calls';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import {
   createInternalFrameworkException,
+  noUnreliableBoundSessionRoute,
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
 import type { ActorRef, ZLinkBoundSession, ZLinkBoundSessionSendCall } from '../../contracts';
@@ -106,11 +107,14 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
 
   private execute(packetName: string): Promise<ZLinkSubmitResult> {
     return runWithOutboundFlow(this.options.flowCreationEnabled?.() ?? true, () =>
-      this.executeScoped(packetName)
+      this.executeScoped(packetName).then((result) => {
+        this.traceSubmitted(result, packetName);
+        return result;
+      })
     );
   }
 
-  private async executeScoped(packetName: string): Promise<ZLinkSubmitResult> {
+  private executeScoped(packetName: string): Promise<ZLinkSubmitResult> {
     const localActor = this.options.localActorProvider?.() === true;
     const { actorRef, remoteTarget } = this.options.targetProvider();
     const ownerNodeRid = remoteTarget?.sessionNodeRid;
@@ -126,54 +130,35 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
     const shouldSubmitLocally = sameNodeBinding
       ? channel !== undefined
       : ownerNodeRid === undefined && (localActor || remoteTarget === undefined);
-    if (shouldSubmitLocally) {
-      const localResult = await this.options.runtime.submitLocalBoundSession(
-        this.options.actorId,
-        this.message,
-        packetName,
-        this.selectedMetadata,
-        undefined,
-        channel
-      );
-      if (localResult.status !== ZLinkSubmitStatus.TargetNotFound) {
-        this.traceSubmitted(localResult, packetName);
-        return localResult;
+    const fallback = () => {
+      const node =
+        channel === undefined || remoteSession ? this.options.nativeActorNodeProvider() : undefined;
+      if (actorRef !== undefined && node !== undefined && bindingGeneration !== undefined) {
+        return this.options.runtime.sendNativeBoundSession(
+          node, actorRef, this.message, packetName, this.selectedMetadata, undefined, channel
+        );
       }
-    }
-    if (channel !== undefined && !remoteSession) {
-      const result = { status: ZLinkSubmitStatus.TargetNotFound };
-      this.traceSubmitted(result, packetName);
-      return result;
-    }
-    const node = this.options.nativeActorNodeProvider();
-    if (actorRef !== undefined && node !== undefined && bindingGeneration !== undefined) {
-      const result = await this.options.runtime.sendNativeBoundSession(
-        node,
-        actorRef,
-        this.message,
-        packetName,
-        this.selectedMetadata,
-        undefined,
-        channel
+      if (channel !== undefined) {
+        throw noUnreliableBoundSessionRoute(this.options.actorId);
+      }
+      if (localActor || remoteTarget !== undefined) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.ActorSessionNotBound,
+          `No current session binding exists for actor '${this.options.actorId}'.`,
+          true
+        );
+      }
+      return this.options.runtime.sendBoundSession(
+        this.options.actorId, this.message, packetName, this.selectedMetadata
       );
-      this.traceSubmitted(result, packetName);
-      return result;
-    }
-    if (localActor || remoteTarget !== undefined) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.ActorSessionNotBound,
-        `No current session binding exists for actor '${this.options.actorId}'.`,
-        true
-      );
-    }
-    const result = await this.options.runtime.sendBoundSession(
-      this.options.actorId,
-      this.message,
-      packetName,
-      this.selectedMetadata
+    };
+    if (!shouldSubmitLocally) return fallback();
+    const local = this.options.runtime.submitLocalBoundSession(
+      this.options.actorId, this.message, packetName, this.selectedMetadata, undefined, channel
     );
-    this.traceSubmitted(result, packetName);
-    return result;
+    return channel === undefined
+      ? local.then((result) => result.status === ZLinkSubmitStatus.TargetNotFound ? fallback() : result)
+      : local;
   }
 
   private traceSubmitted(result: ZLinkSubmitResult, packetName: string): void {

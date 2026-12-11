@@ -423,7 +423,7 @@ export class ZLinkActorSessionBindingRegistry<
   }
 
   async route(actorId: string): Promise<ZLinkActorSessionRoute<TContext, TActor> | undefined> {
-    return await this.lane.run(() => this.routeCore(actorId));
+    return await this.lane.run(() => this.currentRoute(actorId));
   }
 
   async submitReply<T>(
@@ -459,7 +459,7 @@ export class ZLinkActorSessionBindingRegistry<
     submit: (route: ZLinkActorSessionRoute<TContext, TActor>) => Promise<T>
   ): Promise<T | undefined> {
     const { submission } = await this.lane.run(() => {
-      const route = this.routeCore(actorId);
+      const route = this.currentRoute(actorId);
       return {
         submission: route?.bindingToken === bindingToken ? submit(route) : undefined
       };
@@ -475,7 +475,7 @@ export class ZLinkActorSessionBindingRegistry<
     bindingGeneration?: bigint
   ): Promise<ZLinkActorSessionRoute<TContext, TActor> | undefined> {
     return await this.lane.run(() => {
-      const route = this.routeCore(actorId);
+      const route = this.currentRoute(actorId);
       const generation = route?.actor.ref.bindingGeneration;
       return routingIdsEqual(route?.sessionIdentity, sessionRid) &&
         (bindingGeneration === undefined || generation === bindingGeneration)
@@ -484,7 +484,8 @@ export class ZLinkActorSessionBindingRegistry<
     });
   }
 
-  private routeCore(actorId: string): ZLinkActorSessionRoute<TContext, TActor> | undefined {
+  /** Reads the committed route before a send enters the registry lane. */
+  currentRoute(actorId: string): ZLinkActorSessionRoute<TContext, TActor> | undefined {
     return this.routes.get(actorId);
   }
 

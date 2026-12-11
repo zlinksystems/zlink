@@ -164,6 +164,44 @@ for (const vector of golden.canonical) {
   });
 }
 
+test('record 36 without a route rejects at submission', async t => {
+  const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+  const { runtime } = rawMeshFixture({
+    descriptor: serviceNodeDescriptor(actor.nodeRid, { lifecycleGeneration: 2n })
+  });
+  t.after(() => runtime.close());
+  const errors = [];
+  const completion = sender(t, runtime).send({ value: 'push' }).packetName('Push').unreliable(0).submit();
+  void completion.catch(error => errors.push(error));
+  await Promise.resolve();
+  assert.equal(errors.length, 1, 'submit returned a pending Promise');
+  assert.equal(errors[0].kind, ZLinkFrameworkErrorKind.InvalidOperation);
+});
+
+test('record 36 losing an accepted route before Core admission completes with Unavailable', async t => {
+  const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+  const deferred = require('./helpers/deferred.cjs');
+  const admission = deferred();
+  const submitSend = t.mock.fn(() => ({
+    result: SubmitResult.Backpressured,
+    admitted: admission.promise.then(() => {
+      throw new ZLinkBackendResultError('submit', SubmitResult.NotFound, undefined, { phase: 'completion' });
+    })
+  }));
+  const { runtime } = rawMeshFixture({
+    descriptor: serviceNodeDescriptor(actor.nodeRid, { lifecycleGeneration: 2n })
+  }, { submitSend });
+  t.after(() => runtime.close());
+  let routeReady = true;
+  t.mock.method(runtime, 'isPeerRouteReady', () => routeReady);
+  const submission = sender(t, runtime).send({ value: 'push' }).packetName('Push').unreliable(0).submit();
+  assert.equal(submitSend.mock.callCount(), 1);
+  const completion = assert.rejects(submission, { kind: ZLinkFrameworkErrorKind.Unavailable });
+  routeReady = false;
+  admission.resolve();
+  await completion;
+});
+
 test('record 36 passes the generated frame array directly to mesh transport', async t => {
   const { runtime } = rawMeshFixture({
     descriptor: serviceNodeDescriptor(actor.nodeRid, { lifecycleGeneration: 2n })

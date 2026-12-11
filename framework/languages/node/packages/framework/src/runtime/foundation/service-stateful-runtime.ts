@@ -39,6 +39,7 @@ import {
   createInternalFrameworkException,
   internalFrameworkErrorKind,
   internalFrameworkWireReply,
+  noUnreliableBoundSessionRoute,
   translateWireReplyDecodeError
 } from '../framework-errors-internal';
 import {
@@ -2497,7 +2498,7 @@ export class ServiceStatefulRuntime {
     });
   }
 
-  async sendBoundSession(
+  sendBoundSession(
     actor: ServiceActorRef,
     expectedBindingGeneration: bigint,
     payload: ServiceApplicationPayload,
@@ -2507,7 +2508,10 @@ export class ServiceStatefulRuntime {
     try {
       binding = this.registry.validateBoundSession(actor, expectedBindingGeneration);
     } catch (error) {
-      if (error instanceof ServiceStaleGenerationError) return SubmitResult.NotFound;
+      if (error instanceof ServiceStaleGenerationError) {
+        if (unreliableChannel !== undefined) throw noUnreliableBoundSessionRoute(actor.actorId);
+        return Promise.resolve(SubmitResult.NotFound);
+      }
       throw error;
     }
     if (routingIdsEqual(binding.sessionOwnerNodeRid, this.nodeRid)) {
@@ -2520,14 +2524,22 @@ export class ServiceStatefulRuntime {
       );
     }
     const actorFence = this.tryActorFence(actor);
-    if (actorFence === undefined) return SubmitResult.InvalidState;
+    if (actorFence === undefined) {
+      if (unreliableChannel !== undefined) throw noUnreliableBoundSessionRoute(actor.actorId);
+      return Promise.resolve(SubmitResult.InvalidState);
+    }
     const parts = encodeBoundSessionSendRecord(
       actorFence,
       expectedBindingGeneration,
       payload,
       unreliableChannel
     );
-    return this.submitOneWay(binding.sessionOwnerNodeRid, parts);
+    return this.submitRemoteOneWay(
+      binding.sessionOwnerNodeRid,
+      parts,
+      undefined,
+      unreliableChannel === undefined ? undefined : actor.actorId
+    );
   }
 
   expireOperations(nowMs: number, turnDeadlineMs: number): number {
@@ -4669,7 +4681,7 @@ export class ServiceStatefulRuntime {
     return result === SubmitResult.Ok ? 'application' : 'dropped';
   }
 
-  private async submitCurrentBoundSession(
+  private submitCurrentBoundSession(
     actor: ServiceActorRef,
     expectedBindingGeneration: bigint,
     payload: Uint8Array,
@@ -4679,22 +4691,35 @@ export class ServiceStatefulRuntime {
   ): Promise<number> {
     // The binding key is ActorId and ObjectGeneration. Only the Session owner
     // compares the expected binding generation before admitting to its FIFO.
+    const localUnreliable = sourceRid === undefined && channel !== undefined;
     const delivery = this.sessionDeliveries.get(actorKey(actor));
     if (
       delivery === undefined ||
       delivery.binding.bindingGeneration !== expectedBindingGeneration
     ) {
+      if (localUnreliable) throw noUnreliableBoundSessionRoute(actor.actorId);
       this.traceRejectedBoundSessionSend(
         actor.actorId,
         sourceRid,
         undefined,
         ZLinkDispatchErrorReason.StaleTarget
       );
-      return SubmitResult.NotFound;
+      return Promise.resolve(SubmitResult.NotFound);
     }
 
+    return this.deliverCurrentBoundSession(delivery, payload, channel, sourceRid, localUnreliable, ingressOwner);
+  }
+
+  private async deliverCurrentBoundSession(
+    delivery: ServiceSessionDelivery,
+    payload: Uint8Array,
+    channel: number | undefined,
+    sourceRid: string | undefined,
+    localUnreliable: boolean,
+    ingressOwner?: ApplicationIngressRecordOwner
+  ): Promise<number> {
+    const { actor, sessionRid } = delivery.binding;
     const job = ingressOwner?.takeInitial('application');
-    const sessionRid = delivery.binding.sessionRid;
     try {
       const submitted = await this.enqueueSessionDelivery(delivery, () => {
         job?.releaseBeforeHandler();
@@ -4707,7 +4732,7 @@ export class ServiceStatefulRuntime {
         sessionRid,
         ZLinkDispatchErrorReason.StaleTarget
       );
-      return SubmitResult.NotFound;
+      return localUnreliable ? SubmitResult.NotConnected : SubmitResult.NotFound;
     } catch (error) {
       const result =
         isZLinkBackendResultError(error) && error.operation === 'submit' ? error.result : undefined;
@@ -4721,7 +4746,7 @@ export class ServiceStatefulRuntime {
         submitResultReason(result),
         error
       );
-      return result;
+      return localUnreliable && result === SubmitResult.NotFound ? SubmitResult.NotConnected : result;
     } finally {
       job?.close();
     }
@@ -5331,8 +5356,8 @@ export class ServiceStatefulRuntime {
     wireParts: readonly Uint8Array[],
     targetNodeGeneration?: bigint
   ): Promise<number> {
-    this.requireOpen();
     if (targetNodeRid === this.nodeRid) {
+      this.requireOpen();
       const parts = copyRetainedServiceFrames(wireParts);
       const applicationJobOwner = await this.raw.reserveLocalIngress();
       if (captureZLinkExecutionTurn() !== undefined) {
@@ -5382,9 +5407,23 @@ export class ServiceStatefulRuntime {
         applicationJobOwner.close();
       }
     }
-    return (await this.raw.sendApplication(targetNodeRid, wireParts, targetNodeGeneration))
-      ? SubmitResult.Ok
-      : SubmitResult.NotConnected;
+    return this.submitRemoteOneWay(targetNodeRid, wireParts, targetNodeGeneration);
+  }
+
+  private submitRemoteOneWay(
+    targetNodeRid: string,
+    wireParts: readonly Uint8Array[],
+    targetNodeGeneration?: bigint,
+    unreliableBoundActorId?: string
+  ): Promise<number> {
+    this.requireOpen();
+    const admission = this.raw.sendApplication(targetNodeRid, wireParts, targetNodeGeneration);
+    if (admission === false && unreliableBoundActorId !== undefined) {
+      throw noUnreliableBoundSessionRoute(unreliableBoundActorId);
+    }
+    return Promise.resolve(admission).then((accepted) =>
+      accepted ? SubmitResult.Ok : SubmitResult.NotConnected
+    );
   }
 
   private submitRequest(

@@ -403,6 +403,13 @@ const WIRE_TERMINAL_RESULT_BY_FAILURE_CODE: ReadonlyMap<number, number> = new Ma
 
 const INTERNAL_KIND = new WeakMap<ZLinkFrameworkException, ZLinkFrameworkInternalErrorKind>();
 
+export function noUnreliableBoundSessionRoute(actorId: string): ZLinkFrameworkException {
+  return createInternalFrameworkException(
+    ZLinkFrameworkInternalErrorKind.InvalidOperation,
+    `Unreliable bound session send for actor '${actorId}' has no route.`
+  );
+}
+
 export function createInternalFrameworkException(
   kind: ZLinkFrameworkInternalErrorKind,
   message: string,

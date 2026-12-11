@@ -1802,19 +1802,19 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     );
   }
 
-  async sendActorBoundSession(
+  sendActorBoundSession(
     actor: ZLinkBackendActorRef,
     expectedBindingGeneration: bigint,
     parts: MessageLike | readonly MessageLike[],
     _flags?: number,
     unreliableChannel?: number
   ): Promise<SubmitResultValue> {
-    return (await this.requireStateful().sendBoundSession(
+    return this.requireStateful().sendBoundSession(
       actor,
       expectedBindingGeneration,
       encodeMultipart(parts),
       unreliableChannel
-    )) as SubmitResultValue;
+    ) as Promise<SubmitResultValue>;
   }
 
   closeActorBoundSession(
