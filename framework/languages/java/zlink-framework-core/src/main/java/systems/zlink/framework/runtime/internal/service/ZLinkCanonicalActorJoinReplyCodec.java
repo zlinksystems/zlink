@@ -1,26 +1,12 @@
 package systems.zlink.framework.runtime.internal.service;
 
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
-
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.Objects;
 
-/**
- * Canonical binary reader/writer for the reply(20) actor-join-reply-tail
- * (service-wire-v1.schema.json:2251-2294, tail at :5387-5397). This is a structural codec, not a
- * byte-preserver: decode parses every field into {@link ActorJoinReply} and encode reconstructs the
- * wire bytes from those fields, so a decode + re-encode round trip is a genuine field-for-field
- * verification rather than a pass-through of the original buffer.
- *
- * <p>{@link #encodeTail}/{@link #decodeTail} expose just the {@code join} tail body (joinResult +
- * case fields, service-wire-v1.schema.json:5387- 5397) without the surrounding reply(20) frame
- * (prefix, correlation, terminalResult, failureCode) for transports - such as the routed actor Spot
- * admission reply - that carry the same tail bytes outside a full service-wire reply(20) frame.
- */
+/** Join result carried inside the routed Actor Spot admission application packet. */
 public final class ZLinkCanonicalActorJoinReplyCodec {
     //  relocationStorageProfile.chunkDataMaximumBytes
     //  (service-wire-v1.schema.json:1336) - the application-level bound the
@@ -36,56 +22,6 @@ public final class ZLinkCanonicalActorJoinReplyCodec {
         public boolean accepted() {
             return joinResult == JOIN_RESULT_ACCEPTED;
         }
-    }
-
-    public record ActorJoinReply(
-            long correlation,
-            int terminalResult,
-            int failureCode,
-            int joinResult,
-            SpotRef spot,
-            Long membershipEpoch,
-            Long receiveChunkLimitBytes) {
-        public boolean accepted() {
-            return joinResult == JOIN_RESULT_ACCEPTED;
-        }
-    }
-
-    public ActorJoinReply decode(byte[] encoded) {
-        byte[] bytes = Objects.requireNonNull(encoded, "encoded");
-        if (bytes.length < 5
-                || Byte.toUnsignedInt(bytes[0]) != ServiceWireConstants.MAGIC_0
-                || Byte.toUnsignedInt(bytes[1]) != ServiceWireConstants.MAGIC_1
-                || Byte.toUnsignedInt(bytes[2]) != ServiceWireConstants.WIRE_MAJOR) {
-            throw invalid("prefix");
-        }
-        if (Byte.toUnsignedInt(bytes[3]) != ServiceWireConstants.COMMAND_REPLY) {
-            throw invalid("command");
-        }
-        if (Byte.toUnsignedInt(bytes[4]) != 0) {
-            throw invalid("flags");
-        }
-        Reader r =
-                new Reader(
-                        Arrays.copyOfRange(
-                                bytes, ZLinkServiceWireCodec.PREFIX_BYTES, bytes.length));
-        long correlation = r.nonzero64("correlation");
-        long terminalResult = r.u32Unsigned();
-        long failureCode = r.u32Unsigned();
-        if (terminalResult != 0
-                || !ServiceWireConstants.validTerminalFailure(terminalResult, failureCode)) {
-            throw invalid("terminal/failure pair");
-        }
-        Tail tail = decodeTailBody(r);
-        r.end();
-        return new ActorJoinReply(
-                correlation,
-                (int) terminalResult,
-                (int) failureCode,
-                tail.joinResult(),
-                tail.spot(),
-                tail.membershipEpoch(),
-                tail.receiveChunkLimitBytes());
     }
 
     /** Decodes just the {@code join} tail bytes (no reply(20) frame prefix). */
@@ -118,34 +54,6 @@ public final class ZLinkCanonicalActorJoinReplyCodec {
         optional.end();
         body.end();
         return new Tail(joinResult, spot, null, null);
-    }
-
-    public byte[] encode(ActorJoinReply reply) {
-        Objects.requireNonNull(reply, "reply");
-        if (reply.correlation() == 0) throw invalid("correlation");
-        if (reply.terminalResult() != 0
-                || !ServiceWireConstants.validTerminalFailure(
-                        reply.terminalResult(), reply.failureCode())) {
-            throw invalid("terminal/failure pair");
-        }
-        byte[] tail =
-                encodeTail(
-                        new Tail(
-                                reply.joinResult(),
-                                reply.spot(),
-                                reply.membershipEpoch(),
-                                reply.receiveChunkLimitBytes()));
-        Writer frame = new Writer();
-        frame.u8(ServiceWireConstants.MAGIC_0);
-        frame.u8(ServiceWireConstants.MAGIC_1);
-        frame.u8(ServiceWireConstants.WIRE_MAJOR);
-        frame.u8(ServiceWireConstants.COMMAND_REPLY);
-        frame.u8(0);
-        frame.u64(reply.correlation());
-        frame.u32(reply.terminalResult());
-        frame.u32(reply.failureCode());
-        frame.raw(tail);
-        return frame.toByteArray();
     }
 
     /**

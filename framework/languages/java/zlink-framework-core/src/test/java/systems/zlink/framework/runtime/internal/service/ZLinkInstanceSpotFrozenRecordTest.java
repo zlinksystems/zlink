@@ -86,32 +86,26 @@ final class ZLinkInstanceSpotFrozenRecordTest {
         assertArrayEquals(METADATA, decoded.metadataFrame());
         assertArrayEquals(PAYLOAD, decoded.payload());
 
-        var context = ZLinkServiceM6BWireCodec.generatedContext();
-        byte[] relay =
-                ServiceWireCodec.encodeCommand(
-                        new ServiceWireCodec.RelocationDataCommand(
-                                0,
-                                new ServiceWireCodec.RelocationId(
-                                        new ServiceWireCodec.U64(1), new ServiceWireCodec.U64(2)),
-                                new ServiceWireCodec.NonzeroU64(1),
-                                new ServiceWireCodec.RelocationCoordinatorFence(
-                                        new ServiceWireCodec.Text8("source-owner"),
-                                        new ServiceWireCodec.NonzeroU64(11),
-                                        new ServiceWireCodec.Rid(
-                                                RoutingId.from("source").toBytes()),
-                                        new ServiceWireCodec.NonzeroU64(SOURCE_GENERATION),
-                                        new ServiceWireCodec.AuthorityStoreVersion(
-                                                "store-version")),
-                                ServiceWireCodec.RelocationRole.SOURCE,
-                                new ServiceWireCodec.RelocationObjectIdentityInstanceSpot(
-                                        ServiceWireCodec.StatefulObjectKind.INSTANCE_SPOT,
-                                        new ServiceWireCodec.Text8("Room"),
-                                        new ServiceWireCodec.Text8("room"),
-                                        new ServiceWireCodec.NonzeroU64(17)),
-                                wire),
-                        context);
-        assertArrayEquals(
-                relay, new ZLinkCanonicalRelocationControlCodec().decode(relay).encoded());
+        var frozen = ZLinkServiceFrozenRecordCodec.toWire(bytes);
+        var relay = zlink.framework.service.v1.ServiceWireV1.ServiceRecord.newBuilder()
+                .setRelocationData(zlink.framework.service.v1.ServiceWireV1.RelocationData.newBuilder()
+                        .setRelocation(zlink.framework.service.v1.ServiceWireV1.RelocationId.newBuilder().setHigh(1).setLow(2))
+                        .setTargetAttemptGeneration(1)
+                        .setCoordinator(zlink.framework.service.v1.ServiceWireV1.RelocationCoordinatorFence.newBuilder()
+                                .setCoordinatorOwnerId("source-owner").setCoordinatorLeaseGeneration(11)
+                                .setCoordinatorNodeRid(com.google.protobuf.ByteString.copyFrom(RoutingId.from("source").toBytes()))
+                                .setCoordinatorNodeGeneration(SOURCE_GENERATION).setExpectedAuthorityStoreVersion("store-version"))
+                        .setSenderRole(zlink.framework.service.v1.ServiceWireV1.RelocationRole.RELOCATION_ROLE_SOURCE)
+                        .setObject(zlink.framework.service.v1.ServiceWireV1.RelocationObjectIdentity.newBuilder()
+                                .setCase3(zlink.framework.service.v1.ServiceWireV1.RelocationObjectIdentity.Case3.newBuilder()
+                                        .setInstanceType("Room").setSpotId("room").setObjectGeneration(17)))
+                        .setRecord(frozen.header()))
+                .build();
+        var received = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(relay.toByteArray()));
+        ZLinkServiceM6AWireCodec.validateRecord(received, 2, frozen.payload().length);
+        assertArrayEquals(relay.toByteArray(), received.toByteArray());
+        assertArrayEquals(bytes, ZLinkServiceFrozenRecordCodec.fromWire(
+                received.getRelocationData().getRecord(), frozen.payload()));
     }
 
     @ParameterizedTest
