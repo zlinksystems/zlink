@@ -4,12 +4,15 @@
 require('reflect-metadata');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
+const { ZLinkPacket } = require('@zlink-systems/framework');
 const { ZLinkModule, ZLINK_ROUTE_CLIENT, zlinkFramework } = require('@zlink-systems/nestjs');
 
 const contract = require('../shared/framework-bench-contract');
 const { BenchPayload, createBenchPayload } = require('../shared/framework-protobuf');
 const gamePayload = require('../shared/game-payload');
 const header = require('../shared/bench-metric-header');
+
+ZLinkPacket(contract.PACKET_NAME)(BenchPayload);
 
 async function createFrameworkTransport(options) {
   const jsonBody = options.implementation === 'zlink-framework-node-json';
