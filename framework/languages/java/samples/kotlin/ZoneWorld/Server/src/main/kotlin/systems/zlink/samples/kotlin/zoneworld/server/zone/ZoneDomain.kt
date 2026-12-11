@@ -2,6 +2,9 @@ package systems.zlink.samples.kotlin.zoneworld.server.zone
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
 import java.util.HexFormat
@@ -400,6 +403,7 @@ class ZoneSpot(
     private val pending = mutableMapOf<String, Messages.EnterZoneReq>()
     private val borders = mutableMapOf<String, BorderSnapshot>()
     private var tickValue = 0L
+    private var testD1LeavingPlayer: PlayerActor? = null
     private var tickTimer: ZLinkTimer? = null
     private var botTimer: ZLinkTimer? = null
 
@@ -462,6 +466,28 @@ class ZoneSpot(
     }
 
     override suspend fun onLeaveActorSuspending(actor: PlayerActor) {
+        val markerFile = topology.testD1SourceLeaveFile
+        // Keep the NE resident through the announcement while allowing the Spot turn to finish.
+        if (
+            !markerFile.isNullOrBlank() &&
+                context.spotId() == "zone-ne" &&
+                actor.actorId.startsWith(ZoneWorldNames.d1ScenarioPlayerIdPrefix("zone-se") + "-")
+        ) {
+            testD1LeavingPlayer = actor
+            try {
+                Files.writeString(Path.of(markerFile), actor.actorId)
+            } catch (error: IOException) {
+                removeLeavingActor(actor)
+                throw error
+            }
+            println("ZW-D1 test held source leave zone=${context.spotId()} actor=${actor.actorId}")
+        } else {
+            removeLeavingActor(actor)
+        }
+    }
+
+    private fun removeLeavingActor(actor: PlayerActor) {
+        if (testD1LeavingPlayer === actor) testD1LeavingPlayer = null
         residents.remove(actor.actorId, actor)
         census.record(context.spotId(), residents.size)
         println("zone actor left zone=${context.spotId()} actor=${actor.actorId}")
@@ -648,6 +674,7 @@ class ZoneSpot(
         residents.values
             .filterNot { it.isBot }
             .forEach { it.send(Messages.WorldAnnounceNotify(message.announcementId, message.text)) }
+        testD1LeavingPlayer?.let(::removeLeavingActor)
     }
 
     fun statePlayers(): List<Messages.PlayerView> {

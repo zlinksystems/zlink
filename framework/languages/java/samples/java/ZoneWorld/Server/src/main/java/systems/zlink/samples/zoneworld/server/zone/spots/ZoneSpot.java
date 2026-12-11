@@ -16,6 +16,9 @@ import systems.zlink.samples.zoneworld.shared.Messages;
 import systems.zlink.samples.zoneworld.shared.ZoneWorldNames;
 import systems.zlink.samples.zoneworld.shared.ZoneWorldSpec;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -37,6 +40,7 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
     private ZLinkTimer tickTimer;
     private ZLinkTimer botTimer;
     private long tick;
+    private PlayerActor testD1LeavingPlayer;
 
     public ZoneSpot(
             ZLinkSpotContext context,
@@ -129,11 +133,32 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
 
     @Override
     public CompletionStage<Void> onLeaveActor(PlayerActor actor) {
+        String markerFile = topology.testD1SourceLeaveFile();
+        // Keep the NE resident through the announcement while allowing the Spot turn to finish.
+        if (markerFile != null && !markerFile.isBlank()
+                && context.spotId().equals("zone-ne")
+                && actor.actorId().startsWith(ZoneWorldNames.d1ScenarioPlayerIdPrefix("zone-se") + "-")) {
+            testD1LeavingPlayer = actor;
+            try {
+                Files.writeString(Path.of(markerFile), actor.actorId());
+            } catch (IOException error) {
+                removeLeavingActor(actor);
+                return CompletableFuture.failedFuture(error);
+            }
+            System.out.println("ZW-D1 test held source leave zone=" + context.spotId()
+                    + " actor=" + actor.actorId());
+        } else {
+            removeLeavingActor(actor);
+        }
+        return CompletableFuture.completedFuture(null);
+    }
+
+    private void removeLeavingActor(PlayerActor actor) {
+        if (actor == testD1LeavingPlayer) testD1LeavingPlayer = null;
         residents.remove(actor.actorId(), actor);
         census.record(context.spotId(), residents.size());
         System.out.println(
                 "zone actor left zone=" + context.spotId() + " actor=" + actor.actorId());
-        return CompletableFuture.completedFuture(null);
     }
 
     @Override
@@ -352,6 +377,7 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
                 actor.send(
                         new Messages.WorldAnnounceNotify(message.announcementId(), message.text()));
         }
+        if (testD1LeavingPlayer != null) removeLeavingActor(testD1LeavingPlayer);
     }
 
     public int playerCount() {

@@ -3,6 +3,7 @@ package systems.zlink.samples.zoneworld.client;
 import static systems.zlink.samples.zoneworld.client.ScenarioSupport.*;
 
 import systems.zlink.samples.zoneworld.shared.Messages;
+import systems.zlink.samples.zoneworld.shared.ZoneWorldNames;
 import systems.zlink.samples.zoneworld.shared.ZoneWorldSpec;
 import systems.zlink.stream.connector.ZLinkStreamMessage;
 
@@ -430,11 +431,16 @@ final class Scenarios {
         List<Game> players = new ArrayList<>();
         try {
             for (String zone : ZoneWorldSpec.zones()) {
-                Game player = new Game(options, unique("d1-" + zone));
+                Game player = new Game(options, unique(ZoneWorldNames.d1ScenarioPlayerIdPrefix(zone)));
                 players.add(player);
                 ensure(player.join().error() == null, "JoinWorld succeeds");
                 Point point = center(zone);
                 player.moveTo(point.x(), point.y());
+            }
+            if (!options.testD1SourceLeaveFile().isBlank()) {
+                waitForRunnerFile(
+                        Path.of(options.testD1SourceLeaveFile()),
+                        "ZW-D1 source Spot did not hold the resident removal");
             }
             List<CompletionStage<ZLinkStreamMessage<Messages.WorldAnnounceNotify>>> waits =
                     players.stream()
@@ -444,7 +450,7 @@ final class Scenarios {
                                                     player.connector,
                                                     Messages.WorldAnnounceNotify.class,
                                                     value -> true,
-                                                    Duration.ofSeconds(15)))
+                                                    REQUEST_TIMEOUT))
                             .toList();
             try (Ops ops = new Ops(options)) {
                 Messages.AnnounceWorldRes published =
@@ -472,6 +478,13 @@ final class Scenarios {
             }
         } finally {
             players.forEach(Game::close);
+        }
+    }
+
+    private static void waitForRunnerFile(Path path, String failure) {
+        for (int attempt = 0; !Files.exists(path); attempt++) {
+            if (attempt >= 200) throw new IllegalStateException(failure);
+            delay(Duration.ofMillis(50));
         }
     }
 
@@ -1043,11 +1056,7 @@ final class Scenarios {
                 System.out.println(
                         "scenario ZW-B8 armed actor=" + id + " target=" + pair.targetZoneId());
                 Path arm = Path.of(options.faultArmFile());
-                for (int i = 0; !Files.exists(arm); i++) {
-                    if (i >= 200)
-                        throw new IllegalStateException("runner did not arm command 44 block");
-                    delay(Duration.ofMillis(50));
-                }
+                waitForRunnerFile(arm, "runner did not arm command 44 block");
                 player.move(edge.target().x(), edge.target().y());
                 String reason =
                         disconnected.orTimeout(60, java.util.concurrent.TimeUnit.SECONDS).join();
