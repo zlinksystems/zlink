@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -17,10 +19,41 @@ internal static class ZLinkLocationStoreFailure
         var kind = isActor ? "Actor" : "Spot";
         var message = $"Unreadable {kind} authority '{id}' at Location Store key "
             + $"'{key.Value.Replace("\0", @"\0", StringComparison.Ordinal)}'.";
-        Trace.TraceError("{0} {1}", message, error.Message);
+        ObserveDataLost(authority, error, key.Value);
         return new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.DataLost, message, innerException: error
         );
+    }
+
+    internal static void ObserveDataLost(
+        ZLinkAuthorityKey authority,
+        Exception error,
+        string? storeKey = null
+    ) =>
+        Trace.TraceError(
+            "DataLost for authority '{0}' at Location Store key '{1}': {2}",
+            authority.Value, (storeKey ?? authority.Value).Replace("\0", @"\0", StringComparison.Ordinal),
+            error.Message
+        );
+
+    internal static bool CanReadTypedAuthorityPayload(
+        ReadOnlySpan<byte> payload,
+        ZLinkPlacementObjectKind kind
+    )
+    {
+        if (kind == ZLinkPlacementObjectKind.Actor)
+            return ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(payload, out _);
+        payload = ZLinkRelocationAuthorityPayloadCodec.ApplicationPayloadOrOriginal(payload);
+        return kind switch
+        {
+            ZLinkPlacementObjectKind.UserSpot => ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
+                payload, out _
+            ),
+            ZLinkPlacementObjectKind.InstanceSpot => ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                payload, out _
+            ),
+            _ => false,
+        };
     }
 
     // A failed provider call may have applied a CAS. Read its authority to settle it.

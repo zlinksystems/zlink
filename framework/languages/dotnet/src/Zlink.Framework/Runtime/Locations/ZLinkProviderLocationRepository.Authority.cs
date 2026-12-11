@@ -546,40 +546,42 @@ internal sealed partial class ZLinkProviderLocationRepository
         ArgumentNullException.ThrowIfNull(prefix);
         if (limit is < 1 or > 1000)
             throw new ArgumentOutOfRangeException(nameof(limit));
-        var result = await _provider
-            .ScanAsync(
-                new ZLinkStoreScanRequest(
-                    AuthorityMetaPrefix(prefix),
-                    cursor is null ? null : new ZLinkStoreScanCursor(cursor.Value.Encoded),
-                    limit
-                ),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        if (result is ZLinkStoreScanResult.Expired)
-            return new ZLinkAuthorityScanResult.ScanExpired();
-        var page = ((ZLinkStoreScanResult.Page)result).Value;
-        var entries = new List<ZLinkAuthorityEntry>(page.Items.Count);
-        foreach (var item in page.Items)
+        var keyPrefix = AuthorityMetaPrefix(prefix);
+        var entries = new List<ZLinkAuthorityEntry>(limit);
+        var next = cursor is null ? (ZLinkStoreScanCursor?)null : new(cursor.Value.Encoded);
+        do
         {
-            var key = DecodeAuthorityKey(item.Key);
-            var stored = await ReadAuthorityRecordAsync(
-                    key,
-                    item.Value,
-                    projectCommittedAggregate: true,
-                    cancellationToken
-                )
+            var result = await _provider
+                .ScanAsync(new(keyPrefix, next, limit - entries.Count), cancellationToken)
                 .ConfigureAwait(false);
-            if (stored is not null)
-                entries.Add(new ZLinkAuthorityEntry(key, stored.Snapshot));
-        }
+            if (result is ZLinkStoreScanResult.Expired)
+                return new ZLinkAuthorityScanResult.ScanExpired();
+
+            var page = ((ZLinkStoreScanResult.Page)result).Value;
+            foreach (var item in page.Items)
+            {
+                var key = DecodeAuthorityKey(item.Key);
+                try
+                {
+                    var stored = await ReadAuthorityRecordAsync(
+                            key,
+                            item.Value,
+                            projectCommittedAggregate: true,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    if (stored is not null)
+                        entries.Add(new ZLinkAuthorityEntry(key, stored.Snapshot));
+                }
+                catch (ZLinkFrameworkException error) when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
+                {
+                    continue;
+                }
+            }
+            next = page.NextCursor;
+        } while (entries.Count < limit && next is not null);
         return new ZLinkAuthorityScanResult.Page(
-            new ZLinkAuthorityPage(
-                entries,
-                page.NextCursor is null
-                    ? null
-                    : new ZLinkAuthorityScanCursor(page.NextCursor.Value.Value)
-            )
+            new(entries, next is null ? null : new ZLinkAuthorityScanCursor(next.Value.Value))
         );
     }
 
@@ -3827,7 +3829,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                     requireTypedPayload && allocation.State == ZLinkPlacementAllocationState.Active
                     || payload.StartsWith(ZLinkCanonicalRelocationAuthorityStateCodec.AuthorityMagic)
                 )
-                && !CanReadTypedAuthorityPayload(payload, allocation.ObjectKind)
+                && !ZLinkLocationStoreFailure.CanReadTypedAuthorityPayload(payload, allocation.ObjectKind)
             )
                 throw new InvalidDataException("The authority payload is invalid.");
             return meta;
@@ -3838,26 +3840,6 @@ internal sealed partial class ZLinkProviderLocationRepository
         {
             throw ZLinkLocationStoreFailure.UnreadableAuthority(DecodeAuthorityKey(key), key, error);
         }
-    }
-
-    private static bool CanReadTypedAuthorityPayload(
-        ReadOnlySpan<byte> payload,
-        ZLinkPlacementObjectKind kind
-    )
-    {
-        if (kind == ZLinkPlacementObjectKind.Actor)
-            return ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(payload, out _);
-        payload = ZLinkRelocationAuthorityPayloadCodec.ApplicationPayloadOrOriginal(payload);
-        return kind switch
-        {
-            ZLinkPlacementObjectKind.UserSpot => ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
-                payload, out _
-            ),
-            ZLinkPlacementObjectKind.InstanceSpot => ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                payload, out _
-            ),
-            _ => false,
-        };
     }
 
     // Authority-record reader (spec 21 §420-425: every opaque record reader

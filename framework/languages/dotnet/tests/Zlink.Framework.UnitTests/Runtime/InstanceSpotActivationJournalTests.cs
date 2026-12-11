@@ -28,6 +28,8 @@ public sealed class InstanceSpotActivationJournalTests
     [InlineData("metadata", true)]
     [InlineData("metadataBytes", true)]
     [InlineData("match", false)]
+    [InlineData("corruptRecord", false)]
+    [InlineData("corruptRecord", true)]
     public async Task StoredActivationMismatchDoesNotChangeReservation(string field, bool ready)
     {
         var (store, reservation, _) = await ReserveCreatingAsync("spot");
@@ -52,7 +54,7 @@ public sealed class InstanceSpotActivationJournalTests
             "deadline" => operation with { DeadlineUnixMs = operation.DeadlineUnixMs + 1 },
             "mesh" => operation with { Target = operation.Target with { MeshName = "other" } },
             "type" => operation with { Target = operation.Target with { StableType = "other" } },
-            "metadata" or "metadataBytes" or "match" => operation,
+            "metadata" or "metadataBytes" or "match" or "corruptRecord" => operation,
             "operation" => operation with
             {
                 OperationId = new MeshOperationId(101, 104),
@@ -66,6 +68,8 @@ public sealed class InstanceSpotActivationJournalTests
             field is "metadata" or "metadataBytes" ? new byte[] { 1, 1, 1, 107, 0, 1, 97 } : null,
             [new byte[] { 1 }]
         );
+        if (field == "corruptRecord")
+            root = [(byte)'{'];
         relocations.Payloads["activation-root"] = root;
         var registration = new Zlink.Framework.Runtime.Configuration.ZLinkSpotNodeRegistration
         {
@@ -138,9 +142,12 @@ public sealed class InstanceSpotActivationJournalTests
         );
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () => await task);
         Assert.Equal(
-            field is "match" or "operation"
-                ? ZLinkFrameworkErrorKind.Unavailable
-                : ZLinkFrameworkErrorKind.ProtocolError,
+            field switch
+            {
+                "match" or "operation" => ZLinkFrameworkErrorKind.Unavailable,
+                "corruptRecord" => ZLinkFrameworkErrorKind.DataLost,
+                _ => ZLinkFrameworkErrorKind.ProtocolError,
+            },
             failure.Kind
         );
         var after = Assert
