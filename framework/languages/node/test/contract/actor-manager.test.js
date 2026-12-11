@@ -3811,10 +3811,12 @@ test('public cross-node Entry Join reuses the Host relocation owner after admiss
       sourceTransfer: {},
       actorJoinRelocation: {
         async relocateActorJoin(input) {
+          assert.ok(input.operationId.high !== 0n || input.operationId.low !== 0n);
+          assert.equal(input.completionRequested, false);
           assert.notEqual(
-            input.relocationId,
-            input.completionOperationId,
-            'RelocationId and public Join OperationId have different owners'
+            input.relocationId.replaceAll('-', ''),
+            input.operationId.high.toString(16).padStart(16, '0') +
+              input.operationId.low.toString(16).padStart(16, '0')
           );
           events.push(`relocate:${input.relocationId}:${input.target.spotId}`);
           return {

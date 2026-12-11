@@ -452,10 +452,10 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
     assert.equal(relocate.mock.callCount(), 1);
     const [
       {
-        arguments: [{ completionOperationId }]
+        arguments: [{ operationId, completionRequested }]
       }
     ] = relocate.mock.calls;
-    assert.ok(completionOperationId);
+    assert.equal(completionRequested, true);
     assert.deepEqual(completionsAtReturn, [
       { role: 'target', completion: accepted },
       {
@@ -463,7 +463,7 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
         completion: {
           status: 'failed',
           kind: framework.ZLinkFrameworkErrorKind.Unavailable,
-          operationId: completionOperationId
+          operationId
         }
       }
     ]);

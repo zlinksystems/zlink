@@ -95,6 +95,7 @@ function goldenRecoveryRequest(): CanonicalActorJoinRecoveryRequest {
       expectedAuthorityStoreVersion: 'store-v1'
     },
     operationId: { high: 31n, low: 37n },
+    completionRequested: true,
     replyContentType: 'application/json',
     reply: Buffer.from('[]')
   };
@@ -109,6 +110,7 @@ test('ZLJR keeps absent reply metadata with a deferred completion operation', ()
   assert.ok(recovery);
   assert.equal(recovery.replyContentType, undefined);
   assert.deepEqual(recovery.operationId, input.operationId);
+  assert.equal(recovery.completionRequested, true);
   assert.equal(recovery.reply.byteLength, 0);
 });
 
@@ -156,11 +158,24 @@ test('Actor Join recovery round-trips request and reply above 1 MiB', () => {
   assert.deepEqual(restored?.reply, reply);
 });
 
-test('Actor Join recovery keeps the absent deferred completion ID', () => {
-  const { operationId: _operationId, ...input } = goldenRecoveryRequest();
-  const restored = decodeCanonicalActorJoinRecoverySavedWork(encodeCanonicalActorJoinRecoverySavedWork(input));
-  assert.notEqual(restored, undefined);
-  assert.equal(restored?.operationId, undefined);
-  assert.equal(restored?.replyContentType, undefined);
-  assert.equal(restored?.reply.byteLength, 0);
+test('Case 15 rejects an all-zero operation without completion', () => {
+  const input = {
+    ...goldenRecoveryRequest(), operationId: { high: 0n, low: 0n }, completionRequested: false
+  };
+  assert.throws(() => encodeCanonicalActorJoinRecoverySavedWork(input));
+});
+
+test('Case 15 encodes an operation with no completion in the v2 golden', () => {
+  const entry = golden('zljr').canonical.find(({ name }) =>
+    name === 'nodeFrozenActorJoinRecoveryWithoutCompletion'
+  )!;
+  const payload = Buffer.from(entry.framesHex[1]!, 'hex');
+  const header = parseServiceWireMessage('RelocationRecordHeader', Buffer.from(entry.framesHex[0]!, 'hex'));
+  const { record } = header.savedWork as { record: Record<string, unknown> };
+  const input = { ...goldenRecoveryRequest(), completionRequested: false };
+  const encoded = encodeCanonicalActorJoinRecoverySavedWork(input);
+  assert.deepEqual(encoded, encodeFrozenSavedWork(record, payload));
+  const recovery = decodeCanonicalActorJoinRecoverySavedWork(encoded);
+  assert.deepEqual(recovery?.operationId, input.operationId);
+  assert.equal(recovery?.completionRequested, false);
 });
