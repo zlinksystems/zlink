@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
+using Google.Protobuf;
+using Zlink.Framework.Contracts.Streams;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
@@ -18,6 +20,8 @@ using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Timers;
+
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -223,7 +227,10 @@ public sealed partial class StatefulServiceRuntimeTests
 
         var encoded = ZLinkServiceWireCodec.EncodeInstanceSpotActivation(
             operation,
-            hasMetadata: true
+            ZLinkMeshMetadataCodec.Encode(new ZLinkMessageMetadata(
+                new Dictionary<string, string> { ["key"] = "value" }
+            )),
+            payloadBytes: 8
         );
 
         Assert.True(
@@ -237,8 +244,12 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.True(decoded.HasMetadata);
         Assert.Equal(operation, decoded.Operation);
 
-        var invalidRouteKind = encoded.ToArray();
-        invalidRouteKind[5] = 3;
+        var invalidRoute = Pb.ServiceRecord.Parser.ParseFrom(encoded);
+        var metadata = Assert.Single(invalidRoute.InstanceSpot.Metadata.Items);
+        Assert.Equal("key", metadata.Key);
+        Assert.Equal("value", metadata.Value);
+        invalidRoute.InstanceSpot.Route = new Pb.InstanceRouteV1();
+        var invalidRouteKind = invalidRoute.ToByteArray();
         Assert.False(
             ZLinkServiceWireCodec.TryDecodeInstanceSpotActivation(
                 invalidRouteKind,
@@ -255,7 +266,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 out var trailingError
             )
         );
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.TrailingByte, trailingError);
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailingError);
     }
 
     [Fact]
@@ -4485,7 +4496,7 @@ public sealed partial class StatefulServiceRuntimeTests
             0,
             checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds())
         );
-        var application = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+        var application = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
             new ReadOnlyMemory<byte>[] { new byte[] { 1, 2, 3 } }
         );
         if (durablePayload)
@@ -4501,7 +4512,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 new ReadOnlyMemory<byte>[] { new byte[] { 1, 2, 3 } }
             );
             using var head = Message.From(
-                ZLinkServiceWireCodec.EncodeInstanceSpotActivation(operation, false)
+                ZLinkServiceWireCodec.EncodeInstanceSpotActivation(operation, default, application.Length)
             );
             using var body = Message.From(application);
             var reply = await socket
@@ -4513,13 +4524,8 @@ public sealed partial class StatefulServiceRuntimeTests
                 .Reply;
             try
             {
-                Assert.True(
-                    ZLinkServiceWireCodec.TryDecodeReply(
-                        Assert.Single(reply).AsReadOnlySpan(),
-                        out var terminal,
-                        out _
-                    )
-                );
+                Assert.Single(reply);
+                Assert.True(ZLinkServiceWireCodec.TryDecodeApplicationReply(reply, out var terminal));
                 Assert.Equal((int)RequestResult.ProtocolError, terminal.TerminalResult);
                 Assert.Equal(
                     (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
@@ -4534,7 +4540,7 @@ public sealed partial class StatefulServiceRuntimeTests
             return;
         }
         using var activationHeader = Message.From(
-            ZLinkServiceWireCodec.EncodeInstanceSpotActivation(operation, false)
+            ZLinkServiceWireCodec.EncodeInstanceSpotActivation(operation, default, application.Length)
         );
         using var activationBody = Message.From(application);
         var submission = socket

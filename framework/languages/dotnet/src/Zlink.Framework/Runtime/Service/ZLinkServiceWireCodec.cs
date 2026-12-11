@@ -1552,33 +1552,36 @@ internal static partial class ZLinkServiceWireCodec
         string sourceSpotId,
         MeshOperationId operationId,
         bool request,
-        bool hasMetadata
-    )
-    {
-        var body = new WireWriter();
-        body.Bytes(
-            ServiceWireCodec.EncodeInstanceRouteV1(route, ServiceWireCodec.DecodeContext.Empty)
-        );
-        body.U64(sourceNodeGeneration);
-        body.Rid(sourceNodeRid);
-        WriteOptionalText8(body, sourceSpotId);
-        body.U8(
-            request
-                ? (byte)ServiceWireCodec.InstanceOperationKind.Request
-                : (byte)ServiceWireCodec.InstanceOperationKind.Send
-        );
-        body.U64(request ? operationId.High : 0);
-        body.U64(request ? operationId.Low : 0);
-        if (request)
-            body.U64(operationId.Low);
-        var result = Prefix(
-            ServiceWireConstants.Command.InstanceSpot,
-            hasMetadata ? ServiceWireConstants.Flag.Metadata : ServiceWireConstants.Flag.None,
-            body.Count
-        );
-        body.CopyTo(result.AsSpan(5));
-        return result;
-    }
+        ReadOnlyMemory<byte> metadata,
+        long payloadBytes
+    ) => EncodeInstanceSpot(
+        new Pb.InstanceRouteV1
+        {
+            Case1 = new()
+            {
+                TargetNodeRid = ByteString.CopyFrom(route.TargetNodeRid.RoutingId.ToBytes()),
+                TargetNodeGeneration = route.TargetNodeGeneration.Value,
+                TargetSpotId = route.TargetSpotId.Value,
+                Authority = new()
+                {
+                    ObjectGeneration = route.Authority.ObjectGeneration.Value,
+                    OwnerId = route.Authority.OwnerId.Value,
+                    AuthorityOwnerGeneration = route.Authority.AuthorityOwnerGeneration.Value,
+                    LeaseGeneration = route.Authority.LeaseGeneration.Value,
+                    StoreVersion = route.Authority.StoreVersion.Value,
+                },
+                InstanceIntent = route.InstanceIntent == ServiceWireCodec.Bool8.True,
+            },
+        },
+        sourceNodeGeneration,
+        sourceNodeRid,
+        sourceSpotId,
+        request ? operationId : default,
+        request,
+        request ? operationId.Low : 0,
+        metadata,
+        payloadBytes
+    );
 
     internal static bool TryDecodeInstanceSpotReady(
         ReadOnlySpan<byte> bytes,
@@ -1588,68 +1591,43 @@ internal static partial class ZLinkServiceWireCodec
     {
         record = default;
         sourceNodeRid = default;
-        if (
-            !TryDecodePrefix(bytes, out var command, out var flags, out _)
-            || command != ServiceWireConstants.Command.InstanceSpot
-            || (flags & ~ServiceWireConstants.Flag.Metadata) != 0
-        )
+        return TryDecodeServiceRecord(bytes, 2, out var wire, out _, payloadBytes: 0)
+            && wire.InstanceSpot is { } instance
+            && TryProjectInstanceSpotReady(instance, out record, out sourceNodeRid);
+    }
+
+    internal static bool TryProjectInstanceSpotReady(
+        Pb.InstanceSpot wire,
+        out StatefulRecord record,
+        out RoutingId sourceNodeRid
+    )
+    {
+        record = default;
+        sourceNodeRid = default;
+        if (wire.Route.Case1 is not { } target)
             return false;
-        var reader = new WireReader(bytes[5..]);
-        if (
-            !reader.TryU8(out var kind)
-            || kind != (byte)ServiceWireCodec.InstanceRouteKind.Ready
-            || !reader.TryU16(out var length)
-            || !reader.TrySlice(length, out var routeBody)
-        )
-            return false;
-        ServiceWireCodec.InstanceRouteV1Case0 route;
-        try
-        {
-            route = (ServiceWireCodec.InstanceRouteV1Case0)
-                ServiceWireCodec.DecodeInstanceRouteV1(
-                    bytes.Slice(5, length + 3).ToArray(),
-                    ServiceWireCodec.DecodeContext.Empty
-                );
-        }
-        catch (Exception error) when (error is InvalidDataException or EndOfStreamException)
-        {
-            return false;
-        }
-        if (
-            !reader.TryU64(out var sourceGeneration)
-            || sourceGeneration == 0
-            || !reader.TryRid(out sourceNodeRid)
-            || !reader.TryOptionalText8(out var sourceSpot)
-            || !reader.TryU8(out var operationKind)
-            || (
-                operationKind != (byte)ServiceWireCodec.InstanceOperationKind.Send
-                && operationKind != (byte)ServiceWireCodec.InstanceOperationKind.Request
-            )
-            || !reader.TryU64(out var operationHigh)
-            || !reader.TryU64(out var operationLow)
-        )
-            return false;
-        var request = operationKind == (byte)ServiceWireCodec.InstanceOperationKind.Request;
-        if (
-            request
-                ? operationHigh == 0 && operationLow == 0
-                : operationHigh != 0 || operationLow != 0
-        )
-            return false;
-        var operation = new MeshOperationId(operationHigh, operationLow);
-        ulong correlation = 0;
-        if (
-            request && (!reader.TryU64(out correlation) || correlation == 0)
-            || reader.Remaining != 0
-        )
-            return false;
+
+        var route = new ServiceWireCodec.InstanceRouteV1Case0(
+            ServiceWireCodec.InstanceRouteKind.Ready,
+            new(RoutingId.From(target.TargetNodeRid.Span)),
+            new(target.TargetNodeGeneration),
+            new(target.TargetSpotId),
+            new(
+                new(target.Authority.ObjectGeneration),
+                new(target.Authority.OwnerId),
+                new(target.Authority.AuthorityOwnerGeneration),
+                new(target.Authority.LeaseGeneration),
+                new(target.Authority.StoreVersion)
+            ),
+            target.InstanceIntent ? ServiceWireCodec.Bool8.True : ServiceWireCodec.Bool8.False
+        );
+        var request = wire.OperationKind == Pb.InstanceOperationKind.Request;
+        sourceNodeRid = RoutingId.From(wire.SourceNodeRid.Span);
         record = new StatefulRecord(
-            request
-                ? ServiceWireConstants.Command.SpotRequest
-                : ServiceWireConstants.Command.SpotSend,
-            correlation,
-            operation,
-            sourceSpot ?? string.Empty,
+            request ? ServiceWireConstants.Command.SpotRequest : ServiceWireConstants.Command.SpotSend,
+            wire.ReplyRoute?.ReplyRouteId ?? 0,
+            wire.Operation is { } operation ? new(operation.High, operation.Low) : default,
+            wire.SourceSpotId,
             route.TargetSpotId.Value,
             route.Authority.ObjectGeneration.Value,
             default,
@@ -1658,8 +1636,8 @@ internal static partial class ZLinkServiceWireCodec
             route.Authority.AuthorityOwnerGeneration.Value,
             route.Authority.LeaseGeneration.Value,
             0,
-            (flags & ServiceWireConstants.Flag.Metadata) != 0,
-            sourceGeneration,
+            wire.Metadata is not null,
+            wire.SourceNodeGeneration,
             route
         );
         return true;
@@ -1739,39 +1717,66 @@ internal static partial class ZLinkServiceWireCodec
 
     internal static byte[] EncodeInstanceSpotActivation(
         InstanceSpotActivationOperation operation,
-        bool hasMetadata
+        ReadOnlyMemory<byte> metadata,
+        long payloadBytes
     )
     {
-        ValidateInstanceActivation(operation);
         var target = operation.Target;
-        var route = new WireWriter();
-        route.Rid(target.TargetNodeRid);
-        route.U64(target.TargetNodeGeneration);
-        route.Text8(target.TargetSpotId);
-        route.Text8(target.MeshName);
-        route.Text8(target.StableType);
-        route.Text8(target.DescriptorVersion);
-        route.U64(operation.DeadlineUnixMs);
-
-        var body = new WireWriter();
-        body.U8(2);
-        body.U16(checked((ushort)route.Count));
-        body.Bytes(route.ToArray());
-        body.U64(operation.SourceNodeGeneration);
-        body.Rid(operation.SourceNodeRid);
-        WriteOptionalText8(body, operation.SourceSpotId);
-        body.U8(operation.IsRequest ? (byte)2 : (byte)1);
-        WriteOperationId(body, operation.OperationId);
-        if (operation.IsRequest)
-            body.U64(operation.ReplyRouteId);
-
-        var result = Prefix(
-            ServiceWireConstants.Command.InstanceSpot,
-            hasMetadata ? ServiceWireConstants.Flag.Metadata : ServiceWireConstants.Flag.None,
-            body.Count
+        return EncodeInstanceSpot(
+            new Pb.InstanceRouteV1
+            {
+                Case2 = new()
+                {
+                    TargetNodeRid = ByteString.CopyFrom(target.TargetNodeRid.ToBytes()),
+                    TargetNodeGeneration = target.TargetNodeGeneration,
+                    TargetSpotId = target.TargetSpotId,
+                    TargetMeshName = target.MeshName,
+                    StableType = target.StableType,
+                    TargetDescriptorVersion = target.DescriptorVersion,
+                    DeadlineUnixMs = operation.DeadlineUnixMs,
+                },
+            },
+            operation.SourceNodeGeneration,
+            operation.SourceNodeRid,
+            operation.SourceSpotId,
+            operation.OperationId,
+            operation.IsRequest,
+            operation.ReplyRouteId,
+            metadata,
+            payloadBytes
         );
-        body.CopyTo(result.AsSpan(5));
-        return result;
+    }
+
+    private static byte[] EncodeInstanceSpot(
+        Pb.InstanceRouteV1 route,
+        ulong sourceNodeGeneration,
+        RoutingId sourceNodeRid,
+        string sourceSpotId,
+        MeshOperationId operationId,
+        bool request,
+        ulong replyRouteId,
+        ReadOnlyMemory<byte> metadata,
+        long payloadBytes
+    )
+    {
+        var body = new Pb.InstanceSpot
+        {
+            Route = route,
+            SourceNodeGeneration = sourceNodeGeneration,
+            SourceNodeRid = ByteString.CopyFrom(sourceNodeRid.ToBytes()),
+            OperationKind = request ? Pb.InstanceOperationKind.Request : Pb.InstanceOperationKind.Send,
+            Operation = operationId == default ? null : new() { High = operationId.High, Low = operationId.Low },
+            ReplyRoute = request ? new() { ReplyRouteId = replyRouteId } : null,
+            Metadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata),
+            PayloadDescriptor = FrameworkMultipartDescriptor(),
+        };
+        if (!string.IsNullOrEmpty(sourceSpotId))
+            body.SourceSpotId = sourceSpotId;
+        var wire = new Pb.ServiceRecord { InstanceSpot = body };
+        var context = new ValidatorContext { FrameCount = 2, PayloadBytes = payloadBytes };
+        if (ServiceWireValidator.Validate(wire, context) is { } error)
+            throw new ArgumentException($"Invalid Instance Spot record at {error.Field} ({error.Rule}).");
+        return wire.ToByteArray();
     }
 
     internal static bool TryDecodeInstanceSpotActivation(
@@ -1781,104 +1786,43 @@ internal static partial class ZLinkServiceWireCodec
     )
     {
         record = default;
-        if (!TryDecodePrefix(bytes, out var command, out var flags, out error))
+        if (!TryDecodeServiceRecord(bytes, 2, out var wire, out error, payloadBytes: 0))
             return false;
-        return TryDecodeInstanceSpotActivation(bytes, command, flags, out record, out error);
+        if (wire.InstanceSpot is { } instance && TryProjectInstanceSpotActivation(instance, out record))
+            return true;
+        error = DecodeError.UnknownCommand;
+        return false;
     }
 
-    internal static bool TryDecodeInstanceSpotActivation(
-        ReadOnlySpan<byte> bytes,
-        ServiceWireConstants.Command command,
-        ServiceWireConstants.Flag flags,
-        out InstanceSpotActivationRecord record,
-        out DecodeError error
+    internal static bool TryProjectInstanceSpotActivation(
+        Pb.InstanceSpot wire,
+        out InstanceSpotActivationRecord record
     )
     {
         record = default;
-        if (command != ServiceWireConstants.Command.InstanceSpot)
-        {
-            error = DecodeError.UnknownCommand;
+        if (wire.Route.Case2 is not { } route)
             return false;
-        }
-        if ((flags & ~ServiceWireConstants.Flag.Metadata) != 0)
-        {
-            error = DecodeError.ForbiddenFlag;
-            return false;
-        }
-
-        var reader = new WireReader(bytes[5..]);
-        if (
-            !reader.TryU8(out var version)
-            || version != 2
-            || !reader.TryU16(out var routeLength)
-            || !reader.TrySlice(routeLength, out var routeBytes)
-        )
-        {
-            error = reader.Truncated ? DecodeError.TruncatedField : DecodeError.InvalidField;
-            return false;
-        }
-        var route = new WireReader(routeBytes);
-        if (
-            !route.TryRid(out var targetNodeRid)
-            || !route.TryU64(out var targetNodeGeneration)
-            || targetNodeGeneration == 0
-            || !route.TryText8(out var targetSpotId)
-            || !route.TryText8(out var meshName)
-            || !route.TryText8(out var stableType)
-            || !route.TryText8(out var descriptorVersion)
-            || !route.TryU64(out var deadlineUnixMs)
-            || deadlineUnixMs is 0 or > long.MaxValue
-            || route.Remaining != 0
-            || !reader.TryU64(out var sourceNodeGeneration)
-            || sourceNodeGeneration == 0
-            || !reader.TryRid(out var sourceNodeRid)
-            || !reader.TryOptionalText8(out var sourceSpotId)
-            || !reader.TryU8(out var operationKind)
-            || operationKind is not (1 or 2)
-            || !TryReadOperationId(ref reader, out var operationId)
-        )
-        {
-            error =
-                reader.Truncated || route.Truncated ? DecodeError.TruncatedField
-                : route.Remaining != 0 ? DecodeError.TrailingByte
-                : DecodeError.InvalidField;
-            return false;
-        }
-        var request = operationKind == 2;
-        ulong replyRouteId = 0;
-        if (
-            request && (!reader.TryU64(out replyRouteId) || replyRouteId == 0)
-            || reader.Remaining != 0
-        )
-        {
-            error =
-                reader.Truncated ? DecodeError.TruncatedField
-                : reader.Remaining != 0 ? DecodeError.TrailingByte
-                : DecodeError.InvalidField;
-            return false;
-        }
 
         record = new InstanceSpotActivationRecord(
             new InstanceSpotActivationOperation(
                 new InstanceSpotActivationTarget(
-                    meshName,
-                    targetNodeRid,
-                    targetNodeGeneration,
-                    targetSpotId,
-                    stableType,
-                    descriptorVersion
+                    route.TargetMeshName,
+                    RoutingId.From(route.TargetNodeRid.Span),
+                    route.TargetNodeGeneration,
+                    route.TargetSpotId,
+                    route.StableType,
+                    route.TargetDescriptorVersion
                 ),
-                sourceNodeRid,
-                sourceNodeGeneration,
-                sourceSpotId ?? string.Empty,
-                operationId,
-                request,
-                replyRouteId,
-                deadlineUnixMs
+                RoutingId.From(wire.SourceNodeRid.Span),
+                wire.SourceNodeGeneration,
+                wire.SourceSpotId,
+                new(wire.Operation.High, wire.Operation.Low),
+                wire.OperationKind == Pb.InstanceOperationKind.Request,
+                wire.ReplyRoute?.ReplyRouteId ?? 0,
+                route.DeadlineUnixMs
             ),
-            (flags & ServiceWireConstants.Flag.Metadata) != 0
+            wire.Metadata is not null
         );
-        error = DecodeError.None;
         return true;
     }
 
@@ -2229,11 +2173,74 @@ internal static partial class ZLinkServiceWireCodec
         return true;
     }
 
+    internal static byte[] EncodeApplicationReply(
+        ulong correlation,
+        RequestResult terminal,
+        uint failureCode,
+        long? payloadBytes
+    )
+    {
+        var reply = new Pb.Reply
+        {
+            Correlation = correlation,
+            TerminalResult = (Pb.RequestTerminalResult)((int)terminal + 1),
+            Tail = new() { OtherwiseCase = new() },
+            PayloadDescriptor = payloadBytes.HasValue ? FrameworkMultipartDescriptor() : null,
+        };
+        if (failureCode != 0)
+            reply.FailureCode = (Pb.FrameworkErrorCode)(failureCode + 1);
+        var wire = new Pb.ServiceRecord { Reply = reply };
+        var context = new ValidatorContext
+        {
+            FrameCount = payloadBytes.HasValue ? 2 : 1,
+            PayloadBytes = payloadBytes,
+            OriginalOperationKind = (int)Pb.MeshOperationKind.InstanceSpotRequest,
+        };
+        if (ServiceWireValidator.Validate(wire, context) is { } error)
+            throw new ArgumentException($"Invalid application reply at {error.Field} ({error.Rule}).");
+        return wire.ToByteArray();
+    }
+
+    internal static bool TryDecodeApplicationReply(
+        IReadOnlyList<Message> parts,
+        out ReplyRecord reply
+    )
+    {
+        reply = default;
+        if (parts.Count == 0 || !TryDecodeServiceRecord(
+            parts[0].AsReadOnlySpan(), parts.Count, out var wire, out _,
+            parts.Count == 2 ? parts[1].Size : null,
+            originalOperationKind: Pb.MeshOperationKind.InstanceSpotRequest)
+            || wire.Reply is not { Tail.OtherwiseCase: not null } body
+            || (body.PayloadDescriptor is { } descriptor && !IsFrameworkMultipartDescriptor(descriptor)))
+            return false;
+
+        reply = new ReplyRecord(
+            body.Correlation,
+            (int)body.TerminalResult - 1,
+            body.HasFailureCode ? (uint)body.FailureCode - 1 : 0,
+            []
+        );
+        return true;
+    }
+
+    private static Pb.PayloadDescriptor FrameworkMultipartDescriptor() => new()
+    {
+        PacketName = ServiceWireConstants.FrameworkMultipartPacketName,
+        ContentType = ServiceWireConstants.FrameworkMultipartContentType,
+    };
+
+    internal static bool IsFrameworkMultipartDescriptor(Pb.PayloadDescriptor descriptor) =>
+        descriptor.PacketName == ServiceWireConstants.FrameworkMultipartPacketName
+        && descriptor.ContentType == ServiceWireConstants.FrameworkMultipartContentType;
+
     internal static bool TryDecodeServiceRecord(
         ReadOnlySpan<byte> head,
         int frameCount,
         out Pb.ServiceRecord wire,
-        out DecodeError error
+        out DecodeError error,
+        long? payloadBytes = null,
+        Pb.MeshOperationKind? originalOperationKind = null
     )
     {
         try
@@ -2247,8 +2254,15 @@ internal static partial class ZLinkServiceWireCodec
             return false;
         }
 
-        error = ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = frameCount })
-            is null ? DecodeError.None : DecodeError.InvalidField;
+        var context = new ValidatorContext
+        {
+            FrameCount = frameCount,
+            PayloadBytes = payloadBytes,
+            OriginalOperationKind = (int?)originalOperationKind,
+        };
+        error = ServiceWireValidator.Validate(wire, context) is null
+            ? DecodeError.None
+            : DecodeError.InvalidField;
         return error == DecodeError.None;
     }
 
@@ -2390,36 +2404,6 @@ internal static partial class ZLinkServiceWireCodec
             return false;
         operationId = new MeshOperationId(high, low);
         return true;
-    }
-
-    private static void ValidateInstanceActivation(InstanceSpotActivationOperation operation)
-    {
-        var target = operation.Target;
-        if (
-            target.TargetNodeRid.IsEmpty
-            || target.TargetNodeGeneration == 0
-            || !ZLinkSpotId.IsValid(target.TargetSpotId)
-            || string.IsNullOrWhiteSpace(target.MeshName)
-            || string.IsNullOrWhiteSpace(target.StableType)
-            || string.IsNullOrWhiteSpace(target.DescriptorVersion)
-            || operation.SourceNodeRid.IsEmpty
-            || operation.SourceNodeGeneration == 0
-            || operation.OperationId == default
-            || operation.DeadlineUnixMs is 0 or > long.MaxValue
-            || operation.IsRequest != (operation.ReplyRouteId != 0)
-        )
-            throw new ArgumentOutOfRangeException(nameof(operation));
-    }
-
-    private static void WriteOptionalText8(WireWriter writer, string? value)
-    {
-        // optional-text8 carries the u8 length itself; length 0 means absent.
-        if (string.IsNullOrEmpty(value))
-        {
-            writer.U8(0);
-            return;
-        }
-        writer.Text8(value);
     }
 
     private static bool TryDecodeGenerated<T>(
