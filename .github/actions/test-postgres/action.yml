@@ -1,0 +1,24 @@
+name: Start test PostgreSQL
+description: Starts PostgreSQL 18 on a Docker-chosen loopback port and exports its test connection.
+
+runs:
+  using: composite
+  steps:
+    - name: Start PostgreSQL
+      shell: bash
+      run: |
+        set -euo pipefail
+        name="start-pgfx3-test-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${RANDOM}"
+        # 128 covers Npgsql's 100-connection pool plus admin and fixture connections; 200 actors share that pool.
+        docker run -d --name "${name}" -e POSTGRES_PASSWORD=postgres -p 127.0.0.1::5432 postgres:18 -c max_connections=128
+        echo "ZLINK_TEST_POSTGRES_CONTAINER=${name}" >> "${GITHUB_ENV}"
+        port="$(docker port "${name}" 5432/tcp | head -1 | sed 's/.*://')"
+        for _ in $(seq 1 60); do
+          if docker exec "${name}" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
+            echo "ZLINK_POSTGRESQL_CONNECTION_STRING=Host=127.0.0.1;Port=${port};Username=postgres;Password=postgres;SSL Mode=Disable" >> "${GITHUB_ENV}"
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "PostgreSQL container ${name} did not become ready within 60 seconds" >&2
+        exit 1

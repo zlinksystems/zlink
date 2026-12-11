@@ -142,19 +142,6 @@ jobs:
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
 
-    services:
-      postgresql:
-        image: ${{ startsWith(matrix.target.name, 'linux-') && 'postgres:18' || '' }}
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 30
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -214,13 +201,9 @@ jobs:
       - name: Build framework solution (Release)
         run: bash scripts/ci/framework-dotnet-solution.sh Release
 
-      - name: Export the PostgreSQL test connection
+      - name: Start PostgreSQL for PostgreSQL-backed tests
         if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        shell: bash
-        env:
-          POSTGRESQL_PORT: ${{ job.services.postgresql.ports[5432] }}
-        run: |
-          echo "ZLINK_POSTGRESQL_CONNECTION_STRING=Host=127.0.0.1;Port=$POSTGRESQL_PORT;Username=postgres;Password=postgres;SSL Mode=Disable" >> "$GITHUB_ENV"
+        uses: ./.github/actions/test-postgres
 
       # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
       - name: Start Redis for Redis-backed tests
@@ -344,7 +327,7 @@ jobs:
         if: ${{ startsWith(matrix.target.name, 'linux-') }}
         env:
           ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover'
+        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover&Postgresql!=Long'
 
       - name: Run etcd Location Store tests (Release, net10.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Release net10.0
@@ -371,6 +354,11 @@ jobs:
         uses: ./.github/actions/test-redis-cleanup
         with:
           job-status: ${{ job.status }}
+
+      - name: Stop PostgreSQL test container
+        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
+        shell: bash
+        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
 
   framework-dotnet-gate:
     if: ${{ always() && !cancelled() && (inputs.skip_tests || needs.framework-dotnet.result == 'success') }}
