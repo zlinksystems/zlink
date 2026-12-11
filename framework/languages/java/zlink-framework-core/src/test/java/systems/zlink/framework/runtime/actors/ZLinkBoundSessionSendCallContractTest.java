@@ -540,7 +540,9 @@ final class ZLinkBoundSessionSendCallContractTest {
         assertTrue(submission.isCompletedExceptionally());
         var failure = assertThrows(CompletionException.class, submission::join);
         assertEquals(
-                channel < 0 ? ZLinkFrameworkErrorKind.NOT_FOUND : ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                channel < 0
+                        ? ZLinkFrameworkErrorKind.NOT_FOUND
+                        : ZLinkFrameworkErrorKind.INVALID_OPERATION,
                 ((ZLinkFrameworkException) failure.getCause()).kind());
         assertEquals(0, sends.get());
     }
@@ -550,18 +552,25 @@ final class ZLinkBoundSessionSendCallContractTest {
         var attemptedSends = new AtomicInteger();
         var routeAvailable = new AtomicBoolean(true);
         var bindingTerminal = new CompletableFuture<Void>();
-        var spotNode = spotNode(new AtomicInteger(), attemptedSends, bindingTerminal, routeAvailable);
+        var spotNode =
+                spotNode(new AtomicInteger(), attemptedSends, bindingTerminal, routeAvailable);
         var actor = nativeBoundActor(spotNode);
-        var submission = actor.context().boundSession().send("payload").unreliable(7)
-                .submit().toCompletableFuture();
+        var submission =
+                actor.context()
+                        .boundSession()
+                        .send("payload")
+                        .unreliable(7)
+                        .submit()
+                        .toCompletableFuture();
         assertFalse(submission.isDone());
         assertEquals(1, attemptedSends.get());
 
         routeAvailable.set(false);
         var coreFailure = new ZlinkSubmitException(SubmitResult.NOT_FOUND);
         bindingTerminal.completeExceptionally(coreFailure);
-        var failure = (ZLinkFrameworkException)
-                assertThrows(CompletionException.class, submission::join).getCause();
+        var failure =
+                (ZLinkFrameworkException)
+                        assertThrows(CompletionException.class, submission::join).getCause();
         assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
         assertSame(coreFailure, failure.getCause());
         assertEquals(1, attemptedSends.get());

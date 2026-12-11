@@ -146,7 +146,9 @@ public final class ZLinkOneWayCalls {
         return adaptOneWay(submission, initialSubmission, ignored -> {});
     }
 
-    /** Projects capability rejection for unreliable bound Session sends at their public boundary. */
+    /**
+     * Projects capability rejection for unreliable bound Session sends at their public boundary.
+     */
     public static CompletionStage<Void> adaptBoundSession(
             CompletionStage<Void> submission, int channel) {
         return adaptOneWay(submission, false, ignored -> {}, channel >= 0);
@@ -192,7 +194,8 @@ public final class ZLinkOneWayCalls {
                                 unreliableBoundSession && terminal == RequestResult.NOT_SUPPORTED
                                         ? noUnreliableBoundSessionRoute(submit)
                                         : ZLinkFrameworkErrorOrigin.framework(
-                                                ZLinkBackendRequestResult.fromWireTerminal(terminal.value())
+                                                ZLinkBackendRequestResult.fromWireTerminal(
+                                                                terminal.value())
                                                         .toFrameworkErrorKind(),
                                                 submit.getMessage(),
                                                 submit);
