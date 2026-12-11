@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.ByteString;
 
 import org.junit.jupiter.api.Test;
 
@@ -18,7 +19,11 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
+import java.io.IOException;
 import java.util.HexFormat;
+import java.util.List;
 
 /**
  * Session-Actor binding §4: every runtime encodes the stored Session owner identity unchanged in
@@ -57,7 +62,7 @@ class ZLinkSessionOwnerIdentityContractTest {
 
         // The Actor owner encodes the stored identity unchanged.
         assertArrayEquals(
-                HEX.parseHex(fixture.get("accepted").get("command51Hex").asText()),
+                expectedV2(fixture.get("accepted"), "command51Hex").toByteArray(),
                 codec.encodeBoundSessionReplaced(
                         new ZLinkServiceM6BWireCodec.BoundSessionReplaced(
                                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
@@ -67,7 +72,7 @@ class ZLinkSessionOwnerIdentityContractTest {
                                         actor.get("ownerLeaseGeneration").asLong()),
                                 retired)));
         assertArrayEquals(
-                HEX.parseHex(fixture.get("accepted").get("command54Hex").asText()),
+                expectedV2(fixture.get("accepted"), "command54Hex").toByteArray(),
                 codec.encodeBoundSessionClose(
                         new ZLinkServiceM6BWireCodec.BoundSessionClose(
                                 fixture.get("correlation").asLong(),
@@ -112,8 +117,8 @@ class ZLinkSessionOwnerIdentityContractTest {
             ZLinkInternalMeshNode.PeerAuthorityFence local,
             ZLinkServiceM6BWireCodec codec,
             JsonNode commands,
-            String field) {
-        byte[] frame = HEX.parseHex(commands.get(field).asText());
+            String field) throws IOException {
+        byte[] frame = expectedV2(commands, field).toByteArray();
         ZLinkServiceM6BWireCodec.RetiredSessionRouteFence fence =
                 field.equals("command51Hex")
                         ? codec.decodeBoundSessionReplaced(frame).retiredSession()
@@ -124,4 +129,41 @@ class ZLinkSessionOwnerIdentityContractTest {
                 fence.sessionOwnerId(),
                 fence.sessionOwnerLeaseGeneration());
     }
+
+    private static ServiceWireV1.ServiceRecord expectedV2(JsonNode commands, String field)
+            throws IOException {
+        byte[] fixture = HEX.parseHex(commands.get(field).asText());
+        var command = ServiceWireCodec.decodeCommand(List.of(fixture), ZLinkServiceM6BWireCodec.generatedContext());
+        var record = ServiceWireV1.ServiceRecord.newBuilder();
+        if (command instanceof ServiceWireCodec.BoundSessionReplacedCommand replaced) {
+            var actor = replaced.actorAuthority();
+            return record.setBoundSessionReplaced(ServiceWireV1.BoundSessionReplaced.newBuilder()
+                    .setActorAuthority(ServiceWireV1.ActorRouteFence.newBuilder()
+                            .setActorId(actor.actor().actorId().value())
+                            .setActorObjectGeneration(actor.actor().objectGeneration().value())
+                            .setTargetNodeRid(ByteString.copyFrom(actor.targetNodeRid().value()))
+                            .setTargetNodeGeneration(actor.targetNodeGeneration().value())
+                            .setExpectedAuthorityOwnerGeneration(actor.expectedAuthorityOwnerGeneration().value())
+                            .setExpectedOwnerLeaseGeneration(actor.expectedOwnerLeaseGeneration().value()))
+                    .setRetiredSession(expectedFence(replaced.retiredSession()))).build();
+        }
+        var close = (ServiceWireCodec.BoundSessionCloseCommand) command;
+        return record.setBoundSessionClose(ServiceWireV1.BoundSessionClose.newBuilder()
+                .setCorrelation(close.correlation().value())
+                .setActorId(close.actor().actorId().value())
+                .setActorObjectGeneration(close.actor().objectGeneration().value())
+                .setSession(expectedFence(close.session()))).build();
+    }
+
+    private static ServiceWireV1.RetiredBoundSessionRouteFence expectedFence(
+            ServiceWireCodec.RetiredBoundSessionRouteFence fence) {
+        return ServiceWireV1.RetiredBoundSessionRouteFence.newBuilder()
+                .setSessionOwnerNodeRid(ByteString.copyFrom(fence.sessionOwnerNodeRid().value()))
+                .setSessionOwnerNodeGeneration(fence.sessionOwnerNodeGeneration().value())
+                .setSessionOwnerId(fence.sessionOwnerId().value())
+                .setSessionOwnerLeaseGeneration(fence.sessionOwnerLeaseGeneration().value())
+                .setSessionRid(ByteString.copyFrom(fence.sessionRid().value()))
+                .setRetiredBindingGeneration(fence.retiredBindingGeneration().value()).build();
+    }
+
 }
