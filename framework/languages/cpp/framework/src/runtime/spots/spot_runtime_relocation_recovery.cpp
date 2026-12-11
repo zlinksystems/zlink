@@ -326,6 +326,7 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
           admission->source_actor,
           recovery->operation.high,
           recovery->operation.low,
+          recovery->completion_requested,
           recovery->reply,
           prior_spot_generation,
           deadline};
