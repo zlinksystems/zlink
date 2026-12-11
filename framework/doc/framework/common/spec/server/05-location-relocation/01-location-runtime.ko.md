@@ -365,7 +365,7 @@ Key와 배치 정보는 Framework 내부 데이터에 다시 넣지 않는다. P
 ### 3.4 여러 언어가 같은 Redis record를 읽고 쓰는 방법
 
 MeshNode descriptor, owner lease, ClientServer server descriptor, fanout publisher
-descriptor, authority record(§4, §3.2, §3.3)와 creation terminal(§7)은 언어가 달라도 같은
+descriptor, authority record(§4, §3.2, §3.3), creation terminal(§7)과 생성 요청 record(§7)는 언어가 달라도 같은
 저장 방식을 통해 Redis에 기록해야 다른 언어의 runtime이 그 record를 읽을 수 있다. 이 저장 방식을
 [Location Store provider의 공식 Redis 구현](02-location-store-redis.ko.md#8-공식-redis-provider--counter-발급)이
 정의하며, Framework는 이를 "opaque record"라고 부른다. 각 record마다 byte 그대로 고정한
@@ -382,6 +382,7 @@ publisher descriptor의 key가 참조하는, message를 보낼 Channel 범위를
 | Fanout publisher descriptor | `fanout-publisher\0{ChannelName}\0{hex(RoutingId)}` |
 | Authority | `authority\0{actor \| spot}\0{Id}` |
 | Creation terminal | `creation-terminal\0{hex(SourceNodeRid)}\0{SourceHostGeneration}\0{hex(OperationId)}` |
+| Creation request | `creation-request\0{reservationId}` |
 
 `{hex(RoutingId)}`와 `{hex(SourceNodeRid)}`는 각 식별자의 raw bytes를 소문자 16진수로 표기한
 값이다. `{SourceHostGeneration}`은 부호와 선행 0이 없는 10진수이고, `{hex(OperationId)}`는
@@ -482,6 +483,12 @@ field에서 `weight`만 뺀 형태다.
 opaque-record 행으로 저장한다. `objectGeneration`은 Store 전역 단조 sequence에서 발급하며,
 이 방식은 identity별 단조성도 보장한다. 이 sequence의 counter key와 발급 계약은
 [02 §8](02-location-store-redis.ko.md#8-공식-redis-provider--counter-발급)이 정한다.
+
+Authority record value(아래 canonical JSON, base64로 담은 `payload` 포함) 전체의 인코딩 크기는 Location Store value 상한
+([02 §3](02-location-store-redis.ko.md#3-key-value-version과-clock), 1 MiB) 이하여야 한다. Framework는 record를 쓰기 전에 인코딩한
+크기로 한 곳에서 판정하고, 넘으면 Store에 쓰지 않고 그 생성·저장 요청을 caller 오류(언어의 표준 argument 오류,
+[오류 모델 §3](../00-foundation/07-framework-error-model.ko.md#3-호출-전에-확인할-수-있는-오류))로 거부한다. payload 크기 상한을
+따로 두지 않는다.
 
 Authority record의 canonical JSON은 최소한 다음 field를 포함한다. `payload`를 제외한 정수
 field는 다른 record의 generation field와 마찬가지로 JSON number가 아닌 JSON string으로 사용한다
@@ -1137,8 +1144,11 @@ deadline을 사용한다. 같은 option을 중복 지정하거나 같은 call을
 
 생성 요청의 저장 크기는 최대 1 MiB다. Actor와 User Spot 요청은 Location Store의 생성 요청
 record에 저장한다. Relocation Store에는 저장하지 않는다. 생성 요청 record는 JSON이 아니라 요청 bytes를
-그대로 저장하며(§8.3 participant 변경 bytes와 같은 방식), key는 `{prefix}creation-request:{reservationId}`다
-(`{prefix}`는 authority record와 같은 namespace prefix, `{reservationId}`는 `pendingCreation.reservationId` 문자열 그대로).
+그대로 저장하며(§8.3 participant 변경 bytes와 같은 방식), key는 [§3.4](#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법)의
+opaque record 규칙을 따르는 logical key preimage `creation-request\0{reservationId}`다(`{reservationId}`는
+`pendingCreation.reservationId` 문자열 그대로). §8.3 aggregate key의 `{prefix}` 표기와는 다른 규칙이다.
+예약 batch는 생성 요청 record를 `Missing` 조건으로 쓴다 — 같은 key가 이미 있으면 batch 전체가 `Conflict`이고 아무것도
+쓰지 않는다.
 예약 batch가 authority record의 `pendingCreation`과 함께 쓰고, `pendingCreation`을 지우는 batch(commit·reject·abort·
 stale reclaim·owner 제거)가 함께 지운다. 그래서 수명은 `pendingCreation`과 같고 따로 정한 보관 기간이 없다.
 
