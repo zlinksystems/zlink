@@ -129,7 +129,7 @@ test('repository preserves caller cancellation', async () => {
   );
 });
 
-test('repository does not classify record decode failure as provider failure', async () => {
+test('repository surfaces unreadable authority as DataLost with its decode cause', async () => {
   const repository = new ZLinkLocationStoreRepository({
     async read() {
       return {
@@ -144,6 +144,11 @@ test('repository does not classify record decode failure as provider failure', a
   });
   await assert.rejects(
     repository.readAuthority(encodeAuthorityKey('user_spot', 'spot')),
-    (error) => !(error instanceof ZLinkFrameworkException)
+    (error) => {
+      assert.ok(error instanceof ZLinkFrameworkException);
+      assert.equal(error.kind, ZLinkFrameworkErrorKind.DataLost);
+      assert.ok(error.cause instanceof SyntaxError);
+      return true;
+    }
   );
 });
