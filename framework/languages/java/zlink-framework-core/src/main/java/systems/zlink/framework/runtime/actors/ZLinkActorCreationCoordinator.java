@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.actors;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -30,7 +31,6 @@ import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
 import java.security.MessageDigest;
@@ -561,6 +561,9 @@ public final class ZLinkActorCreationCoordinator
                                 return replayAfterConflict(
                                         operation, expired != null ? expired : invalid);
                             }
+                            var application =
+                                    ZLinkInlineCreationContentCodec.decodeApplication(
+                                            key, snapshot.pendingCreation().orElseThrow());
                             if (expired != null) {
                                 return failReserved(request, operation, reservation, expired);
                             }
@@ -576,34 +579,13 @@ public final class ZLinkActorCreationCoordinator
                                         ZLinkRequestFailureMapping.receivedFailure(
                                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                                 "Target has no Entry Spot that accepts this Actor type",
-                                                (int)
-                                                        ServiceWireConstants
-                                                                .FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED,
+                                                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED),
                                                 Map.of()));
                             }
-                            var pending = snapshot.pendingCreation().orElseThrow();
-                            ZLinkMessage createRequest;
-                            try {
-                                byte[] stored =
-                                        ZLinkInlineCreationContentCodec.decode(
-                                                pending.requestContentReference(),
-                                                pending.requestSha256(),
-                                                pending.requestEncodedSize());
-                                var application = payloads.decodeApplicationPayload(stored);
-                                createRequest =
-                                        ZLinkMessage.fromEncoded(
-                                                ZLinkEncodedPayload.from(application.payload()),
-                                                serializer);
-                            } catch (IllegalArgumentException invalid) {
-                                return failReserved(
-                                        request,
-                                        operation,
-                                        reservation,
-                                        new ZLinkFrameworkException(
-                                                ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                                                "Actor create payload is invalid",
-                                                invalid));
-                            }
+                            ZLinkMessage createRequest =
+                                    ZLinkMessage.fromEncoded(
+                                            ZLinkEncodedPayload.from(application.payload()),
+                                            serializer);
                             return actors.createReservedActor(
                                             request.intent().actorId(),
                                             request.intent().stableType(),
@@ -843,7 +825,7 @@ public final class ZLinkActorCreationCoordinator
                 envelope,
                 Instant.ofEpochMilli(Math.addExact(
                         deadlineUnixMs,
-                        ZLinkServiceRuntimeRules.ACTOR_CREATION_TERMINAL_RETENTION.toMillis())));
+                        ZLinkServiceRuntimeRules.CREATION_TERMINAL_RETENTION.toMillis())));
     }
 
     private CompletionStage<ZLinkActorCreateResult> completedResult(
@@ -877,7 +859,7 @@ public final class ZLinkActorCreationCoordinator
             if (retry != null
                     && terminal.terminalResult() == RequestResult.INTERNAL_ERROR.value()
                     && terminal.failureCode()
-                            == ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED) {
+                            == ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)) {
                 return retry.get();
             }
             if (terminal.terminalResult() != 0 || terminal.creation() == null) {

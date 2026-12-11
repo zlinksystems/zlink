@@ -1,8 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_FAILED;
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_SPOT_GENERATION_STALE;
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_SPOT_MOVING;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
@@ -39,14 +38,13 @@ import java.util.concurrent.atomic.AtomicReference;
 final class ZLinkUserSpotOperationHandler
         implements ZLinkInternalMeshNode.UserSpotOperationHandler {
     private volatile Runnable afterCloseAuthorityDeletedForTest = () -> {};
-    private static final int TERMINAL_REQUEST_FAILED = RequestResult.INTERNAL_ERROR.value();
     // Schema terminal-failure-integrity pairs moving/stale failures with conflict (107).
     // Generic activation InvalidOperation uses invalidState (111) in the failure mapper.
     private static final int TERMINAL_CONFLICT = RequestResult.CONFLICT.value();
-    private static final int FAILURE_REQUEST_FAILED = (int) FRAMEWORK_ERROR_REQUEST_FAILED;
     private static final int FAILURE_SPOT_GENERATION_STALE =
-            (int) FRAMEWORK_ERROR_SPOT_GENERATION_STALE;
-    private static final int FAILURE_SPOT_MOVING = (int) FRAMEWORK_ERROR_SPOT_MOVING;
+            ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE);
+    private static final int FAILURE_SPOT_MOVING =
+            ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_MOVING);
     private static final ZLinkStoreCancellation OPEN = () -> false;
     private final String meshName;
     private final ZLinkInternalMeshNode node;
@@ -58,7 +56,6 @@ final class ZLinkUserSpotOperationHandler
     private final Map<String, RelocatableSpotFactory<?>> factories;
     private final ZLinkServiceAuthorityPayloadCodec authorities =
             new ZLinkServiceAuthorityPayloadCodec();
-    private final ZLinkServiceM6AWireCodec payloads = new ZLinkServiceM6AWireCodec();
 
     void setAfterCloseAuthorityDeletedForTest(Runnable callback) {
         afterCloseAuthorityDeletedForTest = callback;
@@ -105,24 +102,9 @@ final class ZLinkUserSpotOperationHandler
                                         "User Spot reservation is missing");
                             }
                             Admission admission = validate(request, key, snapshot);
-                            byte[] stored;
-                            try {
-                                stored =
-                                        ZLinkInlineCreationContentCodec.decode(
-                                                admission.pending().requestContentReference(),
-                                                admission.pending().requestSha256(),
-                                                admission.pending().requestEncodedSize());
-                            } catch (RuntimeException invalid) {
-                                return abort(admission.reservation())
-                                        .thenCompose(
-                                                ignored ->
-                                                        failed(
-                                                                TERMINAL_REQUEST_FAILED,
-                                                                FAILURE_REQUEST_FAILED,
-                                                                "User Spot create payload failed"
-                                                                        + " integrity validation"));
-                            }
-                            var application = payloads.decodeApplicationPayload(stored);
+                            var application =
+                                    ZLinkInlineCreationContentCodec.decodeApplication(
+                                            key, admission.pending());
                             ZLinkMessage createRequest =
                                     ZLinkMessage.fromEncoded(
                                             ZLinkEncodedPayload.from(application.payload()),
