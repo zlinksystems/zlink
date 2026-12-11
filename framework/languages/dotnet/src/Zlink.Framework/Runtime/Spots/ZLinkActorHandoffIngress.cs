@@ -103,14 +103,14 @@ internal static class ZLinkActorHandoffIngress
                 frame.TargetAdmission = authorization.Task;
                 if (
                     frame.RequestSource is { } source
-                    && state.Handoff.TryCaptureTargetRequest(
+                    && state.Handoff.TryCaptureTargetIngress(
                         stage.Envelope.AggregateId.ToString("N"),
                         frame,
                         runtime
                     ) == ZLinkActorHandoffCaptureResult.Captured
                 )
                 {
-                    _ = ConfirmTargetRequestAsync(
+                    _ = ConfirmTargetIngressAsync(
                         target!,
                         stage,
                         frame.Actor,
@@ -205,13 +205,13 @@ internal static class ZLinkActorHandoffIngress
                 ).DispatchAsync(batch, token)
         );
 
-    private static async Task ConfirmTargetRequestAsync(
+    private static async Task ConfirmTargetIngressAsync(
         ZLinkSpotRetireTargetRuntime target,
         TargetStage stage,
         ZLinkBackendActorRef actor,
         ulong authorityOwnerGeneration,
         ZLinkServiceWireCodec.RequestSourceFence source,
-        EarlyActorRequestAdmission admission,
+        EarlyActorIngressAdmission admission,
         TaskCompletionSource<bool> authorization,
         ZLinkFrameworkRuntime runtime
     )

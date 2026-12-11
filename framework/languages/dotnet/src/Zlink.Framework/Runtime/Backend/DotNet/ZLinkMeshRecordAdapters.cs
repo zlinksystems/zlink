@@ -190,14 +190,18 @@ internal static class ZLinkMeshRecordAdapters
         if (partCount == 0)
             return Array.Empty<ZLinkBackendActorPart>();
 
-        // Session-relayed sends leave the record's SourceActor empty (the sender
-        // is an external session, not an actor); the target actor is the claim
-        // owner's identity from the ready record.
-        var actorRef = record.TargetActor.ActorId is { Length: > 0 }
-            ? record.TargetActor
-            : record.SourceActor.ActorId is { Length: > 0 }
-            ? record.SourceActor
-            : ownerActor;
+        var packet = record.ActorPacket;
+        var boundSession = packet?.ActorSend?.BoundSessionTail ?? packet?.ActorRequest?.BoundSessionTail;
+        // A first-hop Actor client addresses the current mailbox. Bound
+        // Session and followed packets retain the exact incoming incarnation.
+        var target = boundSession is not null || record.MessageFollowHopCount != 0
+            ? packet?.ActorSend?.TargetActor ?? packet?.ActorRequest?.TargetActor
+            : null;
+        var actorRef = target is not null
+            ? new ActorRef(target.ActorId, target.ActorObjectGeneration, ownerActor.MeshName, ownerActor.NodeRid)
+            : packet is null && record.SourceActor.ActorId is { Length: > 0 }
+                ? record.SourceActor
+                : ownerActor;
         if (actorRef.ActorId is not { Length: > 0 })
             return Array.Empty<ZLinkBackendActorPart>();
 
@@ -205,8 +209,8 @@ internal static class ZLinkMeshRecordAdapters
         // RequestId is the source-allocated reply route (wire correlation).
         // OperationId remains the independent durable dedupe identity.
         var flags = record.Kind == MeshRecordKind.ActorRequest ? 1u : 0u;
-        var sourceSession = record.BoundSession is { } bound
-            ? RoutingId.From(bound.SourceSessionRid.Span)
+        var sourceSession = boundSession is not null
+            ? RoutingId.From(boundSession.SourceSessionRid.Span)
             : string.IsNullOrEmpty(record.SourceSpotId)
                 ? default
                 : ZLinkSpotId.ToNativeRoutingId(record.SourceSpotId);
@@ -221,8 +225,8 @@ internal static class ZLinkMeshRecordAdapters
             // Core uses ulong.MaxValue for an unbounded operation.
             // Framework wire contracts use 0 for the same meaning.
             DeadlineUnixMs: NormalizeDeadline(record.DeadlineUnixMs),
-            IsBoundSessionRoute: record.BoundSession is not null,
-            BoundSession: record.BoundSession
+            IsBoundSessionRoute: boundSession is not null,
+            BoundSession: boundSession
         );
         var parts = new ZLinkBackendActorPart[partCount];
         var messages = batch.TakeMessage(index);

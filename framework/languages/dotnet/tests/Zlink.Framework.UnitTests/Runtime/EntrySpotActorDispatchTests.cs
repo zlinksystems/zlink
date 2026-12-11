@@ -13359,7 +13359,7 @@ public sealed partial class EntrySpotActorDispatchTests
             .ConfigureAwait(false);
     }
 
-    private static (ZLinkServiceWireCodec.StatefulRecord Record, byte[] Header, byte[] Body)
+    private static (ZLinkServiceWireCodec.StatefulRecord Record, Pb.ServiceRecord Packet, byte[] Header, byte[] Body)
         ReadActorPacket(IReadOnlyList<byte[]> parts, Pb.ServiceRecord.CommandOneofCase command)
     {
         Assert.Equal(2, parts.Count);
@@ -13373,7 +13373,7 @@ public sealed partial class EntrySpotActorDispatchTests
         using var payload = Message.From(parts[1]);
         Assert.True(ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(payload, out var view));
         Assert.Equal(2, view.Count);
-        return (ZLinkServiceWireCodec.ProjectStateful(wire, "entry"),
+        return (ZLinkServiceWireCodec.ProjectStateful(wire, "entry"), wire,
             view.GetSpan(0).ToArray(), view.GetSpan(1).ToArray());
     }
 
@@ -13430,7 +13430,7 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private static async ValueTask DispatchDecodedActorPacketAsync(
         ZLinkFrameworkRuntime runtime,
-        (ZLinkServiceWireCodec.StatefulRecord Record, byte[] Header, byte[] Body) wire,
+        (ZLinkServiceWireCodec.StatefulRecord Record, Pb.ServiceRecord Packet, byte[] Header, byte[] Body) wire,
         RoutingId sourceNodeRid, ulong sourceNodeGeneration,
         ZLinkServiceWireCodec.RequestSourceFence requestSource, ulong deadlineUnixMs,
         Func<IReadOnlyList<Message>, SubmitResult>? reply, CancellationToken cancellationToken
@@ -13447,8 +13447,8 @@ public sealed partial class EntrySpotActorDispatchTests
             authorityOwnerGeneration: record.AuthorityOwnerGeneration,
             ownerLeaseGeneration: record.OwnerLeaseGeneration,
             messageFollowHopCount: record.MessageFollowHopCount,
-            replyRouteId: record.Correlation, deadlineUnixMs: deadlineUnixMs
-        ) { BoundSession = record.BoundSession, TargetActor = record.TargetActor };
+            replyRouteId: record.Correlation, deadlineUnixMs: deadlineUnixMs, actorPacket: wire.Packet
+        );
         batch.Add(incoming, [Message.From(wire.Header), Message.From(wire.Body)]);
         var parts = ZLinkMeshRecordAdapters.ToActorParts(
             batch, 0, incoming, record.TargetActor, record.Correlation, requestSource, reply

@@ -5785,11 +5785,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 authorityOwnerGeneration: stateful.AuthorityOwnerGeneration,
                 ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
                 messageFollowHopCount: stateful.MessageFollowHopCount,
-                replyRouteId: correlation
+                replyRouteId: correlation,
+                actorPacket: wire
             )
             {
-                BoundSession = stateful.BoundSession,
-                TargetActor = stateful.TargetActor,
                 ApplicationPayloadBytes = SumParts(parts, 1),
             };
             var retained = CloneParts(parts);
@@ -5981,7 +5980,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         replyRoute.Reply
                     )
                     {
-                        EarlyAdmission = new EarlyActorRequestAdmission(
+                        EarlyAdmission = new EarlyActorIngressAdmission(
                             () => TryGetCurrentActorRequestRoute(actorRef, localAuthority, out _),
                             replyRoute.RejectNotFound,
                             requestAdmission is null ? null : requestAdmission.Complete,
@@ -7418,11 +7417,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 wire.NodeSend?.Metadata ?? wire.NodeRequest?.Metadata
                 ?? wire.ActorSend?.Metadata ?? wire.ActorRequest?.Metadata
             );
-            if (wire.SpotSend is not null || wire.SpotRequest is not null
-                || wire.ActorSend is not null || wire.ActorRequest is not null)
+            var actorPacket = wire.ActorSend is not null || wire.ActorRequest is not null
+                ? wire : null;
+            if (wire.SpotSend is not null || wire.SpotRequest is not null || actorPacket is not null)
                 return ProcessStateful(
                     sourceRid, generation, ZLinkServiceWireCodec.ProjectStateful(wire, _meshName),
-                    ref ownership, rawPayload: payload, rawMetadata: metadata
+                    ref ownership, rawPayload: payload, rawMetadata: metadata,
+                    actorPacket: actorPacket
                 );
 
             return ProcessApplication(
@@ -8870,7 +8871,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ref RawIngressOwnership ownership,
         ZLinkMultipartPayloadView rawPayload,
         ReadOnlyMemory<byte>? rawMetadata,
-        bool instanceFollow = false
+        bool instanceFollow = false,
+        Pb.ServiceRecord? actorPacket = null
     )
     {
         var instanceReadyRoute = instanceFollow || stateful.ReadyInstanceRoute is not null;
@@ -9154,8 +9156,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     {
                         PayloadView = rawPayload,
                         BoundSession = stateful.BoundSession,
-                        EarlyAdmission = request
-                            ? new EarlyActorRequestAdmission(
+                        EarlyAdmission = request || stateful.MessageFollowHopCount != 0
+                            ? new EarlyActorIngressAdmission(
                                 () =>
                                     TryGetCurrentActorRequestRoute(
                                         stateful.TargetActor,
@@ -9163,11 +9165,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                         out _
                                     ),
                                 () =>
-                                    Reply(
-                                        rejectedResult,
-                                        (uint)rejectedCode,
-                                        Array.Empty<Message>()
-                                    ),
+                                {
+                                    if (request)
+                                        Reply(rejectedResult, (uint)rejectedCode, Array.Empty<Message>());
+                                },
                                 null,
                                 _stop?.Token ?? CancellationToken.None
                             )
@@ -9246,12 +9247,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             replyRouteId: stateful.Correlation,
             instanceIntent: instanceFollow,
             readyInstanceRoute: spotTargetAdmission is null ? stateful.ReadyInstanceRoute : null,
-            applicationPayloadView: rawPayload
-        )
-        {
-            BoundSession = stateful.BoundSession,
-            TargetActor = stateful.TargetActor,
-        };
+            applicationPayloadView: rawPayload,
+            actorPacket: actorPacket
+        );
         record.ApplicationPayloadBytes = SumParts(rawPayload, 1);
         return EnqueueOwned(owner, record, Array.Empty<Message>(), true, ownership.TakeApplicationOwner());
     }
