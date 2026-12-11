@@ -701,7 +701,7 @@ class raw_mesh_node_owner_t
     task_t<bool> request_infrastructure (
       const std::vector<std::uint8_t> &target_routing_id,
       const std::function<std::vector<std::uint8_t> (std::uint64_t)> &header,
-      const std::function<std::vector<std::uint8_t> (const detail::backend::raw_message_t &)>
+      const std::function<std::vector<std::uint8_t> (const detail::backend::raw_message_t &, std::uint64_t)>
         &decode_reply,
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t callback,

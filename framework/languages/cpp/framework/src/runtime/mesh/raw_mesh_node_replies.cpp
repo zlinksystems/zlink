@@ -93,20 +93,26 @@ bool raw_mesh_node_owner_t::reply_user_spot_create (
         throw std::invalid_argument ("User Spot create reply correlation does not match");
     if (application_reply && (!outcome || outcome.value ().header.terminal_result != 0))
         throw std::invalid_argument ("failed User Spot create reply cannot carry a payload");
+    const auto local = _topology.local_descriptor ();
+    const bool local_source = request.source_routing_id == local.node_routing_id;
     auto parts = result_t<detail::backend::raw_message_t>::success ({});
     if (outcome) {
         const auto &reply = outcome.value ();
-        parts.value ().push_back (protocol::encode_user_spot_create_reply (
-          reply.header.correlation, reply.header.terminal_result, reply.header.failure_code,
-          reply.result, reply.spot_id, reply.object_generation));
-        if (application_reply)
-            parts.value ().push_back (protocol::encode_application_payload (*application_reply));
+        if (local_source) {
+            parts.value ().push_back (protocol::encode_user_spot_create_reply (
+              reply.header.correlation, reply.header.terminal_result, reply.header.failure_code,
+              reply.result, reply.spot_id, reply.object_generation));
+            if (application_reply)
+                parts.value ().push_back (protocol::encode_application_payload (*application_reply));
+        } else {
+            parts.value () = protocol::encode_service_infrastructure_reply (
+              reply, application_reply ? &*application_reply : nullptr);
+        }
     } else {
         parts = detail::propagate_failure<detail::backend::raw_message_t> (
           outcome, "User Spot creation failed");
     }
-    const auto local = _topology.local_descriptor ();
-    if (request.source_routing_id == local.node_routing_id) {
+    if (local_source) {
         return _operations->complete (
           operation_id (local.lifecycle_generation, *request.correlation),
           parts ? result_t<zlink::message_t>::success (detail::backend::materialize_binding_part (
@@ -117,9 +123,10 @@ bool raw_mesh_node_owner_t::reply_user_spot_create (
         const auto failure =
           messaging::request_failure_mapper_t{}.target_failure_reply (parts.exception ());
         parts = result_t<detail::backend::raw_message_t>::success (
-          {protocol::encode_user_spot_create_reply (
-            *request.correlation, failure->terminal_result, failure->failure_code,
-            protocol::user_spot_create_result_t::rejected, {}, 0)});
+          protocol::encode_service_infrastructure_reply (
+            protocol::user_spot_create_reply_t{
+              {*request.correlation, failure->terminal_result, failure->failure_code},
+              protocol::user_spot_create_result_t::rejected, {}, 0}, nullptr));
     }
     std::shared_ptr<detail::backend::raw_route_port_t> port;
     {
@@ -140,16 +147,19 @@ bool raw_mesh_node_owner_t::reply_actor_create (
         throw std::invalid_argument ("Actor create reply correlation does not match");
     if (reply.header.terminal_result != 0 && application_reply)
         throw std::invalid_argument ("failed Actor create reply cannot carry a payload");
-    detail::backend::raw_message_t parts{protocol::encode_actor_create_reply (
-      reply.header.correlation, reply.header.terminal_result, reply.header.failure_code,
-      reply.result, reply.node_routing_id, reply.actor_id, reply.object_generation)};
-    if (application_reply)
-        parts.push_back (protocol::encode_application_payload (*application_reply));
     const auto local = _topology.local_descriptor ();
-    if (request.source_routing_id == local.node_routing_id)
+    if (request.source_routing_id == local.node_routing_id) {
+        detail::backend::raw_message_t parts{protocol::encode_actor_create_reply (
+          reply.header.correlation, reply.header.terminal_result, reply.header.failure_code,
+          reply.result, reply.node_routing_id, reply.actor_id, reply.object_generation)};
+        if (application_reply)
+            parts.push_back (protocol::encode_application_payload (*application_reply));
         return _operations->complete (
           operation_id (local.lifecycle_generation, *request.correlation),
           detail::backend::materialize_binding_part (protocol::pack_infrastructure_reply (parts)));
+    }
+    auto parts = protocol::encode_service_infrastructure_reply (
+      reply, application_reply ? &*application_reply : nullptr);
     std::shared_ptr<detail::backend::raw_route_port_t> port;
     {
         std::lock_guard lifecycle_lock (_lifecycle_mutex);
@@ -249,9 +259,12 @@ bool raw_mesh_node_owner_t::reply_user_spot_close (service_mailbox_reply_view_t 
     if (!request.correlation || reply.header.correlation != *request.correlation) {
         throw std::invalid_argument ("User Spot close reply correlation does not match");
     }
-    return reply_infrastructure (request, protocol::encode_user_spot_close_reply (
-                                            reply.header.correlation, reply.header.terminal_result,
-                                            reply.header.failure_code, reply.closed));
+    if (request.source_routing_id == _topology.local_descriptor ().node_routing_id)
+        return reply_infrastructure (
+          request, protocol::encode_user_spot_close_reply (
+                     reply.header.correlation, reply.header.terminal_result,
+                     reply.header.failure_code, reply.closed));
+    return reply_infrastructure (request, protocol::encode_service_infrastructure_reply (reply));
 }
 
 } // namespace zlink::framework::runtime::mesh
