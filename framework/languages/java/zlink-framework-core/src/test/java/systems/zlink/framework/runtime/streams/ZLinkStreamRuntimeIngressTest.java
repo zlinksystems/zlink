@@ -4658,7 +4658,7 @@ final class ZLinkStreamRuntimeIngressTest {
         return installClosedMetricSink(closeReasons, () -> {});
     }
 
-    private static AutoCloseable installClosedMetricSink(
+    static AutoCloseable installClosedMetricSink(
             List<String> closeReasons, Runnable closeReasonRecorded) {
         return ZLinkRuntimeMetrics.install(
                 new ZLinkRuntimeMetrics.Sink() {
