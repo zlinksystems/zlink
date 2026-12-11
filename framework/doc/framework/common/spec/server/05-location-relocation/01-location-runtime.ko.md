@@ -518,6 +518,8 @@ field는 다른 record의 generation field와 마찬가지로 JSON number가 아
 
 `aggregate.relocation`은 이 record의 durable relocation phase와 source·target·coordinator fence를 소유한다. 같은 사실을 `payload`나 `visibleStoreVersion`에 중복 기록하지 않으며, `payload`는 §3.4 authority record `payload`(`ZLAU` envelope)로 유지한다. Aggregate generation은 같은 record의 aggregate marker(`aggregate.aggregateGeneration`)만 소유하고 `aggregate.relocation`에 사본을 두지 않는다. Marker가 아직 없는 Direct Join은 호출자가 가진 이동 요청의 fence로 aggregate generation을 받는다. Source 정리의 진행은 phase `cleaning` 하나로 나타내며 별도 정리 상태 field를 두지 않는다. 이전 언어별 relocation 표현은 호환 reader의 입력으로만 읽고 새 writer는 이 표현 하나만 쓴다. 이 field는 `recordVersion` 1의 선택적 확장이다. Field가 없는 기존 record는 그대로 읽되 그 부재로 relocation이 없다고 추측하지 않는다. 이 field를 쓰는 runtime으로 올리기 전에 진행 중인 relocation을 끝내고, 이 field가 남은 record가 있으면 이전 버전으로 되돌리지 않는다.
 
+**읽을 수 없는 authority record는 `DataLost`로 끝낸다.** Authority record의 canonical JSON이나 `payload`(`ZLAU` envelope)를 decode할 수 없거나, 위 표의 필수 field가 없거나 형식이 다르면 그 ID의 조회·생성·삭제·이동은 `DataLost`로 실패한다. 그 record를 '없음'으로 보지 않고, 덮어쓰거나 지우지 않는다 — 깨진 record에 남은 owner·relocation 정보를 잃으면 같은 object가 두 node에 만들어질 수 있기 때문이다. Framework는 실패할 때마다 object 종류·ID와 Location Store key를 log에 남긴다. 복구는 운영자가 그 key를 Store에서 지운 뒤 다시 만드는 것이며 Framework는 이를 자동으로 하지 않는다(2026-12-11 사용자 결정, #66).
+
 Relocation Store가 보관하는 payload(cold activation envelope)는 이 opaque
 record를 사용하지 않는다. 별도로 버전을 매긴 key 공간과 raw bytes 저장 형식을
 [Relocation Store의 공식 Redis 구현](03-relocation-store-redis.ko.md#8-공식-redis-provider)이

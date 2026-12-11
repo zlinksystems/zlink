@@ -76,7 +76,7 @@ operation's completion condition, idempotency, and business state.
 | `ShuttingDown` | The runtime isn't accepting new admission. A different serving instance must be used. |
 | `ProtocolError` | Confirm whether the protocol or reply contract matches the peer. |
 | `InvalidOperation` | The requested operation isn't allowed in the current object/session/runtime state. |
-| `DataLost` | The published relocation payload can't be found or failed verification. There's no arbitrary rollback to a previous owner. |
+| `DataLost` | A record the Framework stored (a published relocation payload or a Location Store authority record) can't be found, can't be read, or failed verification. There's no arbitrary rollback to a previous owner. |
 | `InternalFailure` | A Framework failure that can't be expressed with the above classification. Confirm the cause using the correlation information in logs and traces. |
 
 Generation staleness, object moving, worker queue state, and the

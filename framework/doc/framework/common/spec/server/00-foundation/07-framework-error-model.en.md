@@ -37,7 +37,7 @@ convention. The value `0` is also a valid error value.
 | 7 | `ShuttingDown` | The runtime isn't accepting a new operation. |
 | 8 | `ProtocolError` | The wire, payload, or reply contract could not be processed. |
 | 9 | `InvalidOperation` | The operation can't run in the current object, session, or runtime state. |
-| 10 | `DataLost` | The published Relocation payload is missing or failed validation. |
+| 10 | `DataLost` | A record the Framework stored (a published Relocation payload or a Location Store authority record) is missing, unreadable, or failed validation. |
 | 11 | `InternalFailure` | A Framework failure that can't be expressed by the categories above. |
 
 Generation, owner fence, moving phase, worker-queue state, and a Relocation processing step
