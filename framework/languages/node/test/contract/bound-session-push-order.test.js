@@ -18,6 +18,7 @@ const {
 const {
   decodeStreamFrame,
   decodeStreamHeader,
+  ZLinkStreamMessageKind,
   encodeActorBoundFrame,
   encodeActorUnboundFrame
 } = require('../../packages/framework/dist/runtime/streams/protocol');
@@ -76,6 +77,40 @@ async function fixture(onSubmit = () => Promise.resolve()) {
   frames.length = 0;
   return { registry, context, factory, service, frames, slot };
 }
+
+test('remote push without a current binding is dropped and traced once', async () => {
+  const events = [];
+  const flow = {
+    begin(outcome, _result, flowId) {
+      return { trace: (event) => events.push({ ...event, outcome, flowId }) };
+    }
+  };
+  const registry = new ZLinkActorSessionBindingRegistry();
+  const frames = [];
+  const stream = new ZLinkManagedStream(
+    { submit(_routingId, frame) { frames.push(frame); } },
+    'session'
+  );
+  const factory = new ZLinkStreamFrameMessageFactory({ flowCreationEnabled: () => false });
+  const service = new ZLinkBoundSessionService(registry, factory, { dispatchErrors: { flow } });
+  const frame = factory.createJsonFrameMessage(
+    ZLinkStreamMessageKind.Send,
+    'push',
+    new Map(),
+    false,
+    undefined,
+    { value: 1 }
+  );
+  try {
+    assert.equal(await service.sendLocalBoundSessionFrame('actor', frame.data()), false);
+  } finally {
+    frame.close();
+  }
+  assert.equal(frames.length, 0);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].outcome, 'dropped');
+  assert.equal(events[0].errorReason, 'stale_target');
+});
 
 for (const [name, send] of Object.entries(operations)) {
   test(`${name}: current check and slotted submission precede concurrent unbound`, async () => {
