@@ -3253,14 +3253,7 @@ export class DefaultZLinkSpotManager {
         `Actor Join recovery '${recovery.request.handoffId}' changed its admission reply.`
       );
     }
-    if (recovery.operationId === undefined) {
-      if (recovery.replyContentType !== undefined || recovery.reply.byteLength !== 0) {
-        throw new Error(
-          `Actor Join recovery '${recovery.request.handoffId}' has a reply without an OperationId.`
-        );
-      }
-      return;
-    }
+    if (!recovery.completionRequested) return;
     const outerReplyContentType =
       admittedReply.byteLength === 0
         ? recovery.replyContentType

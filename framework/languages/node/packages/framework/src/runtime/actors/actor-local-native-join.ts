@@ -19,7 +19,7 @@ import {
   type ZLinkMeshCompletionTable
 } from '../backend/mesh-completion-table';
 import { isBackendNotConnectedError } from '../backend/runtime-values';
-import { operationIdentityKey } from '../foundation/operation-identity';
+import { createRandomOperationIdentity } from '../foundation/operation-identity';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
@@ -328,11 +328,8 @@ export class ZLinkLocalNativeActorJoin {
     );
     const completions = this.requireCompletions();
     let relocationId: string = randomUUID();
-    const completionOperationKey =
-      completionOperationId === undefined ? undefined : operationIdentityKey(completionOperationId);
-    if (completionOperationKey === relocationId) {
-      throw new Error('Actor Join OperationId must be distinct from RelocationId.');
-    }
+    const operationId = completionOperationId ?? createRandomOperationIdentity();
+    const completionRequested = completionOperationId !== undefined;
     const actorAuthorityFence = remoteJoinAuthorityFence(
       node,
       state,
@@ -487,7 +484,10 @@ export class ZLinkLocalNativeActorJoin {
     }
     let relocated;
     try {
-      if (completionOperationKey === relocationId) {
+      if (
+        operationId.high.toString(16).padStart(16, '0') +
+          operationId.low.toString(16).padStart(16, '0') === relocationId.replaceAll('-', '')
+      ) {
         throw new Error('Actor Join OperationId must be distinct from RelocationId.');
       }
       relocated = await relocation.relocateActorJoin({
@@ -496,7 +496,8 @@ export class ZLinkLocalNativeActorJoin {
         state,
         target,
         relocationId,
-        completionOperationId,
+        operationId,
+        completionRequested,
         deadlineAtMs,
         ...(control.canonicalHandoffId === undefined || canonicalAdmission === undefined
           ? {}
@@ -505,13 +506,8 @@ export class ZLinkLocalNativeActorJoin {
                 handoffId: control.canonicalHandoffId,
                 requestContentType: canonicalAdmission.request.contentType,
                 request: Buffer.from(canonicalAdmission.request.payload),
-                ...(completionOperationId === undefined || control.replyContentType === undefined
-                  ? {}
-                  : { replyContentType: control.replyContentType }),
-                reply:
-                  completionOperationId === undefined
-                    ? Buffer.alloc(0)
-                    : Buffer.from(admission.parts[0]?.data() ?? []),
+                replyContentType: control.replyContentType,
+                reply: Buffer.from(admission.parts[0]?.data() ?? []),
                 actorNodeGeneration: actorAuthorityFence!.nodeGeneration,
                 expectedOwnerLeaseGeneration: actorAuthorityFence!.ownerLeaseGeneration,
                 targetNodeGeneration: target.targetNodeGeneration!,

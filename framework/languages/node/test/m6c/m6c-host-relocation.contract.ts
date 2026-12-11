@@ -2326,6 +2326,7 @@ test('canonical ActorJoin recovery retains admission and typed reply until attem
     targetSpotGeneration: 6n,
     targetAuthorityOwnerGeneration: 12n,
     operationId: { high: 7n, low: 8n },
+    completionRequested: true,
     replyContentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
     reply
   };
@@ -2336,6 +2337,12 @@ test('canonical ActorJoin recovery retains admission and typed reply until attem
     handoffId
   );
   try {
+    const withoutCompletion = { ...recovery, completionRequested: false };
+    await DefaultZLinkSpotManager.prototype.restoreCanonicalActorJoinRecovery.call(
+      manager as never,
+      withoutCompletion
+    );
+    assert.equal(preparedContentType, undefined, 'operation identity alone does not request a callback');
     await DefaultZLinkSpotManager.prototype.restoreCanonicalActorJoinRecovery.call(
       manager as never,
       recovery
@@ -4461,7 +4468,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         targetNodeGeneration: 6n
       },
       relocationId: activeRelocationId,
-      completionOperationId,
+      operationId: completionOperationId,
+      completionRequested: true,
       ...(options.canonicalRecovery !== true
         ? {}
         : {

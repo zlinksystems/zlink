@@ -486,7 +486,8 @@ async function standaloneActorFixture({
       targetAuthorityOwnerGeneration: original.authorityOwnerGeneration,
       targetSpotAuthorityOwnerGeneration: spot.authorityOwnerGeneration,
       coordinator: prepare.coordinator,
-      operationId: { high: 1n, low: 1n }
+      operationId: { high: 1n, low: 1n },
+      completionRequested: false
     });
     envelope = {
       ...envelope,

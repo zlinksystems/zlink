@@ -465,9 +465,8 @@ interface SourceActorJoinProfile {
   readonly targetNodeRid: RoutingId;
   readonly targetNodeGeneration: bigint;
   readonly relocationContentType: string;
-  readonly completionOperationId?: Parameters<
-    ZLinkActorJoinRelocation['relocateActorJoin']
-  >[0]['completionOperationId'];
+  readonly operationId: Parameters<ZLinkActorJoinRelocation['relocateActorJoin']>[0]['operationId'];
+  readonly completionRequested: boolean;
   readonly canonicalRecovery?: NonNullable<
     Parameters<ZLinkActorJoinRelocation['relocateActorJoin']>[0]['canonicalRecovery']
   >;
@@ -678,7 +677,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         actorRegistration.relocation.kind === 'snapshot'
           ? SNAPSHOT_RELOCATION_CONTENT_TYPE
           : RECREATE_RELOCATION_CONTENT_TYPE,
-      completionOperationId: input.completionOperationId,
+      operationId: input.operationId,
+      completionRequested: input.completionRequested,
       canonicalRecovery: input.canonicalRecovery,
       relayReady: acceptRelay,
       ready,
@@ -7083,7 +7083,8 @@ function appendCanonicalActorJoinRecovery(
         nodeGeneration: coordinator.nodeGeneration,
         expectedAuthorityStoreVersion: coordinator.expectedAuthorityStoreVersion
       },
-      operationId: profile.completionOperationId,
+      operationId: profile.operationId,
+      completionRequested: profile.completionRequested,
       ...(recovery.replyContentType === undefined
         ? {}
         : { replyContentType: recovery.replyContentType }),
