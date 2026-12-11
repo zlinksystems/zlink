@@ -1184,7 +1184,7 @@ target의 host 실행 세대, ID, type, 처음 확보한 record와 `StoreVersion
 
 | Callback 결과 | Location Store에 함께 기록하는 결과 |
 |---|---|
-| 승인 | `Creating → Ready`, 확보한 공간을 사용 중으로 바꾸고 `Created`를 기록한다. |
+| 승인 | `Creating → Ready`, 확보한 공간을 사용 중으로 바꾼다. Actor는 `Created`를 기록한다. User Spot은 `Ready` authority 자체가 성공 기록이다 — 같은 생성 요청을 다시 받으면 authority가 `Ready`이고 그 ObjectGeneration이 예약한 값과 같을 때 `Created`로 답한다. |
 | Application 거절 | `Creating`을 삭제하고 공간을 반환하며 `Rejected`를 기록한다. |
 | Exception | `Creating`을 삭제하고 공간을 반환하며 typed `Failed`를 기록한다. |
 | Callback 전에 Framework 처리 실패 | 정확히 같은 생성 record를 취소하고 공간을 반환한다. 최종 application 결과는 만들지 않는다. |
