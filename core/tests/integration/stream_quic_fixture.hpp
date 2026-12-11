@@ -281,4 +281,3 @@ void tearDown ()
     server = context = nullptr;
     cleanup_tls_test_files (certificates);
 }
-
