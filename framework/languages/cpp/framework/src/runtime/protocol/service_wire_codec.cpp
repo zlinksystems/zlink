@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/protocol/relocation_wire_object.hpp"
 
 #include "runtime/transport/endpoint_notation.hpp"
