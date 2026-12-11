@@ -66,7 +66,7 @@ const size_t stall_ceiling_bytes = 2u * 1024u * 1024u;
 //  window is closed.
 const int stall_window_ms = 1000;
 const int recv_timeout_ms = 100;
-const int drain_deadline_ms = 60000;
+const int drain_deadline_ms = 20000;
 
 unsigned char pattern_byte (uint64_t position_)
 {
@@ -312,12 +312,17 @@ void run_transport (const char *transport_)
         io.run_for (std::chrono::milliseconds (1));
     drain.stop.store (true);
     reader.join ();
+    snprintf (verdict, sizeof (verdict),
+              "%s: after resume client completed=%llu server received=%llu of %zu bytes",
+              transport_, static_cast<unsigned long long> (pump.completed),
+              static_cast<unsigned long long> (drain.received.load ()), total_bytes);
+    printf ("%s\n", verdict);
 
     TEST_ASSERT_FALSE_MESSAGE (pump.failed, pump.error.c_str ());
     TEST_ASSERT_FALSE_MESSAGE (drain.failed, "server recv failed");
     TEST_ASSERT_FALSE_MESSAGE (drain.mismatch, "bytes out of order or corrupted");
-    TEST_ASSERT_EQUAL_UINT64 (total_bytes, pump.completed);
-    TEST_ASSERT_EQUAL_UINT64 (total_bytes, drain.received.load ());
+    TEST_ASSERT_TRUE_MESSAGE (pump.completed == total_bytes, verdict);
+    TEST_ASSERT_TRUE_MESSAGE (drain.received.load () == total_bytes, verdict);
 
     boost::system::error_code ignored;
     if (websocket)
