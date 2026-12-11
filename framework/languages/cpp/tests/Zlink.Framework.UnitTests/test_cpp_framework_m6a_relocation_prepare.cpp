@@ -115,9 +115,9 @@ void verify_relocation_prepare_failed_reply_resolves_promptly_with_identity_fenc
     }
     assert (claim && claim->records.size () == 1);
     const auto &record = (*claim->records.front ());
-    const auto control =
-      protocol::decode_relocation_control (protocol::message_bytes (record.parts ().front ()));
-    const auto *decoded_prepare = std::get_if<protocol::relocation_prepare_t> (&control);
+    assert (record.relocation_control);
+    const auto *decoded_prepare =
+      std::get_if<protocol::relocation_prepare_t> (record.relocation_control.get ());
     assert (decoded_prepare && *decoded_prepare == prepare);
 
     assert (target.reply_relocation_failed (
@@ -254,9 +254,9 @@ void verify_prepare_does_not_replay_on_selected_route ()
               target.mailbox ().try_claim (mesh::service_mailbox_domain_t::infrastructure, 1, 4096);
         }
         assert (claim && claim->records.size () == 1);
-        assert (std::get<protocol::relocation_prepare_t> (protocol::decode_relocation_control (
-                  protocol::message_bytes (claim->records.front ()->parts ().front ())))
-                == prepare);
+        const auto &record = *claim->records.front ();
+        assert (record.relocation_control);
+        assert (std::get<protocol::relocation_prepare_t> (*record.relocation_control) == prepare);
         return claim;
     };
     auto first = receive ();
