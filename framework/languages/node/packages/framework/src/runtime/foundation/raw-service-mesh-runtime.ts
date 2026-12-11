@@ -28,7 +28,6 @@ import { copyPayloadBytes } from '../../contracts/Common/payload-slab';
 import { RequestResult, SubmitResult, isZLinkBackendResultError } from '../backend/runtime-values';
 import { disconnectSocketPeer } from '../backend/socket-peer-disconnect';
 import { enumWireRejectReason } from '../protocol/service_wire_codec.generated';
-import { SERVICE_WIRE_PREFIX_SIZE } from './service-wire-binary-primitives';
 import {
   OperationRegistry,
   OperationTimeoutError,
@@ -1456,8 +1455,7 @@ export class RawServiceMeshRuntime {
       received.routeGeneration,
       nowMs,
       expected,
-      header.command,
-      received.parts[0]!.subarray(SERVICE_WIRE_PREFIX_SIZE)
+      header.command
     );
     if (result !== 'admitted' && result !== 'notRequired') {
       const detail =
@@ -2070,8 +2068,7 @@ export class RawServiceMeshRuntime {
       readonly securityIdentity?: string;
       readonly lifecycleGeneration?: bigint;
     },
-    command: number = M6aServiceWireCommand.hello,
-    descriptorBytes?: Uint8Array
+    command: number = M6aServiceWireCommand.hello
   ): PeerAdmissionResult {
     const previous = this.topology.admittedPeer(descriptor.nodeRoutingId);
     const topologyConnectionId =
@@ -2085,8 +2082,7 @@ export class RawServiceMeshRuntime {
         this.liveness.recordReceived(admission, nowMs);
         return admission;
       },
-      command,
-      descriptorBytes
+      command
     );
     if (result === 'staleDescriptor') {
       throw new ServiceWireProtocolError(
