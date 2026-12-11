@@ -3166,11 +3166,12 @@ public sealed partial class RelocationBehaviorConformanceTests
                 (uint)RequestResult.Ok,
                 ServiceWireConstants.FrameworkErrorCode.None
             );
+            var rawPayload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([
+                (ReadOnlyMemory<byte>)"stored reply"u8.ToArray(),
+            ]);
             var reply = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([
-                ZLinkServiceWireCodec.EncodeReplyRelay(relay),
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart([
-                    (ReadOnlyMemory<byte>)"stored reply"u8.ToArray(),
-                ]),
+                ZLinkServiceWireCodec.EncodeReplyRelay(relay, rawPayload.Length),
+                rawPayload,
             ]);
             var pending = new ZLinkRelocationReplyRow(
                 committed.RelocationId,

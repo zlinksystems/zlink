@@ -1667,14 +1667,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         $"MeshNode '{targetNodeRid}' is not connected.",
                         ZLinkRetryAdvice.RetryAfterBackoff
                     );
-                var wire = new List<ReadOnlyMemory<byte>>(payload.Count == 0 ? 1 : 2)
-                {
-                    ZLinkServiceWireCodec.EncodeReplyRelay(relay),
-                };
-                if (payload.Count != 0)
-                    wire.Add(
-                        ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(payload)
-                    );
+                var rawPayload = payload.Count == 0
+                    ? null
+                    : ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(payload);
+                var relayHead = ZLinkServiceWireCodec.EncodeReplyRelay(relay, rawPayload?.Length);
+                ReadOnlyMemory<byte>[] wire = rawPayload is null ? [relayHead] : [relayHead, rawPayload];
                 try
                 {
                     await SendRoutedAsync(peer.PhysicalRoutingId, wire, cancellationToken)
@@ -7023,6 +7020,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return wire.RelocationPrepare is not null
                 || wire.RelocationData is not null
                 || wire.RelocationCutover is not null
+                || wire.ReplyRelay is not null
+                || wire.ReplyRelayAck is not null
                 || ZLinkServiceWireCodec.TryProjectRouteAdmission(wire, out _);
         }
         return parts.Count <= MaxInfrastructureControlParts
@@ -7059,9 +7058,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 or ServiceWireConstants.Command.ActorLeft
                 or ServiceWireConstants.Command.RelocationReady
                 or ServiceWireConstants.Command.RelocationFailed
-                or ServiceWireConstants.Command.ReplyRelay
                 or ServiceWireConstants.Command.RelocationState
-                or ServiceWireConstants.Command.ReplyRelayAck
                 or ServiceWireConstants.Command.MessageFollow
                 or ServiceWireConstants.Command.BoundSessionReplaced
                 or ServiceWireConstants.Command.BoundSessionClose
@@ -7136,7 +7133,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     ) =>
         command
             is ServiceWireConstants.Command.Reply
-                or ServiceWireConstants.Command.ReplyRelay
                 // RelocationState carries a direct transfer chunk.
                 or ServiceWireConstants.Command.RelocationState;
 
@@ -7148,7 +7144,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         && command switch
         {
             ServiceWireConstants.Command.Reply => partCount is 1 or 2,
-            ServiceWireConstants.Command.ReplyRelay => partCount is 1 or 2,
             _ => partCount == 1,
         };
 
@@ -7162,8 +7157,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             || command
                 is not (
                     ServiceWireConstants.Command.Reply
-                    or ServiceWireConstants.Command.ReplyRelay
-                )
+                    )
         )
             return true;
         return ZLinkApplicationPayloadEnvelopeCodec.TryDecode(parts[1].AsReadOnlyMemory(), out _);
@@ -7179,8 +7173,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             || command
                 is not (
                     ServiceWireConstants.Command.Reply
-                    or ServiceWireConstants.Command.ReplyRelay
-                )
+                    )
         )
             return true;
         return ZLinkApplicationPayloadEnvelopeCodec.TryDecode(parts[1], out _);
@@ -7200,6 +7193,20 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         if (wire is not null)
         {
+            if (wire.ReplyRelay is { } relay)
+            {
+                if (replyToken is not null || !ZLinkServiceWireCodec.TryProjectReplyRelay(relay, out var record))
+                    return false;
+                ProcessReplyRelay(sourceRid, sourceGeneration, record, parts);
+                return true;
+            }
+            if (wire.ReplyRelayAck is { } relayAck)
+            {
+                if (replyToken is not null)
+                    return false;
+                ProcessReplyRelayAck(sourceRid, sourceGeneration, ZLinkServiceWireCodec.ProjectReplyRelayAck(relayAck));
+                return true;
+            }
             if (wire.RelocationData is { } data)
             {
                 if (replyToken is not null)
@@ -7408,21 +7415,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 && _operations.TryGetValue(violatedReply.Correlation, out var pending)
             )
                 CompleteOperation(pending, violatedReply, Array.Empty<Message>());
-            return true;
-        }
-        if (ZLinkServiceWireCodec.TryDecodeReplyRelayAck(head, out var relayAck, out _))
-        {
-            ProcessReplyRelayAck(sourceRid, sourceGeneration, relayAck);
-            return true;
-        }
-        if (ZLinkServiceWireCodec.TryDecodeReplyRelay(head, out var relay, out _))
-        {
-            if (!IsReplyRelayPayloadAllowed(relay.TerminalResult, parts.Count - 1))
-            {
-                Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
-                return true;
-            }
-            ProcessReplyRelay(sourceRid, sourceGeneration, relay, parts);
             return true;
         }
         if (
@@ -13425,8 +13417,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (receivedParts.Count == 1)
             payload = [];
         else if (
-            !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
-                receivedParts[1],
+            !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(
+                receivedParts[1].AsReadOnlySpan(),
                 out payload
             )
         )
