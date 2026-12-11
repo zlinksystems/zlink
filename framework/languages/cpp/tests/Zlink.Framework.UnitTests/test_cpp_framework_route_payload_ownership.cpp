@@ -2125,6 +2125,66 @@ TEST (RoutePayloadOwnership, NativeBoundSessionWithoutRouteRejectsUnreliablePush
     }));
 }
 
+TEST (RoutePayloadOwnership, BoundSessionUnreliablePushLosingRouteAfterAdmissionIsUnavailable)
+{
+    // 01-submit-and-completion.ko.md section 7: a route lost after submit admission and before
+    // Core admission ends the push with Unavailable. A held reliable push owns the barrier on the
+    // Actor FIFO, so the unreliable push is admitted and queued behind it; the route is retired
+    // before the FIFO may dispatch it.
+    serializer_registry_t serializers;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    const auto observations = observe_bound_session_push (gateway);
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
+                                                         "player", "lost-route-actor", 1);
+    const auto owner = zlink::routing_id_t::from ("owner-node");
+    const auto session_rid = zlink::routing_id_t::from ("lost-route-session");
+    auto gate = std::make_shared<task_completion_source_t<result_t<void>>> ();
+    auto sender_calls = std::make_shared<std::atomic_size_t> (0);
+    auto unreliable_frames = std::make_shared<std::atomic_size_t> (0);
+    auto held_entered = std::make_shared<std::atomic_bool> (false);
+    // The sender is installed before the route so the route records the owner sink whose fence
+    // is re-read at dispatch (make_session_owner_sink).
+    gateway.on_bound_session_send (
+      [gate, sender_calls, unreliable_frames, held_entered] (
+        const actor_ref_t &, std::uint64_t, const detail::stream_header_t &,
+        const zlink::message_t &, std::optional<std::uint8_t> channel) -> task_t<result_t<void>> {
+          const auto index = sender_calls->fetch_add (1);
+          if (channel)
+              ++*unreliable_frames;
+          if (index == 0) {
+              held_entered->store (true);
+              auto terminal = co_await gate->task ();
+              co_return terminal;
+          }
+          co_return result_t<void>::success ();
+      });
+    ASSERT_TRUE (gateway.record_bound_session_route (actor, owner, session_rid, 1, 1, 1, 1));
+
+    auto session = gateway.actor_context (actor).bound_session ();
+    auto held = session.send (std::string ("held")).async ();
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    while (!held_entered->load () && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    ASSERT_TRUE (held_entered->load ());
+
+    auto submission = session.send (std::string ("unreliable")).unreliable (3).async ();
+    EXPECT_FALSE (submission.await_ready ());
+    EXPECT_EQ (sender_calls->load (), 1u);
+
+    ASSERT_TRUE (gateway.retire_bound_session_route (actor, owner, session_rid, 1));
+    EXPECT_TRUE (gate->complete (result_t<result_t<void>>::success (result_t<void>::success ())));
+
+    EXPECT_TRUE (held.result ());
+    const auto result = submission.result ();
+    EXPECT_FALSE (result);
+    EXPECT_TRUE (result.error () && result.error_kind () == framework_error_kind_t::unavailable);
+    EXPECT_EQ (sender_calls->load (), 1u);
+    EXPECT_EQ (unreliable_frames->load (), 0u);
+    test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (2));
+    EXPECT_EQ (count_dropped_pushes (observations->snapshot ()), 0u);
+}
+
 TEST (RoutePayloadOwnership, UnconnectedObjectClientNodeDirectTargetIsNotFound)
 {
     // 02-channel-messaging section 8: an Object Client RID is not a Node
