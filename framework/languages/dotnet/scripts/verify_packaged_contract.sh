@@ -72,6 +72,19 @@ ASSEMBLY_NAMES=(
   Zlink.HttpClient
   Systems.Zlink.Stream.Connector
 )
+TOOL_PACKAGES=(
+  "zlink-location-postgresql-admin|src/Zlink.Framework.Locations.Postgresql.Admin/Zlink.Framework.Locations.Postgresql.Admin.csproj"
+)
+tool_package_ids=()
+tool_projects=()
+tool_package_source_patterns=""
+for tool in "${TOOL_PACKAGES[@]}"; do
+  IFS='|' read -r package_id project <<< "$tool"
+  tool_package_ids+=("$package_id")
+  tool_projects+=("$project")
+  printf -v pattern '      <package pattern="%s" />\n' "$package_id"
+  tool_package_source_patterns+="$pattern"
+done
 packable_projects=()
 # Templates are user projects, outside the Framework package manifest.
 mapfile -t all_projects < <(git -C "$DOTNET_ROOT" ls-files -- '*.csproj' ':(exclude,glob)**/templates/**' \
@@ -96,7 +109,7 @@ for project_path in "${all_projects[@]}"; do
   esac
 done
 mapfile -t packable_projects < <(printf '%s\n' "${packable_projects[@]}" | sort)
-mapfile -t expected_projects < <(printf '%s\n' "${PROJECTS[@]}" "src/Zlink.Framework.Locations.Postgresql.Admin/Zlink.Framework.Locations.Postgresql.Admin.csproj" | sort)
+mapfile -t expected_projects < <(printf '%s\n' "${PROJECTS[@]}" "${tool_projects[@]}" | sort)
 if [[ "$(printf '%s\n' "${packable_projects[@]}")" != "$(printf '%s\n' "${expected_projects[@]}")" ]]; then
   printf 'Packable project manifest differs from the frozen manifest.\nExpected:\n%s\nActual:\n%s\n' \
     "$(printf '%s\n' "${expected_projects[@]}")" \
@@ -113,12 +126,14 @@ for project in "${PROJECTS[@]}"; do
     --property:ZLinkHttpClientDependencyVersion="$VERSION" \
     --nologo >/dev/null
 done
-dotnet pack "$DOTNET_ROOT/src/Zlink.Framework.Locations.Postgresql.Admin/Zlink.Framework.Locations.Postgresql.Admin.csproj" \
-  --configuration Release --output "$PACKAGE_DIR" --property:PackageVersion="$VERSION" --nologo >/dev/null
+for project in "${tool_projects[@]}"; do
+  dotnet pack "$DOTNET_ROOT/$project" \
+    --configuration Release --output "$PACKAGE_DIR" --property:PackageVersion="$VERSION" --nologo >/dev/null
+done
 
 mapfile -t packages < <(find "$PACKAGE_DIR" -maxdepth 1 -type f -name '*.nupkg' ! -name '*.symbols.nupkg' -printf '%f\n' | sort)
-if [[ "${#packages[@]}" -ne "$((${#PACKAGE_IDS[@]} + 1))" ]]; then
-  printf 'Expected %d packages, found %d:\n%s\n' "$((${#PACKAGE_IDS[@]} + 1))" "${#packages[@]}" "${packages[*]}" >&2
+if [[ "${#packages[@]}" -ne "$((${#PACKAGE_IDS[@]} + ${#TOOL_PACKAGES[@]}))" ]]; then
+  printf 'Expected %d packages, found %d:\n%s\n' "$((${#PACKAGE_IDS[@]} + ${#TOOL_PACKAGES[@]}))" "${#packages[@]}" "${packages[*]}" >&2
   exit 1
 fi
 for index in "${!PACKAGE_IDS[@]}"; do
@@ -163,14 +178,16 @@ for index in "${!PACKAGE_IDS[@]}"; do
     "$package_id" "$(sha256sum "$package" | cut -d' ' -f1)" "${expected_assemblies[*]}"
 done
 
-tool_package="$PACKAGE_DIR/zlink-location-postgresql-admin.$VERSION.nupkg"
-[[ -f "$tool_package" ]] || { echo "Missing PostgreSQL admin tool package" >&2; exit 1; }
-unzip -Z1 "$tool_package" | grep -Eq '^tools/[^/]+/any/DotnetToolSettings.xml$' || {
-  echo "PostgreSQL admin package has no .NET tool command metadata." >&2; exit 1;
-}
-unzip -p "$tool_package" '*.nuspec' | grep -Fq '<packageType name="DotnetTool"' || {
-  echo "PostgreSQL admin package is not a .NET tool." >&2; exit 1;
-}
+for package_id in "${tool_package_ids[@]}"; do
+  tool_package="$PACKAGE_DIR/$package_id.$VERSION.nupkg"
+  [[ -f "$tool_package" ]] || { echo "Missing .NET tool package: $package_id" >&2; exit 1; }
+  unzip -Z1 "$tool_package" | grep -Eq '^tools/[^/]+/any/DotnetToolSettings.xml$' || {
+    echo "$package_id has no .NET tool command metadata." >&2; exit 1;
+  }
+  unzip -p "$tool_package" '*.nuspec' | grep -Fq '<packageType name="DotnetTool"' || {
+    echo "$package_id is not a .NET tool." >&2; exit 1;
+  }
+done
 
 cp "$SCRIPT_DIR/PackageContractSnapshot.cs" "$INSPECTOR_DIR/PackageContractSnapshot.cs"
 cat >"$INSPECTOR_DIR/PackageInspector.csproj" <<EOF
@@ -260,7 +277,7 @@ if [[ -n "$SNAPSHOT_OUTPUT" ]]; then
   mkdir -p "$SNAPSHOT_OUTPUT/packages"
   cp "$WORK_DIR/package-snapshots"/*.package.txt "$SNAPSHOT_OUTPUT/packages/"
 else
-  for package_id in "${PACKAGE_IDS[@]}" zlink-location-postgresql-admin; do
+  for package_id in "${PACKAGE_IDS[@]}" "${tool_package_ids[@]}"; do
     expected="$SPEC_PACKAGE_DIR/$package_id.package.txt"
     actual="$WORK_DIR/package-snapshots/$package_id.package.txt"
     [[ -f "$expected" ]] || {
@@ -291,8 +308,7 @@ cat >"$CONSUMER_DIR/NuGet.Config" <<EOF
       <package pattern="Zlink.Framework.Locations.Redis" />
       <package pattern="Zlink.Framework.Locations.Etcd" />
       <package pattern="Zlink.Framework.Locations.Postgresql" />
-      <package pattern="zlink-location-postgresql-admin" />
-      <package pattern="Zlink.HttpClient" />
+${tool_package_source_patterns}      <package pattern="Zlink.HttpClient" />
       <package pattern="Zlink.Stream.Connector" />
     </packageSource>
     <packageSource key="bindings">
