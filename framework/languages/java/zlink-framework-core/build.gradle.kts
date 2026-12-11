@@ -5,7 +5,6 @@ plugins {
     `java-test-fixtures`
     `maven-publish`
     id("com.google.protobuf") version "0.9.4"
-    id("com.gradleup.shadow") version "9.6.1"
 }
 
 protobuf {
@@ -257,28 +256,6 @@ dependencies {
     implementation("org.lz4:lz4-java:1.8.0")
     implementation("org.slf4j:slf4j-api:2.0.16")
     api("com.google.protobuf:protobuf-java:4.30.2")
-    testImplementation("com.google.protobuf:protobuf-java:4.30.2")
-}
-
-shadow {
-    addShadowVariantIntoJavaComponent = false
-}
-
-tasks.shadowJar {
-    configurations = emptyList()
-    excludes.remove("module-info.class")
-    archiveClassifier.set("")
-}
-
-listOf("apiElements", "runtimeElements").forEach { variantName ->
-    configurations.named(variantName) {
-        outgoing.artifacts.clear()
-        outgoing.artifact(tasks.shadowJar)
-    }
-}
-
-tasks.jar {
-    archiveClassifier.set("plain")
 }
 
 // Shared observability contract; the fixture remains outside language source trees.

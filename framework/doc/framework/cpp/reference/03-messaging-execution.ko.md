@@ -150,7 +150,8 @@ co_await publisher
 
 Protobuf generated message는 별도 등록 없이 내장 Protobuf serializer를 사용한다. 이 구성 API는 MessagePack과
 사용자 serializer extension을 등록할 때 사용한다.
-내장 codec과 같은 content type으로 serializer를 등록하면 모든 payload 타입의 내장 codec을 교체한다.
+`application/x-protobuf`에 serializer를 등록하면 내장 Protobuf codec을 교체한다.
+선언한 타입에 맞는 serializer가 없으면 Framework의 JSON codec을 사용한다.
 payload 타입 하나의 serializer만 바꾸려면 다른 content type으로 등록한다.
 
 ```cpp

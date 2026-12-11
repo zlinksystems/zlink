@@ -162,17 +162,6 @@ export function frameworkPayloadContentType(message: Message): string {
   return encodedContentTypes.get(message as object) ?? JSON_CONTENT_TYPE;
 }
 
-export function decodeFrameworkTypedPayloadMessage<T>(
-  message: Message,
-  registry?: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer>,
-  type?: Type<T>,
-  contentType: string = JSON_CONTENT_TYPE,
-  packetName?: string,
-  contractPart: 'payload' | 'reply' = 'payload'
-): T {
-  return decodeFrameworkPayloadMessage(message, registry, type, contentType, packetName, contractPart);
-}
-
 export function decodeFrameworkPayloadMessage<T>(
   message: Message | ZLinkEncodedPayload | Buffer | undefined,
   registry?: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer>,

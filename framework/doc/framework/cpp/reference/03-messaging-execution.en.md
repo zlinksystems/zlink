@@ -156,9 +156,9 @@ subscribers. For messaging aimed at a specific target, use `send_to_channel` or
 
 Protobuf generated messages use the built-in Protobuf serializer without registration. This API
 registers MessagePack and user serializer extensions.
-Registering a serializer with a built-in codec's content type replaces the codec for all
-payload types. To override the serializer for a single payload type, register it with a different
-content type.
+Registering a serializer for `application/x-protobuf` replaces the built-in Protobuf codec.
+The Framework uses its JSON codec as the fallback when no serializer matches the declared type.
+To override the serializer for a single payload type, register it with a different content type.
 
 ```cpp
 app.add_zlink_framework([&](auto &options) {

@@ -274,36 +274,9 @@ grow.
 
 ### 3.1 Registration
 
-A codec is enabled in the framework registration. Register none and the default codec is used.
-
-=== "C#/.NET"
-
-    ```csharp
-    --8<-- "framework/languages/dotnet/samples/Bingo/Server/Api/ApiServerHostFactory.cs:doc-codec-register"
-    ```
-
-=== "C++"
-
-    The Framework uses the built-in Protobuf codec for generated Protobuf message types
-    without registration. Register MessagePack and custom serializers in the host configuration.
-
-=== "Java"
-
-    ```java
-    --8<-- "framework/languages/java/samples/java/Bingo/Server/Api/src/main/java/systems/zlink/samples/bingo/server/api/ApiServerApplication.java:doc-codec-register"
-    ```
-
-=== "Kotlin"
-
-    ```kotlin
-    --8<-- "framework/languages/java/samples/kotlin/Bingo/Server/Api/src/main/kotlin/systems/zlink/samples/kotlin/bingo/server/api/ApiServerApplication.kt:doc-codec-register"
-    ```
-
-=== "Node/TypeScript"
-
-    ```typescript
-    --8<-- "framework/languages/node/samples/Bingo.Ts/Server/Api/bingo-api-module.ts:doc-codec-register"
-    ```
+The Framework uses its built-in Protobuf codec for generated Protobuf message types.
+Other payload types use JSON when no registered serializer matches. Register MessagePack
+and custom serializers in the host configuration.
 
 A payload has to be a DTO the codec can serialize. When the root or an element type is abstract
 or an interface, it is a configuration error unless a codec is named explicitly.
@@ -315,15 +288,13 @@ serializer and register it under a content type. A serializer is responsible onl
 between business objects and bytes; deciding the packet name and selecting the codec stay with
 the Framework.
 
-**More than one match for a single payload type is a configuration error.** Keep exactly one
-fallback serializer that accepts every type with no type condition, and add as many
-type-conditioned serializers as you need as long as they do not overlap.
+When multiple serializers match the declared payload type, the last registered match wins.
+A payload type with no matching serializer uses JSON.
 
 ### 3.3 When to Name One Explicitly
 
-Registering a codec explicitly is a choice you make only when you need it. Register the Protobuf
-codec and define DTOs in `.proto` when packet size and encoding cost have to come down, as in a
-real-time game. Everything else uses the default.
+Define DTOs in `.proto` to use the built-in Protobuf codec. Register a serializer explicitly
+when you need a format other than JSON or Protobuf.
 
 ## 4. The Handler Kinds of Spots and Actors
 

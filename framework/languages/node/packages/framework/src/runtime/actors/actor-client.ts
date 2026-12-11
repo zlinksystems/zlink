@@ -1,4 +1,4 @@
-import { isRequestReplyType } from '../messaging/request-call-arguments';
+import { resolveRequestCallArguments } from '../messaging/request-call-arguments';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
@@ -710,9 +710,7 @@ class DefaultZLinkActorRequestCall implements ZLinkActorRequestCall {
     replyTypeOrSignal?: Type<TReply> | AbortSignal,
     abortSignal?: AbortSignal
   ): ZLinkRequest<TReply> {
-    const hasReplyType = isRequestReplyType(replyTypeOrSignal);
-    const replyType = hasReplyType ? replyTypeOrSignal : undefined;
-    const signal = hasReplyType ? abortSignal : replyTypeOrSignal;
+    const { replyType, signal } = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
     this.rejectSelfActorRequest();
     return createZLinkRequest((onAdmitted) => this.execute('async', replyType, signal, onAdmitted));
   }
@@ -723,9 +721,7 @@ class DefaultZLinkActorRequestCall implements ZLinkActorRequestCall {
     replyTypeOrSignal?: Type<TReply> | AbortSignal,
     abortSignal?: AbortSignal
   ): Promise<TReply> {
-    const hasReplyType = isRequestReplyType(replyTypeOrSignal);
-    const replyType = hasReplyType ? replyTypeOrSignal : undefined;
-    const signal = hasReplyType ? abortSignal : replyTypeOrSignal;
+    const { replyType, signal } = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
     this.rejectSelfActorRequest();
     const turn = requireZLinkYieldTurn(this.turn);
     const pending = mapZLinkRequestReply(this.execute('yield', replyType, signal));

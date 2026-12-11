@@ -363,7 +363,7 @@ public sealed class ContractSurfaceCoverage
         Assert.NotNull(codec.GetMethod(nameof(ZLinkProtobufCodec.Encode)));
         Assert.NotNull(codec.GetMethod(nameof(ZLinkProtobufCodec.Decode)));
         Assert.Contains(typeof(IZlinkStreamPayloadCodec), codec.GetInterfaces());
-        Assert.Contains(typeof(IZlinkStreamCodecRegistration), codec.GetInterfaces());
+        Assert.DoesNotContain(typeof(IZlinkStreamCodecRegistration), codec.GetInterfaces());
         Assert.DoesNotContain(typeof(Zlink.Framework.Contracts.Codecs.IZLinkCodecExtension), codec.GetInterfaces());
     }
 
@@ -475,7 +475,6 @@ public sealed class ContractSurfaceCoverage
             .Where(declaration =>
                 declaration.AssemblyName is not null
                 && exactInterfaceAssemblyNames.Contains(declaration.AssemblyName)
-                && declaration.QualifiedOwner != BuiltInProtobufCodecIdentity
             )
             .ToArray();
         var sourceByKey = sourceDeclarations
@@ -834,7 +833,6 @@ public sealed class ContractSurfaceCoverage
             .ToHashSet(StringComparer.Ordinal);
         var missingOwners = packageTypes
             .Where(type => serverAssemblyNames.Contains(type.AssemblyName))
-            .Where(static type => type.Identity != BuiltInProtobufCodecIdentity)
             .Where(type => !documentedTypeOwners.Contains(type.Identity))
             .Select(static type => type.Identity)
             .Order(StringComparer.Ordinal)
@@ -1153,7 +1151,6 @@ public sealed class ContractSurfaceCoverage
     private static readonly IReadOnlyDictionary<string, string> ExpectedNamespaceOverrides =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["11-serialization.ko.md|ZLinkProtobufCodec"] = "Zlink.Framework.Codecs.Protobuf",
             ["01-common-runtime.ko.md|ZLinkMessage"] = "Zlink.Framework.Contracts.Messaging",
             ["01-common-runtime.ko.md|ZLinkMessageMetadata"] = "Zlink.Framework.Contracts.Streams",
             ["01-common-runtime.ko.md|IZLinkWorkerCall`1"] = "Zlink.Framework.Contracts.Workers",
@@ -1241,9 +1238,6 @@ public sealed class ContractSurfaceCoverage
                 "Zlink.Framework.Codecs.Protobuf",
             ["11-serialization.ko.md|ZLinkMessagePackCodec"] = "Zlink.Framework.Codecs.MessagePack",
         };
-
-    private const string BuiltInProtobufCodecIdentity =
-        "Zlink.Framework::Zlink.Framework.Codecs.ZLinkProtobufCodec";
 
     private static bool ContainsDeclaration(
         IReadOnlyDictionary<string, ContractDeclaration[]> declarations,

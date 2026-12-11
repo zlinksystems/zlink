@@ -230,25 +230,26 @@ int main ()
     }
     catch (const fw::framework_exception_t &error) {
         const auto origin = fw::detail::failure_origin (error);
-        replacement_rejected = unmatched_serializer.content_type () == "application/json"
-                               && error.kind () == fw::framework_error_kind_t::protocol_error
+        replacement_rejected = error.kind () == fw::framework_error_kind_t::protocol_error
                                && origin == fw::detail::failure_origin_t::payload_encode;
         if (replacement_rejected) {
             std::cout << "Unmatched Protobuf serialization rejects with protocol_error and payload_encode\n";
         } else {
-            std::cerr << "Unmatched Protobuf serialization used " << unmatched_serializer.content_type ()
-                      << ", error kind " << static_cast<int> (error.kind ()) << ", failure origin "
+            std::cerr << "Unmatched Protobuf serialization failed with error kind "
+                      << static_cast<int> (error.kind ()) << ", failure origin "
                       << static_cast<int> (origin) << '\n';
         }
     }
-    const auto cached_content_type =
-      replacement_serializers.get<google::protobuf::StringValue> ().content_type ();
-    const bool cached_selection_replaced = cached_content_type == "application/json";
-    if (cached_selection_replaced) {
-        std::cout << "Previously resolved Protobuf type falls back to JSON after replacement\n";
-    } else {
-        std::cerr << "Previously resolved Protobuf type still selects " << cached_content_type
-                  << " after replacement\n";
+    bool cached_selection_replaced = false;
+    try {
+        (void) replacement_serializers.get<google::protobuf::StringValue> ().serialize (
+          google::protobuf::StringValue{});
+        std::cerr << "Previously resolved Protobuf type still serializes after replacement\n";
+    }
+    catch (const fw::framework_exception_t &error) {
+        cached_selection_replaced =
+          error.kind () == fw::framework_error_kind_t::protocol_error
+          && fw::detail::failure_origin (error) == fw::detail::failure_origin_t::payload_encode;
     }
     if (!marker_serialize_rejected || !marker_deserialize_rejected || !replacement_rejected
         || !cached_selection_replaced)

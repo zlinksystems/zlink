@@ -42,8 +42,6 @@ module systems.zlink.framework {
             zlink.framework.spring.boot.starter;
     exports systems.zlink.framework.runtime.internal.metrics to
             zlink.framework.spring.boot.starter;
-    exports systems.zlink.framework.runtime.internal.messaging to
-            zlink.framework.codec.protobuf;
     exports systems.zlink.framework.runtime.internal.codecs to
             zlink.framework.codec.protobuf;
     exports systems.zlink.framework.runtime.messaging to

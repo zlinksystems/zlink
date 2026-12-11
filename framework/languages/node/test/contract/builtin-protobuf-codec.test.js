@@ -73,6 +73,40 @@ test('payload codec round-trips generated protobuf payload and reply parts witho
   }
 });
 
+test('decoded protobuf byte fields own exactly their bytes after the input is released', () => {
+  const type = protobuf.parse(`
+    syntax = "proto3";
+    message Nested { bytes data = 1; }
+    message BytesProbe {
+      bytes data = 1;
+      Nested nested = 2;
+      repeated bytes repeated = 3;
+      map<string, bytes> mapped = 4;
+    }
+  `).root.lookupType('BytesProbe');
+  const wire = type.encode({
+    data: [1, 2], nested: { data: [3] }, repeated: [[4, 5, 6]], mapped: { key: [7] }
+  }).finish();
+  const receiveStorage = Buffer.alloc(wire.length + 32, 0xff);
+  const input = receiveStorage.subarray(16, 16 + wire.length);
+  input.set(wire);
+  const message = ZLinkBufferMessage.fromOwned(input);
+
+  const decoded = payloadCodec.decodeFrameworkPayloadMessage(
+    message, registry, type.ctor, 'application/x-protobuf'
+  );
+  assert.ok(decoded instanceof type.ctor);
+  const fields = [decoded.data, decoded.nested.data, decoded.repeated[0], decoded.mapped.key];
+  assert.deepEqual(fields.map((field) => field.buffer === receiveStorage.buffer), [false, false, false, false]);
+  assert.deepEqual(fields.map((field) => field.buffer.byteLength), [2, 1, 3, 1]);
+  assert.deepEqual(fields.map((field) => field.byteOffset), [0, 0, 0, 0]);
+  decoded.data[0] = 9;
+  assert.deepEqual([...input], [...wire]);
+  message.close();
+  input.fill(0);
+  assert.deepEqual(fields.map((field) => [...field]), [[9, 2], [3], [4, 5, 6], [7]]);
+});
+
 test('protobufjs reflection Type declarations resolve their generated message constructor', () => {
   const encoded = payloadCodec.encodeFrameworkPayload(
     Probe.create({ text: 'reflection', number: 1 }),

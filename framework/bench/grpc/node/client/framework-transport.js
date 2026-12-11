@@ -7,7 +7,7 @@ const { NestFactory } = require('@nestjs/core');
 const { ZLinkModule, ZLINK_ROUTE_CLIENT, zlinkFramework } = require('@zlink-systems/nestjs');
 
 const contract = require('../shared/framework-bench-contract');
-const { createBenchPayload } = require('../shared/framework-protobuf');
+const { BenchPayload, createBenchPayload } = require('../shared/framework-protobuf');
 const gamePayload = require('../shared/game-payload');
 const header = require('../shared/bench-metric-header');
 
@@ -64,7 +64,7 @@ async function createFrameworkTransport(options) {
             createBenchPayload(body)
           )
           .timeout(options.requestTimeoutMs)
-          .submit();
+          .submit(BenchPayload);
         return { admitted: request.admitted, reply: request.then((reply) => toBuffer(reply.body)) };
       };
   const send = jsonBody

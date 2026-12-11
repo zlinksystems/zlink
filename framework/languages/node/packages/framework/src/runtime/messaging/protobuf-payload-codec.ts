@@ -40,9 +40,30 @@ export const frameworkProtobufMessageSerializer: ZLinkMessageSerializer = {
       throw new TypeError('The declared payload type is not a protobufjs generated message class.');
     }
     const bytes = payload.view();
-    return protobufType.decode(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)) as T;
+    const decoded = protobufType.decode(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+    return ownDecodedBytes(decoded, bytes.buffer) as T;
   }
 };
+
+// protobufjs may return views of the reader buffer for bytes fields. Keep the
+// decoded message shape and copy only the ranges that still borrow the input.
+function ownDecodedBytes(value: unknown, input: ArrayBufferLike): unknown {
+  if (value instanceof Uint8Array) {
+    if (value.buffer !== input) return value;
+    const owned = Buffer.allocUnsafeSlow(value.byteLength);
+    owned.set(value);
+    return owned;
+  }
+  if (value !== null && typeof value === 'object') {
+    const fields = value as Record<string, unknown>;
+    for (const name of Object.getOwnPropertyNames(fields)) {
+      const field = fields[name];
+      const owned = ownDecodedBytes(field, input);
+      if (!Object.is(owned, field)) fields[name] = owned;
+    }
+  }
+  return value;
+}
 
 export function isProtobufjsGeneratedMessageType(type: Type): boolean {
   return protobufMessageTypeFromDeclaredType(type) !== undefined;

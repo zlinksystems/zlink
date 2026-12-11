@@ -1,4 +1,3 @@
-import type { Type } from '../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation } from '../foundation/operation-registry';
 import { waitRequestReply } from '../messaging/request-deadline';
@@ -287,20 +286,18 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
   requestToSpotAddress<TReply = unknown>(
     spotId: RoutingId,
     request: unknown,
-    call: ZLinkSpotAddressCallOptions,
-    replyType?: Type<TReply>
+    call: ZLinkSpotAddressCallOptions<TReply>
   ): Promise<TReply> {
     return runWithOutboundFlow(
       this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
-      () => this.requestToSpotAddressScoped(spotId, request, call, replyType)
+      () => this.requestToSpotAddressScoped(spotId, request, call)
     );
   }
 
   private async requestToSpotAddressScoped<TReply = unknown>(
     spotId: RoutingId,
     request: unknown,
-    call: ZLinkSpotAddressCallOptions,
-    replyType?: Type<TReply>
+    call: ZLinkSpotAddressCallOptions<TReply>
   ): Promise<TReply> {
     const timeoutMs = call.timeoutMs ?? this.options.defaultRequestTimeoutMs;
     return this.requests.request(timeoutMs, call.signal, async (requestOperation) => {
@@ -326,8 +323,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
                 request,
                 call,
                 deadline,
-                resolution,
-                replyType
+                resolution
               );
             }
             this.validateExisting(existing, call);
@@ -336,8 +332,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
               request,
               call,
               existing,
-              deadline,
-              replyType
+              deadline
             );
           } catch (error) {
             if (
@@ -384,10 +379,9 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
   private async requestToExistingSpot<TReply>(
     spotId: RoutingId,
     request: unknown,
-    call: ZLinkSpotAddressCallOptions,
+    call: ZLinkSpotAddressCallOptions<TReply>,
     existing: ZLinkSpotRouteTarget,
-    deadline: ZLinkSpotAddressDeadline,
-    replyType?: Type<TReply>
+    deadline: ZLinkSpotAddressDeadline
   ): Promise<TReply> {
     this.traceInstanceAddress(
       ZLinkMessageFlowOutcome.Sent,
@@ -406,7 +400,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
         request,
         {
           instanceSpot: call.instanceSpot,
-          replyType,
+          replyType: call.replyType,
           timeoutMs: deadline.requireRemaining(),
           deadlineMs: deadline.deadlineMs,
           signal: deadline.signal,
@@ -437,10 +431,9 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
   private async requestToMissingInstance<TReply>(
     spotId: RoutingId,
     request: unknown,
-    call: ZLinkSpotAddressCallOptions,
+    call: ZLinkSpotAddressCallOptions<TReply>,
     deadline: ZLinkSpotAddressDeadline,
-    current?: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute,
-    replyType?: Type<TReply>
+    current?: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute
   ): Promise<TReply> {
     if (!call.instanceSpot) {
       throw createInternalFrameworkException(
@@ -543,7 +536,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
           );
           throw error;
         }
-        const reply = decodeChannelReply<TReply>(completion.parts, this.options.codecs, replyType, packetName);
+        const reply = decodeChannelReply<TReply>(completion.parts, this.options.codecs, call.replyType, packetName);
         this.traceInstanceAddress(
           ZLinkMessageFlowOutcome.ReplyReceived,
           ZLinkDispatchMessageKind.Request,
@@ -651,10 +644,10 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     }
   }
 
-  private reactivationCall(
+  private reactivationCall<TCall extends ZLinkSpotAddressCallOptions>(
     route: ZLinkInstanceReactivationRoute,
-    call: ZLinkSpotAddressCallOptions
-  ): ZLinkSpotAddressCallOptions {
+    call: TCall
+  ): TCall {
     this.validateExisting(route, call);
     return { ...call, initialMeshName: route.meshName, instanceSpotType: route.stableType };
   }

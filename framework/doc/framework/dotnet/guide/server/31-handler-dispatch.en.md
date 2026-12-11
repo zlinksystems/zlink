@@ -188,11 +188,8 @@ grow.
 
 ### 3.1 Registration
 
-A codec is enabled in the framework registration. Register none and the default codec is used.
-
-```csharp
---8<-- "framework/languages/dotnet/samples/Bingo/Server/Api/ApiServerHostFactory.cs:doc-codec-register"
-```
+The Framework uses its built-in Protobuf codec for generated `Google.Protobuf.IMessage`
+types. Register MessagePack and custom serializers in the host configuration.
 
 A payload has to be a DTO the codec can serialize. When the root or an element type is abstract
 or an interface, it is a configuration error unless a codec is named explicitly.

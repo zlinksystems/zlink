@@ -34,9 +34,6 @@ public static class ApiServerHostFactory
             );
             options.ConfigureDispatch().Diagnostics.SetLevel(configuration.DiagnosticsLevel);
             options.AddHandlersFromAssemblyOf(typeof(ApiServerHostFactory));
-            // --8<-- [start:doc-codec-register]
-            // Every payload this process sends is encoded with Protobuf instead of the default codec.
-            // --8<-- [end:doc-codec-register]
             options
                 .AddRouteMesh(SampleNames.PlayMeshName)
                 .SetRoutingIdPrefix("api")

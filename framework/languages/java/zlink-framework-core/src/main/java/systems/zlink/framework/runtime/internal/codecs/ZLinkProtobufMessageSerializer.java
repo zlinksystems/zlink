@@ -57,7 +57,7 @@ public final class ZLinkProtobufMessageSerializer
                         + valueTypeName(value));
     }
 
-    private static String valueTypeName(Object value) {
+    public static String valueTypeName(Object value) {
         return value == null ? "null" : value.getClass().getName();
     }
 

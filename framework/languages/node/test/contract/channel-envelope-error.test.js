@@ -316,7 +316,7 @@ test('typed framework payload decode returns the requested DTO type after schema
 
   const message = Message.from(Buffer.from('{"required":7}'));
   try {
-    const decoded = payloadCodec.decodeFrameworkTypedPayloadMessage(
+    const decoded = payloadCodec.decodeFrameworkPayloadMessage(
       message,
       undefined,
       ContractDto,
@@ -353,7 +353,7 @@ test('typed framework-json-v1 schema consumes every shared golden vector', () =>
   for (const vector of fixture.valid) {
     const message = Message.from(Buffer.from(vector.jsonUtf8));
     try {
-      const decoded = payloadCodec.decodeFrameworkTypedPayloadMessage(
+      const decoded = payloadCodec.decodeFrameworkPayloadMessage(
         message,
         undefined,
         GoldenPayload
@@ -371,7 +371,7 @@ test('typed framework-json-v1 schema consumes every shared golden vector', () =>
     const message = Message.from(Buffer.from(vector.jsonUtf8));
     try {
       assert.throws(
-        () => payloadCodec.decodeFrameworkTypedPayloadMessage(message, undefined, GoldenPayload),
+        () => payloadCodec.decodeFrameworkPayloadMessage(message, undefined, GoldenPayload),
         /PayloadDecodeFailed/,
         vector.name
       );
@@ -396,7 +396,7 @@ test('typed server payload decode requires enum names and rejects ordinal repres
   const valid = Message.from(Buffer.from('{"reasonId":"profile"}'));
   try {
     assert.equal(
-      payloadCodec.decodeFrameworkTypedPayloadMessage(valid, undefined, ProfileReportReq).reasonId,
+      payloadCodec.decodeFrameworkPayloadMessage(valid, undefined, ProfileReportReq).reasonId,
       'profile'
     );
   } finally {
@@ -407,7 +407,7 @@ test('typed server payload decode requires enum names and rejects ordinal repres
     const message = Message.from(Buffer.from(JSON.stringify({ reasonId })));
     try {
       assert.throws(
-        () => payloadCodec.decodeFrameworkTypedPayloadMessage(message, undefined, ProfileReportReq),
+        () => payloadCodec.decodeFrameworkPayloadMessage(message, undefined, ProfileReportReq),
         /PayloadDecodeFailed/
       );
     } finally {
@@ -525,7 +525,7 @@ test('packet JSON contracts are validated and frozen when the packet class is de
   const message = Message.from(Buffer.from('"Closed"'));
   try {
     assert.throws(
-      () => payloadCodec.decodeFrameworkTypedPayloadMessage(message, undefined, FrozenPacket),
+      () => payloadCodec.decodeFrameworkPayloadMessage(message, undefined, FrozenPacket),
       /PayloadDecodeFailed/
     );
   } finally {

@@ -53,7 +53,7 @@ import {
   streamCodecContentType,
   ZLinkStreamMessageKind
 } from '../streams/protocol';
-import { decodeFrameworkTypedPayloadMessage } from '../messaging/payload-codec';
+import { decodeFrameworkPayloadMessage } from '../messaging/payload-codec';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
 import type { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 import type { ZLinkSerialWorkOptions } from '../execution/serial-execution-queue';
@@ -365,7 +365,7 @@ export class ZLinkSpotActorPacketDispatch {
     header: ReturnType<typeof decodeStreamHeader>
   ): (messageType?: Type) => unknown {
     return (messageType) =>
-      decodeFrameworkTypedPayloadMessage(
+      decodeFrameworkPayloadMessage(
         message,
         this.options.messageSerializers,
         messageType,

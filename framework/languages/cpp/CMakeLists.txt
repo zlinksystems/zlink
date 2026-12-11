@@ -876,7 +876,7 @@ set(ZLINK_FRAMEWORK_CPP_PACKAGE_DEPENDENCY_PREFIX_PATH
 foreach(dependency_dir IN ITEMS
     "${redis++_DIR}" "${hiredis_DIR}" "${libuv_DIR}"
     "${opentelemetry-cpp_DIR}" "${nlohmann_json_DIR}" "${Protobuf_DIR}"
-    "${protobuf_DIR}" "${gRPC_DIR}" "${zlink_udp_issuer_DIR}")
+    "${protobuf_DIR}" "${gRPC_DIR}")
   if(dependency_dir)
     list(APPEND ZLINK_FRAMEWORK_CPP_PACKAGE_DEPENDENCY_PREFIX_PATH
       "${dependency_dir}")
@@ -1015,13 +1015,6 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK
     endif()
     install(FILES "$<TARGET_FILE:zlink::udp_issuer>"
       DESTINATION "${_zlink_issuer_destination}" COMPONENT Framework)
-    if(NOT ZLINK_FRAMEWORK_CPP_SHARED AND zlink_udp_issuer_DIR)
-      zlink_framework_cpp_stage_dependency_config("${zlink_udp_issuer_DIR}")
-      if(WIN32)
-        install(FILES "$<TARGET_LINKER_FILE:zlink::udp_issuer>"
-          DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Framework)
-      endif()
-    endif()
   endif()
 endif()
 if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
@@ -1097,12 +1090,6 @@ if(NOT ZLINK_FRAMEWORK_CPP_SHARED)
     "unset(_zlink_saved_module_path)")
   string(CONCAT ZLINK_HTTP_CLIENT_CONFIG_IMPLEMENTATION_DEPENDENCIES
     "${ZLINK_HTTP_CLIENT_EXPORT_OPENSSL_DEPENDENCY}")
-  if(TARGET zlink::udp_issuer)
-    string(APPEND ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES
-      "\nif(NOT TARGET zlink::udp_issuer)\n"
-      "  find_dependency(zlink_udp_issuer CONFIG)\n"
-      "endif()\n")
-  endif()
 endif()
 if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
   install(FILES "${CMAKE_CURRENT_LIST_DIR}/cmake/Findlz4.cmake"

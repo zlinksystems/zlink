@@ -7,9 +7,7 @@ using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.Codecs;
 
-internal sealed class ZLinkProtobufCodec
-    : IZlinkStreamPayloadCodec,
-        IZlinkStreamCodecRegistration
+internal sealed class ZLinkProtobufCodec : IZlinkStreamPayloadCodec
 {
     private static readonly ConcurrentDictionary<Type, Func<IMessage>> Factories = new();
 
@@ -23,10 +21,6 @@ internal sealed class ZLinkProtobufCodec
         typeof(IMessage).IsAssignableFrom(declaredType);
 
     internal static ZLinkProtobufCodec Default { get; } = new();
-
-    string IZlinkStreamCodecRegistration.ContentType => CodecContentType;
-
-    ZlinkStreamCodec IZlinkStreamCodecRegistration.Codec => ZlinkStreamCodec.Protobuf;
 
     public ZlinkStreamEncodedPayload Encode<TPayload>(TPayload payload)
     {

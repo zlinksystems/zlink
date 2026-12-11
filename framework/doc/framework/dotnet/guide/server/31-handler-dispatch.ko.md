@@ -175,11 +175,8 @@ Fanout은 이벤트 하나가 아니라 **일치한 구독 handler마다** dispa
 
 ### 3.1 등록
 
-codec은 framework 등록에서 활성화한다. 등록하지 않으면 기본 codec을 사용한다.
-
-```csharp
---8<-- "framework/languages/dotnet/samples/Bingo/Server/Api/ApiServerHostFactory.cs:doc-codec-register"
-```
+Framework는 생성된 `Google.Protobuf.IMessage` 타입에 내장 Protobuf codec을 사용한다.
+MessagePack과 사용자 serializer는 host의 구성에서 등록한다.
 
 payload는 codec이 직렬화할 수 있는 DTO여야 한다. root나 요소 타입이 abstract·interface면
 명시 codec 없이는 설정 오류가 난다.

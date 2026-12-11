@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkCodecSelectionConformanceTest {
+    private static final String PROTOBUF = "application/x-protobuf";
     private static final ZLinkMessageSerializer JSON = new TaggedSerializer("json");
 
     @Test
@@ -61,10 +62,8 @@ final class ZLinkCodecSelectionConformanceTest {
             List<String> normalizedEntries = registration.serializers().keySet().stream().toList();
             assertBuiltInCodecOrder(registration);
             assertEquals(
-                    List.of(scenario.path("expected").asText()),
-                    normalizedEntries.stream()
-                            .filter(contentType -> !contentType.equals("application/x-protobuf"))
-                            .toList(),
+                    List.of(PROTOBUF, scenario.path("expected").asText()),
+                    normalizedEntries,
                     scenario.path("name").asText());
         }
     }
@@ -85,9 +84,9 @@ final class ZLinkCodecSelectionConformanceTest {
         List<String> entries = registration.serializers().keySet().stream().toList();
         assertBuiltInCodecOrder(registration);
 
-        assertEquals(
-                scenario.path("finalEntryCount").asInt(),
-                entries.size() - 1);
+        assertEquals(1, scenario.path("finalEntryCount").asInt());
+        assertEquals(List.of(PROTOBUF, "application/x-base"), entries);
+        assertSame(ZLinkProtobufMessageSerializer.INSTANCE, registration.serializers().get(PROTOBUF));
         int selected = scenario.path("selectedRegistrationIndex").asInt();
         assertSame(
                 registrations.get(selected),
@@ -98,7 +97,7 @@ final class ZLinkCodecSelectionConformanceTest {
     private static void assertBuiltInCodecOrder(ZLinkCodecRegistration registration) {
         List<String> entries = registration.serializers().keySet().stream().toList();
         assertFalse(entries.isEmpty());
-        assertEquals("application/x-protobuf", entries.get(0));
+        assertEquals(PROTOBUF, entries.get(0));
     }
 
     @Test
