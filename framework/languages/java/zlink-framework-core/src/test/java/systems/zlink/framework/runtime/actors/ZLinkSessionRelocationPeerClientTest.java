@@ -77,7 +77,7 @@ final class ZLinkSessionRelocationPeerClientTest {
         ZLinkInternalMeshNode node =
                 proxy(
                         (method, arguments) -> {
-                            assertEquals("requestSessionRelocationSeal", method);
+                            assertEquals("sealSessionRelocation", method);
                             submissions.incrementAndGet();
                             return CompletableFuture.failedFuture(rejection);
                         });
@@ -102,7 +102,7 @@ final class ZLinkSessionRelocationPeerClientTest {
         ZLinkInternalMeshNode node =
                 proxy(
                         (method, arguments) -> {
-                            assertEquals("requestSessionRelocationSeal", method);
+                            assertEquals("sealSessionRelocation", method);
                             assertEquals(
                                     seal, codec.decodeSessionRelocationSeal((byte[]) arguments[1]));
                             var echoed =

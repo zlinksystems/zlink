@@ -26,6 +26,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** Owns operation correlation, request deadlines, and terminal-once completion. */
@@ -558,6 +559,14 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         return complete(entry, value);
     }
 
+    /** Validates a one-way terminal against the pending operation before claiming it. */
+    public <T> boolean completeMatching(
+            UUID id, T value, Predicate<CompletableFuture<?>> matches) {
+        @SuppressWarnings("unchecked")
+        Entry<T> entry = (Entry<T>) pending.get(Objects.requireNonNull(id, "id"));
+        return entry != null && matches.test(entry.completion) && complete(entry, value);
+    }
+
     private <T> boolean complete(Entry<T> entry, T value) {
         if (entry == null || take(entry) == null) return false;
         entry.completeWithValue(value);
@@ -1016,7 +1025,7 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         private Consumer<? super T> discardResult;
         private Function<Throwable, Throwable> failureMapper;
 
-        private Operation(boolean cancellable, UUID id) {
+        protected Operation(boolean cancellable, UUID id) {
             this(cancellable, id, null);
         }
 

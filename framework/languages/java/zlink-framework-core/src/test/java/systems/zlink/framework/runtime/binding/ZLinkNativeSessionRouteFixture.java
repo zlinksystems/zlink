@@ -74,7 +74,7 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
                         11,
                         true);
         try (var message = Message.from("first-push")) {
-            target.sendBoundSession(binding, List.of(message))
+            target.sendBoundSession(binding, List.of(message), -1)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
             return received.get(5, TimeUnit.SECONDS);

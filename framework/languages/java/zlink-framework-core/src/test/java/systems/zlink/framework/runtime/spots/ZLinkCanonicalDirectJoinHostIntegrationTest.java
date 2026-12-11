@@ -2579,7 +2579,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                             }
                                             yield delivered;
                                         }
-                                        case "requestSessionRelocationSeal" -> {
+                                        case "sealSessionRelocation" -> {
                                             var seal =
                                                     codec.decodeSessionRelocationSeal(
                                                             (byte[]) arguments[1]);

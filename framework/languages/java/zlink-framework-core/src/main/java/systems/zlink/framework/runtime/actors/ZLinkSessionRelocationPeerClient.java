@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.actors;
 
-import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
@@ -39,18 +38,10 @@ public final class ZLinkSessionRelocationPeerClient {
                     new IllegalArgumentException(
                             "Session relocation seal deadline must be positive"));
         }
-        return node.requestSessionRelocationSeal(
+        return node.sealSessionRelocation(
                         command.session().nodeRid(),
                         codec.encodeSessionRelocationSeal(command),
                         deadline)
-                .thenApply(codec::decodeSessionRelocationSealed)
-                .thenApply(
-                        sealedAck -> {
-                            if (!sealedAck.echoes(command)) {
-                                throw new ZLinkConfigurationException(
-                                        "command 43 differs from command 42");
-                            }
-                            return sealedAck;
-                        });
+                .thenApply(codec::decodeSessionRelocationSealed);
     }
 }

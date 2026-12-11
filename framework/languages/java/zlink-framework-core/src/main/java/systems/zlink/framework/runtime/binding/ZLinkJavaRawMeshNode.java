@@ -4729,64 +4729,55 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     @Override
-    public CompletionStage<byte[]> requestSessionRelocationSeal(
+    public CompletionStage<byte[]> sealSessionRelocation(
             RoutingId sessionOwnerNodeRid, byte[] command42, Duration timeout) {
         Objects.requireNonNull(sessionOwnerNodeRid, "sessionOwnerNodeRid");
         byte[] record = Objects.requireNonNull(command42, "command42").clone();
         Objects.requireNonNull(timeout, "timeout");
         var command = statefulWire.decodeSessionRelocationSeal(record);
         var session = command.session();
-        if (!sessionFenceCurrent(
-                session.nodeRid(),
-                session.nodeGeneration(),
-                session.ownerId(),
-                session.ownerLeaseGeneration())) return unconfirmedSessionFence();
-        if (sessionOwnerNodeRid.equals(routingId)) {
-            var handler = sessionRelocationSealHandler;
-            if (handler == null) {
-                return CompletableFuture.failedFuture(
-                        new IllegalStateException(
-                                "local Session relocation seal handler is unavailable"));
-            }
-            var terminal =
-                    ZLinkExecutionSubmission.orTimeout(
-                            new CompletableFuture<byte[]>(),
-                            timeout.toNanos(),
-                            TimeUnit.NANOSECONDS);
-            handler.handle(routingId, command)
-                    .whenComplete(
-                            (reply, failure) -> {
-                                if (failure != null) {
-                                    terminal.completeExceptionally(failure);
-                                } else if (reply != null) {
-                                    terminal.complete(reply);
-                                }
-                            });
-            return terminal.exceptionally(
-                            failure -> {
-                                if (failure instanceof TimeoutException) {
-                                    throw new ZLinkFrameworkException(
-                                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                                            "Session relocation seal was not answered");
-                                }
-                                throw new CompletionException(failure);
-                            })
-                    .thenApply(
-                            reply -> {
-                                statefulWire.decodeSessionRelocationSealed(reply);
-                                return reply.clone();
-                            });
+        if (!sessionOwnerNodeRid.equals(session.nodeRid())
+                || !sessionFenceCurrent(
+                        session.nodeRid(),
+                        session.nodeGeneration(),
+                        session.ownerId(),
+                        session.ownerLeaseGeneration())) {
+            return unconfirmedSessionFence();
         }
-        return requestApplication(sessionOwnerNodeRid, List.of(record), timeout, null)
-                .thenApply(
-                        reply -> {
-                            if (reply.size() != 1) {
-                                throw new IllegalArgumentException(
-                                        "Session relocation seal reply frame count");
-                            }
-                            statefulWire.decodeSessionRelocationSealed(reply.getFirst());
-                            return reply.getFirst().clone();
-                        });
+        var operation = new SessionSealOperation(command);
+        operations.<byte[]>submitTerminal(
+                operation.id(),
+                timeout,
+                terminal -> {
+                    var submission = sessionOwnerNodeRid.equals(routingId)
+                            ? answerSessionRelocationSeal(routingId, command)
+                            : sendApplication(sessionOwnerNodeRid, List.of(record));
+                    submission.whenComplete(
+                            (ignored, failure) -> {
+                                if (failure != null) terminal.accept(null, requestFailure(failure));
+                            });
+                    return submission;
+                },
+                ignored -> {},
+                operation);
+        return operation;
+    }
+
+    private static final class SessionSealOperation
+            extends ZLinkServiceOperationRegistry.Operation<byte[]> {
+        private static final byte[] DOMAIN = "session-relocation-seal".getBytes(StandardCharsets.UTF_8);
+        private final ZLinkServiceM6BWireCodec.SessionRelocationSeal command;
+
+        SessionSealOperation(ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
+            super(true, key(command.relocation(), command.actor().actor().actorId()));
+            this.command = command;
+        }
+
+        static UUID key(ZLinkServiceM6BWireCodec.RelocationIdentity relocation, String actorId) {
+            byte[] actor = actorId.getBytes(StandardCharsets.UTF_8);
+            return UUID.nameUUIDFromBytes(ByteBuffer.allocate(DOMAIN.length + 2 * Long.BYTES + actor.length)
+                    .put(DOMAIN).putLong(relocation.high()).putLong(relocation.low()).put(actor).array());
+        }
     }
 
     @Override
@@ -5426,7 +5417,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     CompletionStage<Void> sendBoundSession(
-            ZLinkJavaRawSpotNode.ActorSessionBinding binding, List<Message> parts) {
+            ZLinkJavaRawSpotNode.ActorSessionBinding binding, List<Message> parts, int channel) {
         if (!sessionOwnerRouteReady(
                 binding.sessionOwnerNodeRid(), binding.sessionOwnerNodeGeneration())) {
             return CompletableFuture.failedFuture(
@@ -5440,11 +5431,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                         binding.targetNodeGeneration(),
                                         binding.authorityOwnerGeneration(),
                                         binding.actorOwnerLeaseGeneration()),
-                                binding.bindingGeneration()),
+                                binding.bindingGeneration(), channel),
                         parts);
-        CompletionStage<Void> submission =
-                port.send(requireStarted(), binding.sessionOwnerNodeRid(), frames);
-        return submission;
+        return sendApplication(binding.sessionOwnerNodeRid(), frames);
     }
 
     /**
@@ -6289,7 +6278,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         return switch (record.getCommandCase()) {
             case NODE_REQUEST, CHANNEL_REQUEST, SPOT_REQUEST, ACTOR_REQUEST, ACTOR_LOOKUP,
                     ACTOR_JOIN, BOUND_SESSION_BIND, BOUND_SESSION_CLOSE, USER_SPOT_CREATE,
-                    USER_SPOT_CLOSE, ACTOR_CREATE, RELOCATION_PREPARE, SESSION_RELOCATION_SEAL -> true;
+                    USER_SPOT_CLOSE, ACTOR_CREATE, RELOCATION_PREPARE -> true;
             case INSTANCE_SPOT -> record.getInstanceSpot().getOperationKind()
                     == ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST;
             default -> false;
@@ -6412,7 +6401,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 return;
             }
             if (command == ServiceWireConstants.COMMAND_SESSION_RELOCATION_SEAL) {
-                dispatchSessionRelocationSeal(inbound, record.wireRecord.getSessionRelocationSeal());
+                dispatchSessionRelocationSeal(inbound.source(), wireRecord.getSessionRelocationSeal());
+                return;
+            }
+            if (command == ServiceWireConstants.COMMAND_SESSION_RELOCATION_SEALED) {
+                acceptSessionRelocationSealed(
+                        inbound.source(), statefulWire.projectSessionRelocationSealed(
+                                wireRecord.getSessionRelocationSealed()), frames.getFirst());
                 return;
             }
             if (command == ServiceWireConstants.COMMAND_BOUND_SESSION_CLOSE) {
@@ -7167,54 +7162,54 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     private void dispatchSessionRelocationSeal(
-            ZLinkJavaRawServicePort.Inbound inbound, ServiceWireV1.SessionRelocationSeal body) {
+            RoutingId source, ServiceWireV1.SessionRelocationSeal body) {
+        answerSessionRelocationSeal(source, statefulWire.projectSessionRelocationSeal(body))
+                .whenComplete(
+                        (ignored, failure) -> {
+                            if (failure != null) {
+                                ZLinkTelemetryOwner.log(
+                                        telemetryHost, LOGGER, Level.WARNING,
+                                        () -> "session-seal-handler-failed source=" + source,
+                                        unwrap(failure));
+                            }
+                        });
+    }
+
+    private CompletionStage<Void> answerSessionRelocationSeal(
+            RoutingId source, ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
         var handler = sessionRelocationSealHandler;
-        if (handler == null) return;
-        var command = statefulWire.projectSessionRelocationSeal(body);
-        CompletionStage<byte[]> completion;
-        try {
-            completion =
-                    Objects.requireNonNull(
-                            handler.handle(inbound.source(), command),
-                            "Session relocation seal handler returned null");
-        } catch (RuntimeException failure) {
-            completion = CompletableFuture.failedFuture(failure);
+        if (handler == null) {
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException("Session relocation seal handler is unavailable"));
         }
-        completion.whenComplete(
-                (ack, failure) -> {
-                    if (failure != null) {
-                        Throwable cause = unwrap(failure);
-                        ZLinkTelemetryOwner.log(
-                                telemetryHost,
-                                LOGGER,
-                                Level.WARNING,
-                                () ->
-                                        "session-seal-handler-failed source="
-                                                + inbound.source()
-                                                + " request="
-                                                + inbound.requestSequence()
-                                                + " error="
-                                                + cause.getClass().getSimpleName()
-                                                + ": "
-                                                + cause.getMessage(),
-                                null);
-                        return;
-                    }
-                    if (ack == null) {
-                        // The Session owner chose not to answer (Session-Actor binding §8.3).
-                        return;
-                    }
-                    try {
-                        statefulWire.decodeSessionRelocationSealed(ack);
-                        port.reply(
-                                requireStarted(),
-                                inbound.source(),
-                                inbound.requestSequence(),
-                                List.of(ack));
-                    } catch (RuntimeException invalid) {
-                        // Invalid ACKs never cross the infrastructure boundary.
-                    }
-                });
+        CompletionStage<byte[]> result;
+        try {
+            result = Objects.requireNonNull(handler.handle(source, command), "Session seal result");
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+        return result.thenCompose(
+                        ack -> {
+                            if (ack == null) {
+                                return CompletableFuture.completedFuture(null);
+                            }
+                            var sealed = statefulWire.decodeSessionRelocationSealed(ack);
+                            if (source.equals(routingId)) {
+                                acceptSessionRelocationSealed(routingId, sealed, ack.clone());
+                                return CompletableFuture.completedFuture(null);
+                            }
+                            return sendApplication(source, List.of(ack));
+                        });
+    }
+
+    private void acceptSessionRelocationSealed(
+            RoutingId source, ZLinkServiceM6BWireCodec.SessionRelocationSealed sealed, byte[] frame) {
+        var key = SessionSealOperation.key(sealed.relocation(), sealed.actor().actor().actorId());
+        operations.completeMatching(
+                key, frame,
+                pending -> pending instanceof SessionSealOperation operation
+                        && source.equals(operation.command.session().nodeRid())
+                        && sealed.echoes(operation.command));
     }
 
     private boolean dispatchSpot(
@@ -8646,10 +8641,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private void dispatchBoundSessionSend(
             ZLinkJavaRawServicePort.Inbound inbound, ServiceWireV1.BoundSessionSend body,
             long sourceLifecycle) {
-        if (body.hasChannel()) {
-            observeProtocolError(inbound);
-            return;
-        }
         try {
             var send = ZLinkRouteMeshApplicationWire.boundSession(body);
             var payload = ZLinkRouteMeshApplicationWire.application(body.getPayloadDescriptor(), inbound.payloadBuffer());

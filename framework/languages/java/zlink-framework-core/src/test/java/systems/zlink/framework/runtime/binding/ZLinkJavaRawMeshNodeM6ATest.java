@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -1581,7 +1582,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
 
             var sealed =
                     codec.decodeSessionRelocationSealed(
-                            source.requestSessionRelocationSeal(
+                            source.sealSessionRelocation(
                                             sessionOwnerRid,
                                             codec.encodeSessionRelocationSeal(seal),
                                             Duration.ofSeconds(2))
@@ -1592,6 +1593,94 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             assertEquals(seal.session(), sealed.session());
             assertEquals(0, applicationDispatches.get());
         }
+    }
+
+    @Test
+    void generatedOneWaySessionSealPairsWithFirstSealedResult() throws Exception {
+        String fixture = "session-relocation-barrier-v2.json";
+        byte[] seal = canonicalCommand(fixture, ServiceWireConstants.COMMAND_SESSION_RELOCATION_SEAL);
+        byte[] sealed = canonicalCommand(fixture, ServiceWireConstants.COMMAND_SESSION_RELOCATION_SEALED);
+        var codec = new ZLinkServiceM6BWireCodec();
+        var sessionOwner = codec.decodeSessionRelocationSeal(seal).session().nodeRid();
+        RoutingId localRid = RoutingId.from("seal-requester");
+        String endpoint = "inproc://golden-session-seal-" + System.nanoTime();
+        try (var context = Zlink.createContext();
+                var peerPort = new ZLinkJavaRawServicePort(context)) {
+            var port = new ZLinkJavaRawServicePort(context);
+            var router = port.openRouter(localRid, true);
+            var topology = new ZLinkServiceTopologyRegistry(descriptor(localRid), port.stateLane());
+            try (var node = ZLinkJavaRawMeshNodeTesting.create(
+                    "mesh", port, router, descriptor(localRid), topology, java.util.Map.of(),
+                    Runnable::run)) {
+                var peer = peerPort.openRouter(sessionOwner);
+                peerPort.ensureReceivePollerRegistered(peer);
+                peer.options().probe(true);
+                router.bind(endpoint);
+                peer.connect(endpoint);
+                var wire = new ZLinkServiceM6AWireCodec();
+                for (int command : new int[] {
+                        ServiceWireConstants.COMMAND_HELLO, ServiceWireConstants.COMMAND_ADMIT}) {
+                    peerPort.send(peer, localRid, List.of(wire.encodeAdmission(command, descriptor(sessionOwner))))
+                            .toCompletableFuture().get(2, TimeUnit.SECONDS);
+                    node.dispatch(receiveDecodeRecord(port, router));
+                }
+                assertEquals(1, node.status().admittedPeerCount());
+
+                var completion = node.sealSessionRelocation(sessionOwner, seal, Duration.ofSeconds(2))
+                        .toCompletableFuture();
+                AtomicInteger completions = new AtomicInteger();
+                var observed = completion.whenComplete((result, failure) -> completions.incrementAndGet());
+                try (var outgoing = receiveSealCommand(peerPort, peer)) {
+                    assertArrayEquals(seal, outgoing.frames().getFirst());
+                    assertEquals(1, node.operationRegistry().pendingCount());
+                    var invalidFence = ServiceWireV1.ServiceRecord.parseFrom(sealed).toBuilder();
+                    invalidFence.getSessionRelocationSealedBuilder().setBindingGeneration(7);
+                    sendOneWaySealResult(peerPort, peer, localRid, node, port, router,
+                            invalidFence.build().toByteArray());
+                    assertEquals(1, node.operationRegistry().pendingCount(),
+                            "a changed binding fence cannot claim the participant");
+                    assertFalse(completion.isDone());
+
+                    sendOneWaySealResult(peerPort, peer, localRid, node, port, router, sealed);
+                    assertEquals(0, node.operationRegistry().pendingCount());
+                    sendOneWaySealResult(peerPort, peer, localRid, node, port, router, sealed);
+                    var changedResult = ServiceWireV1.ServiceRecord.parseFrom(sealed).toBuilder();
+                    changedResult.getSessionRelocationSealedBuilder().setSealResult(
+                            ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT);
+                    sendOneWaySealResult(peerPort, peer, localRid, node, port, router,
+                            changedResult.build().toByteArray());
+
+                    assertArrayEquals(sealed, observed.get(2, TimeUnit.SECONDS));
+                    assertEquals(1, completions.get());
+                    assertEquals(0, node.operationRegistry().pendingCount());
+                    assertNull(outgoing.requestSequence());
+                }
+            }
+        }
+    }
+
+    private static ZLinkJavaRawServicePort.Inbound receiveSealCommand(
+            ZLinkJavaRawServicePort peerPort, RouterSocket peer) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos();
+        do {
+            var record = receiveDecodeRecord(peerPort, peer);
+            if (ZLinkJavaRawMeshNodeTesting.observedCommand(record.frames().getFirst())
+                    == ServiceWireConstants.COMMAND_SESSION_RELOCATION_SEAL) {
+                return record;
+            }
+            record.close();
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("command 42 did not reach the peer");
+    }
+
+    private static void sendOneWaySealResult(
+            ZLinkJavaRawServicePort peerPort, RouterSocket peer, RoutingId localRid,
+            ZLinkJavaRawMeshNode node, ZLinkJavaRawServicePort port, RouterSocket router,
+            byte[] frame) throws Exception {
+        peerPort.send(peer, localRid, List.of(frame)).toCompletableFuture().get(2, TimeUnit.SECONDS);
+        var inbound = receiveDecodeRecord(port, router);
+        assertNull(inbound.requestSequence());
+        node.dispatch(inbound);
     }
 
     @Test

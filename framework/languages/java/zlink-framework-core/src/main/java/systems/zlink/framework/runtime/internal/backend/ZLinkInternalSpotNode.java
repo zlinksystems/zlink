@@ -379,6 +379,11 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
         }
     }
 
+    default CompletionStage<Void> sendRemoteActorBoundSession(
+            ZLinkBackendActorRef actor, List<Message> parts, int channel) {
+        return sendRemoteActorBoundSession(actor, parts);
+    }
+
     void replyActorNoBind(
             ZLinkBackendActorRef actor,
             RoutingId sourceNodeRid,
