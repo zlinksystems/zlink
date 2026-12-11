@@ -1,5 +1,6 @@
 import { logs, SeverityNumber } from '@opentelemetry/api-logs';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
+import { Reader, Type as ProtobufReflectionType } from 'protobufjs/light';
 import { ZLinkEncodedPayload } from '../../contracts/Common/ZLinkEncodedPayload';
 import type { Type } from '../../contracts/Common/CoreTypes';
 import type { ZLinkMessageSerializer } from '../../contracts/Codecs/ZLinkMessageSerializer';
@@ -57,9 +58,14 @@ export const frameworkProtobufMessageSerializer: ZLinkMessageSerializer = {
     const bytes = payload.view();
     const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const cached = protobufTypes.get(protobufType);
-    if (cached === true) {
-      // pbjs static modules have no reflection metadata. BufferReader takes
-      // wire slices through Buffer.slice, which delegates to this view's subarray.
+    if (
+      cached === true ||
+      Reader.discardUnknown === false ||
+      (cached === undefined && !(protobufType.$type instanceof ProtobufReflectionType))
+    ) {
+      // Static modules have no field schema and another protobufjs installation
+      // controls its own unknown-field policy. Retained unknown fields also have
+      // no schema path. BufferReader takes all of these ranges through subarray.
       input.subarray = copyWireSlice;
       return protobufType.decode(input) as T;
     }

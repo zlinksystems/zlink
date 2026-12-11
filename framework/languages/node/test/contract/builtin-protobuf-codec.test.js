@@ -205,6 +205,34 @@ test('Reflection Types from a second protobufjs installation are recognized stru
   assert.equal(decoded.text, 'second-copy');
 });
 
+test('preserved unknown protobuf fields own their wire bytes across protobufjs installations', () => {
+  const otherProtobuf = require('../../node_modules/protobufjs-alt');
+  for (const library of [protobuf, otherProtobuf]) {
+    const reflection = library.parse(`
+      syntax = "proto3";
+      message Nested { uint32 id = 1; }
+      message Probe { Nested nested = 1; }
+    `).root.lookupType('Probe');
+    const input = Buffer.alloc(6);
+    input.set([0x0a, 0x04, 0x08, 0x01, 0x10, 0x07]);
+    const message = ZLinkBufferMessage.fromOwned(input);
+    const discardUnknown = library.Reader.discardUnknown;
+    let decoded;
+    try {
+      library.Reader.discardUnknown = false;
+      decoded = payloadCodec.decodeFrameworkPayloadMessage(message, registry, reflection.ctor, 'application/x-protobuf');
+    } finally {
+      library.Reader.discardUnknown = discardUnknown;
+      message.close();
+    }
+    input.fill(0);
+    const unknown = decoded.nested.$unknowns[0];
+    assert.deepEqual([...unknown], [0x10, 0x07]);
+    assert.equal(unknown.buffer.byteLength, 2);
+    assert.equal(unknown.byteOffset, 0);
+  }
+});
+
 function createPbjsFixture(t) {
   const directory = fs.mkdtempSync(path.join(__dirname, '../../node_modules/.protobufjs-pbjs-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
