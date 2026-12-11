@@ -741,7 +741,9 @@ Entry Spot ID는 Framework가 Object Server MeshNode lifecycle마다
 Entry Spot은 같은 diagnostic prefix를 사용하되 각각 별도의 UUID v4를 생성한다. 같은 lifecycle에서는 같은
 Entry Spot ID를 유지하고 replacement lifecycle에서는 새 Entry Spot ID를 발급한다. MeshNode descriptor가 그 Entry
 Spot ID와 lifecycle generation의 관계를 게시하며 Actor placement와 Entry Spot join은 이 mapping을
-사용한다. Spot ID 문자열을 parsing하여 node 관계를 추론하지 않는다.
+사용한다. Spot ID 문자열을 parsing하여 node 관계를 추론하지 않는다. Entry Spot을 target으로 하는 route fence의
+object generation과 authority owner generation에는 그 Entry Spot을 게시한 MeshNode descriptor의 lifecycle
+generation을 넣으며, 값 범위는 [lifecycle generation](02-glossary.ko.md#lifecycle-generation)의 발급 범위를 따른다.
 
 Entry Spot ID는 Framework가 lifecycle마다 새 UUID v4로 발급하므로 Store에서 충돌을 판정하지 않는다
 ([Transport RID와 Spot ID 정책 §6.3](../02-channel-transport/04-network-listener-identity.ko.md#63-entry-spot-id)). Caller가 User·Instance Spot ID로
