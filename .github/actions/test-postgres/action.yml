@@ -1,11 +1,27 @@
 name: Start test PostgreSQL
-description: Starts PostgreSQL 18 on a Docker-chosen loopback port and exports its test connection.
+description: >-
+  Starts PostgreSQL 18 on a Docker-chosen loopback port and exports ZLINK_POSTGRESQL_CONNECTION_STRING
+  and ZLINK_TEST_POSTGRES_CONTAINER. The connection-format input selects an Npgsql string (.NET)
+  or a libpq key/value string (C++). With require-tests set, ZLINK_REQUIRE_PG=1 makes the
+  PostgreSQL tests fail instead of skipping when no connection is available. The caller removes
+  the container with the test-postgres-cleanup action.
+
+inputs:
+  connection-format:
+    description: npgsql or libpq
+    default: npgsql
+  require-tests:
+    description: Export ZLINK_REQUIRE_PG=1
+    default: "false"
 
 runs:
   using: composite
   steps:
     - name: Start PostgreSQL
       shell: bash
+      env:
+        CONNECTION_FORMAT: ${{ inputs.connection-format }}
+        REQUIRE_TESTS: ${{ inputs.require-tests }}
       run: |
         set -euo pipefail
         name="zlink-test-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${RANDOM}"
@@ -15,7 +31,14 @@ runs:
         port="$(docker port "${name}" 5432/tcp | head -1 | sed 's/.*://')"
         for _ in $(seq 1 60); do
           if docker exec "${name}" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
-            echo "ZLINK_POSTGRESQL_CONNECTION_STRING=Host=127.0.0.1;Port=${port};Username=postgres;Password=postgres;SSL Mode=Disable" >> "${GITHUB_ENV}"
+            if [ "${CONNECTION_FORMAT}" = "libpq" ]; then
+              echo "ZLINK_POSTGRESQL_CONNECTION_STRING=host=127.0.0.1 port=${port} user=postgres password=postgres dbname=postgres sslmode=disable" >> "${GITHUB_ENV}"
+            else
+              echo "ZLINK_POSTGRESQL_CONNECTION_STRING=Host=127.0.0.1;Port=${port};Username=postgres;Password=postgres;SSL Mode=Disable" >> "${GITHUB_ENV}"
+            fi
+            if [ "${REQUIRE_TESTS}" = "true" ]; then
+              echo "ZLINK_REQUIRE_PG=1" >> "${GITHUB_ENV}"
+            fi
             exit 0
           fi
           sleep 1

@@ -6,7 +6,9 @@
 #include <gtest/gtest.h>
 #include <libpq-fe.h>
 
+#include <cstdlib>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 
 namespace zlink::framework::test::postgresql_test
@@ -16,6 +18,21 @@ using postgresql::postgresql_location_options_t;
 
 using sql_result_t = std::unique_ptr<PGresult, decltype (&PQclear)>;
 using sql_connection_t = std::unique_ptr<PGconn, decltype (&PQfinish)>;
+
+// The connection string of the test server, or nullptr when none is configured.
+// CI sets ZLINK_REQUIRE_PG=1 with its server; then a missing connection throws, so the
+// calling test fails instead of skipping and a green job proves the tests ran.
+inline const char *test_connection_string ()
+{
+    const auto *connection = std::getenv ("ZLINK_POSTGRESQL_CONNECTION_STRING");
+    if (connection && *connection)
+        return connection;
+    const auto *required = std::getenv ("ZLINK_REQUIRE_PG");
+    if (required && std::string_view (required) == "1")
+        throw std::runtime_error (
+          "ZLINK_REQUIRE_PG=1 but ZLINK_POSTGRESQL_CONNECTION_STRING is not set");
+    return nullptr;
+}
 
 class database_t
 {

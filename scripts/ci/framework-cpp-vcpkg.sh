@@ -58,6 +58,7 @@ case "${1:-}" in
       bash scripts/ci/vcpkg-install.sh \
       --x-manifest-root=framework/languages/cpp \
       --x-feature=etcd \
+      --x-feature=postgresql \
       --triplet="${ZLINK_VCPKG_TRIPLET}" \
       --overlay-triplets="${VCPKG_OVERLAY_TRIPLETS}" \
       --host-triplet="${ZLINK_VCPKG_HOST_TRIPLET}" \

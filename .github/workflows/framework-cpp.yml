@@ -303,6 +303,15 @@ jobs:
         if: ${{ !inputs.skip_tests }}
         uses: ./.github/actions/test-redis
 
+      # PostgreSQL-backed tests fail instead of skipping (ZLINK_REQUIRE_PG=1), so a green
+      # job proves the provider compiled and ran against PostgreSQL 18 (#6841).
+      - name: Start PostgreSQL for PostgreSQL-backed tests
+        if: ${{ !inputs.skip_tests }}
+        uses: ./.github/actions/test-postgres
+        with:
+          connection-format: libpq
+          require-tests: "true"
+
       - name: Run Framework C++ unit and contract tests
         continue-on-error: ${{ inputs.warm_cache == true }}
         if: ${{ !inputs.skip_tests }}
@@ -418,6 +427,10 @@ jobs:
         uses: ./.github/actions/test-redis-cleanup
         with:
           job-status: ${{ job.status }}
+
+      - name: Stop PostgreSQL
+        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
+        uses: ./.github/actions/test-postgres-cleanup
 
   framework-cpp-windows:
     name: win-x64 / Framework C++ unit and contract tests

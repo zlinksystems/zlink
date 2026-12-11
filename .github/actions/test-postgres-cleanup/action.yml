@@ -1,0 +1,9 @@
+name: Stop test PostgreSQL
+description: Removes the container started by the test-postgres action.
+runs:
+  using: composite
+  steps:
+    - name: Remove PostgreSQL container
+      if: always()
+      shell: bash
+      run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"

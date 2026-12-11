@@ -49,7 +49,7 @@ held_response_store_t<Store> hold_commit (database_t &db, response_loss_t loss)
 
 std::shared_ptr<database_t> database ()
 {
-    const auto *connection = std::getenv ("ZLINK_POSTGRESQL_CONNECTION_STRING");
+    const auto *connection = test_connection_string ();
     return connection ? std::make_shared<database_t> (connection) : nullptr;
 }
 

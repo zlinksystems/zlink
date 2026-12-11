@@ -81,8 +81,7 @@ class LocationStoreCounters : public testing::TestWithParam<provider_t>
                 GTEST_SKIP () << "Set ZLINK_ETCD_ENDPOINTS and ZLINK_ETCD_NAMESPACE";
             case provider_t::postgresql:
 #if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
-                if (const auto *connection = std::getenv ("ZLINK_POSTGRESQL_CONNECTION_STRING");
-                    connection && *connection) {
+                if (const auto *connection = test::postgresql_test::test_connection_string ()) {
                     postgres_db = std::make_unique<test::postgresql_test::database_t> (connection);
                     store = std::make_unique<postgresql::postgresql_location_store_t> (
                       postgres_db->options);
