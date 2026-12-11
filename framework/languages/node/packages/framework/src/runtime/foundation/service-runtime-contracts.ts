@@ -83,7 +83,8 @@ export const OperationKind = Object.freeze({
   StreamClose: 11,
   InstanceSpotRequest: 12,
   UserSpotCreate: 13,
-  UserSpotClose: 14
+  UserSpotClose: 14,
+  ActorCreate: 15
 } as const);
 
 export function operationRequiresReply(operationKind: number): boolean {

@@ -1,18 +1,18 @@
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
-import { ZLinkSpotKind, zlinkSpotKindToWire } from '../../contracts';
 import type { ZLinkLocationOwnerToken } from '../../contracts/Locations';
 import { SHA256_DIGEST_BYTES } from './actor-join-recovery-codec';
 import { crc32c } from './service-relocation-runtime';
 import { SERVICE_WIRE_TEXT8_MAX_BYTES } from './service-wire-binary-primitives';
 import { BOUNDS } from '../protocol/generated/service_wire_validator.generated';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
-// Durable ZLAU layout: Location runtime §3.4 and the shared authority payload goldens.
-const SPOT_AUTHORITY_OBJECT_KIND = 2;
-const AuthorityOperation = { steady: 0, coldActivation: 1, closing: 3 } as const;
-const UserSpotAuthorityState = { ready: 1, invalidated: 3 } as const;
-const InstanceAuthorityState = { coldActivating: 1, ready: 2, closing: 3, invalidated: 4 } as const;
-const USER_SPOT_WIRE_KIND = zlinkSpotKindToWire(ZLinkSpotKind.User);
-const INSTANCE_SPOT_WIRE_KIND = zlinkSpotKindToWire(ZLinkSpotKind.Instance);
+import { Zlau } from '../protocol/generated/zlau-enums.generated';
+const {
+  objectKind: AuthorityObjectKind,
+  operationKind: AuthorityOperation,
+  spotKind: SpotKind,
+  userSpotState: UserSpotAuthorityState,
+  instanceSpotState: InstanceAuthorityState
+} = Zlau;
 const AUTHORITY_TEXT16_MAX_BYTES = 0xffff;
 
 const AUTHORITY_MAGIC = Buffer.from([0x5a, 0x4c, 0x41, 0x55]);
@@ -72,13 +72,13 @@ export function encodeServiceUserSpotAuthorityPayload(
   value: ServiceUserSpotAuthorityPayload
 ): Buffer {
   const spot = conditional(
-    USER_SPOT_WIRE_KIND,
+    SpotKind.user,
     concat(rid(value.spotId, 'spotId'), text8(value.stableType, 'stableType'), Buffer.of(UserSpotAuthorityState.ready))
   );
-  const object = conditional(SPOT_AUTHORITY_OBJECT_KIND, spot);
+  const object = conditional(AuthorityObjectKind.spot, spot);
   const body = concat(
     Buffer.of(value.state === 'creating' ? AuthorityOperation.coldActivation
-      : value.state === 'closing' ? AuthorityOperation.closing : AuthorityOperation.steady),
+      : value.state === 'closing' ? AuthorityOperation.close : AuthorityOperation.steady),
     object,
     text8(value.ownerId, 'ownerId'),
     u64(value.ownerLeaseGeneration, 'ownerLeaseGeneration'),
@@ -109,8 +109,8 @@ export function encodeServiceInstanceAuthorityPayload(
     InstanceAuthorityState[value.state],
     instanceBody
   );
-  const spot = conditional(INSTANCE_SPOT_WIRE_KIND, instance);
-  const object = conditional(SPOT_AUTHORITY_OBJECT_KIND, spot);
+  const spot = conditional(SpotKind.instance, instance);
+  const object = conditional(AuthorityObjectKind.spot, spot);
   const activationRecovery =
     value.activationRecovery === undefined
       ? conditional32(0, Buffer.alloc(0))
@@ -132,7 +132,7 @@ export function encodeServiceInstanceAuthorityPayload(
   }
   const body = concat(
     Buffer.of(value.state === 'coldActivating' ? AuthorityOperation.coldActivation
-      : value.state === 'closing' ? AuthorityOperation.closing : AuthorityOperation.steady),
+      : value.state === 'closing' ? AuthorityOperation.close : AuthorityOperation.steady),
     object,
     text8(value.ownerId, 'ownerId'),
     u64(value.ownerLeaseGeneration, 'ownerLeaseGeneration'),
@@ -163,7 +163,7 @@ export function decodeServiceClosingSpotAuthority(
   payload: Uint8Array
 ): ServiceReadySpotAuthority | undefined {
   const decoded = decodeSpotAuthority(payload);
-  return decoded?.operationKind === AuthorityOperation.closing &&
+  return decoded?.operationKind === AuthorityOperation.close &&
     (decoded.kind === 'user_spot' || decoded.state === 'closing')
     ? decoded
     : undefined;
@@ -178,7 +178,7 @@ export function decodeServiceInstanceAuthorityPayload(
     !(
       (decoded.state === 'coldActivating' && decoded.operationKind === AuthorityOperation.coldActivation) ||
       (decoded.state === 'ready' && decoded.operationKind === AuthorityOperation.steady) ||
-      (decoded.state === 'closing' && decoded.operationKind === AuthorityOperation.closing)
+      (decoded.state === 'closing' && decoded.operationKind === AuthorityOperation.close)
     )
   ) {
     return undefined;
@@ -242,7 +242,7 @@ function encodeRewrittenServiceAuthority(
         ? 'ready'
         : decoded.operationKind === AuthorityOperation.coldActivation
           ? 'creating'
-          : decoded.operationKind === AuthorityOperation.closing
+          : decoded.operationKind === AuthorityOperation.close
             ? 'closing'
             : undefined;
     return state === undefined
@@ -281,7 +281,7 @@ export function decodeSpotAuthority(payload: Uint8Array):
     const operationKind = body.u8();
     const objectKind = body.u8();
     const object = body.takeReader(body.u16());
-    if (operationKind > AuthorityOperation.closing || objectKind !== SPOT_AUTHORITY_OBJECT_KIND) return undefined;
+    if (operationKind > AuthorityOperation.close || objectKind !== AuthorityObjectKind.spot) return undefined;
     const spotKind = object.u8();
     const spot = object.takeReader(object.u16());
     if (!object.done) return undefined;
@@ -290,12 +290,12 @@ export function decodeSpotAuthority(payload: Uint8Array):
     let state: number;
     let stableType: string;
     let spotId: string;
-    if (spotKind === USER_SPOT_WIRE_KIND) {
+    if (spotKind === SpotKind.user) {
       kind = 'user_spot';
       spotId = spot.text8();
       stableType = spot.text8();
       state = spot.u8();
-    } else if (spotKind === INSTANCE_SPOT_WIRE_KIND) {
+    } else if (spotKind === SpotKind.instance) {
       kind = 'instance_spot';
       state = spot.u8();
       const instance = spot.takeReader(spot.u16());
@@ -306,8 +306,8 @@ export function decodeSpotAuthority(payload: Uint8Array):
       return undefined;
     }
     if (!spot.done ||
-      (kind === 'instance_spot' ? state < InstanceAuthorityState.coldActivating || state > InstanceAuthorityState.invalidated
-        : state > UserSpotAuthorityState.invalidated)) return undefined;
+      (kind === 'instance_spot' ? state < InstanceAuthorityState.coldActivating || state > InstanceAuthorityState.relocating
+        : state > UserSpotAuthorityState.relocating)) return undefined;
     const ownerId = body.text8();
     const ownerLeaseGeneration = body.nonZeroU64();
     const ownerMeshName = body.text8();
