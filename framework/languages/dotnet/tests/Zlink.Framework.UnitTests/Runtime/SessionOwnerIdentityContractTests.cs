@@ -1,3 +1,5 @@
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Text.Json;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Messaging;
@@ -70,8 +72,8 @@ public sealed class SessionOwnerIdentityContractTests
                 )
             )
         );
-        Assert.Equal(Hex(root.GetProperty("accepted"), "command51Hex"), replaced);
-        var close = ServiceWireCodec.EncodeBoundSessionClose54(
+        Assert.Equal(ExpectedV2(root.GetProperty("accepted"), "command51Hex").ToByteArray(), replaced);
+        var close = ZLinkServiceWireCodec.EncodeBoundSessionClose(
             new ServiceWireCodec.BoundSessionClose54(
                 0,
                 new(ulong.Parse(root.GetProperty("correlation").GetString()!)),
@@ -84,10 +86,9 @@ public sealed class SessionOwnerIdentityContractTests
                     new(sessionRid),
                     new(bindingGeneration)
                 )
-            ),
-            Context
-        )[0];
-        Assert.Equal(Hex(root.GetProperty("accepted"), "command54Hex"), close);
+            )
+        );
+        Assert.Equal(ExpectedV2(root.GetProperty("accepted"), "command54Hex").ToByteArray(), close);
 
         // The Session owner accepts only an exact match with its current values.
         Assert.True(Identifies(local, root.GetProperty("accepted"), "command51Hex"));
@@ -101,6 +102,54 @@ public sealed class SessionOwnerIdentityContractTests
 
     private static byte[] Hex(JsonElement commands, string field) =>
         Convert.FromHexString(commands.GetProperty(field).GetString()!);
+
+    private static Pb.ServiceRecord ExpectedV2(JsonElement commands, string field)
+    {
+        var bytes = Hex(commands, field);
+        if (field == "command51Hex")
+        {
+            var legacy = ServiceWireCodec.DecodeBoundSessionReplaced51(bytes, Context);
+            var actor = legacy.ActorAuthority;
+            return new()
+            {
+                BoundSessionReplaced = new()
+                {
+                    ActorAuthority = new()
+                    {
+                        ActorId = actor.Actor.ActorId.Value,
+                        ActorObjectGeneration = actor.Actor.ObjectGeneration.Value,
+                        TargetNodeRid = ByteString.CopyFrom(actor.TargetNodeRid.Value),
+                        TargetNodeGeneration = actor.TargetNodeGeneration.Value,
+                        ExpectedAuthorityOwnerGeneration = actor.ExpectedAuthorityOwnerGeneration.Value,
+                        ExpectedOwnerLeaseGeneration = actor.ExpectedOwnerLeaseGeneration.Value,
+                    },
+                    RetiredSession = ExpectedFence(legacy.RetiredSession),
+                },
+            };
+        }
+        var close = ServiceWireCodec.DecodeBoundSessionClose54(bytes, Context);
+        return new()
+        {
+            BoundSessionClose = new()
+            {
+                ActorId = close.Actor.ActorId.Value,
+                ActorObjectGeneration = close.Actor.ObjectGeneration.Value,
+                Correlation = close.Correlation.Value,
+                Session = ExpectedFence(close.Session),
+            },
+        };
+    }
+
+    private static Pb.RetiredBoundSessionRouteFence ExpectedFence(ServiceWireCodec.RetiredBoundSessionRouteFence fence) =>
+        new()
+        {
+            SessionOwnerNodeRid = ByteString.CopyFrom(fence.SessionOwnerNodeRid.Value),
+            SessionOwnerNodeGeneration = fence.SessionOwnerNodeGeneration.Value,
+            SessionOwnerId = fence.SessionOwnerId.Value,
+            SessionOwnerLeaseGeneration = fence.SessionOwnerLeaseGeneration.Value,
+            SessionRid = ByteString.CopyFrom(fence.SessionRid.Value),
+            RetiredBindingGeneration = fence.RetiredBindingGeneration.Value,
+        };
 
     [Fact]
     public void A_missing_Session_owner_descriptor_travels_as_Unavailable()
@@ -135,7 +184,8 @@ public sealed class SessionOwnerIdentityContractTests
         string field
     )
     {
-        var bytes = Hex(commands, field);
+        var expected = ExpectedV2(commands, field);
+        var bytes = expected.ToByteArray();
         if (field == "command51Hex")
         {
             Assert.True(
@@ -149,7 +199,8 @@ public sealed class SessionOwnerIdentityContractTests
                 retired.SessionOwnerLeaseGeneration
             );
         }
-        var session = ServiceWireCodec.DecodeBoundSessionClose54([bytes], Context).Session;
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, 1, out var wire, out _));
+        var session = ZLinkServiceWireCodec.ProjectBoundSessionClose(wire.BoundSessionClose).Session;
         return local.IdentifiesSessionOwner(
             RoutingId.From(session.SessionOwnerNodeRid.Value),
             session.SessionOwnerNodeGeneration.Value,

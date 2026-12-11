@@ -1095,10 +1095,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         var correlation = request.Correlation.Value;
-        var encoded = ServiceWireCodec.EncodeBoundSessionBind38(
-            request,
-            ServiceWireCodec.DecodeContext.Empty
-        );
+        var encoded = ZLinkServiceWireCodec.EncodeBoundSessionBind(request);
         var target = RoutingId.From(request.Actor.TargetNodeRid.Value);
         if (target == _routingId)
         {
@@ -1107,10 +1104,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             try
             {
                 await AcceptBoundSessionBindAsync(
-                        ServiceWireCodec.DecodeBoundSessionBind38(
-                            encoded,
-                            ServiceWireCodec.DecodeContext.Empty
-                        ),
+                        request,
                         _routingId,
                         _lifecycleGeneration,
                         (result, _, rejectionMessage) =>
@@ -1161,7 +1155,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 target,
                 request.Actor.TargetNodeGeneration.Value,
                 ZLinkRawRouterServicePort.CreateMessages(
-                    encoded,
+                    new[] { encoded },
                     static frame => Message.From(frame)
                 ),
                 _deadlineTimeProvider.GetTimestamp(),
@@ -1180,18 +1174,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             .ConfigureAwait(false);
         try
         {
-            var context = ServiceWireCodec.DecodeContext.Empty with
-            {
-                OriginalOperationKind =
-                    request.Binding is ServiceWireCodec.BoundSessionBindingTransitionCase0
-                        ? ServiceWireCodec.MeshOperationKind.StreamBind
-                        : ServiceWireCodec.MeshOperationKind.StreamUnbind,
-            };
-            var reply = ServiceWireCodec.DecodeReply20(
-                replyParts.Select(part => part.ToArray()).ToArray(),
-                context
-            );
-            if (reply.Correlation.Value != correlation)
+            if (replyParts.Count != 1
+                || !ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(replyParts[0].AsReadOnlySpan(),
+                    ZLinkServiceWireCodec.BoundSessionOperationKind(request), out var reply)
+                || reply.Correlation.Value != correlation)
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.ProtocolError,
                     "Invalid bound-session bind reply correlation."
@@ -1314,7 +1300,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 nativeReply,
                 new ReadOnlyMemory<byte>[]
                 {
-                    ServiceWireCodec.EncodeReply20(
+                    ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
                         new(
                             0,
                             request.Correlation,
@@ -1334,15 +1320,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                 : new ServiceWireCodec.RequestSpecificTailOtherwise(),
                             null
                         ),
-                        ServiceWireCodec.DecodeContext.Empty with
-                        {
-                            OriginalOperationKind =
-                                request.Binding
-                                is ServiceWireCodec.BoundSessionBindingTransitionCase0
-                                    ? ServiceWireCodec.MeshOperationKind.StreamBind
-                                    : ServiceWireCodec.MeshOperationKind.StreamUnbind,
-                        }
-                    )[0],
+                        ZLinkServiceWireCodec.BoundSessionOperationKind(request)
+                    ),
                 }
             );
             if (submitted != SubmitResult.Ok)
@@ -1361,10 +1340,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         var correlation = request.Correlation.Value;
-        var encoded = ServiceWireCodec.EncodeBoundSessionClose54(
-            request,
-            ServiceWireCodec.DecodeContext.Empty
-        );
+        var encoded = ZLinkServiceWireCodec.EncodeBoundSessionClose(request);
         var target = RoutingId.From(request.Session.SessionOwnerNodeRid.Value);
         if (target == _routingId)
         {
@@ -1374,10 +1350,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             try
             {
                 await AcceptBoundSessionCloseAsync(
-                        ServiceWireCodec.DecodeBoundSessionClose54(
-                            encoded,
-                            ServiceWireCodec.DecodeContext.Empty
-                        ),
+                        request,
                         deadline.Token
                     )
                     .AsTask()
@@ -1408,7 +1381,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 target,
                 0,
                 ZLinkRawRouterServicePort.CreateMessages(
-                    encoded,
+                    new[] { encoded },
                     static frame => Message.From(frame)
                 ),
                 _deadlineTimeProvider.GetTimestamp(),
@@ -1420,13 +1393,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             if (
                 replyParts.Count != 1
-                || !ZLinkServiceWireCodec.TryDecodeReply(
-                    replyParts[0].AsReadOnlySpan(),
-                    out var reply,
-                    out _
-                )
-                || reply.Correlation != correlation
-                || reply.Tail.Length != 0
+                || !ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(replyParts[0].AsReadOnlySpan(),
+                    Pb.MeshOperationKind.StreamClose, out var reply)
+                || reply.Correlation.Value != correlation
             )
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.ProtocolError,
@@ -1485,10 +1454,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 nativeReply,
                 new ReadOnlyMemory<byte>[]
                 {
-                    ZLinkServiceWireCodec.EncodeReply(
-                        request.Correlation.Value,
-                        (int)result,
-                        failureCode
+                    ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
+                        new(0, request.Correlation, (ServiceWireCodec.RequestTerminalResult)result,
+                            (ServiceWireCodec.FrameworkErrorCode)failureCode, new ServiceWireCodec.RequestSpecificTailOtherwise(), null),
+                        Pb.MeshOperationKind.StreamClose
                     ),
                 }
             );
@@ -7036,6 +7005,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 || wire.RelocationState is not null
                 || wire.ReplyRelay is not null
                 || wire.ReplyRelayAck is not null
+                || wire.BoundSessionBind is not null
+                || wire.BoundSessionClose is not null
+                || wire.BoundSessionReplaced is not null
+                || wire.MessageFollow is not null
+                || wire.SessionRelocationSeal is not null
+                || wire.SessionRelocationSealed is not null
+                || wire.SessionRelocationRoute is not null
                 || ZLinkServiceWireCodec.TryProjectRouteAdmission(wire, out _);
         }
         return parts.Count <= MaxInfrastructureControlParts
@@ -7069,14 +7045,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 or ServiceWireConstants.Command.LivenessProbe
                 or ServiceWireConstants.Command.LivenessAck
                 or ServiceWireConstants.Command.Reply
-                or ServiceWireConstants.Command.ActorLeft
-                or ServiceWireConstants.Command.MessageFollow
-                or ServiceWireConstants.Command.BoundSessionReplaced
-                or ServiceWireConstants.Command.BoundSessionClose
-                or ServiceWireConstants.Command.BoundSessionBind
-                or ServiceWireConstants.Command.SessionRelocationSeal
-                or ServiceWireConstants.Command.SessionRelocationSealed
-                or ServiceWireConstants.Command.SessionRelocationRoute;
+                or ServiceWireConstants.Command.ActorLeft;
 
     private static bool IsWithinServiceHeadBounds(int headBytes, Pb.ServiceRecord wire) =>
         headBytes <= MaxInfrastructureControlBytes || wire.RelocationState is not null;
@@ -7253,6 +7222,59 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 ProcessRelocationState(sourceRid, sourceGeneration, ZLinkServiceWireCodec.ProjectRelocationState(state));
                 return true;
             }
+            if (wire.BoundSessionBind is { } bind)
+            {
+                if (replyToken is null)
+                    return false;
+                ProcessBoundSessionBind(sourceRid, sourceGeneration, captureNativeReply(), ZLinkServiceWireCodec.ProjectBoundSessionBind(bind));
+                return true;
+            }
+            if (wire.BoundSessionClose is { } close)
+            {
+                if (replyToken is null)
+                    return false;
+                ProcessBoundSessionClose(sourceRid, captureNativeReply(), ZLinkServiceWireCodec.ProjectBoundSessionClose(close));
+                return true;
+            }
+            if (wire.BoundSessionReplaced is { } replacement)
+            {
+                var retired = ZLinkServiceWireCodec.ProjectBoundSessionReplaced(replacement);
+                if (replyToken is not null || !IsValidBoundSessionReplacedSource(sourceRid, sourceGeneration, retired))
+                    return false;
+                var handler = RunState(() => _boundSessionReplacedNotificationHandler);
+                handler?.Invoke(sourceRid, retired);
+                return true;
+            }
+            if (wire.MessageFollow is { } follow)
+            {
+                if (replyToken is not null || !ZLinkServiceWireCodec.TryProjectMessageFollow(follow, out var notification)
+                    || !IsValidMessageFollowSource(sourceRid, sourceGeneration, notification))
+                    return false;
+                var handler = RunState(() => _messageFollowNotificationHandler);
+                handler?.Invoke(sourceRid, notification);
+                return true;
+            }
+            if (wire.SessionRelocationSeal is { } seal)
+            {
+                if (replyToken is not null)
+                    return false;
+                ProcessSessionRelocationSeal(sourceRid, sourceGeneration, ZLinkServiceWireCodec.ProjectSessionRelocationSeal(seal));
+                return true;
+            }
+            if (wire.SessionRelocationSealed is { } sealedResult)
+            {
+                if (replyToken is not null)
+                    return false;
+                ProcessSessionRelocationSealed(sourceRid, ZLinkServiceWireCodec.ProjectSessionRelocationSealed(sealedResult));
+                return true;
+            }
+            if (wire.SessionRelocationRoute is { } route)
+            {
+                if (replyToken is not null || !ZLinkServiceWireCodec.TryProjectSessionRelocationRoute(route, out var update))
+                    return false;
+                ProcessSessionRelocationRoute(sourceRid, sourceGeneration, update);
+                return true;
+            }
             if (!ZLinkServiceWireCodec.TryProjectRouteAdmission(wire, out var admission))
                 return false;
             var command = (ServiceWireConstants.Command)wire.CommandCase;
@@ -7324,86 +7346,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
             return true;
         }
-        if (head[3] == (byte)ServiceWireConstants.Command.BoundSessionBind)
-        {
-            if (replyToken is null)
-                return false;
-            ServiceWireCodec.BoundSessionBind38 request;
-            try
-            {
-                request = ServiceWireCodec.DecodeBoundSessionBind38(
-                    head.ToArray(),
-                    ServiceWireCodec.DecodeContext.Empty
-                );
-            }
-            catch (System.IO.InvalidDataException)
-            {
-                return false;
-            }
-            ProcessBoundSessionBind(sourceRid, sourceGeneration, captureNativeReply(), request);
-            return true;
-        }
-        if (head[3] == (byte)ServiceWireConstants.Command.BoundSessionClose)
-        {
-            if (replyToken is null)
-                return false;
-            ServiceWireCodec.BoundSessionClose54 request;
-            try
-            {
-                request = ServiceWireCodec.DecodeBoundSessionClose54(
-                    head.ToArray(),
-                    ServiceWireCodec.DecodeContext.Empty
-                );
-            }
-            catch (System.IO.InvalidDataException)
-            {
-                return false;
-            }
-            ProcessBoundSessionClose(sourceRid, captureNativeReply(), request);
-            return true;
-        }
-        if (
-            ZLinkServiceWireCodec.TryDecodeBoundSessionReplaced(
-                head,
-                out var boundSessionReplaced,
-                out _
-            )
-        )
-        {
-            if (
-                parts.Count != 1
-                || !IsValidBoundSessionReplacedSource(
-                    sourceRid,
-                    sourceGeneration,
-                    boundSessionReplaced
-                )
-            )
-            {
-                Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
-                return true;
-            }
-
-            Action<RoutingId, ZLinkServiceWireCodec.BoundSessionReplacedRecord>? handler;
-            handler = RunState(() => _boundSessionReplacedNotificationHandler);
-            handler?.Invoke(sourceRid, boundSessionReplaced);
-            return true;
-        }
-        if (ZLinkServiceWireCodec.TryDecodeMessageFollow(head, out var messageFollow, out _))
-        {
-            if (
-                parts.Count != 1
-                || !IsValidMessageFollowSource(sourceRid, sourceGeneration, messageFollow)
-            )
-            {
-                Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
-                return true;
-            }
-
-            Action<RoutingId, ZLinkServiceWireCodec.MessageFollowRecord>? handler;
-            handler = RunState(() => _messageFollowNotificationHandler);
-            handler?.Invoke(sourceRid, messageFollow);
-            return true;
-        }
         if (ZLinkServiceWireCodec.TryDecodeLiveness(head, out var liveness, out _))
         {
             ProcessLiveness(sourceRid, replyToken, liveness);
@@ -7436,59 +7378,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 && _operations.TryGetValue(violatedReply.Correlation, out var pending)
             )
                 CompleteOperation(pending, violatedReply, Array.Empty<Message>());
-            return true;
-        }
-        if (
-            ZLinkServiceWireCodec.TryDecodeSessionRelocationSeal(
-                head,
-                out var sessionRelocationSeal,
-                out var sessionRelocationSealDecodeError
-            )
-        )
-        {
-            ProcessSessionRelocationSeal(sourceRid, sourceGeneration, sessionRelocationSeal);
-            return true;
-        }
-        if (
-            head.Length > 3
-            && head[3] == (byte)ServiceWireConstants.Command.SessionRelocationSeal
-            && sessionRelocationSealDecodeError
-                is not ZLinkServiceWireCodec.DecodeError.None
-                    and not ZLinkServiceWireCodec.DecodeError.UnknownCommand
-            && _flow is { DispatchErrorsEnabled: true } flow
-        )
-        {
-            flow.TraceDispatchError(
-                new ZLinkDispatchFailure(
-                    ZLinkDispatchErrorSurface.StreamSession,
-                    ZLinkDispatchMessageKind.Control,
-                    ZLinkDispatchErrorReason.InvalidFrame,
-                    ZLinkDispatchErrorAction.Drop,
-                    "sessionRelocationSeal",
-                    SourceRid: sourceRid.ToHex()
-                )
-            );
-        }
-        if (
-            ZLinkServiceWireCodec.TryDecodeSessionRelocationSealed(
-                head,
-                out var sessionRelocationSealed,
-                out _
-            )
-        )
-        {
-            ProcessSessionRelocationSealed(sourceRid, sessionRelocationSealed);
-            return true;
-        }
-        if (
-            ZLinkServiceWireCodec.TryDecodeSessionRelocationRoute(
-                head,
-                out var sessionRelocationRoute,
-                out _
-            )
-        )
-        {
-            ProcessSessionRelocationRoute(sourceRid, sourceGeneration, sessionRelocationRoute);
             return true;
         }
         return false;
@@ -7537,6 +7426,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Func<ZLinkBackendRouteReceived, ZLinkEnvelopeHeader, CancellationToken, ValueTask> handler
     ) => Volatile.Write(ref _dispatchOrderedNodeRelay, handler);
 
+    internal void ObserveInvalidServiceRecord(RoutingId sourceRid, Pb.ServiceRecord? wire)
+    {
+        if (wire?.SessionRelocationSeal is not null && _flow is { DispatchErrorsEnabled: true } flow)
+            flow.TraceDispatchError(new ZLinkDispatchFailure(
+                ZLinkDispatchErrorSurface.StreamSession, ZLinkDispatchMessageKind.Control,
+                ZLinkDispatchErrorReason.InvalidFrame, ZLinkDispatchErrorAction.Drop,
+                "sessionRelocationSeal", SourceRid: sourceRid.ToHex()));
+    }
+
     private bool ProcessReceived(ref RawIngressOwnership ownership)
     {
         var received = ownership.Receipt;
@@ -7562,6 +7460,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 received.Parts.Count == 2 ? received.Parts[1].Size : null
             ))
             {
+                ObserveInvalidServiceRecord(sourceRid, wire);
                 if (TryClaimIngressSource(sourceRid, received.RouteGeneration,
                     (ServiceWireConstants.Command)(wire?.CommandCase ?? default), out _))
                     RejectProtocolRecord(received, sourceRid, wire is null ? 0 : ApplicationCorrelation(wire));
