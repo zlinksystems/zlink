@@ -45,7 +45,7 @@ const EchoHandler = jsonBody
       }
     };
 Injectable()(EchoHandler);
-EchoHandler.messageType = jsonBody ? gamePayload.GameMessage : BenchPayload;
+EchoHandler.messageType = () => (jsonBody ? gamePayload.GameMessage : BenchPayload);
 
 const CommandHandler = jsonBody
   ? class CommandHandler {
@@ -62,7 +62,7 @@ const CommandHandler = jsonBody
       }
     };
 Injectable()(CommandHandler);
-CommandHandler.messageType = jsonBody ? gamePayload.GameMessage : BenchPayload;
+CommandHandler.messageType = EchoHandler.messageType;
 
 function toBuffer(body) {
   if (body === undefined || body === null) return Buffer.alloc(0);
