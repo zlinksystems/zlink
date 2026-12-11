@@ -1116,6 +1116,7 @@ public final class ZLinkSerialExecutionQueue {
 
     public void close() {
         assert assertRelocationBoundariesFinished();
+        sealClosingAdmission();
         if (ownedExecutor != null) {
             ownedExecutor.shutdown();
         }
