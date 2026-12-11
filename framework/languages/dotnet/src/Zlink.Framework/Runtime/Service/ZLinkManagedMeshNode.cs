@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using Google.Protobuf;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.DotNet;
@@ -19,6 +20,7 @@ using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 using MailboxKey = Zlink.Framework.Runtime.Service.MeshMailboxKey;
 using OwnedMailbox = Zlink.Framework.Runtime.Service.ZLinkMeshNodeOwnedMailbox;
 using Peer = Zlink.Framework.Runtime.Service.ZLinkMeshPeer;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using QueuedRecord = Zlink.Framework.Runtime.Service.ZLinkMeshQueuedRecord;
 
 namespace Zlink.Framework.Runtime.Service;
@@ -1727,8 +1729,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             prepare.TargetAttemptGeneration,
             prepare.Coordinator
         );
-        var fingerprint = SHA256.HashData(ZLinkServiceWireCodec.EncodeRelocationPrepare(prepare));
-        var created = new PendingRelocationPrepare(prepare, fingerprint);
+        var prepareWire = ZLinkServiceWireCodec.CreateRelocationPrepare(prepare);
+        var created = new PendingRelocationPrepare(prepare, prepareWire);
         PendingRelocationPrepare pending;
         while (true)
         {
@@ -1739,7 +1741,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
             if (!_pendingRelocationPrepares.TryGetValue(key, out pending!))
                 continue;
-            if (!pending.Fingerprint.AsSpan().SequenceEqual(fingerprint))
+            if (!pending.Wire.Equals(prepareWire))
                 throw new InvalidDataException(
                     "A canonical relocation retry changed command 40 fields."
                 );
@@ -1856,11 +1858,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                     var physical = SubmitNativeWireAsync(
                                             physicalRoutingId,
                                             [
-                                                Message.From(
-                                                    ZLinkServiceWireCodec.EncodeRelocationPrepare(
-                                                        prepare
-                                                    )
-                                                ),
+                                                Message.From(prepareWire.ToByteArray()),
                                             ],
                                             operation.Deadline - _deadlineClock.Elapsed,
                                             out var nativeAdmission,
@@ -7002,9 +7000,19 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         command = default;
-        return parts.Count is > 0 and <= MaxInfrastructureControlParts
+        if (parts.Count == 0)
+            return false;
+        var head = parts[0].AsReadOnlySpan();
+        if (!HasLegacyServiceMagic(head))
+        {
+            if (!TryReadRelocationPrepare(head, parts.Count, out _))
+                return false;
+            command = ServiceWireConstants.Command.RelocationPrepare;
+            return true;
+        }
+        return parts.Count <= MaxInfrastructureControlParts
             && ZLinkServiceWireCodec.TryDecodePrefix(
-                parts[0].AsReadOnlySpan(),
+                head,
                 out command,
                 out _,
                 out _
@@ -7040,7 +7048,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 or ServiceWireConstants.Command.RelocationData
                 or ServiceWireConstants.Command.RelocationState
                 or ServiceWireConstants.Command.RelocationCutover
-                or ServiceWireConstants.Command.RelocationPrepare
                 or ServiceWireConstants.Command.ReplyRelayAck
                 or ServiceWireConstants.Command.MessageFollow
                 or ServiceWireConstants.Command.BoundSessionReplaced
@@ -7049,6 +7056,22 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 or ServiceWireConstants.Command.SessionRelocationSeal
                 or ServiceWireConstants.Command.SessionRelocationSealed
                 or ServiceWireConstants.Command.SessionRelocationRoute;
+
+    private static bool HasLegacyServiceMagic(ReadOnlySpan<byte> head) =>
+        head.Length >= 2
+        && head[0] == ServiceWireConstants.Magic0
+        && head[1] == ServiceWireConstants.Magic1;
+
+    private static bool TryReadRelocationPrepare(
+        ReadOnlySpan<byte> head,
+        int frameCount,
+        out ZLinkServiceWireCodec.RelocationPrepareRecord prepare
+    )
+    {
+        prepare = null!;
+        return head.Length <= MaxInfrastructureControlBytes
+            && ZLinkServiceWireCodec.TryDecodeRelocationPrepare(head, frameCount, out prepare, out _);
+    }
 
     private static bool TryGetInfrastructureControlCommand(
         IReadOnlyList<ReadOnlyMemory<byte>> parts,
@@ -7382,23 +7405,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return true;
         }
         if (
-            ZLinkServiceWireCodec.TryDecodeRelocationPrepare(head, out var relocationPrepare, out _)
-        )
-        {
-            if (replyToken is null)
-            {
-                Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
-                return true;
-            }
-            ProcessRelocationPrepare(
-                sourceRid,
-                sourceGeneration,
-                captureNativeReply(),
-                relocationPrepare
-            );
-            return true;
-        }
-        if (
             ZLinkServiceWireCodec.TryDecodeRelocationReady(
                 head,
                 out var relocationReady,
@@ -7553,6 +7559,25 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return false;
         }
         var head = received.Parts[0].AsReadOnlySpan();
+        if (!HasLegacyServiceMagic(head))
+        {
+            if (!TryClaimIngressSource(
+                    sourceRid,
+                    received.RouteGeneration,
+                    ServiceWireConstants.Command.RelocationPrepare,
+                    out var prepareSourceGeneration
+                ))
+                return false;
+            if (received.MessageType != ReceivedMessageType.Request
+                || received.ReplyToken is null
+                || !TryReadRelocationPrepare(head, received.Parts.Count, out var prepare))
+            {
+                RejectProtocolRecord(received, sourceRid);
+                return false;
+            }
+            ProcessRelocationPrepare(sourceRid, prepareSourceGeneration, received.Reply(), prepare);
+            return false;
+        }
         var validPrefix = ZLinkServiceWireCodec.TryDecodePrefix(
             head,
             out var recordCommand,
@@ -15280,12 +15305,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private sealed class PendingRelocationPrepare(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
-        byte[] fingerprint
+        Pb.ServiceRecord wire
     )
     {
         private int _waiters = 1;
         private int _closing;
-        internal byte[] Fingerprint { get; } = fingerprint;
+        internal Pb.ServiceRecord Wire { get; } = wire;
         internal TaskCompletionSource<ZLinkServiceWireCodec.RelocationReadyRecord> Ready { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 

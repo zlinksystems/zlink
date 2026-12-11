@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Text.Json;
+using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -28,7 +30,7 @@ public sealed class ServiceWireRelocationCodecTests
 
     [Theory]
     [InlineData(1UL)]
-    [InlineData(ulong.MaxValue)]
+    [InlineData((ulong)long.MaxValue)]
     public void Command_40_deadline_is_a_required_unsigned_wire_field(ulong deadline)
     {
         var record = new ZLinkServiceWireCodec.RelocationPrepareRecord(
@@ -47,22 +49,25 @@ public sealed class ServiceWireRelocationCodecTests
             deadline
         );
         var encoded = ZLinkServiceWireCodec.EncodeRelocationPrepare(record);
-        Assert.Equal(
-            deadline,
-            System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(encoded.AsSpan(^8))
-        );
+        var wire = Pb.ServiceRecord.Parser.ParseFrom(encoded);
+        Assert.Equal(deadline, wire.RelocationPrepare.DeadlineUnixMs);
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeRelocationPrepare(encoded, out var decoded, out _)
         );
         Assert.Equal(record, decoded);
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeRelocationPrepare(record with { DeadlineUnixMs = 0 })
-        );
-        encoded.AsSpan(^8).Clear();
-        Assert.False(
-            ZLinkServiceWireCodec.TryDecodeRelocationPrepare(encoded, out _, out var error)
-        );
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, error);
+        foreach (var invalidDeadline in new[] { 0UL, ulong.MaxValue })
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                ZLinkServiceWireCodec.EncodeRelocationPrepare(record with { DeadlineUnixMs = invalidDeadline })
+            );
+            wire.RelocationPrepare.DeadlineUnixMs = invalidDeadline;
+            var invalid = wire.ToByteArray();
+            Assert.Equal(invalidDeadline, Pb.ServiceRecord.Parser.ParseFrom(invalid).RelocationPrepare.DeadlineUnixMs);
+            Assert.False(
+                ZLinkServiceWireCodec.TryDecodeRelocationPrepare(invalid, out _, out var error)
+            );
+            Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, error);
+        }
     }
 
     [Fact]
@@ -115,28 +120,39 @@ public sealed class ServiceWireRelocationCodecTests
             ZLinkServiceWireCodec.TryDecodeRelocationCutover
         );
 
-        AssertGoldenRoundTrip(
-            "relocationPrepareRestore",
-            new ZLinkServiceWireCodec.RelocationPrepareRecord(
-                relocation,
-                6,
-                coordinator,
-                target,
-                1,
-                objectRecord,
-                RoutingId.From("node-a"),
-                11,
-                24,
-                2,
-                0x29BC8795,
-                1,
-                System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(
-                    ReadRelocationControlGolden("relocationPrepareRestore").AsSpan(^8)
-                )
-            ),
-            ZLinkServiceWireCodec.EncodeRelocationPrepare,
-            ZLinkServiceWireCodec.TryDecodeRelocationPrepare
+        var goldenPrepare = ReadRelocationControlV2("canonical", "relocationPrepareRestore")[0];
+        var expected = new ZLinkServiceWireCodec.RelocationPrepareRecord(
+            relocation,
+            6,
+            coordinator,
+            target,
+            1,
+            objectRecord,
+            RoutingId.From("node-a"),
+            11,
+            24,
+            2,
+            0x29BC8795,
+            1,
+            Pb.ServiceRecord.Parser.ParseFrom(goldenPrepare).RelocationPrepare.DeadlineUnixMs
         );
+        Assert.Equal(goldenPrepare, ZLinkServiceWireCodec.EncodeRelocationPrepare(expected));
+        Assert.True(ZLinkServiceWireCodec.TryDecodeRelocationPrepare(goldenPrepare, out var decoded, out var error));
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
+        Assert.Equal(expected, decoded);
+        Assert.False(ZLinkServiceWireCodec.TryDecodeRelocationPrepare(
+            ReadRelocationControlGolden("relocationPrepareRestore"), out _, out _
+        ));
+        Assert.False(ZLinkServiceWireCodec.TryDecodeRelocationPrepare(goldenPrepare[..^1], out _, out var truncated));
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, truncated);
+        Assert.False(ZLinkServiceWireCodec.TryDecodeRelocationPrepare([.. goldenPrepare, 0], out _, out _));
+
+        var withFrame = ReadRelocationControlV2("reject", "relocationPrepareWithFrame");
+        using var head = Message.From(withFrame[0]);
+        using var payload = Message.From(withFrame[1]);
+        Assert.True(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([head], out var command));
+        Assert.Equal(ServiceWireConstants.Command.RelocationPrepare, command);
+        Assert.False(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([head, payload], out _));
     }
 
     [Fact]
@@ -554,6 +570,17 @@ public sealed class ServiceWireRelocationCodecTests
 
     private static byte[] ReadReplyRelayGolden(string name) =>
         ReadGolden("reply-relay-v1.json", name);
+
+    private static byte[][] ReadRelocationControlV2(string section, string name)
+    {
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/relocation-control-v2.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(fixturePath));
+        return document.RootElement.GetProperty(section).EnumerateArray()
+            .Single(item => item.GetProperty("name").GetString() == name)
+            .GetProperty("framesHex").EnumerateArray()
+            .Select(frame => Convert.FromHexString(frame.GetString()!))
+            .ToArray();
+    }
 
     private static byte[] ReadRelocationControlGolden(string name) =>
         ReadGolden("relocation-control-v1.json", "canonical", name);

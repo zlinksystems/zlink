@@ -21,13 +21,18 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     {
         using var fixture = ReadRegressionJson();
         var root = fixture.RootElement;
-        var target = root.GetProperty("A");
-        var bytes = Convert.FromHexString(target.GetProperty("hex").GetString()!);
-        var decoded = ServiceWireCodec.DecodeRelocationPrepare40(bytes, Context);
-        Assert.Equal(8L, decoded.ApplicationVersion.Value);
+        var path = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/canonical-wire-regressions-v2.json"
+        );
+        using var protobufFixture = JsonDocument.Parse(File.ReadAllText(path));
+        var target = protobufFixture.RootElement.GetProperty("canonical").EnumerateArray()
+            .Single(item => item.GetProperty("name").GetString() == "A.relocationPrepareApplicationVersion8");
+        var bytes = Convert.FromHexString(target.GetProperty("framesHex")[0].GetString()!);
+        Assert.True(ZLinkServiceWireCodec.TryDecodeRelocationPrepare(bytes, out var decoded, out _));
+        Assert.Equal(8UL, decoded.ApplicationVersion);
         Assert.Equal(
             bytes,
-            Assert.Single(ServiceWireCodec.EncodeRelocationPrepare40(decoded, Context))
+            ZLinkServiceWireCodec.EncodeRelocationPrepare(decoded)
         );
 
         var records = root.GetProperty("B").GetProperty("records");
