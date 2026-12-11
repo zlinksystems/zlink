@@ -7,10 +7,8 @@ import type { ZLinkAuthoritySnapshot } from '../locations/internal-location-cont
 import type { ZLinkObjectCreationStore } from '../locations/internal-store-contracts';
 import { randomOperationId } from '../locations/creation-operation-id';
 import {
-  actorRelocationAuthorityApplicationPayload,
   decodeActorAuthorityPayload,
   encodeActorAuthorityPayload,
-  relocatingActorAuthorityApplicationPayload,
   type ZLinkActorAuthorityState
 } from './actor-authority-payload-codec';
 import { serviceRelocationAuthorityApplicationPayload } from '../foundation/service-relocation-runtime';
@@ -152,28 +150,8 @@ export function decodeActorAuthorityIdentity(
   payload: Uint8Array,
   objectGeneration: bigint
 ): ZLinkActorAuthorityIdentity | undefined {
-  return decodeActorAuthorityIdentityCore(payload, objectGeneration, false);
-}
-
-export function decodeRelocatingActorAuthorityIdentity(
-  payload: Uint8Array,
-  objectGeneration: bigint
-): ZLinkActorAuthorityIdentity | undefined {
-  return decodeActorAuthorityIdentityCore(payload, objectGeneration, true);
-}
-
-function decodeActorAuthorityIdentityCore(
-  payload: Uint8Array,
-  objectGeneration: bigint,
-  relocating: boolean
-): ZLinkActorAuthorityIdentity | undefined {
   if (objectGeneration <= 0n) return undefined;
-  const outerApplication = serviceRelocationAuthorityApplicationPayload(payload);
-  const actorApplication = relocating
-    ? relocatingActorAuthorityApplicationPayload(outerApplication)
-    : actorRelocationAuthorityApplicationPayload(outerApplication);
-  if (actorApplication === undefined) return undefined;
-  const value = decodeActorAuthorityPayload(actorApplication);
+  const value = decodeActorAuthorityPayload(serviceRelocationAuthorityApplicationPayload(payload));
   if (value === undefined) return undefined;
   return {
     actorType: value.stableType,
@@ -237,23 +215,16 @@ export function rewriteActorAuthorityOwner(
 }
 
 export function isActorAuthorityPayload(payload: Uint8Array): boolean {
-  const outerApplication = serviceRelocationAuthorityApplicationPayload(payload);
-  return (
-    decodeActorAuthorityPayload(relocatingActorAuthorityApplicationPayload(outerApplication)) !==
-    undefined
-  );
+  return decodeActorAuthorityPayload(serviceRelocationAuthorityApplicationPayload(payload)) !== undefined;
 }
 
 function rewriteActorAuthorityPayload(
   payload: Uint8Array,
   rewrite: (value: NonNullable<ReturnType<typeof decodeActorAuthorityPayload>>) => Buffer
 ): Buffer {
-  const outerApplication = serviceRelocationAuthorityApplicationPayload(payload);
-  const actorApplication = relocatingActorAuthorityApplicationPayload(outerApplication);
-  const value = decodeActorAuthorityPayload(actorApplication);
+  const value = decodeActorAuthorityPayload(serviceRelocationAuthorityApplicationPayload(payload));
   if (value === undefined) throw new Error('Actor authority payload identity is invalid.');
-  const rewrittenActor = rewrite(value);
-  return rewrittenActor;
+  return rewrite(value);
 }
 
 function requireActorAuthority(

@@ -5,7 +5,7 @@ import {
   userSpotCapacity,
   writeTargetDescriptor
 } from './user-spot-authority-fixture';
-import { LegacyRelocationAuthorityFixture } from './legacy-relocation-authority-fixture';
+import { CanonicalRelocationAuthorityFixture } from './canonical-relocation-authority-fixture';
 import { ZLinkStatefulAuthorityRouteRuntime } from '../../packages/framework/src/runtime/host/stateful-authority-route-runtime';
 import { encodeServiceInstanceAuthorityPayload } from '../../packages/framework/src/runtime/foundation/service-authority-payload-codec';
 import assert from 'node:assert/strict';
@@ -298,12 +298,11 @@ for (const backend of ['provider', 'memory'] as const) {
             {
               kind: 'put',
               generationTransition: 'preserve',
-              payload: new LegacyRelocationAuthorityFixture().publish(payload, {
+              payload: new CanonicalRelocationAuthorityFixture().publish(payload, {
                 reference: 'old-relocation',
                 checksumCrc32c: 0,
                 aggregateId: '00000000-0000-0000-0000-000000000001',
                 aggregateGeneration: 1n,
-                inventoryDigest: '00'.repeat(32),
                 targetOwnerId: 'owner-b',
                 targetOwnerLeaseGeneration: 1n
               })
@@ -763,12 +762,11 @@ for (const backend of ['provider', 'memory'] as const) {
         members.push(
           await addMember('member-moving', old, {
             wrap: (payload) =>
-              new LegacyRelocationAuthorityFixture().publish(payload, {
+              new CanonicalRelocationAuthorityFixture().publish(payload, {
                 reference: 'member-relocation',
                 checksumCrc32c: 0,
                 aggregateId: '00000000-0000-0000-0000-000000000002',
                 aggregateGeneration: 1n,
-                inventoryDigest: '00'.repeat(32),
                 targetOwnerId: 'owner-c',
                 targetOwnerLeaseGeneration: 1n
               })
@@ -1120,12 +1118,11 @@ for (const backend of ['provider', 'memory'] as const) {
       const ready = actorAuthorityPayload(request.key.globalId, request.target, 'ready');
       const readyPayload =
         scenario === 'relocation' || scenario === 'relocationRecreate'
-          ? new LegacyRelocationAuthorityFixture().publish(ready, {
+          ? new CanonicalRelocationAuthorityFixture().publish(ready, {
               reference: 'reclaim-relocation',
               checksumCrc32c: 0,
               aggregateId: '00000000-0000-0000-0000-000000000001',
               aggregateGeneration: 1n,
-              inventoryDigest: '00'.repeat(32),
               targetOwnerId: 'reclaim-target',
               targetOwnerLeaseGeneration: 1n
             })

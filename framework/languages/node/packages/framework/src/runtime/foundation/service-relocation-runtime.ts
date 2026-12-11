@@ -4,8 +4,13 @@ import type {
   ZLinkAuthorityKey,
   ZLinkPlacementObjectKind
 } from '../locations/internal-location-contracts';
-import { enumWireRelocationPhase, type TimerOverrunPolicyKind } from '../protocol/service_wire_codec.generated';
-import type { RelocationEnvelopeV1 as LegacyRelocationRecordProjection } from '../protocol/service_wire_pilot_codec.generated';
+import {
+  enumWireRelocationPhase,
+  type RelocationPendingTimerTick,
+  type RelocationSessionBinding,
+  type RelocationTimerRegistration,
+  type TimerOverrunPolicyKind
+} from '../protocol/service_wire_codec.generated';
 import {
   decodeFrozenSavedWork, encodeFrozenSavedWork, encodeRelocationRecord, relocationObjectFromWire,
   relocationObjectToWire, type ServiceWireRelocationObject
@@ -16,7 +21,6 @@ import {
 import {
   encodeServiceWireMessage, parseServiceWireMessage, serviceWireEncodedSize, ServiceWireValidationError, type ServiceWireValue
 } from './service-wire-protobuf';
-import { SHA256_DIGEST_BYTES } from './actor-join-recovery-codec';
 const MAX_RELOCATION_GENERATION = 0x7fff_ffff_ffff_ffffn;
 
 const RELOCATION_PREPARING_PHASE = enumWireRelocationPhase('preparing');
@@ -89,39 +93,6 @@ export interface ServiceRelocationEnvelope {
   readonly memberships: readonly ServiceRelocationMembership[];
 }
 
-export interface ServiceRelocationPublication {
-  readonly reference: string;
-  readonly checksumCrc32c: number;
-  readonly aggregateId: string;
-  readonly aggregateGeneration: bigint;
-  readonly inventoryDigest: string;
-  readonly targetOwnerId: string;
-  readonly targetOwnerLeaseGeneration: bigint;
-  /** Fields decoded from the legacy ZLAU relocation slot. */
-  readonly targetAttemptGeneration?: bigint;
-  readonly sourceNodeRid?: string;
-  readonly sourceNodeGeneration?: bigint;
-  readonly sourceOwnerId?: string;
-  readonly sourceOwnerLeaseGeneration?: bigint;
-  readonly targetNodeRid?: string;
-  readonly targetNodeGeneration?: bigint;
-  readonly coordinatorOwnerId?: string;
-  readonly coordinatorLeaseGeneration?: bigint;
-  readonly coordinatorNodeRid?: string;
-  readonly coordinatorNodeGeneration?: bigint;
-  readonly coordinatorExpectedStoreVersion?: string;
-  readonly canonicalPhase?: number;
-  readonly canonicalSourceCleanupState?: number;
-  /** True when the publication lives in the canonical ZLAU relocation slot. */
-  readonly canonical?: boolean;
-  readonly applicationVersion?: bigint;
-}
-
-interface ServiceRelocationAuthorityEnvelope {
-  readonly base: Buffer;
-  readonly publication: ServiceRelocationPublication;
-}
-
 interface CanonicalAuthorityLayout {
   readonly flags: number;
   readonly body: Buffer;
@@ -156,33 +127,25 @@ export interface CanonicalRelocationSlot {
 
 /** Deterministic Location authority wrapper for one immutable relocation root. */
 export class ServiceRelocationAuthorityPayloadCodec {
-  read(payload: Uint8Array): ServiceRelocationPublication | undefined {
-    const canonical = decodeCanonicalAuthorityLayout(payload);
-    return canonical === undefined
-      ? decodeAuthorityEnvelope(payload)?.publication
-      : decodeCanonicalAuthorityPublication(canonical);
+  read(payload: Uint8Array): CanonicalRelocationSlot | undefined {
+    const layout = decodeCanonicalAuthorityLayout(payload);
+    return layout === undefined || layout.slot.byteLength === 0
+      ? undefined
+      : decodeCanonicalRelocationSlot(layout.slot);
   }
 
   clear(currentPayload: Uint8Array, expectedReference: string): Uint8Array {
     const canonical = decodeCanonicalAuthorityLayout(currentPayload);
-    const canonicalPublication =
+    const publication =
       canonical === undefined ? undefined : decodeCanonicalRelocationSlot(canonical.slot);
-    if (canonical !== undefined && canonicalPublication?.reference !== undefined) {
-      if (
-        canonicalPublication.reference !== requireText(expectedReference, 'relocation reference')
-      ) {
-        throw new TypeError('Location authority relocation reference changed.');
-      }
-      return clearCanonicalRelocationSlot(canonical);
-    }
-    const current = decodeAuthorityEnvelope(currentPayload);
     if (
-      current === undefined ||
-      current.publication.reference !== requireText(expectedReference, 'relocation reference')
+      canonical === undefined ||
+      publication === undefined ||
+      publication.reference !== requireText(expectedReference, 'relocation reference')
     ) {
       throw new TypeError('Location authority relocation reference changed.');
     }
-    return Buffer.from(current.base);
+    return clearCanonicalRelocationSlot(canonical);
   }
 }
 
@@ -196,60 +159,7 @@ export function serviceRelocationAuthorityApplicationPayload(payload: Uint8Array
     }
     return clearCanonicalRelocationSlot(canonical);
   }
-  return Buffer.from(decodeAuthorityEnvelope(payload)?.base ?? payload);
-}
-
-/** Reads the canonical relocation identity even before its root pointer exists. */
-export function serviceRelocationAuthoritySlotIdentity(
-  payload: Uint8Array
-):
-  | Pick<ServiceRelocationPublication, 'aggregateId' | 'aggregateGeneration' | 'applicationVersion'>
-  | undefined {
-  const layout = decodeCanonicalAuthorityLayout(payload);
-  const slot =
-    layout === undefined || layout.slot.byteLength === 0
-      ? undefined
-      : decodeCanonicalRelocationSlot(layout.slot);
-  return slot === undefined
-    ? undefined
-    : {
-        aggregateId: slot.aggregateId,
-        aggregateGeneration: slot.aggregateGeneration,
-        applicationVersion: slot.applicationVersion
-      };
-}
-
-function decodeCanonicalAuthorityPublication(
-  layout: CanonicalAuthorityLayout
-): ServiceRelocationPublication | undefined {
-  if (layout.slot.byteLength === 0) return undefined;
-  const slot = decodeCanonicalRelocationSlot(layout.slot);
-  if (slot === undefined) return undefined;
-  return {
-    reference: slot.reference,
-    checksumCrc32c: slot.checksumCrc32c,
-    aggregateId: slot.aggregateId,
-    aggregateGeneration: slot.aggregateGeneration,
-    inventoryDigest: '0'.repeat(64),
-    targetOwnerId: slot.targetOwnerId,
-    targetOwnerLeaseGeneration: slot.targetOwnerLeaseGeneration,
-    targetAttemptGeneration: slot.targetAttemptGeneration,
-    sourceNodeRid: slot.sourceNodeRid,
-    sourceNodeGeneration: slot.sourceNodeGeneration,
-    sourceOwnerId: slot.sourceOwnerId,
-    sourceOwnerLeaseGeneration: slot.sourceOwnerLeaseGeneration,
-    targetNodeRid: slot.targetNodeRid,
-    targetNodeGeneration: slot.targetNodeGeneration,
-    coordinatorOwnerId: slot.coordinatorOwnerId,
-    coordinatorLeaseGeneration: slot.coordinatorLeaseGeneration,
-    coordinatorNodeRid: slot.coordinatorNodeRid,
-    coordinatorNodeGeneration: slot.coordinatorNodeGeneration,
-    coordinatorExpectedStoreVersion: slot.coordinatorExpectedStoreVersion,
-    canonicalPhase: slot.phase,
-    canonicalSourceCleanupState: slot.sourceCleanupState,
-    canonical: true,
-    applicationVersion: slot.applicationVersion
-  };
+  return Buffer.from(payload);
 }
 
 function decodeCanonicalAuthorityLayout(payload: Uint8Array): CanonicalAuthorityLayout | undefined {
@@ -292,10 +202,7 @@ function decodeCanonicalAuthorityLayout(payload: Uint8Array): CanonicalAuthority
   }
 }
 
-export function decodeCanonicalRelocationSlot(
-  payload: Uint8Array,
-  rootAggregateGeneration?: bigint
-): CanonicalRelocationSlot | undefined {
+function decodeCanonicalRelocationSlot(payload: Uint8Array): CanonicalRelocationSlot | undefined {
   try {
     const reader = new CanonicalReader(payload);
     const aggregateId = serviceRelocationIdFromWire({ high: reader.u64(), low: reader.u64() });
@@ -324,7 +231,6 @@ export function decodeCanonicalRelocationSlot(
       !reader.done ||
       aggregateGeneration > 0x7fff_ffff_ffff_fffen ||
       (aggregateGeneration === 0n && phase !== RELOCATION_PREPARING_PHASE) ||
-      (rootAggregateGeneration !== undefined && aggregateGeneration !== rootAggregateGeneration) ||
       targetAttemptGeneration > MAX_RELOCATION_GENERATION ||
       sourceNodeGeneration === 0n ||
       sourceNodeGeneration > MAX_RELOCATION_GENERATION ||
@@ -637,9 +543,31 @@ const attachmentParsers = {
   }
 };
 
-type RelocationStreamRecords = Omit<LegacyRelocationRecordProjection, 'object'> & {
+interface RelocationStreamRecords {
+  readonly relocationHigh: bigint;
+  readonly relocationLow: bigint;
   readonly object: ServiceWireRelocationObject;
-};
+  readonly applicationVersion: bigint;
+  readonly applicationStates: readonly {
+    readonly participantId: bigint;
+    readonly hasState: boolean;
+    readonly payload: Uint8Array;
+  }[];
+  readonly savedWork: readonly {
+    readonly participantId: bigint;
+    readonly order: bigint;
+    readonly frozenRecord: Uint8Array;
+  }[];
+  readonly timerRegistrations: readonly (Omit<
+    RelocationTimerRegistration,
+    'overrunPolicy' | 'stopOnUnhandledException'
+  > & {
+    readonly overrunPolicy: 1 | 2 | 3;
+    readonly stopOnUnhandledException: boolean;
+  })[];
+  readonly pendingTimerTicks: readonly RelocationPendingTimerTick[];
+  readonly sessionBindings: readonly RelocationSessionBinding[];
+}
 
 function encodeRelocationStream(wire: RelocationStreamRecords): Buffer {
   const records: Buffer[] = [];
@@ -916,50 +844,6 @@ function wireParticipant(
   };
 }
 
-function decodeAuthorityEnvelope(
-  payload: Uint8Array
-): ServiceRelocationAuthorityEnvelope | undefined {
-  try {
-    const reader = new DotnetBinaryReader(payload);
-    reader.expect(Buffer.from([0x52, 0x41, 0x4c, 0x5a]));
-    if (reader.u16() !== 1) return undefined;
-    const reference = requireText(reader.text16(), 'relocation reference');
-    const checksumCrc32c = reader.u32();
-    const aggregateId = canonicalUuid(
-      canonicalUuidFromDotnetBytes(reader.take(16)),
-      'aggregate id'
-    );
-    const aggregateGeneration = reader.u64();
-    const inventoryDigestBytes = reader.bytes32();
-    const targetOwnerId = requireText(reader.text16(), 'target owner id');
-    const targetOwnerLeaseGeneration = reader.i64();
-    const base = reader.bytes32();
-    if (
-      !reader.done ||
-      aggregateGeneration === 0n ||
-      aggregateGeneration > MAX_RELOCATION_GENERATION ||
-      inventoryDigestBytes.byteLength !== SHA256_DIGEST_BYTES ||
-      targetOwnerLeaseGeneration <= 0n
-    ) {
-      return undefined;
-    }
-    return {
-      base,
-      publication: {
-        reference,
-        checksumCrc32c,
-        aggregateId,
-        aggregateGeneration,
-        inventoryDigest: inventoryDigestBytes.toString('hex'),
-        targetOwnerId,
-        targetOwnerLeaseGeneration
-      }
-    };
-  } catch {
-    return undefined;
-  }
-}
-
 const CRC32C_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
   let crc = value;
   for (let bit = 0; bit < 8; bit++) {
@@ -1010,26 +894,6 @@ function canonicalUuid(value: unknown, label: string): string {
     throw new TypeError(`${label} must be a lowercase non-zero 128-bit identity.`);
   }
   return text;
-}
-
-function canonicalUuidFromDotnetBytes(value: Uint8Array): string {
-  const bytes = Buffer.from(value);
-  if (bytes.byteLength !== 16) throw new TypeError('Relocation aggregate id is invalid.');
-  const canonical = Buffer.from([
-    bytes[3]!,
-    bytes[2]!,
-    bytes[1]!,
-    bytes[0]!,
-    bytes[5]!,
-    bytes[4]!,
-    bytes[7]!,
-    bytes[6]!,
-    ...bytes.subarray(8)
-  ]).toString('hex');
-  return (
-    `${canonical.slice(0, 8)}-${canonical.slice(8, 12)}-${canonical.slice(12, 16)}` +
-    `-${canonical.slice(16, 20)}-${canonical.slice(20)}`
-  );
 }
 
 class CanonicalReader {
@@ -1114,69 +978,6 @@ function canonicalU32(value: number): Buffer {
   const result = Buffer.alloc(4);
   result.writeUInt32BE(value);
   return result;
-}
-
-class DotnetBinaryReader {
-  readonly bytes: Buffer;
-  offset = 0;
-
-  constructor(payload: Uint8Array) {
-    this.bytes = Buffer.from(payload);
-    if (this.bytes.byteLength > AUTHORITY_ENVELOPE_MAX_BYTES) {
-      throw new TypeError(
-        `Location authority relocation payload exceeds ${AUTHORITY_ENVELOPE_MAX_BYTES / (1024 * 1024)} MiB.`
-      );
-    }
-  }
-
-  get done(): boolean {
-    return this.offset === this.bytes.byteLength;
-  }
-
-  expect(expected: Uint8Array): void {
-    if (!this.take(expected.byteLength).equals(Buffer.from(expected))) {
-      throw new TypeError('Location authority relocation magic is invalid.');
-    }
-  }
-
-  u16(): number {
-    return this.take(2).readUInt16LE(0);
-  }
-
-  u32(): number {
-    return this.take(4).readUInt32LE(0);
-  }
-
-  u64(): bigint {
-    return this.take(8).readBigUInt64LE(0);
-  }
-
-  i64(): bigint {
-    return this.take(8).readBigInt64LE(0);
-  }
-
-  text16(): string {
-    const length = this.u16();
-    if (length === 0) throw new TypeError('Location authority relocation text is empty.');
-    return this.take(length).toString('utf8');
-  }
-
-  bytes32(): Buffer {
-    const length = this.take(4).readInt32LE(0);
-    if (length < 0 || length > AUTHORITY_ENVELOPE_MAX_BYTES) {
-      throw new TypeError('Location authority relocation byte field is invalid.');
-    }
-    return Buffer.from(this.take(length));
-  }
-
-  take(length: number): Buffer {
-    if (length < 0 || this.offset + length > this.bytes.byteLength) {
-      throw new TypeError('Location authority relocation payload is truncated.');
-    }
-    const result = this.bytes.subarray(this.offset, this.offset + length);
-    this.offset += length;
-    return result;
-  }
 }
 
 function positiveBigInt(value: unknown, label: string): bigint {

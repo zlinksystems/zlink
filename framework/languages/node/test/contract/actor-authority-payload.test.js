@@ -11,7 +11,6 @@ const {
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
 const {
   decodeActorAuthorityIdentity,
-  decodeRelocatingActorAuthorityIdentity,
   encodeActorAuthorityIdentity
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
 const {
@@ -92,53 +91,14 @@ test('Actor authority payload matches the .NET byte layout and decodes byte-exac
   assert.deepEqual(decodeActorAuthorityPayload(encoded), value);
 });
 
-test('ZLAP v5 and v6 unwrap only at the authority phase allowed by the decoder', () => {
+test('retired ZLAP actor authority wrappers reject a valid nested ZLAU', () => {
   const authority = encodeActorAuthorityIdentity(actorIdentity());
-  const v5 = encodeZlap({ version: 5, phase: 4, authority });
-  const v6 = encodeZlap({ version: 6, phase: 4, authority, bound: true });
-
-  assert.deepEqual(decodeActorAuthorityIdentity(v5, 17n), actorIdentity());
-  assert.deepEqual(decodeActorAuthorityIdentity(v6, 17n), actorIdentity());
-
-  for (const phase of [1, 2, 3]) {
-    const relocating = encodeZlap({ version: 6, phase, authority, bound: true });
-    assert.equal(decodeActorAuthorityIdentity(relocating, 17n), undefined);
-    assert.deepEqual(
-      decodeRelocatingActorAuthorityIdentity(relocating, 17n),
-      actorIdentity()
-    );
+  for (const { version, bound } of [{ version: 5, bound: false }, { version: 6, bound: true }]) {
+    for (const phase of [1, 2, 3, 4]) {
+      const legacy = encodeZlap({ version, phase, authority, bound });
+      assert.equal(decodeActorAuthorityIdentity(legacy, 17n), undefined);
+    }
   }
-});
-
-test('ZLAP rejects zero bound-route generations and checksum mismatches', () => {
-  const authority = encodeActorAuthorityIdentity(actorIdentity());
-  for (const zeroGeneration of [
-    'binding',
-    'object',
-    'authority-owner',
-    'target-node',
-    'owner-lease',
-    'session-owner-node'
-  ]) {
-    const invalid = encodeZlap({
-      version: 6,
-      phase: 4,
-      authority,
-      bound: true,
-      zeroGeneration
-    });
-    assert.equal(decodeActorAuthorityIdentity(invalid, 17n), undefined, zeroGeneration);
-    assert.equal(
-      decodeRelocatingActorAuthorityIdentity(invalid, 17n),
-      undefined,
-      zeroGeneration
-    );
-  }
-
-  const corrupt = encodeZlap({ version: 5, phase: 4, authority });
-  corrupt[corrupt.length - 1] ^= 0x01;
-  assert.equal(decodeActorAuthorityIdentity(corrupt, 17n), undefined);
-  assert.equal(decodeRelocatingActorAuthorityIdentity(corrupt, 17n), undefined);
 });
 
 function actorIdentity() {
@@ -164,8 +124,7 @@ function encodeZlap({
   version,
   phase,
   authority,
-  bound = false,
-  zeroGeneration
+  bound
 }) {
   const parts = [
     Buffer.from('ZLAP'),
@@ -178,13 +137,13 @@ function encodeZlap({
       bytes8('node-b'),
       bytes8('session-a'),
       text16('binding-a'),
-      u64le(zeroGeneration === 'binding' ? 0n : 1n),
-      u64le(zeroGeneration === 'object' ? 0n : 2n),
-      u64le(zeroGeneration === 'authority-owner' ? 0n : 3n),
+      u64le(1n),
+      u64le(2n),
+      u64le(3n),
       text16('game'),
-      u64le(zeroGeneration === 'target-node' ? 0n : 4n),
-      u64le(zeroGeneration === 'owner-lease' ? 0n : 5n),
-      u64le(zeroGeneration === 'session-owner-node' ? 0n : 6n),
+      u64le(4n),
+      u64le(5n),
+      u64le(6n),
       u64le(0n)
     );
     if (version === 6) parts.push(text16('session-owner-a'), u64le(7n));

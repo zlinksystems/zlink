@@ -54,7 +54,7 @@ import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProvider
 import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
 import type { ZLinkActivationAdmission } from '../activation-admission';
 import type { DefaultZLinkActorManager } from '../actors';
-import { decodeRelocatingActorAuthorityIdentity } from '../actors/actor-authority-publication';
+import { decodeActorAuthorityIdentity } from '../actors/actor-authority-publication';
 import {
   originalHandoffRequestSource,
   type ZLinkActorHandoffPacket,
@@ -128,7 +128,6 @@ import {
   createServiceRelocationStreamDecoder,
   encodeServiceRelocationEnvelope,
   serviceRelocationIdFromWire,
-  serviceRelocationAuthoritySlotIdentity,
   type ServiceRelocationEnvelope,
   type ServiceRelocationMembership,
   type ServiceRelocationParticipant,
@@ -2726,8 +2725,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         }
         if (
           (current.relocation !== undefined && current.relocation.relocationId !== relocationId) ||
-          this.codec.read(current.payload) !== undefined ||
-          serviceRelocationAuthoritySlotIdentity(current.payload) !== undefined
+          this.codec.read(current.payload) !== undefined
         ) {
           throw new Error(
             'Relocation requires the previous operation to finish before upgrade or replacement.'
@@ -5011,29 +5009,29 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const root = participant.key === primary;
     const coordinator = prepare.coordinator;
     const coordinatorNodeRid = root ? encodeRoutingIdStorageHex(coordinator.nodeRid) : undefined;
-    const legacy =
+    const slot =
       root && current.relocation === undefined ? this.codec.read(current.payload) : undefined;
     const recorded =
       current.relocation ??
-      (legacy?.canonical === true
+      (slot !== undefined
         ? {
-            relocationId: legacy.aggregateId,
+            relocationId: slot.aggregateId,
             phase:
-              legacy.canonicalPhase === enumWireRelocationPhase('captured')
+              slot.phase === enumWireRelocationPhase('captured')
                 ? 'captured'
                 : undefined,
             source: {
-              ownerId: legacy.sourceOwnerId,
-              ownerLeaseGeneration: legacy.sourceOwnerLeaseGeneration,
-              nodeRid: encodeRoutingIdStorageHex(legacy.sourceNodeRid!),
-              nodeGeneration: legacy.sourceNodeGeneration
+              ownerId: slot.sourceOwnerId,
+              ownerLeaseGeneration: slot.sourceOwnerLeaseGeneration,
+              nodeRid: encodeRoutingIdStorageHex(slot.sourceNodeRid),
+              nodeGeneration: slot.sourceNodeGeneration
             },
             coordinator: {
-              ownerId: legacy.coordinatorOwnerId,
-              ownerLeaseGeneration: legacy.coordinatorLeaseGeneration,
-              nodeRid: encodeRoutingIdStorageHex(legacy.coordinatorNodeRid!),
-              nodeGeneration: legacy.coordinatorNodeGeneration,
-              expectedStoreVersion: legacy.coordinatorExpectedStoreVersion
+              ownerId: slot.coordinatorOwnerId,
+              ownerLeaseGeneration: slot.coordinatorLeaseGeneration,
+              nodeRid: encodeRoutingIdStorageHex(slot.coordinatorNodeRid),
+              nodeGeneration: slot.coordinatorNodeGeneration,
+              expectedStoreVersion: slot.coordinatorExpectedStoreVersion
             }
           }
         : undefined);
@@ -5051,7 +5049,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         (recorded === undefined
           ? current.storeVersion.value !== coordinator.expectedAuthorityStoreVersion
           : recorded.relocationId !== envelope.aggregateId ||
-            (legacy !== undefined && legacy.aggregateGeneration !== envelope.aggregateGeneration) ||
+            (slot !== undefined && slot.aggregateGeneration !== envelope.aggregateGeneration) ||
             recorded.source.ownerId !== coordinator.ownerId ||
             recorded.source.ownerLeaseGeneration !== coordinator.leaseGeneration ||
             recorded.source.nodeRid !== coordinatorNodeRid ||
@@ -5836,7 +5834,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             this.options.spotManager()!,
             { ...envelope, participants },
             this.options.localDescriptor?.(meshName),
-            decodeRelocatingActorAuthorityIdentity(primary.payload, primary.objectGeneration)
+            decodeActorAuthorityIdentity(primary.payload, primary.objectGeneration)
           )
         : entries
             .filter((entry) => entry.snapshot.allocation.objectKind === 'actor')
@@ -6226,7 +6224,7 @@ function actorRootTargetMembership(
   manager: DefaultZLinkSpotManager | undefined,
   envelope: ServiceRelocationEnvelope,
   localDescriptor: ZLinkMeshNodeDescriptor | undefined,
-  source: ReturnType<typeof decodeRelocatingActorAuthorityIdentity>
+  source: ReturnType<typeof decodeActorAuthorityIdentity>
 ): readonly ServiceRelocationMembership[] {
   const recovery = canonicalActorJoinRecovery(envelope.participants);
   const actor = envelope.participants.find((value) => value.objectKind === 'actor');
@@ -7004,7 +7002,7 @@ function canonicalizeCapturedHandoffBacklog(
 function previousActorMembership(
   authority: ZLinkAuthoritySnapshot
 ): ActorLeftCommand['previousMembership'] | undefined {
-  const source = decodeRelocatingActorAuthorityIdentity(
+  const source = decodeActorAuthorityIdentity(
     authority.payload,
     authority.objectGeneration
   );
@@ -7021,7 +7019,7 @@ function appendCanonicalActorJoinRecovery(
 ): ServiceRelocationEnvelope {
   const recovery = profile.canonicalRecovery!;
   const actorType = profile.state.actorType;
-  const sourceAuthority = decodeRelocatingActorAuthorityIdentity(
+  const sourceAuthority = decodeActorAuthorityIdentity(
     sourceAuthoritySnapshot.payload,
     sourceAuthoritySnapshot.objectGeneration
   );

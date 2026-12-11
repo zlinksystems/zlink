@@ -24,10 +24,7 @@ import { decodeServiceReadySpotAuthority } from '../foundation/service-authority
 import { logDiagnostic } from '../diagnostics/diagnostic-log';
 import { RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
 import { decodeAuthorityPayloadV1DurableFormat } from '../protocol/service_wire_codec.generated';
-import {
-  decodeActorAuthorityPayload,
-  relocatingActorAuthorityApplicationPayload
-} from '../actors/actor-authority-payload-codec';
+import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
 import { projectRelocationAuthorityPayload } from './authority-payload-projection';
 import { ZLinkSpotKind } from '../../contracts';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
@@ -4920,9 +4917,7 @@ function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
   if (payload.toString('base64') !== payloadBase64) {
     throw new TypeError('Location Store authority payload is not canonical base64.');
   }
-  const application = relocatingActorAuthorityApplicationPayload(
-    serviceRelocationAuthorityApplicationPayload(payload)
-  );
+  const application = serviceRelocationAuthorityApplicationPayload(payload);
   try {
     decodeAuthorityPayloadV1DurableFormat(application, {});
   } catch (error) {
