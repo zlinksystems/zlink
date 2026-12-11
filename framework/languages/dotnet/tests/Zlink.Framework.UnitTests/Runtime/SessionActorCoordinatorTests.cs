@@ -161,10 +161,10 @@ public sealed partial class SessionActorCoordinatorTests
                 CancellationToken.None
             );
             var bytes = ZLinkServiceWireCodec.EncodeSessionRelocationSealed(response!.Value);
-            Assert.Equal(
-                ServiceWirePilotCodec.SessionSealResult.BindingAbsent,
-                ServiceWirePilotCodec.DecodeSessionRelocationSealed43(bytes).SealResult
+            Assert.True(
+                ZLinkServiceWireCodec.TryDecodeSessionRelocationSealed(bytes, out var decoded, out _)
             );
+            Assert.Equal(ServiceWirePilotCodec.SessionSealResult.BindingAbsent, decoded.SealResult);
         }
         finally
         {

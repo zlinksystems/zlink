@@ -39,7 +39,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private const long MaxInfrastructureControlBytes = 256 * 1024;
     private const long MaxRelocationStateHeadBytes =
         ServiceWireValidator.BOUNDS.relocationChunkBytes + MaxInfrastructureControlBytes;
-    private const long MaxInfrastructurePayloadBytes = ServiceWireValidator.BOUNDS.applicationPayloadAbsoluteBytes;
     private static readonly TimeSpan DefaultInboundOperationShutdownTimeout = TimeSpan.FromSeconds(
         2
     );
