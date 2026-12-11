@@ -141,7 +141,7 @@ internal sealed class ZLinkRelocationPublicationCoordinator(
             request.Target,
             request.Source,
             Convert.ToHexString(request.Envelope.InventoryDigest.Span).ToLowerInvariant(),
-            checked((ulong)request.Envelope.CanonicalApplicationVersion.GetValueOrDefault())
+            checked((ulong)request.Envelope.CanonicalApplicationVersion)
         );
         try
         {

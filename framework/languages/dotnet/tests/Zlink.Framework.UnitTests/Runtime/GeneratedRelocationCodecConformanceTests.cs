@@ -1,3 +1,4 @@
+using System.Buffers;
 using Google.Protobuf;
 using System.Text.Json;
 using Zlink.Framework.Runtime.Locations;
@@ -66,7 +67,8 @@ public sealed class GeneratedRelocationCodecConformanceTests
         accepted.Append(ordinal, bytes.AsMemory(bytes.Length - 1));
         var envelope = await accepted.Completed;
         Assert.True(envelope.IsCanonicalStream);
-        Assert.True(envelope.CanonicalLogicalStream.IsEmpty);
+        Assert.False(envelope.CanonicalLogicalStream.IsSingleSegment);
+        Assert.Equal(bytes, ZLinkRelocationEnvelopeCodec.Encode(envelope));
         Assert.Equal(3, envelope.Participants.Count);
 
         var error = Assert.Throws<ZLinkRelocationDataLostException>(() =>

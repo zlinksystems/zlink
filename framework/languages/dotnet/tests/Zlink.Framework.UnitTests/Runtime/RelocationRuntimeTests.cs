@@ -1,3 +1,4 @@
+using System.Buffers;
 using Zlink.Framework.UnitTests.Runtime;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
@@ -412,8 +413,8 @@ public sealed partial class RelocationRuntimeTests
             CancellationToken.None
         );
         Assert.Equal(
-            read.Envelope.CanonicalLogicalStream,
-            rewritten.Envelope.CanonicalLogicalStream
+            read.Envelope.CanonicalLogicalStream.ToArray(),
+            rewritten.Envelope.CanonicalLogicalStream.ToArray()
         );
     }
 

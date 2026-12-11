@@ -1,3 +1,4 @@
+using System.Buffers;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
@@ -49,9 +50,10 @@ internal sealed class ZLinkRelocationTransferPayload
         ArgumentNullException.ThrowIfNull(envelope);
         if (effectiveChunkLimit <= 0)
             throw new ArgumentOutOfRangeException(nameof(effectiveChunkLimit));
-        var encoded = envelope.CanonicalLogicalStream.IsEmpty
-            ? ZLinkRelocationEnvelopeCodec.Encode(envelope)
-            : envelope.CanonicalLogicalStream;
+        var logicalStream = envelope.CanonicalLogicalStream;
+        var encoded = !logicalStream.IsEmpty && logicalStream.IsSingleSegment
+            ? logicalStream.First
+            : ZLinkRelocationEnvelopeCodec.Encode(envelope);
         if (encoded.IsEmpty)
             throw new InvalidOperationException("The relocation logical stream is empty.");
         var chunkBytes = Math.Min(
@@ -107,7 +109,7 @@ internal sealed class ZLinkRelocationChunkAssembler : IDisposable
     private readonly ZLinkRelocationEnvelopeCodec.CanonicalStreamProjection _projection = new();
     private readonly ServiceWireValidator.RelocationStreamValidator _validator;
     private readonly ZLinkStateLane _lane = new();
-    private readonly List<int> _chunkLengths = [];
+    private readonly List<ReadOnlyMemory<byte>> _chunks = [];
     private readonly TaskCompletionSource<ZLinkRelocationEnvelope> _completed =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -147,13 +149,13 @@ internal sealed class ZLinkRelocationChunkAssembler : IDisposable
     internal void Append(uint ordinal, ReadOnlyMemory<byte> data) =>
         AwaitStateLane(_lane.RunAsync(() =>
         {
-            if (ordinal < _chunkLengths.Count)
+            if (ordinal < _chunks.Count)
             {
-                if (data.Length != _chunkLengths[checked((int)ordinal)])
+                if (data.Length != _chunks[checked((int)ordinal)].Length)
                     throw new ZLinkRelocationDataLostException("A duplicate relocation chunk changed its length.");
                 return;
             }
-            if (ordinal != _chunkLengths.Count || ordinal >= ChunkCount || data.IsEmpty)
+            if (ordinal != _chunks.Count || ordinal >= ChunkCount || data.IsEmpty)
                 throw new ZLinkRelocationDataLostException("A relocation chunk violated its declared manifest.");
 
             try
@@ -164,15 +166,48 @@ internal sealed class ZLinkRelocationChunkAssembler : IDisposable
                 if (error is { } failure)
                     throw new ZLinkRelocationDataLostException(
                         $"Invalid relocation logical stream at {failure.Field} ({failure.Rule}).");
-                _chunkLengths.Add(data.Length);
+                _chunks.Add(data);
                 if (ordinal + 1 == ChunkCount)
-                    _completed.TrySetResult(_projection.Complete(default));
+                    _completed.TrySetResult(_projection.Complete(default) with
+                    {
+                        CanonicalLogicalStream = OwnedStream(),
+                    });
             }
             catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException)
             {
                 throw new ZLinkRelocationDataLostException("The direct relocation logical stream is invalid.", error);
             }
         }));
+
+    private ReadOnlySequence<byte> OwnedStream()
+    {
+        if (_chunks.Count == 1)
+            return new(_chunks[0]);
+
+        // The command's protobuf chunk already owns its bytes. Link those
+        // chunks so publication keeps the Prepare stream and checksum exact.
+        var first = new StreamChunk(_chunks[0], 0);
+        var last = first;
+        for (var index = 1; index < _chunks.Count; index++)
+            last = last.Append(_chunks[index]);
+        return new(first, 0, last, last.Memory.Length);
+    }
+
+    private sealed class StreamChunk : ReadOnlySequenceSegment<byte>
+    {
+        internal StreamChunk(ReadOnlyMemory<byte> bytes, long offset)
+        {
+            Memory = bytes;
+            RunningIndex = offset;
+        }
+
+        internal StreamChunk Append(ReadOnlyMemory<byte> bytes)
+        {
+            var next = new StreamChunk(bytes, RunningIndex + Memory.Length);
+            Next = next;
+            return next;
+        }
+    }
 }
 
 /// <summary>

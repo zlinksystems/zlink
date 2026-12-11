@@ -30,7 +30,7 @@ internal static partial class ZLinkRelocationTreeStore
         try
         {
             long sourceLength;
-            if (envelope.CanonicalLogicalStream.IsEmpty)
+            if (envelope.CanonicalLogicalStream.IsEmpty || !envelope.CanonicalLogicalStream.IsSingleSegment)
             {
                 logicalPath = Path.GetTempFileName();
                 await using (
@@ -108,7 +108,7 @@ internal static partial class ZLinkRelocationTreeStore
             {
                 using var source = logicalPath is null
                     ? CreateMemorySliceSource(
-                        envelope.CanonicalLogicalStream,
+                        envelope.CanonicalLogicalStream.First,
                         sourceLength,
                         componentCount,
                         componentIndex
