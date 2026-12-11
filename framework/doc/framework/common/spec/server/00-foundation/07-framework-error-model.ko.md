@@ -35,7 +35,7 @@ Framework는 오류와 함께 재시도 여부를 제공하지 않는다. Applic
 | 7 | `ShuttingDown` | Runtime이 신규 operation을 받지 않는다. |
 | 8 | `ProtocolError` | Wire, payload 또는 reply 계약을 처리할 수 없다. |
 | 9 | `InvalidOperation` | 현재 object, session 또는 runtime 상태에서 operation을 실행할 수 없다. |
-| 10 | `DataLost` | 공개된 Relocation payload가 없거나 검증에 실패했다. |
+| 10 | `DataLost` | Framework가 저장한 기록(공개된 Relocation payload, Location Store authority record)이 없거나 읽을 수 없거나 검증에 실패했다. |
 | 11 | `InternalFailure` | 위 분류로 표현할 수 없는 Framework 실패다. |
 
 Generation, owner fence, moving phase, worker queue 상태와 Relocation 처리 단계는 내부
