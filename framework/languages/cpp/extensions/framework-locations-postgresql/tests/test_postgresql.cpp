@@ -426,11 +426,16 @@ TEST_F (PostgreSqlProvider, CompletionCanDestroyStoreWithAnotherOperationQueued)
     EXPECT_FALSE (store);
 }
 
-TEST_F (PostgreSqlProvider, AdmitsQueuedOperationsUntilTheirDeadline)
+// Shows queue order, not a deadline: the reads are submitted while the write is
+// blocked in the advisory lock wait, so each of them can only observe the
+// write's value if the worker ran them after the write. The deadline ending a
+// lock wait is DeadlineIncludesAdvisoryLockWait.
+TEST_F (PostgreSqlProvider, QueuedReadsRunAfterLockBlockedWrite)
 {
     postgresql_location_store_t store (db->options);
     lock_key (*db);
     auto first = store.write (put (std::string (locked_key), "applied"));
+    ASSERT_TRUE (db->waiting_for_advisory_lock ());
     constexpr std::size_t queued_reads = 80;
     std::vector<task_t<store_read_result_t>> reads;
     for (std::size_t i = 0; i < queued_reads; ++i)
@@ -440,7 +445,10 @@ TEST_F (PostgreSqlProvider, AdmitsQueuedOperationsUntilTheirDeadline)
     for (auto &read : reads) {
         const auto result = read.result ();
         ASSERT_TRUE (result);
-        EXPECT_TRUE (std::holds_alternative<store_found_t> (result.value ()));
+        const auto observed = result.value ();
+        const auto *found = std::get_if<store_found_t> (&observed);
+        ASSERT_NE (found, nullptr);
+        EXPECT_EQ (found->value.bytes, spi_bytes ("applied"));
     }
 }
 

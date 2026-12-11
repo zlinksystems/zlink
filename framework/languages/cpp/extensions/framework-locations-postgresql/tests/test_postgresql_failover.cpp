@@ -85,9 +85,16 @@ TEST (PostgreSqlFailover, SynchronousCommitAndPromotion)
         postgresql_location_store_t deadline_store (options);
         EXPECT_FALSE (deadline_store.write (put ("timeout")).result ());
     }
-    const auto timed_out = std::get<store_found_t> (leader.read ({"timeout"}).result ().value ());
-    EXPECT_EQ (timed_out.value.bytes, (std::vector<std::byte>{payload}));
-    EXPECT_TRUE (timed_out.value.version.value.starts_with (postgresql::detail::version_prefix));
+    // A write that ended at its deadline has an unknown outcome (08 section 11, 328):
+    // PostgreSQL may keep the local commit after the cancel. Found with that write's
+    // bytes or Missing are the only acceptable observations.
+    const auto timed_out = leader.read ({"timeout"}).result ().value ();
+    if (const auto *found = std::get_if<store_found_t> (&timed_out)) {
+        EXPECT_EQ (found->value.bytes, (std::vector<std::byte>{payload}));
+        EXPECT_TRUE (found->value.version.value.starts_with (postgresql::detail::version_prefix));
+    } else {
+        EXPECT_TRUE (std::holds_alternative<store_missing_t> (timed_out));
+    }
 
     auto pending = leader.write (put ("unknown"));
     request_phase (control, "await-commit");

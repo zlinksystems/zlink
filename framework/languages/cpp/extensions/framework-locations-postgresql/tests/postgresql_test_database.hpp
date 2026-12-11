@@ -89,6 +89,22 @@ class database_t
         return false;
     }
 
+    // True while a backend other than this connection waits in pg_advisory_xact_lock.
+    // The lock statement does not name a provider table, so waiting() cannot see it.
+    bool waiting_for_advisory_lock ()
+    {
+        const auto until = std::chrono::steady_clock::now () + 3s;
+        do {
+            auto result = query (
+              "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE query LIKE "
+              "'%pg_advisory_xact_lock%' AND pid<>pg_backend_pid() AND wait_event='advisory')");
+            if (*PQgetvalue (result.get (), 0, 0) == 't')
+                return true;
+            std::this_thread::sleep_for (5ms);
+        } while (std::chrono::steady_clock::now () < until);
+        return false;
+    }
+
     std::string provider_records () const
     {
         return "\"" + options.schema + "\".zlink_location_record";
