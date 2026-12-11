@@ -2,7 +2,7 @@
 
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
-#include "runtime/protocol/actor_join_recovery_codec.hpp"
+#include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -401,42 +401,83 @@ void verify_generated_adoption_goldens ()
         }
     }
 
+    namespace wire = protocol::service_wire;
     const auto zljr = load_fixture (ZLINK_ZLJR_GOLDEN_PATH);
-    const auto canonical = from_hex (zljr.at ("canonical").at ("hex").get<std::string> ());
-    const auto generated = protocol::decode_zljr_record_v1 (canonical);
-    assert (protocol::encode_zljr_record_v1 (generated) == canonical);
-    auto large_generated = generated;
-    large_generated.request.assign (1024u * 1024u + 1u, 0x5au);
-    large_generated.reply.assign (1024u * 1024u + 1u, 0xa5u);
-    const auto large_encoded = protocol::encode_zljr_record_v1 (large_generated);
-    const auto large_decoded = protocol::decode_zljr_record_v1 (large_encoded);
-    assert (large_decoded.request == large_generated.request);
-    assert (large_decoded.reply == large_generated.reply);
-    const auto frozen = protocol::decode_frozen_record (canonical);
-    const auto recovery = protocol::decode_actor_join_recovery_saved_work (frozen);
-    assert (recovery.has_value ());
-    assert (protocol::encode_actor_join_recovery_saved_work (*recovery).canonical_bytes
-            == canonical);
-    for (const auto &item : zljr.at ("malformed")) {
-        const auto bytes = from_hex (item.at ("hex").get<std::string> ());
-        bool generated_rejected = false;
-        try {
-            static_cast<void> (protocol::decode_zljr_record_v1 (bytes));
-        }
-        catch (const std::invalid_argument &) {
-            generated_rejected = true;
-        }
-        assert (generated_rejected);
-        bool runtime_rejected = false;
-        try {
-            const auto malformed_frozen = protocol::decode_frozen_record (bytes);
-            runtime_rejected =
-              !protocol::decode_actor_join_recovery_saved_work (malformed_frozen).has_value ();
-        }
-        catch (const protocol::service_wire_error_t &) {
-            runtime_rejected = true;
-        }
-        assert (runtime_rejected);
+    for (const auto &fixture : zljr.at ("canonical")) {
+        const auto head = from_hex (fixture.at ("framesHex").at (0).get<std::string> ());
+        const auto payload = from_hex (fixture.at ("framesHex").at (1).get<std::string> ());
+        wire::pb::RelocationRecordHeader header;
+        assert (header.ParseFromArray (head.data (), static_cast<int> (head.size ())));
+        wire::RelocationAttachment attachment;
+        auto payload_bytes = std::as_bytes (std::span (payload));
+        assert (!wire::validate_relocation_record_payload (header, payload_bytes, attachment));
+
+        protocol::frozen_record_t frozen;
+        protocol::read_join_relocation_record (
+          frozen, header.saved_work ().record (),
+          std::get<wire::pb::JoinRelocationSavedWorkPayload> (attachment));
+        const auto recovery = protocol::decode_actor_join_recovery_saved_work (frozen);
+        assert (recovery && recovery->operation.high == 31 && recovery->operation.low == 37);
+        assert (recovery->request == (std::vector<std::uint8_t>{'{', '}'}));
+        assert (recovery->reply == (std::vector<std::uint8_t>{'[', ']'}));
+        const auto reencode = [&] (const protocol::actor_join_recovery_t &value) {
+            auto rebuilt = header;
+            auto &record = *rebuilt.mutable_saved_work ()->mutable_record ();
+            record.Clear ();
+            wire::pb::JoinRelocationSavedWorkPayload data;
+            assert (protocol::write_join_relocation_record (
+              protocol::encode_actor_join_recovery_saved_work (value), record, data));
+            rebuilt.set_payload_length (data.ByteSizeLong ());
+            return std::pair{std::move (rebuilt), data.SerializeAsString ()};
+        };
+        const auto [rebuilt, rebuilt_payload] = reencode (*recovery);
+        const auto rebuilt_head = rebuilt.SerializeAsString ();
+        assert (std::ranges::equal (std::as_bytes (std::span (rebuilt_head)),
+                                    std::as_bytes (std::span (head))));
+        assert (std::ranges::equal (std::as_bytes (std::span (rebuilt_payload)), payload_bytes));
+
+        auto large = *recovery;
+        large.request.assign (1024u * 1024u + 1u, 0x5a);
+        large.reply.assign (1024u * 1024u + 1u, 0xa5);
+        large.operation = {std::uint64_t{1} << 63, 0};
+        const auto [large_header, large_payload] = reencode (large);
+        wire::RelocationAttachment large_attachment;
+        assert (!wire::validate_relocation_record_payload (
+          large_header, std::as_bytes (std::span (large_payload)), large_attachment));
+        protocol::frozen_record_t large_record;
+        protocol::read_join_relocation_record (
+          large_record, large_header.saved_work ().record (),
+          std::get<wire::pb::JoinRelocationSavedWorkPayload> (large_attachment));
+        assert (*protocol::decode_actor_join_recovery_saved_work (large_record) == large);
+
+        const auto rejected = [] (const wire::pb::RelocationRecordHeader &header,
+                                   std::span<const std::byte> bytes, std::string_view rule) {
+            wire::RelocationAttachment invalid;
+            const auto error = wire::validate_relocation_record_payload (header, bytes, invalid);
+            assert (error && error->rule == rule);
+            assert (std::holds_alternative<std::monostate> (invalid));
+        };
+        auto wrong_descriptor = header;
+        auto *case15 =
+          wrong_descriptor.mutable_saved_work ()->mutable_record ()->mutable_body ()
+            ->mutable_join_relocation_saved_work ();
+        case15->mutable_payload_descriptor ()->set_content_type ("application/octet-stream");
+        rejected (wrong_descriptor, payload_bytes, "join-relocation-saved-work");
+        auto missing_operation = header;
+        missing_operation.mutable_saved_work ()->mutable_record ()->mutable_body ()
+          ->mutable_join_relocation_saved_work ()->clear_operation ();
+        rejected (missing_operation, payload_bytes, "required");
+        rejected (header, payload_bytes.first (10), "relocation-saved-work-payload-length-matches-descriptor");
+        auto truncated_header = header;
+        truncated_header.set_payload_length (payload_bytes.size () - 1);
+        rejected (truncated_header, payload_bytes.first (payload_bytes.size () - 1),
+                  "join-relocation-attachment");
+        auto trailing_payload = payload;
+        trailing_payload.push_back (0);
+        auto trailing_header = header;
+        trailing_header.set_payload_length (trailing_payload.size ());
+        rejected (trailing_header, std::as_bytes (std::span (trailing_payload)),
+                  "join-relocation-attachment");
     }
 }
 
