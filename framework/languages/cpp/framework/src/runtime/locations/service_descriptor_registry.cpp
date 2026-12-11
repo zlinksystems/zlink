@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/service_runtime_rule.hpp"
 #include "runtime/locations/service_descriptor_registry.hpp"
 
 #include <algorithm>
@@ -145,10 +146,15 @@ bool service_descriptor_registry_t::unwatch (std::uint64_t watch_id)
 
 bool service_descriptor_registry_t::valid (const service_descriptor_record_t &record)
 {
+    constexpr auto unspecified_bound = protocol::service_wire::runtime_rule_value<std::int64_t> (
+      "complete-message-bound-integrity", 1);
+    constexpr auto maximum_bound = protocol::service_wire::runtime_rule_value<std::int64_t> (
+      "complete-message-bound-integrity", 2);
+    static_assert (maximum_bound == std::numeric_limits<std::uint32_t>::max ());
     return !record.key.scope.empty () && !record.key.routing_id.empty ()
            && record.lifecycle_generation != 0 && record.descriptor_revision != 0
            && !record.endpoint.empty () && !record.security_identity.empty ()
-           && record.effective_max_message_bytes != 0 && record.weight >= 0
+           && record.effective_max_message_bytes != unspecified_bound && record.weight >= 0
            && record.weight <= 10000 && !record.owner_id.empty ()
            && record.owner_lease_generation > 0;
 }
