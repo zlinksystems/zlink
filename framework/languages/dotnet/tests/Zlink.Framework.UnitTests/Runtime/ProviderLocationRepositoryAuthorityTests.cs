@@ -6302,8 +6302,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(targetGeneration, moved.Snapshot.AuthorityOwnerGeneration);
     }
 
-    [Fact]
-    public async Task Stale_Authority_Delete_Submits_The_Expected_Version_Fence()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stale_Authority_Delete_Submits_The_Expected_Version_Fence(bool stopAfterRead)
     {
         var inner = new ZLinkInMemoryProviderLocationStore();
         var provider = new ApplyThenThrowLocationStore(inner);
@@ -6360,14 +6362,32 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
 
         var deleteBatchesBefore = provider.DeleteBatchCalls;
-        var stale = await source.CompareExchangeAuthorityAsync(
-            createRequest.Key,
-            created.StoreVersion,
-            new ZLinkAuthorityMutation.Delete()
-        );
-
-        Assert.IsType<ZLinkAuthorityCompareExchangeResult.Conflict>(stale);
-        Assert.Equal(deleteBatchesBefore + 1, provider.DeleteBatchCalls);
+        using var stopDeadline = new CancellationTokenSource();
+        if (stopAfterRead)
+        {
+            provider.AfterRead = stopDeadline.Cancel;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                source
+                    .CompareExchangeAuthorityAsync(
+                        createRequest.Key,
+                        created.StoreVersion,
+                        new ZLinkAuthorityMutation.Delete(),
+                        stopDeadline.Token
+                    )
+                    .AsTask()
+            );
+            Assert.Equal(deleteBatchesBefore, provider.DeleteBatchCalls);
+        }
+        else
+        {
+            var stale = await source.CompareExchangeAuthorityAsync(
+                createRequest.Key,
+                created.StoreVersion,
+                new ZLinkAuthorityMutation.Delete()
+            );
+            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Conflict>(stale);
+            Assert.Equal(deleteBatchesBefore + 1, provider.DeleteBatchCalls);
+        }
         var current = Assert.IsType<ZLinkAuthorityReadResult.Found>(
             await target.ReadAuthorityAsync(createRequest.Key)
         );
@@ -9336,6 +9356,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         public bool BlockWrites { get; set; }
         public Func<ZLinkStoreWriteRequest, bool>? WriteToInterrupt { get; set; }
         public Func<ZLinkStoreWriteRequest, Task>? BeforeWrite { get; set; }
+        public Action? AfterRead { get; set; }
         public Action? OnWriteInterrupted { get; init; }
         public int DeleteBatchCalls { get; private set; }
         private int _inventoryReadCount;
@@ -9351,7 +9372,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             if (key.Value.StartsWith("zlink:v11:aggregate-inventory:", StringComparison.Ordinal))
                 Interlocked.Increment(ref _inventoryReadCount);
-            return await inner.ReadAsync(key, cancellationToken);
+            var result = await inner.ReadAsync(key, cancellationToken);
+            AfterRead?.Invoke();
+            return result;
         }
 
         public async ValueTask<ZLinkStoreWriteResult> WriteAsync(

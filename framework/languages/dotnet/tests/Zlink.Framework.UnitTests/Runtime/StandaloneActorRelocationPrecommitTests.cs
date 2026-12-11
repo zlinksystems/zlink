@@ -1492,7 +1492,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     }
 
     private static async Task<CapturedSource> PrepareCapturedSourceAsync(
-        ZLinkInMemoryLocationStore store
+        IZLinkLocationRepository store
     )
     {
         var foreign = await PrepareForeignCutoverAsync(store);
@@ -1584,7 +1584,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     }
 
     private static async Task<ForeignCutover> PrepareForeignCutoverAsync(
-        ZLinkInMemoryLocationStore store
+        IZLinkLocationRepository store
     )
     {
         var suffix = Guid.NewGuid().ToString("N");
