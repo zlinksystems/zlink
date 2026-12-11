@@ -163,11 +163,7 @@ class TemplateVersionTests(unittest.TestCase):
                 text,
             ), [], path)
             # Only those pins moved.
-            strip = lambda lines: [
-                line for line in lines
-                if not line.lstrip().startswith('"integrity"')
-                and '<NetworkSync' not in line
-            ]
+            strip = lambda lines: [line for line in lines if not line.lstrip().startswith('"integrity"')]
             before_lines = strip(before.decode('utf-8').splitlines())
             after_lines = strip(text.splitlines())
             self.assertEqual(len(before_lines), len(after_lines), path)

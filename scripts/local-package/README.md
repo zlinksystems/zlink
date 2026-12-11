@@ -59,7 +59,9 @@ Genre templates use only published packages ([template authoring rules](../../fr
 so the Framework and binding versions they pin move independently of the Framework `VERSION`.
 Each language's `framework/languages/<language>/templates/TEMPLATE_VERSIONS` owns them
 (`ZLINK_TEMPLATE_FRAMEWORK_VERSION`, plus `ZLINK_TEMPLATE_BINDING_VERSION` for .NET, Java and Node,
-which pin a binding; the Java file owns both the Java and the Kotlin templates). `--sync-versions`
+which pin a binding; the Java file owns both the Java and the Kotlin templates; the .NET file also
+owns the fps-entry-lobby opt-in Network Sync pins `ZLINK_TEMPLATE_NETWORK_SYNC_VERSION` and
+`ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION`). `--sync-versions`
 writes these values into the templates' package configuration and the version sentences of their
 README and AGENTS files, and `--verify-versions` reports templates that differ. This check reads no
 git tags.
