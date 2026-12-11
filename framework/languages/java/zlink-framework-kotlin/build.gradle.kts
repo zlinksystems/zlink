@@ -8,6 +8,8 @@ plugins {
 
 description = "ZLink Framework Kotlin coroutine and DSL extensions"
 
+val coreSourceSets =
+    rootProject.project(":zlink-framework-core").extensions.getByType<SourceSetContainer>()
 
 dependencies {
     api(project(":zlink-framework-core"))
@@ -19,7 +21,13 @@ dependencies {
     testImplementation(project(":zlink-framework-spring-boot-starter"))
     testImplementation(project(":zlink-framework-testkit"))
     testImplementation(testFixtures(project(":zlink-framework-core")))
-    testImplementation(rootProject.project(":zlink-framework-core").extensions.getByType<SourceSetContainer>()["test"].output)
+    testImplementation(coreSourceSets["test"].output)
+    testRuntimeOnly("com.google.protobuf:protobuf-java:4.30.2")
+}
+
+tasks.named<Test>("test") {
+    // The shared Java tests link against the core classes before protobuf shading.
+    classpath = coreSourceSets["main"].output + classpath
 }
 
 gradle.projectsEvaluated {
