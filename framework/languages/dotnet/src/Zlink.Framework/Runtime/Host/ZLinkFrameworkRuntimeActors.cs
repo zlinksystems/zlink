@@ -592,6 +592,15 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
         }
         var durable = ZLinkActorRelocationRoot.Load(request, durableEnvelope);
+        if (
+            !ZLinkActorHandoffRequestIdentity.IsDirectTransfer(request)
+            && !ZLinkActorHandoffRequestIdentity.SessionRouteMatches(durable.Recovery.Request, request)
+        )
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DataLost,
+                $"Actor '{request.ActorId}' relocation wire changed its durable session fences.",
+                retryAdvice: ZLinkRetryAdvice.DoNotRetry
+            );
         var currentAuthority = await resolvedAuthorityStore
             .ReadAuthorityAsync(
                 ZLinkActorAuthorityPayloadCodec.AuthorityKey(request.ActorId),
