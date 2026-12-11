@@ -3331,7 +3331,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [InlineData("2A02080B", 1024, true)]
     [InlineData("2A02080B", 4096, true)]
     [InlineData("2A02080B", 4, true)]
-    [InlineData("5A4D010500000000000000000B", 12, false)]
+    [InlineData("5A4D010500000000000000000B", 13, false)]
     public void ClientServerControlClassification_DoesNotAllocate(
         string hex, int length, bool expected
     )
