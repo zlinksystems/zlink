@@ -1,3 +1,5 @@
+import { resolveRequestCallArguments } from '../messaging/request-call-arguments';
+import type { Type } from '../../contracts/Common/CoreTypes';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import {
@@ -231,7 +233,7 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
     if (prepared === undefined) {
       prepared = {
         validate: () => this.requireMesh(meshName),
-        submit: (packetName, timeoutMs, metadata, signal, onAdmitted, message) =>
+        submit: (packetName, timeoutMs, metadata, signal, onAdmitted, message, replyType) =>
           this.requireTransport().request(
             meshName,
             targetNodeRid,
@@ -240,7 +242,9 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
             timeoutMs,
             signal,
             metadata,
-            onAdmitted
+            onAdmitted,
+            undefined,
+            replyType
           )
       };
       targets.set(targetNodeRid, prepared);
@@ -282,7 +286,7 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
   requestToChannel(channelName: string, request: unknown): ZLinkChannelRequestCall {
     return new DefaultZLinkRequestCall(
       () => this.requireChannelRoute(channelName),
-      (packetName, timeoutMs, metadata, signal, onAdmitted) => {
+      (packetName, timeoutMs, metadata, signal, onAdmitted, _message, replyType) => {
         const route = this.requireChannelRoute(channelName);
         if (route.kind === 'route-mesh') {
           return this.requireTransport().requestToChannel(
@@ -293,7 +297,9 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
             timeoutMs,
             signal,
             metadata,
-            onAdmitted
+            onAdmitted,
+            undefined,
+            replyType
           );
         }
         return this.requireChannelTransport().request(
@@ -303,7 +309,9 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
           timeoutMs,
           signal,
           metadata,
-          onAdmitted
+          onAdmitted,
+          undefined,
+          replyType
         );
       },
       this.defaultRequestTimeoutForChannel(channelName),
@@ -339,16 +347,24 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
         timeoutMs: number | undefined,
         metadata: ReadonlyMap<string, string>,
         signal?: AbortSignal,
-        onAdmitted?: () => void
+        onAdmitted?: () => void,
+        _message?: unknown,
+        replyType?: Type<TReply>
       ) =>
         prepareZLinkRequestReply(
-          requestToSpotHandle<TReply>(this.requireSpotTransport(), spot, request, {
-            timeoutMs,
-            signal,
-            metadata,
-            onAdmitted,
-            spotRouterChannelIdForMesh: this.spotRouterChannelIdForMesh
-          }),
+          requestToSpotHandle(
+            this.requireSpotTransport(),
+            spot,
+            request,
+            {
+              timeoutMs,
+              signal,
+              metadata,
+              onAdmitted,
+              spotRouterChannelIdForMesh: this.spotRouterChannelIdForMesh
+            },
+            replyType
+          ),
           identityRequestReply
         ),
       this.registration.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
@@ -561,7 +577,8 @@ type ZLinkRequestSubmitter = <TReply>(
   metadata: ReadonlyMap<string, string>,
   signal?: AbortSignal,
   onAdmitted?: () => void,
-  message?: unknown
+  message?: unknown,
+  replyType?: Type<TReply>
 ) => ZLinkRequestResult<TReply>;
 
 class DefaultZLinkRequestCall implements ZLinkChannelRequestCall {
@@ -597,7 +614,13 @@ class DefaultZLinkRequestCall implements ZLinkChannelRequestCall {
     return this;
   }
 
-  submit<TReply>(signal?: AbortSignal): ZLinkRequest<TReply> {
+  submit<TReply>(signal?: AbortSignal): ZLinkRequest<TReply>;
+  submit<TReply>(replyType: Type<TReply>, signal?: AbortSignal): ZLinkRequest<TReply>;
+  submit<TReply>(
+    replyTypeOrSignal?: Type<TReply> | AbortSignal,
+    abortSignal?: AbortSignal
+  ): ZLinkRequest<TReply> {
+    const { replyType, signal } = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
     return createZLinkRequest((onAdmitted) => {
       throwIfAborted(signal);
       this.admission?.requireCall();
@@ -608,12 +631,19 @@ class DefaultZLinkRequestCall implements ZLinkChannelRequestCall {
         this.selectedMetadata === undefined ? EMPTY_CALL_METADATA : new Map(this.selectedMetadata),
         signal,
         onAdmitted,
-        this.message
+        this.message,
+        replyType
       );
     });
   }
 
-  async yield<TReply>(signal?: AbortSignal): Promise<TReply> {
+  yield<TReply>(signal?: AbortSignal): Promise<TReply>;
+  yield<TReply>(replyType: Type<TReply>, signal?: AbortSignal): Promise<TReply>;
+  async yield<TReply>(
+    replyTypeOrSignal?: Type<TReply> | AbortSignal,
+    abortSignal?: AbortSignal
+  ): Promise<TReply> {
+    const { replyType, signal } = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
     const turn = requireZLinkYieldTurn(this.turn);
     throwIfAborted(signal);
     this.admission?.requireCall();
@@ -624,7 +654,8 @@ class DefaultZLinkRequestCall implements ZLinkChannelRequestCall {
       this.selectedMetadata === undefined ? EMPTY_CALL_METADATA : new Map(this.selectedMetadata),
       signal,
       undefined,
-      this.message
+      this.message,
+      replyType
     );
     return turn.yieldFrameworkPromise(mapZLinkRequestReply(pending));
   }

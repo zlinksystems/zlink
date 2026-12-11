@@ -1,3 +1,4 @@
+import type { Type } from '../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation } from '../foundation/operation-registry';
 import { waitRequestReply } from '../messaging/request-deadline';
@@ -286,18 +287,20 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
   requestToSpotAddress<TReply = unknown>(
     spotId: RoutingId,
     request: unknown,
-    call: ZLinkSpotAddressCallOptions
+    call: ZLinkSpotAddressCallOptions,
+    replyType?: Type<TReply>
   ): Promise<TReply> {
     return runWithOutboundFlow(
       this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
-      () => this.requestToSpotAddressScoped<TReply>(spotId, request, call)
+      () => this.requestToSpotAddressScoped(spotId, request, call, replyType)
     );
   }
 
   private async requestToSpotAddressScoped<TReply = unknown>(
     spotId: RoutingId,
     request: unknown,
-    call: ZLinkSpotAddressCallOptions
+    call: ZLinkSpotAddressCallOptions,
+    replyType?: Type<TReply>
   ): Promise<TReply> {
     const timeoutMs = call.timeoutMs ?? this.options.defaultRequestTimeoutMs;
     return this.requests.request(timeoutMs, call.signal, async (requestOperation) => {
@@ -323,11 +326,19 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
                 request,
                 call,
                 deadline,
-                resolution
+                resolution,
+                replyType
               );
             }
             this.validateExisting(existing, call);
-            return await this.requestToExistingSpot(spotId, request, call, existing, deadline);
+            return await this.requestToExistingSpot(
+              spotId,
+              request,
+              call,
+              existing,
+              deadline,
+              replyType
+            );
           } catch (error) {
             if (
               (existing !== undefined || isPreAdmissionStaleRoute(error)) &&
@@ -375,7 +386,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     request: unknown,
     call: ZLinkSpotAddressCallOptions,
     existing: ZLinkSpotRouteTarget,
-    deadline: ZLinkSpotAddressDeadline
+    deadline: ZLinkSpotAddressDeadline,
+    replyType?: Type<TReply>
   ): Promise<TReply> {
     this.traceInstanceAddress(
       ZLinkMessageFlowOutcome.Sent,
@@ -394,6 +406,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
         request,
         {
           instanceSpot: call.instanceSpot,
+          replyType,
           timeoutMs: deadline.requireRemaining(),
           deadlineMs: deadline.deadlineMs,
           signal: deadline.signal,
@@ -426,7 +439,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     request: unknown,
     call: ZLinkSpotAddressCallOptions,
     deadline: ZLinkSpotAddressDeadline,
-    current?: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute
+    current?: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute,
+    replyType?: Type<TReply>
   ): Promise<TReply> {
     if (!call.instanceSpot) {
       throw createInternalFrameworkException(
@@ -529,7 +543,12 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
           );
           throw error;
         }
-        const reply = decodeChannelReply<TReply>(completion.parts, this.options.codecs, packetName);
+        const reply = decodeChannelReply(
+          completion.parts,
+          this.options.codecs,
+          packetName,
+          replyType
+        );
         this.traceInstanceAddress(
           ZLinkMessageFlowOutcome.ReplyReceived,
           ZLinkDispatchMessageKind.Request,

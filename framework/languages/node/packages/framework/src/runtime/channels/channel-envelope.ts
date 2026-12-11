@@ -23,6 +23,9 @@ import {
 } from '../framework-errors-internal';
 import { resolveFrameworkPacketName } from '../messaging/packet-name';
 import {
+  decodeFrameworkPayloadMessage,
+  CHANNEL_JSON_PARSE_OPTIONS,
+  unsupportedChannelContentType,
   encodedPayloadFromOwned,
   selectSerializerWithContentType
 } from '../messaging/payload-codec';
@@ -363,7 +366,8 @@ export function encodeChannelErrorReplyParts(
 export function decodeChannelReply<TReply>(
   parts: readonly Message[],
   codecs?: ZLinkChannelEnvelopeCodecRegistry,
-  requestName?: string
+  requestName?: string,
+  replyType?: Type<TReply>
 ): TReply {
   const header = decodeChannelHeader(parts);
   if (header.kind === ZLinkChannelMessageKind.Error) {
@@ -379,32 +383,16 @@ export function decodeChannelReply<TReply>(
       `Expected admission queue reply '${expectedReplyName}', received '${header.messageName}'.`
     );
   }
-  if (!isCanonicalCodecContentType(header.contentType)) {
-    throw unsupportedChannelContentType(header.contentType);
-  }
   requireAdmissionQueueJson(header);
-  const serializer = codecs?.serializers.get(header.contentType);
-  if (
-    serializer === undefined &&
-    header.contentType !== BINARY_CONTENT_TYPE &&
-    header.contentType !== JSON_CONTENT_TYPE
-  ) {
-    throw unsupportedChannelContentType(header.contentType);
-  }
-  const body = parts.length < 2 ? undefined : parts[1].data();
-  if (body === undefined || body.length === 0) {
-    return undefined as TReply;
-  }
-  if (header.contentType === BINARY_CONTENT_TYPE) {
-    return body as TReply;
-  }
-  if (serializer !== undefined) {
-    return serializer.deserialize<TReply>(encodedPayloadFromOwned(body), Object as never);
-  }
-  return parseWireJson(
-    body.toString(),
-    readZLinkPacketJsonContract(header.messageName)?.reply
-  ) as TReply;
+  return decodeFrameworkPayloadMessage(
+    parts[1]?.data(),
+    codecs,
+    replyType,
+    header.contentType,
+    header.messageName,
+    'reply',
+    'channel'
+  );
 }
 
 function decodeChannelError(header: ZLinkChannelEnvelopeHeader): ZLinkChannelDecodedError {
@@ -524,13 +512,6 @@ function requireAdmissionQueueJson(header: ZLinkChannelEnvelopeHeader): void {
   if (header.contentType !== JSON_CONTENT_TYPE && isAdmissionQueuePacket(header.messageName)) {
     throw unsupportedChannelContentType(header.contentType);
   }
-}
-
-function unsupportedChannelContentType(contentType: string): ZLinkFrameworkException {
-  return createInternalFrameworkException(
-    ZLinkFrameworkInternalErrorKind.PayloadDecodeFailed,
-    `ProtocolError: unsupported channel content type '${contentType}'.`
-  );
 }
 
 export function closeMessages(parts: readonly MessageLike[]): void {
@@ -772,14 +753,8 @@ function decodeChannelHeaderRecordIntoScratch(payload: Buffer): Record<string, u
   }
 }
 
-const CHANNEL_JSON_PARSE_OPTIONS = Object.freeze({ rejectPropertyName: isPrototypeKey });
-
 function parseWireJson(payload: string, schema?: ZLinkJsonSchema): unknown {
   return parseFrameworkJsonV1(payload, CHANNEL_JSON_PARSE_OPTIONS, schema);
-}
-
-function isPrototypeKey(key: string): boolean {
-  return key === '__proto__' || key === 'constructor' || key === 'prototype';
 }
 
 export function decodeChannelHeader(

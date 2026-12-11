@@ -1,3 +1,4 @@
+import type { Type } from '../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
 import type { Message } from '../../contracts/Common/Message';
@@ -42,7 +43,8 @@ export class ZLinkSpotRouteBridgeTransport {
     signal?: AbortSignal,
     onAdmitted?: () => void,
     existing?: PendingOperation<unknown>,
-    destination?: OperationObserver<unknown, unknown>
+    destination?: OperationObserver<unknown, unknown>,
+    replyType?: Type<TReply>
   ): Promise<TReply> {
     try {
       const operation = this.requests.begin(
@@ -64,7 +66,7 @@ export class ZLinkSpotRouteBridgeTransport {
         (value) => {
           const replyParts = value as readonly Message[];
           try {
-            return decodeChannelReply<TReply>(replyParts, codecs);
+            return decodeChannelReply(replyParts, codecs, undefined, replyType);
           } finally {
             closeMessages(replyParts);
             closeMessages(parts);

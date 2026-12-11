@@ -1,3 +1,4 @@
+import type { Type } from '../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
 import type { ZLinkMeshDispatchAdmission } from '../admission';
@@ -273,7 +274,8 @@ export class ZLinkChannelRuntimeManager {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>
+    requestOperation?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
     try {
       const operation = this.requests.begin(timeoutMs, signal, requestOperation);
@@ -285,7 +287,8 @@ export class ZLinkChannelRuntimeManager {
         signal,
         metadata,
         onAdmitted,
-        operation
+        operation,
+        replyType
       );
       return {
         pending,
@@ -338,7 +341,8 @@ export class ZLinkChannelRuntimeManager {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>
+    requestOperation?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): Promise<TReply> {
     return this.outbound.routeRequest<TReply>(
       routerChannelId,
@@ -349,7 +353,8 @@ export class ZLinkChannelRuntimeManager {
       signal,
       metadata,
       onAdmitted,
-      requestOperation
+      requestOperation,
+      replyType
     );
   }
 
@@ -371,7 +376,8 @@ export class ZLinkChannelRuntimeManager {
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
-    destination?: OperationObserver<unknown, unknown>
+    destination?: OperationObserver<unknown, unknown>,
+    replyType?: Type<TReply>
   ): Promise<TReply> {
     return this.spotRoutes.routeRequestToSpot<TReply>(
       spotRouteTarget,
@@ -382,7 +388,8 @@ export class ZLinkChannelRuntimeManager {
       metadata,
       onAdmitted,
       requestOperation,
-      destination
+      destination,
+      replyType
     );
   }
 

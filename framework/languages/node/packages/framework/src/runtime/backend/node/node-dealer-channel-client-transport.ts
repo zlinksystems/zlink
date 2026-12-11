@@ -1,3 +1,5 @@
+import type { PendingOperation } from '../../foundation/operation-registry';
+import type { Type } from '../../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../../foundation/request-runtime';
 import {
   prepareZLinkRequestReply,
@@ -66,7 +68,9 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
     timeoutMs: number | undefined,
     signal?: AbortSignal,
     metadata: ReadonlyMap<string, string> = EMPTY_METADATA,
-    onAdmitted?: () => void
+    onAdmitted?: () => void,
+    _requestOperation?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
     try {
       throwIfAborted(signal);
@@ -97,7 +101,7 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
       const decode = (raw: unknown): TReply => {
         const reply = raw as readonly Message[];
         try {
-          return decodeChannelReply<TReply>(reply);
+          return decodeChannelReply(reply, undefined, undefined, replyType);
         } finally {
           closeReply(reply);
         }

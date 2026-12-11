@@ -7209,3 +7209,70 @@ test('RouteMesh Channel send packs the envelope only for a mesh node that declar
     { capable: false, count: 2 }
   ]);
 });
+
+test('remote Channel requests decode protobuf replies with an optional reply class', async () => {
+  const { root } = require('protobufjs').parse('syntax = "proto3"; message Reply { string value = 1; }');
+  const Reply = root.lookupType('Reply').ctor;
+  const { ZLinkSpotSerialTurnExecutor } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
+  const serial = new ZLinkSpotSerialTurnExecutor(true);
+  class ProtobufQuery {}
+  class JsonQuery {}
+  class OtherReply {}
+  const server = new framework.ZLinkFrameworkRuntimeHost({
+    registration: framework.createFrameworkRegistration({
+      channels: {
+        play: {
+          server: { bind: 'tcp://127.0.0.1:0' },
+          requestHandlers: [
+            {
+              packetName: 'ProtobufQuery',
+              messageType: { type: ProtobufQuery },
+              handler: { handle: () => Reply.create({ value: 'protobuf' }) }
+            },
+            {
+              packetName: 'JsonQuery',
+              messageType: { type: JsonQuery },
+              handler: { handle: () => ({ value: 'json' }) }
+            }
+          ]
+        }
+      }
+    })
+  });
+  await server.start();
+  const registration = framework.createFrameworkRegistration({
+    channels: {
+      play: { client: { manualConnections: [server.getListenerStatus('clientServer', 'play').endpoint] } }
+    }
+  });
+  const runtime = new framework.ZLinkFrameworkRuntimeHost({ registration });
+  try {
+    await runtime.start();
+    await waitForClientServerTargets(runtime.clientServerRuntime, 'play', 1);
+    const client = new framework.DefaultZLinkChannelClient(registration, runtime.channelTransport);
+    const call = () => client.requestToChannel('play', new ProtobufQuery()).timeout(1000);
+    const typeMismatch = (error) =>
+      error instanceof framework.ZLinkFrameworkException &&
+      error.kind === framework.ZLinkFrameworkErrorKind.TypeMismatch &&
+      error.message.includes('protobuf reply needs submit(ReplyClass)');
+    await assert.rejects(call().submit(), typeMismatch);
+    await assert.rejects(call().submit(new AbortController().signal), typeMismatch);
+    await assert.rejects(call().submit(OtherReply), typeMismatch);
+    for (const reply of [
+      await call().submit(Reply),
+      await serial.execute(() => call().yield(Reply))
+    ]) {
+      assert.ok(reply instanceof Reply);
+      assert.equal(reply.value, 'protobuf');
+    }
+    await assert.rejects(call().submit(Reply, AbortSignal.abort()), { name: 'AbortError' });
+    assert.deepEqual(
+      await client.requestToChannel('play', new JsonQuery()).submit(Reply),
+      { value: 'json' }
+    );
+  } finally {
+    serial.closeAdmission();
+    await runtime.stop();
+    await server.stop();
+  }
+});

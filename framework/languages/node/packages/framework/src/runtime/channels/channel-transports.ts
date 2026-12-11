@@ -1,3 +1,4 @@
+import type { Type } from '../../contracts/Common/CoreTypes';
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
@@ -90,7 +91,8 @@ export interface ZLinkChannelClientTransport {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>
+    requestOperation?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply>;
   tryPublish?(
     channelName: string,
@@ -149,7 +151,8 @@ export interface ZLinkRouteClientTransport {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>
+    requestOperation?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply>;
   submitToChannel(
     meshName: string,
@@ -167,7 +170,8 @@ export interface ZLinkRouteClientTransport {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>
+    requestOperation?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply>;
   sendToSpot?(
     spotRouteTarget: ZLinkSpotRouteTarget,
@@ -180,14 +184,7 @@ export interface ZLinkRouteClientTransport {
   requestToSpot?<TReply = unknown>(
     spotRouteTarget: ZLinkSpotRouteTarget,
     request: unknown,
-    options: {
-      readonly packetName?: string;
-      readonly timeoutMs?: number;
-      readonly requestOperation?: PendingOperation<unknown>;
-      readonly signal?: AbortSignal;
-      readonly onAdmitted?: () => void;
-      readonly metadata?: ReadonlyMap<string, string>;
-    }
+    options: ZLinkSpotRoutedRequestOptions<TReply>
   ): ZLinkRequestResult<TReply>;
 }
 
@@ -206,7 +203,8 @@ interface ZLinkChannelTransportRuntime {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>
+    requestOperation?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply>;
   tryPublish(
     channelName: string,
@@ -241,7 +239,8 @@ interface ZLinkChannelTransportRuntime {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>
+    requestOperation?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): Promise<TReply>;
   routeSendToSpot(
     spotRouteTarget: ZLinkSpotRouteTarget,
@@ -265,7 +264,8 @@ interface ZLinkChannelTransportRuntime {
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
-    destination?: OperationObserver<unknown, unknown>
+    destination?: OperationObserver<unknown, unknown>,
+    replyType?: Type<TReply>
   ): Promise<TReply>;
   routeRequestFromSpotToSpot<TReply>(
     sourceSpot: ZLinkBackendSpot,
@@ -451,7 +451,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>
+    requestOperation?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
     if (!this.flowCreationEnabled())
       return this.requestScoped<TReply>(
@@ -463,7 +464,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
         signal,
         metadata,
         onAdmitted,
-        requestOperation
+        requestOperation,
+        replyType
       );
     return runWithOutboundFlow(true, () =>
       this.requestScoped<TReply>(
@@ -475,7 +477,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
         signal,
         metadata,
         onAdmitted,
-        requestOperation
+        requestOperation,
+        replyType
       )
     );
   }
@@ -489,7 +492,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     signal: AbortSignal | undefined,
     metadata: ReadonlyMap<string, string> | undefined,
     onAdmitted: (() => void) | undefined,
-    existing?: PendingOperation<unknown>
+    existing?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
     const node = this.meshNode(meshName);
     if (node === undefined) {
@@ -506,7 +510,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
             signal,
             metadata,
             onAdmitted,
-            operation
+            operation,
+            replyType
           );
         },
         (value) => value as TReply,
@@ -619,7 +624,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
           parts = undefined;
         }
       },
-      (raw) => this.decodeMeshReply<TReply>(meshName, raw as ZLinkMeshCompletion),
+      (raw) => this.decodeMeshReply(meshName, raw as ZLinkMeshCompletion, undefined, replyType),
       (error) =>
         mapMeshSubmissionError(error, `MeshNode '${meshName}' request to '${targetNodeRid}'`),
       existing
@@ -717,7 +722,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>
+    requestOperation?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
     if (!this.flowCreationEnabled())
       return this.requestToChannelScoped<TReply>(
@@ -729,7 +735,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
         signal,
         metadata,
         onAdmitted,
-        requestOperation
+        requestOperation,
+        replyType
       );
     return runWithOutboundFlow(true, () =>
       this.requestToChannelScoped<TReply>(
@@ -741,7 +748,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
         signal,
         metadata,
         onAdmitted,
-        requestOperation
+        requestOperation,
+        replyType
       )
     );
   }
@@ -755,7 +763,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     signal: AbortSignal | undefined,
     metadata: ReadonlyMap<string, string> | undefined,
     onAdmitted: (() => void) | undefined,
-    existing?: PendingOperation<unknown>
+    existing?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
     let metric: ReturnType<ZLinkRuntimeMetrics['startRequest']> | undefined;
     const result = this.requests.prepare<TReply>(
@@ -819,7 +828,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
           parts = undefined;
         }
       },
-      (raw) => this.decodeMeshReply<TReply>(meshName, raw as ZLinkMeshCompletion),
+      (raw) => this.decodeMeshReply(meshName, raw as ZLinkMeshCompletion, undefined, replyType),
       (error) =>
         mapMeshSubmissionError(error, `MeshNode '${meshName}' channel '${channelName}' request`),
       existing
@@ -919,7 +928,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
   requestToSpot<TReply = unknown>(
     spotRouteTarget: ZLinkSpotRouteTarget,
     request: unknown,
-    options: ZLinkSpotRoutedRequestOptions,
+    options: ZLinkSpotRoutedRequestOptions<TReply>,
     destination?: OperationObserver<unknown, unknown>
   ): ZLinkRequestResult<TReply> {
     return runWithOutboundFlow(this.flowCreationEnabled(), () =>
@@ -930,7 +939,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
   private requestToSpotScoped<TReply = unknown>(
     spotRouteTarget: ZLinkSpotRouteTarget,
     request: unknown,
-    options: ZLinkSpotRoutedRequestOptions,
+    options: ZLinkSpotRoutedRequestOptions<TReply>,
     destination?: OperationObserver<unknown, unknown>
   ): ZLinkRequestResult<TReply> {
     const meshName = spotRouteTarget.routerChannelId;
@@ -953,7 +962,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
             options.metadata,
             options.onAdmitted,
             operation,
-            receiver
+            receiver,
+            options.replyType
           );
         },
         (value) => value as TReply,
@@ -1015,7 +1025,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
           receiver.operationFailed(requestOperation.id, error, undefined);
         }
       },
-      (raw) => this.decodeMeshReply<TReply>(meshName, raw as ZLinkMeshCompletion, requestName),
+      (raw) =>
+        this.decodeMeshReply(meshName, raw as ZLinkMeshCompletion, requestName, options.replyType),
       (error) =>
         mapMeshSubmissionError(
           error,
@@ -1029,13 +1040,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     sourceSpot: ZLinkBackendSpot,
     spotRouteTarget: ZLinkSpotRouteTarget,
     request: unknown,
-    options: {
-      readonly packetName?: string;
-      readonly timeoutMs?: number;
-      readonly requestOperation?: PendingOperation<unknown>;
-      readonly signal?: AbortSignal;
-      readonly onAdmitted?: () => void;
-    },
+    options: ZLinkSpotRoutedRequestOptions<TReply>,
     destination?: OperationObserver<unknown, unknown>
   ): ZLinkRequestResult<TReply> {
     return this.requests.prepare<TReply>(
@@ -1256,13 +1261,14 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
   private decodeMeshReply<TReply>(
     meshName: string,
     completion: ZLinkMeshCompletion,
-    requestName?: string
+    requestName?: string,
+    replyType?: Type<TReply>
   ): TReply {
     try {
       if (completion.terminalResult !== 0 || completion.failureErrno !== 0) {
         throw meshRequestFailure(meshName, completion.terminalResult, completion.failureErrno);
       }
-      return decodeChannelReply<TReply>(completion.parts, this.codecs, requestName);
+      return decodeChannelReply(completion.parts, this.codecs, requestName, replyType);
     } finally {
       closeMeshCompletion(completion);
     }
