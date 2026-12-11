@@ -65,6 +65,25 @@ std::vector<std::vector<std::uint8_t>> encode_reply_relay_service_record (
 reply_relay_t read_reply_relay (const service::v1::ReplyRelay &record);
 reply_relay_ack_t read_reply_relay_ack (const service::v1::ReplyRelayAck &record);
 
+bound_session_bind_t read_bound_session_bind (const service::v1::BoundSessionBind &record);
+bound_session_close_t read_bound_session_close (const service::v1::BoundSessionClose &record);
+actor_create_header_t read_actor_create (const service::v1::ActorCreate &record);
+user_spot_create_header_t read_user_spot_create (const service::v1::UserSpotCreate &record);
+user_spot_close_header_t read_user_spot_close (const service::v1::UserSpotClose &record);
+
+std::vector<std::vector<std::uint8_t>> encode_service_infrastructure_reply (
+  const user_spot_create_reply_t &reply, const application_payload_t *payload);
+std::vector<std::vector<std::uint8_t>> encode_service_infrastructure_reply (
+  const actor_create_reply_t &reply, const application_payload_t *payload);
+std::vector<std::uint8_t> encode_service_infrastructure_reply (const user_spot_close_reply_t &reply);
+std::vector<std::uint8_t> encode_service_binding_reply (
+  const reply_header_t &reply, const std::optional<stream_bind_reply_tail_t> &binding, bool active);
+
+std::vector<std::uint8_t> complete_service_infrastructure_reply (
+  command request, std::uint64_t correlation,
+  const std::vector<std::vector<std::uint8_t>> &frames,
+  std::span<const std::uint8_t> actor_create_node = {}, bool active_binding = true);
+
 struct service_control_record_t
 {
     service::v1::ServiceRecord record;
