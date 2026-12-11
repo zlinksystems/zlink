@@ -504,6 +504,11 @@ void zlink::session_base_t::process_attach (i_engine *engine_)
     _engine->plug (_io_thread, this);
 }
 
+void zlink::session_base_t::engine_ready ()
+{
+    engine_ready (false);
+}
+
 void zlink::session_base_t::engine_ready (bool stream_accept_at_ready_)
 {
     //  Create the pipe if it does not exist yet.
