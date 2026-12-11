@@ -140,7 +140,9 @@ struct actor_bound_session_transition_t
 using bound_session_reliable_sink_t =
   std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &)>;
 using bound_session_native_sink_t =
-  std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &,
+  std::function<task_t<void> (std::string,
+                              stream_codec_t,
+                              const zlink::message_t &,
                               std::optional<std::uint8_t>,
                               std::optional<message_flow_reason_t> *)>;
 
@@ -150,10 +152,7 @@ class bound_session_sink_t
     explicit bound_session_sink_t (bound_session_reliable_sink_t sink) : _sink (std::move (sink)) {}
     explicit bound_session_sink_t (bound_session_native_sink_t sink) : _sink (std::move (sink)) {}
 
-    bool is_native () const
-    {
-        return std::holds_alternative<bound_session_native_sink_t> (_sink);
-    }
+    bool is_native () const { return std::holds_alternative<bound_session_native_sink_t> (_sink); }
 
     task_t<void> operator() (std::string name,
                              stream_codec_t codec,
@@ -165,19 +164,21 @@ class bound_session_sink_t
             if (const auto *reliable = std::get_if<bound_session_reliable_sink_t> (&_sink))
                 return (*reliable) (std::move (name), codec, payload);
         }
-        return std::get<bound_session_native_sink_t> (_sink) (
-          std::move (name), codec, payload, channel, drop_reason);
+        return std::get<bound_session_native_sink_t> (_sink) (std::move (name), codec, payload,
+                                                              channel, drop_reason);
     }
 
   private:
     std::variant<bound_session_reliable_sink_t, bound_session_native_sink_t> _sink;
 };
 
-inline framework_error_kind_t bound_session_route_unavailable_error (
-  std::optional<std::uint8_t> channel)
+// A route lost after submit admission and before Core admission ends an unreliable push with
+// Unavailable (01-submit-and-completion.ko.md §7 table). A push with no unreliable route at
+// submit is rejected earlier with InvalidOperation (02-session-actor-binding.ko.md:276).
+inline framework_error_kind_t
+bound_session_route_unavailable_error (std::optional<std::uint8_t> channel)
 {
-    return channel ? framework_error_kind_t::invalid_operation
-                   : framework_error_kind_t::not_configured;
+    return channel ? framework_error_kind_t::unavailable : framework_error_kind_t::not_configured;
 }
 
 using bound_session_replacement_handler_t =

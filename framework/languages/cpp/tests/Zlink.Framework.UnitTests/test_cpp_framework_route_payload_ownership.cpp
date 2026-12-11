@@ -1995,7 +1995,8 @@ void verify_spot_bound_session_send (bool reject_unreliable)
         EXPECT_TRUE (submission.await_ready ());
         const auto result = submission.result ();
         EXPECT_FALSE (result);
-        EXPECT_TRUE (result.error () && result.error_kind () == framework_error_kind_t::invalid_operation);
+        EXPECT_TRUE (result.error ()
+                     && result.error_kind () == framework_error_kind_t::invalid_operation);
     }
 
     // The reliable control push uses the same FIFO and peer connection.
@@ -2004,8 +2005,8 @@ void verify_spot_bound_session_send (bool reject_unreliable)
     if (reject_unreliable) {
         ASSERT_TRUE (session.send (42).async ().result ());
     } else {
-        ASSERT_TRUE (gateway.dispatch_bound_session_send (
-          actor, "reply", stream_codec_t::json, zlink::message_t::from ("42")));
+        ASSERT_TRUE (gateway.dispatch_bound_session_send (actor, "reply", stream_codec_t::json,
+                                                          zlink::message_t::from ("42")));
     }
     const auto control_packet = reject_unreliable ? detail::message_name<int> () : "reply";
     bool delivered = false;
@@ -2017,8 +2018,9 @@ void verify_spot_bound_session_send (bool reject_unreliable)
               const msg::message_parts_t message_parts (std::move (parts));
               const msg::envelope_codec_t codec;
               const auto decoded = codec.decode_header (message_parts, false);
-              if (!decoded || decoded.value ().message_name
-                                != detail::actor_bound_session_route_request_t::packet_name)
+              if (!decoded
+                  || decoded.value ().message_name
+                       != detail::actor_bound_session_route_request_t::packet_name)
                   return;
               const auto body = codec.decode_body (message_parts);
               ASSERT_TRUE (body);
@@ -2060,8 +2062,8 @@ TEST (RoutePayloadOwnership, ReliableBoundSessionSinkRejectsUnreliablePushAtSubm
     detail::actor_gateway_runtime_t gateway;
     gateway.bind_serializers (serializers);
     const auto observations = observe_bound_session_push (gateway);
-    const auto actor = detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("actor-node"), "player", "reliable-sink-actor", 1);
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
+                                                         "player", "reliable-sink-actor", 1);
     auto frames = std::make_shared<std::atomic_size_t> (0);
     ASSERT_TRUE (gateway.bind_session_sink (
       actor, [frames] (std::string, stream_codec_t, const zlink::message_t &) {
@@ -2074,7 +2076,8 @@ TEST (RoutePayloadOwnership, ReliableBoundSessionSinkRejectsUnreliablePushAtSubm
     EXPECT_TRUE (submission.await_ready ());
     const auto result = submission.result ();
     EXPECT_FALSE (result);
-    EXPECT_TRUE (result.error () && result.error_kind () == framework_error_kind_t::invalid_operation);
+    EXPECT_TRUE (result.error ()
+                 && result.error_kind () == framework_error_kind_t::invalid_operation);
     EXPECT_EQ (frames->load (), 0u);
     test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (2));
     EXPECT_EQ (count_dropped_pushes (observations->snapshot ()), 0u);
@@ -2112,7 +2115,8 @@ TEST (RoutePayloadOwnership, NativeBoundSessionWithoutRouteRejectsUnreliablePush
     EXPECT_TRUE (submission.await_ready ());
     const auto result = submission.result ();
     EXPECT_FALSE (result);
-    EXPECT_TRUE (result.error () && result.error_kind () == framework_error_kind_t::invalid_operation);
+    EXPECT_TRUE (result.error ()
+                 && result.error_kind () == framework_error_kind_t::invalid_operation);
     test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (2));
     const auto events = observations->snapshot ();
     EXPECT_EQ (count_dropped_pushes (events), 0u);

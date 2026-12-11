@@ -708,44 +708,44 @@ result_t<void> actor_gateway_runtime_t::bind_session_route (
     bound_session_reliable_sink_t sink =
       [weak_state = std::weak_ptr (_state), actor_id, weak_node = std::weak_ptr (node),
        serializers = &serializers, route_channel_name = std::move (route_channel_name),
-       target_node_rid = std::move (target_node_rid)] (
-        std::string packet_name, stream_codec_t payload_codec,
-        const zlink::message_t &payload) -> task_t<void> {
-          // Both dispatch paths retain the registry until this sink reaches its terminal.
-          const auto state = weak_state.lock ();
-          const auto current_actor_ref = state->sync ([&] () -> std::optional<actor_ref_t> {
-              const auto found = state->actors_by_id.find (actor_id);
-              if (found == state->actors_by_id.end () || !found->second.bound) {
-                  return std::nullopt;
-              }
-              return found->second.ref;
+       target_node_rid =
+         std::move (target_node_rid)] (std::string packet_name, stream_codec_t payload_codec,
+                                       const zlink::message_t &payload) -> task_t<void> {
+        // Both dispatch paths retain the registry until this sink reaches its terminal.
+        const auto state = weak_state.lock ();
+        const auto current_actor_ref = state->sync ([&] () -> std::optional<actor_ref_t> {
+            const auto found = state->actors_by_id.find (actor_id);
+            if (found == state->actors_by_id.end () || !found->second.bound) {
+                return std::nullopt;
+            }
+            return found->second.ref;
+        });
+        if (!current_actor_ref) {
+            throw framework_exception_t (framework_error_kind_t::not_configured,
+                                         "actor session is not bound");
+        }
+        const auto node = weak_node.lock ();
+        if (!node)
+            throw framework_exception_t (framework_error_kind_t::not_configured,
+                                         "actor session transport is not configured");
+        const message_flow_tracer_t flow (state->dispatch);
+        auto submit_flow = runtime::flow_context_t::enter_current_or_create (
+          flow_origin_t::application, flow.mode ());
+        runtime::messaging::client_call_codec_t codec;
+        auto parts = codec.encode_node_send_parts (
+          route_channel_name, actor_bound_session_route_request_t::packet_name, target_node_rid, {},
+          state->dispatch, *serializers, [&] (serializer_registry_t &registry) {
+              return registry.get<actor_bound_session_route_request_t> ()
+                .serialize_with_content_type (make_actor_bound_session_route_request (
+                  *current_actor_ref, packet_name, payload_codec, payload));
           });
-          if (!current_actor_ref) {
-              throw framework_exception_t (framework_error_kind_t::not_configured,
-                                           "actor session is not bound");
-          }
-          const auto node = weak_node.lock ();
-          if (!node)
-              throw framework_exception_t (framework_error_kind_t::not_configured,
-                                           "actor session transport is not configured");
-          const message_flow_tracer_t flow (state->dispatch);
-          auto submit_flow = runtime::flow_context_t::enter_current_or_create (
-            flow_origin_t::application, flow.mode ());
-          runtime::messaging::client_call_codec_t codec;
-          auto parts = codec.encode_node_send_parts (
-            route_channel_name, actor_bound_session_route_request_t::packet_name, target_node_rid,
-            {}, state->dispatch, *serializers, [&] (serializer_registry_t &registry) {
-                return registry.get<actor_bound_session_route_request_t> ()
-                  .serialize_with_content_type (make_actor_bound_session_route_request (
-                    *current_actor_ref, packet_name, payload_codec, payload));
-            });
-          const auto sent =
-            co_await node->send_to_node (target_node_rid, std::move (parts).take_items ());
-          if (sent != zlink::submit_result_t::ok)
-              throw framework_exception_t (runtime::messaging::map_submit_result_error_kind (sent),
-                                           "actor session send failed");
-          co_return;
-      };
+        const auto sent =
+          co_await node->send_to_node (target_node_rid, std::move (parts).take_items ());
+        if (sent != zlink::submit_result_t::ok)
+            throw framework_exception_t (runtime::messaging::map_submit_result_error_kind (sent),
+                                         "actor session send failed");
+        co_return;
+    };
     return bind_session_components (_state, std::move (actor_ref),
                                     bound_session_sink_t (std::move (sink)), codec,
                                     replace_existing, std::move (route));
@@ -806,8 +806,8 @@ result_t<actor_bound_session_transition_t> actor_gateway_runtime_t::replace_sess
   std::function<bool (const actor_bound_session_route_t &)> before_publish)
 {
     return replace_bound_session_route (_state, std::move (actor_ref),
-                                        bound_session_sink_t (std::move (sink)),
-                                        std::move (route), codec, before_publish);
+                                        bound_session_sink_t (std::move (sink)), std::move (route),
+                                        codec, before_publish);
 }
 
 result_t<actor_bound_session_transition_t> actor_gateway_runtime_t::replace_session_route (
@@ -818,8 +818,8 @@ result_t<actor_bound_session_transition_t> actor_gateway_runtime_t::replace_sess
   std::function<bool (const actor_bound_session_route_t &)> before_publish)
 {
     return replace_bound_session_route (_state, std::move (actor_ref),
-                                        bound_session_sink_t (std::move (sink)),
-                                        std::move (route), codec, before_publish);
+                                        bound_session_sink_t (std::move (sink)), std::move (route),
+                                        codec, before_publish);
 }
 
 result_t<void>
@@ -930,8 +930,9 @@ record_bound_session_route_on_lane (const std::shared_ptr<actor_gateway_state_t>
     found->second.bound = true;
     found->second.disconnected.reset ();
     found->second.bound_session_route = std::move (route);
-    if (sink || (!found->second.bound_session_stream_sink
-                 && previous_sink == state->bound_session_sinks.end ())) {
+    if (sink
+        || (!found->second.bound_session_stream_sink
+            && previous_sink == state->bound_session_sinks.end ())) {
         const auto &published = *found->second.bound_session_route;
         found->second.bound_session_supports_unreliable =
           published.session_rid.has_value () && published.binding_generation != 0;

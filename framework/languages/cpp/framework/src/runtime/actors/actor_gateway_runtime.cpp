@@ -942,8 +942,10 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
         const std::string &name, const send_call_t::metadata_map_t &,
         std::optional<std::uint8_t> channel) mutable -> task_t<void> {
           if ((!sink && !remote_sender) || (channel && !supports_unreliable)) {
+              // 02-session-actor-binding.ko.md:276: no unreliable route at submit.
               return task_t<void> (result_t<void>::failure (
-                detail::bound_session_route_unavailable_error (channel),
+                channel ? framework_error_kind_t::invalid_operation
+                        : framework_error_kind_t::not_configured,
                 channel ? "actor bound Session has no unreliable push route"
                         : "actor bound session has no send sink"));
           }
@@ -970,7 +972,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                   }
                   if (!terminal && !native_session
                       && !(channel && terminal.error ()
-                           && terminal.error ()->kind () == framework_error_kind_t::invalid_operation))
+                           && terminal.error ()->kind () == framework_error_kind_t::unavailable))
                       trace_detached_bound_session_send_failure (
                         state, actor_id, "delivery_failed", message_flow_reason_t::target_closed,
                         nullptr, session_rid ? &*session_rid : nullptr);
