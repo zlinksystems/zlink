@@ -1,6 +1,16 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import net from 'node:net';
+import path from 'node:path';
 import process from 'node:process';
+
+const require = createRequire(import.meta.url);
+const frameworkDist = path.dirname(require.resolve('@zlink-systems/framework'));
+const {
+  decodeServiceWireRecord,
+  ServiceWireParseError,
+  ServiceWireValidationError
+} = require(path.join(frameworkDist, 'runtime/foundation/service-wire-protobuf.js'));
 
 const ZMP_MAGIC = 0x5a;
 const ZMP_VERSION = 0x01;
@@ -8,7 +18,6 @@ const ZMP_HEADER_SIZE = 8;
 const ZMP_REQUEST_SEQUENCE_SIZE = 8;
 const ZMP_FLAG_MORE = 0x01;
 const ZMP_REQUEST_REPLY_KINDS = new Set([0x01, 0x02, 0x03]);
-const SESSION_RELOCATION_ROUTE = 44;
 
 const options = parseArguments(process.argv.slice(2));
 const sockets = new Set();
@@ -48,7 +57,6 @@ server.listen(options.listenPort, options.listenHost, () => {
 function pump(source, sink, direction) {
   let buffer = Buffer.alloc(0);
   let message = [];
-  let blocked = false;
   source.on('data', (data) => {
     buffer = buffer.length === 0 ? data : Buffer.concat([buffer, data]);
     try {
@@ -66,16 +74,14 @@ function pump(source, sink, direction) {
         const frame = buffer.subarray(0, totalSize);
         const body = frame.subarray(headerSize);
         buffer = buffer.subarray(totalSize);
-        message.push(frame);
-        blocked ||= fs.existsSync(options.armFile) && isSessionRelocationRoute(body);
+        message.push({ frame, body });
         if ((flags & ZMP_FLAG_MORE) !== 0) continue;
-        if (blocked) {
+        if (fs.existsSync(options.armFile) && isSessionRelocationRoute(message.map(({ body }) => body))) {
           console.log(`blocked-command-44 direction=${direction}`);
         } else {
-          sink.write(Buffer.concat(message));
+          sink.write(Buffer.concat(message.map(({ frame }) => frame)));
         }
         message = [];
-        blocked = false;
       }
     } catch (error) {
       console.log(`proxy-pump-ended direction=${direction} error=${error.message}`);
@@ -90,9 +96,15 @@ function pump(source, sink, direction) {
   });
 }
 
-function isSessionRelocationRoute(body) {
-  return body.length >= 5 && body[0] === 90 && body[1] === 77
-    && body[3] === SESSION_RELOCATION_ROUTE;
+function isSessionRelocationRoute(parts) {
+  try {
+    return decodeServiceWireRecord(parts).value.command === 'sessionRelocationRoute';
+  } catch (error) {
+    if (error instanceof ServiceWireParseError || error instanceof ServiceWireValidationError) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 function parseArguments(args) {
