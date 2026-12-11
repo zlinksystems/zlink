@@ -489,7 +489,8 @@ write_frozen_service_record (const frozen_record_t &record, pb::FrozenRecord &wi
 
 frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
                                             std::span<const std::uint8_t> payload,
-                                            const pb::JoinRelocationSavedWorkPayload *attachment)
+                                            const pb::JoinRelocationSavedWorkPayload *attachment,
+                                            const zlink::message_t *payload_frame)
 {
     frozen_record_t record;
     if (wire.body ().has_join_relocation_saved_work ()) {
@@ -505,9 +506,14 @@ frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
         record.operation_kind = static_cast<std::uint32_t> (wire.operation_kind ()) - 1;
     record.operation = {wire.operation_id ().high (), wire.operation_id ().low ()};
     record.reply_route_id = read_reply_route (wire.reply_route ());
-    if (const auto *descriptor = read_saved_body (wire.body (), record))
-        record.application.emplace (descriptor->packet_name (), descriptor->content_type (),
-                                    std::vector<std::uint8_t> (payload.begin (), payload.end ()));
+    if (const auto *descriptor = read_saved_body (wire.body (), record)) {
+        if (payload_frame)
+            record.application = application_payload_t::from_service_frame (
+              descriptor->packet_name (), descriptor->content_type (), payload_frame->copy ());
+        else
+            record.application.emplace (descriptor->packet_name (), descriptor->content_type (),
+                                        std::vector<std::uint8_t> (payload.begin (), payload.end ()));
+    }
     return record;
 }
 

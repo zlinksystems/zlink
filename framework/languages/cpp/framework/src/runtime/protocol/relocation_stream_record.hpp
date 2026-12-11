@@ -15,6 +15,7 @@ std::vector<std::uint8_t>
 write_frozen_service_record (const frozen_record_t &, service_wire::pb::FrozenRecord &);
 frozen_record_t read_frozen_service_record (
   const service_wire::pb::FrozenRecord &, std::span<const std::uint8_t>,
-  const service_wire::pb::JoinRelocationSavedWorkPayload *attachment = nullptr);
+  const service_wire::pb::JoinRelocationSavedWorkPayload *attachment = nullptr,
+  const zlink::message_t *payload_frame = nullptr);
 
 } // namespace zlink::framework::runtime::protocol

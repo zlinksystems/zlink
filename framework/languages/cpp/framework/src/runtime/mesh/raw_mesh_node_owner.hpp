@@ -639,9 +639,10 @@ class raw_mesh_node_owner_t
     submit_owned_send_result (std::span<const std::uint8_t> target_routing_id,
                               std::span<zlink::message_t> parts,
                               detail::backend::raw_send_stage_trace_t trace);
+    using application_send_header_t = std::function<zlink::message_t (const protocol::application_payload_t &, std::size_t)>;
     task_t<zlink::submit_result_t> send_with_header_result (
       std::span<const std::uint8_t> target_routing_id,
-      std::variant<zlink::message_t, std::optional<std::string_view>> header,
+      std::variant<zlink::message_t, application_send_header_t> header,
       std::variant<protocol::application_payload_t, zlink::message_t> payload,
       detail::backend::raw_send_stage_trace_t trace = {},
       bool target_claimed = false,

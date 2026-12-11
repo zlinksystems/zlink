@@ -784,10 +784,10 @@ stateful::stream_session_registry_t &public_host_runtime_t::sessions () noexcept
 task_t<bool> public_host_runtime_t::dispatch_bound_session_send (
   const mesh::service_mailbox_record_t &mailbox_record)
 {
-    if (mailbox_record.parts ().size () != 2)
+    if (!mailbox_record.service_control)
         co_return false;
-    const auto record = protocol::decode_bound_session_send (
-      protocol::message_bytes (mailbox_record.parts ().front ()));
+    const auto &wire = mailbox_record.service_control->bound_session_send ();
+    const auto record = protocol::read_bound_session_send (wire);
     if (mailbox_record.source_routing_id != record.actor.target_node_routing_id
         || mailbox_record.source_node_generation == 0
         || mailbox_record.source_node_generation != record.actor.target_node_generation)
@@ -796,8 +796,9 @@ task_t<bool> public_host_runtime_t::dispatch_bound_session_send (
     _lifecycle_configuration_lane.run_sync ([&] { operations = _bound_session_operations; });
     if (!operations.capture_send && !operations.send)
         co_return false;
-    const auto application = protocol::decode_application_payload (
-      protocol::message_bytes (mailbox_record.parts ().back ()), capture_flow ());
+    const auto &descriptor = wire.payload_descriptor ();
+    const auto application = protocol::application_payload_t::from_service_frame (
+      descriptor.packet_name (), descriptor.content_type (), mailbox_record.parts ().back ().copy ());
     auto parts = protocol::decode_application_parts (application);
     bound_session_operations_t::delivery_capability_t delivery;
     std::optional<task_t<stateful::stateful_error_t>> submitted;
@@ -1366,8 +1367,12 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
             std::rethrow_exception (query.error);
         if (!query.header)
             throw protocol::service_wire_error_t ("Spot ingress requires a header");
-        const auto bytes = protocol::message_bytes (*query.header);
-        header = protocol::decode_spot_message_header (bytes, protocol::decode_header (bytes).kind);
+        if (query.application_route) {
+            header = std::get<protocol::spot_message_header_t> (query.application_route->route);
+        } else {
+            const auto bytes = protocol::message_bytes (*query.header);
+            header = protocol::decode_spot_message_header (bytes, query.service_header->kind);
+        }
     }
     auto [error, authority] = co_await _stateful_dispatch->accepted_spot_authority (
       object, header, std::move (query.source_routing_id), query.source_node_generation,
@@ -1380,7 +1385,9 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
     std::vector<zlink::message_t> parts;
     try {
         if (!application) {
-            parts = protocol::decode_application_parts (std::move (*query.body), capture_flow ());
+            parts = query.application_route
+                      ? protocol::decode_service_multipart (std::move (*query.body))
+                      : protocol::decode_application_parts (std::move (*query.body), capture_flow ());
         }
         if (application ? application->parts.empty () : parts.empty ())
             throw protocol::service_wire_error_t ("Spot application envelope is empty");
@@ -1426,7 +1433,9 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
             record.source_node_rid = original->source_rid ();
             record.operation_id = {header.operation.high, header.operation.low};
             record.reply_route_id = header.correlation.value_or (0);
+            const auto request_command = original->service_header ();
             original->replace_parts ({});
+            original->classify (request_command);
             if (header.correlation)
                 record.reply_token = {
                   weak_from_this (),
@@ -1874,26 +1883,15 @@ public_host_runtime_t::dispatch_application_claim (
                   "application wire requires a header and payload");
             const auto wire = mailbox_record.service_header ();
             if (wire.kind == protocol::command::logicalMulticast) {
-                namespace generated = protocol::generated::detail;
-                generated::logicalMulticast_23_t multicast;
-                generated::reader_t reader (
-                  protocol::message_bytes (mailbox_record.parts ().front ()));
-                if (generated::decode_head_logicalMulticast_23 (reader, multicast)
-                    != generated::error_code::ok)
-                    throw protocol::service_wire_error_t ("invalid logical multicast frame");
-                auto targets = _objects.multicast_local_targets (multicast.channelName.value,
-                                                                 multicast.topic.value);
-                auto metadata =
-                  (multicast.flags & static_cast<std::uint8_t> (protocol::flag::metadata)) == 0
-                    ? std::shared_ptr<const std::vector<std::uint8_t>>{}
-                    : std::make_shared<const std::vector<std::uint8_t>> (
-                        mailbox_record.parts ()[1].to_bytes ());
-                auto parts = protocol::decode_application_parts (
-                  std::move (mailbox_record.body_parts ().back ()));
+                auto targets = _objects.multicast_local_targets (mailbox_record.service_channel,
+                                                                 mailbox_record.multicast_topic);
+                auto parts = protocol::decode_service_multipart (
+                  std::move (mailbox_record.body_parts ().front ()));
                 auto before = std::move (mailbox_record.before_application_handler);
                 auto pending = std::make_shared<task_t<void>> (enqueue_local_multicast (
-                  std::move (targets), std::move (multicast.channelName.value),
-                  std::move (multicast.topic.value), std::move (parts), std::move (metadata),
+                  std::move (targets), std::move (mailbox_record.service_channel),
+                  std::move (mailbox_record.multicast_topic), std::move (parts),
+                  std::move (mailbox_record.service_metadata),
                   mailbox_record.source_rid (), std::move (before),
                   mailbox_record.application_permit ? std::move (*mailbox_record.application_permit)
                                                     : application_job_queue_t::permit_t{}));
@@ -1964,14 +1962,18 @@ public_host_runtime_t::dispatch_application_claim (
                 record.channel_name = owner.channel_name;
             } else if (kind == record_kind_t::spot_send || kind == record_kind_t::spot_request) {
                 owner.owner_kind = owner_kind_t::spot;
-                const auto spot = protocol::decode_spot_message_header (
-                  protocol::message_bytes (mailbox_record.parts ().front ()), wire.kind);
+                const auto spot = mailbox_record.application_route
+                  ? std::get<protocol::spot_message_header_t> (mailbox_record.application_route->route)
+                  : protocol::decode_spot_message_header (
+                      protocol::message_bytes (mailbox_record.parts ().front ()), wire.kind);
                 owner.spot_id = spot.target.spot_id;
                 record.spot_route = spot.target;
             } else if (kind == record_kind_t::actor_send || kind == record_kind_t::actor_request) {
                 owner.owner_kind = owner_kind_t::actor;
-                const auto actor = protocol::decode_actor_message_header (
-                  protocol::message_bytes (mailbox_record.parts ().front ()), wire.kind);
+                const auto actor = mailbox_record.application_route
+                  ? std::get<protocol::actor_message_header_t> (mailbox_record.application_route->route)
+                  : protocol::decode_actor_message_header (
+                      protocol::message_bytes (mailbox_record.parts ().front ()), wire.kind);
                 record.actor_route = actor.target;
                 record.message_follow_hop_count = actor.message_follow_hop_count;
                 record.reply_route_id = actor.correlation.value_or (0);
@@ -1998,7 +2000,7 @@ public_host_runtime_t::dispatch_application_claim (
                 owner.owner_kind = owner_kind_t::node;
             }
             record.metadata = std::move (mailbox_record.service_metadata);
-            auto parts = detail::is_node_or_channel_record_kind (kind)
+            auto parts = (mailbox_record.application_route || detail::is_node_or_channel_record_kind (kind))
                            ? protocol::decode_service_multipart (
                                std::move (mailbox_record.body_parts ()[0]))
                            : protocol::decode_application_parts (
