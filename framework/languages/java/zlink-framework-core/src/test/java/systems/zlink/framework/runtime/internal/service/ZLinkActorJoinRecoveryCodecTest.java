@@ -2,12 +2,15 @@ package systems.zlink.framework.runtime.internal.service;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActorJoinOperationId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Instant;
 import java.util.HexFormat;
@@ -108,18 +111,18 @@ final class ZLinkActorJoinRecoveryCodecTest {
     }
 
     @Test
-    void entryLifecycleGenerationPreservesAllUnsignedBitsThroughRecovery() {
-        var recovery = recovery(null, new byte[0], Long.MIN_VALUE, Long.MIN_VALUE);
+    void entryLifecycleGenerationPreservesMaximumIssuedValueThroughRecovery() {
+        var recovery = recovery(null, new byte[0], Long.MAX_VALUE, Long.MAX_VALUE);
         var decoded =
                 ZLinkActorJoinRecoveryCodec.decodeSavedWork(
                                 ZLinkActorJoinRecoveryCodec.encodeSavedWork(recovery))
                         .orElseThrow();
-        assertEquals(Long.MIN_VALUE, decoded.targetSpotGeneration());
-        assertEquals(Long.MIN_VALUE, decoded.targetSpotAuthorityOwnerGeneration());
+        assertEquals(Long.MAX_VALUE, decoded.targetSpotGeneration());
+        assertEquals(Long.MAX_VALUE, decoded.targetSpotAuthorityOwnerGeneration());
     }
 
     @Test
-    void entryRelocationProfilesPreserveDescriptorLifecycleBits() {
+    void entryRelocationProfilesPreserveMaximumDescriptorLifecycleGeneration() {
         UUID relocationId = UUID.randomUUID();
         var node = RoutingId.from("entry-target");
         var goal =
@@ -129,10 +132,10 @@ final class ZLinkActorJoinRecoveryCodecTest {
                         new ZLinkBackendActorRef(RoutingId.from("source"), "actor", 1),
                         "player",
                         "entry",
-                        Long.MIN_VALUE,
+                        Long.MAX_VALUE,
                         node,
-                        Long.MIN_VALUE,
-                        Long.MIN_VALUE,
+                        Long.MAX_VALUE,
+                        Long.MAX_VALUE,
                         1,
                         new byte[0],
                         null,
@@ -140,7 +143,7 @@ final class ZLinkActorJoinRecoveryCodecTest {
                         "application/json",
                         new byte[0],
                         null);
-        assertEquals(Long.MIN_VALUE, goal.targetSpotGeneration());
+        assertEquals(Long.MAX_VALUE, goal.targetSpotGeneration());
         var admission =
                 new ZLinkActorJoinRelocationPort.CanonicalAdmission(
                         relocationId,
@@ -152,17 +155,43 @@ final class ZLinkActorJoinRecoveryCodecTest {
                         1,
                         1,
                         "entry",
-                        Long.MIN_VALUE,
+                        Long.MAX_VALUE,
                         node,
-                        Long.MIN_VALUE,
-                        Long.MIN_VALUE,
+                        Long.MAX_VALUE,
+                        Long.MAX_VALUE,
                         1,
                         new Object(),
                         actor -> CompletableFuture.completedFuture(null),
                         "application/json",
                         new byte[0],
                         Instant.EPOCH);
-        assertEquals(Long.MIN_VALUE, admission.targetSpotAuthorityOwnerGeneration());
+        assertEquals(Long.MAX_VALUE, admission.targetSpotAuthorityOwnerGeneration());
+    }
+
+    @Test
+    void generatedValidatorRejectsHighBitInEntryTargetFence() {
+        var fence = ServiceWireV1.SpotRouteFence.newBuilder()
+                .setSpotId("entry")
+                .setSpotObjectGeneration(Long.MAX_VALUE)
+                .setTargetNodeRid(ByteString.copyFromUtf8("entry-target"))
+                .setTargetNodeGeneration(Long.MAX_VALUE)
+                .setExpectedAuthorityOwnerGeneration(Long.MAX_VALUE)
+                .setExpectedOwnerLeaseGeneration(1)
+                .build();
+
+        assertNull(ServiceWireValidator.validate(fence));
+        var objectGenerationError = ServiceWireValidator.validate(fence.toBuilder()
+                .setSpotObjectGeneration(Long.MIN_VALUE)
+                .build());
+        assertNotNull(objectGenerationError);
+        assertEquals("nonzero-u64", objectGenerationError.rule());
+        assertEquals("spotObjectGeneration", objectGenerationError.field());
+        var authorityGenerationError = ServiceWireValidator.validate(fence.toBuilder()
+                .setExpectedAuthorityOwnerGeneration(Long.MIN_VALUE)
+                .build());
+        assertNotNull(authorityGenerationError);
+        assertEquals("nonzero-u64", authorityGenerationError.rule());
+        assertEquals("expectedAuthorityOwnerGeneration", authorityGenerationError.field());
     }
 
     @Test
