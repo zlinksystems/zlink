@@ -1350,16 +1350,12 @@ test('node samples use the codecs required by the common specs', () => {
   const bingoContracts = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Shared', 'Contracts', 'messages.ts'));
   const bingoCodec = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Shared', 'Contracts', 'protobuf-codec.ts'));
   const bingoBrowserCodec = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Shared', 'Contracts', 'protobuf-browser-codec.ts'));
-  const bingoFrameworkCodec = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Shared', 'Contracts', 'protobuf-framework-codec.ts'));
   const bingoProto = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Shared', 'Contracts', 'bingo_messages.proto'));
   const required = [
     [ticTacToeClient, 'zlinkStreamConnectorFactory.create'],
     [ticTacToePlay, '.addStreamNode(SampleNames.playStream'],
     [bingoClient, 'bingoProtobuf'],
-    [bingoSessionModule, '.use(bingoFrameworkProtobuf)'],
-    [bingoSessionModule, '.codecs()'],
     [bingoBrowserCodec, 'createZlinkStreamProtobufEnvelopeCodec'],
-    [bingoFrameworkCodec, 'createZlinkProtobufEnvelopeCodec'],
     [bingoCodec, 'BingoGeneratedProtobufCodec.encode'],
     [bingoAuthenticateHandler, 'payload.decode(AuthenticateReq)'],
     [bingoRoomSpot, 'request.decode(BingoRoomJoinReq)'],

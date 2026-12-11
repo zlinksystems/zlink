@@ -53,7 +53,6 @@ function dispatchOptions() {
     options.configureDispatch().messageFlow('errors');
   }).dispatch;
 }
-const frameworkProtobuf = require('../../packages/framework-codec-protobuf/dist/server/framework.cjs');
 const nestjs = require('../../packages/nestjs/dist');
 const { waitForClientServerTargets } = require('./helpers/client-server-readiness');
 const { resolveModuleProviders } = require('./helpers/nestjs-test-utils');
@@ -4223,80 +4222,6 @@ test('CDC-001 ZLinkFrameworkRuntimeHost JSON codec round-trips nested arrays and
     assert.equal(reply.optionalLabel, null);
     assert.deepEqual(reply.tags, ['alpha', 'beta']);
     assert.deepEqual(reply.nested, { name: 'nested', rank: 3 });
-  } finally {
-    await clientRuntime.stop();
-    await serverRuntime.stop();
-  }
-});
-
-test('ZLinkFrameworkRuntimeHost uses protobuf codec extension for channels', async () => {
-  let endpoint = 'tcp://127.0.0.1:0';
-  const contentType = 'application/x-protobuf';
-  const calls = [];
-  const codecs = new framework.DefaultZLinkCodecRegistryBuilder().use(
-    frameworkProtobuf.zlinkProtobufCodec()
-  );
-  const registrationOptions = {
-    codecs: {
-      codecs: codecs.registeredCodecs,
-      serializers: [...codecs.registeredSerializers].map(([registeredContentType, serializer]) => ({
-        contentType: registeredContentType,
-        serializer
-      }))
-    }
-  };
-  const serverRegistration = framework.createFrameworkRegistration({
-    ...registrationOptions,
-    channels: {
-      play: {
-        server: { bind: endpoint },
-        requestHandlers: [
-          {
-            packetName: 'CreateGame',
-            handler: {
-              handle(payload, context) {
-                assert.equal(context.contentType, contentType);
-                calls.push(payload);
-                return { created: payload.gameName, players: payload.players };
-              }
-            }
-          }
-        ]
-      }
-    }
-  });
-  const serverRuntime = new framework.ZLinkFrameworkRuntimeHost({
-    registration: serverRegistration
-  });
-  await serverRuntime.start();
-  endpoint = serverRuntime.getListenerStatus('clientServer', 'play').endpoint;
-  const clientRegistration = framework.createFrameworkRegistration({
-    ...registrationOptions,
-    channels: {
-      play: { client: { manualConnections: [endpoint] } }
-    }
-  });
-  const clientRuntime = new framework.ZLinkFrameworkRuntimeHost({
-    registration: clientRegistration
-  });
-
-  try {
-    await clientRuntime.start();
-    const client = new framework.DefaultZLinkChannelClient(
-      clientRegistration,
-      clientRuntime.channelTransport
-    );
-    await waitForClientServerTargets(clientRuntime.clientServerRuntime, 'play', 1);
-    const reply = await client
-      .requestToChannel(
-        'play',
-        typedPacket('CreateGame', { gameName: 'sample', players: ['p1', 'p2'] })
-      )
-      .timeout(1000)
-      .submit();
-
-    assert.deepEqual(reply, { created: 'sample', players: ['p1', 'p2'] });
-    assert.deepEqual(calls, [{ gameName: 'sample', players: ['p1', 'p2'] }]);
   } finally {
     await clientRuntime.stop();
     await serverRuntime.stop();

@@ -14,14 +14,11 @@ require('reflect-metadata');
 const { Module, Injectable } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { ZLinkModule, zlinkFramework } = require('@zlink-systems/nestjs');
-const {
-  ZLINK_PROTOBUF_CONTENT_TYPE
-} = require('@zlink-systems/framework-codec-protobuf/framework');
 
 const { argValue } = require('../shared/args');
 const { BenchServerMetrics, startStatsServer } = require('../shared/bench-server-metrics');
 const contract = require('../shared/framework-bench-contract');
-const { createBenchPayloadSerializer } = require('../shared/framework-protobuf');
+const { BenchPayload } = require('../shared/framework-protobuf');
 const gamePayload = require('../shared/game-payload');
 
 const argv = process.argv.slice(2);
@@ -48,7 +45,7 @@ const EchoHandler = jsonBody
       }
     };
 Injectable()(EchoHandler);
-if (jsonBody) EchoHandler.messageType = gamePayload.GameMessage;
+EchoHandler.messageType = jsonBody ? gamePayload.GameMessage : BenchPayload;
 
 const CommandHandler = jsonBody
   ? class CommandHandler {
@@ -65,7 +62,7 @@ const CommandHandler = jsonBody
       }
     };
 Injectable()(CommandHandler);
-if (jsonBody) CommandHandler.messageType = gamePayload.GameMessage;
+CommandHandler.messageType = jsonBody ? gamePayload.GameMessage : BenchPayload;
 
 function toBuffer(body) {
   if (body === undefined || body === null) return Buffer.alloc(0);
@@ -81,13 +78,6 @@ Module({
       inject: [],
       useFactory: () => {
         const builder = zlinkFramework();
-        if (!jsonBody) {
-          builder.codecs().use({
-            register: (codecs) => {
-              codecs.addSerializer(ZLINK_PROTOBUF_CONTENT_TYPE, createBenchPayloadSerializer());
-            }
-          });
-        }
         const mesh = builder
           .addRouteMesh(contract.MESH_NAME)
           .listen(endpoint)
@@ -109,7 +99,7 @@ Module({
   startStatsServer(metricsUrl, metrics, {
     implementation: jsonBody ? 'zlink-framework-node-json' : 'zlink-framework-node',
     host: '@zlink-systems/nestjs',
-    codec: jsonBody ? 'framework-default-typed-json' : 'framework-codec-protobuf',
+    codec: jsonBody ? 'framework-default-typed-json' : 'framework-builtin-protobuf',
     endpoint
   });
   process.stderr.write(`[framework-server] endpoint=${endpoint} stats=${metricsUrl}\n`);

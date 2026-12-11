@@ -5,12 +5,9 @@ require('reflect-metadata');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { ZLinkModule, ZLINK_ROUTE_CLIENT, zlinkFramework } = require('@zlink-systems/nestjs');
-const {
-  ZLINK_PROTOBUF_CONTENT_TYPE
-} = require('@zlink-systems/framework-codec-protobuf/framework');
 
 const contract = require('../shared/framework-bench-contract');
-const { createBenchPayloadSerializer } = require('../shared/framework-protobuf');
+const { createBenchPayload } = require('../shared/framework-protobuf');
 const gamePayload = require('../shared/game-payload');
 const header = require('../shared/bench-metric-header');
 
@@ -35,13 +32,6 @@ async function createFrameworkTransport(options) {
         inject: [],
         useFactory: () => {
           const builder = zlinkFramework();
-          if (!jsonBody) {
-            builder.codecs().use({
-              register: (codecs) => {
-                codecs.addSerializer(ZLINK_PROTOBUF_CONTENT_TYPE, createBenchPayloadSerializer());
-              }
-            });
-          }
           const mesh = builder
             .addRouteMesh(contract.MESH_NAME)
             .listen('tcp://127.0.0.1:0')
@@ -71,7 +61,7 @@ async function createFrameworkTransport(options) {
           .requestToNode(
             contract.MESH_NAME,
             contract.SERVER_ROUTING_ID,
-            new contract.BenchPayload(body)
+            createBenchPayload(body)
           )
           .timeout(options.requestTimeoutMs)
           .submit();
@@ -86,7 +76,7 @@ async function createFrameworkTransport(options) {
           .sendToNode(
             contract.MESH_NAME,
             contract.SERVER_ROUTING_ID,
-            new contract.BenchPayload(body)
+            createBenchPayload(body)
           )
           .submit();
       };
