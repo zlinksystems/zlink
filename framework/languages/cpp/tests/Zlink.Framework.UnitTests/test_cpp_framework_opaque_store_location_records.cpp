@@ -111,14 +111,21 @@ TEST (ProviderLocationRepositoryTest, SpotAuthorityCrcFailurePreventsMutations)
         EXPECT_EQ (result.error_kind (), framework_error_kind_t::data_lost);
     };
 
-    for (const auto kind :
-         {placement_object_kind_t::user_spot, placement_object_kind_t::instance_spot}) {
+    struct spot_state_t
+    {
+        placement_object_kind_t kind;
+        instance_spot_authority_state_t state;
+    };
+    for (const auto [kind, state] : {
+           spot_state_t{placement_object_kind_t::user_spot, instance_spot_authority_state_t::ready},
+           spot_state_t{placement_object_kind_t::instance_spot, instance_spot_authority_state_t::ready},
+           spot_state_t{placement_object_kind_t::instance_spot, instance_spot_authority_state_t::closing}}) {
         const bool instance = kind == placement_object_kind_t::instance_spot;
         const auto *kind_name = instance ? "instanceSpot" : "userSpot";
-        SCOPED_TRACE (kind_name);
+        SCOPED_TRACE (std::string (kind_name) + " state=" + std::to_string (static_cast<int> (state)));
         auto payload = instance
           ? encode_instance_spot_authority_payload (
-              {instance_spot_authority_state_t::ready, "room", "spot", owner.owner_id,
+              {state, "room", "spot", owner.owner_id,
                static_cast<std::uint64_t> (owner.lease_generation), "mesh", node, 3})
           : encode_user_spot_authority_payload (
               {user_spot_authority_state_t::ready, "room", "spot", owner.owner_id,
