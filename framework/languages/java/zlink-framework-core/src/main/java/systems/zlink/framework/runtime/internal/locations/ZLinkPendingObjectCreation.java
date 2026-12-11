@@ -22,7 +22,8 @@ public record ZLinkPendingObjectCreation(
         }
         if (requestEncodedSize < 0
                 || requestEncodedSize > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
-            throw new IllegalArgumentException("requestEncodedSize must be in 0..1048576");
+            throw new IllegalArgumentException("requestEncodedSize must be in 0.."
+                            + ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES);
         }
     }
 

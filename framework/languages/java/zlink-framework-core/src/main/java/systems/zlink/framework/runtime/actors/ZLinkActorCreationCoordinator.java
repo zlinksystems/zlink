@@ -618,11 +618,23 @@ public final class ZLinkActorCreationCoordinator
                                                             request,
                                                             operation,
                                                             reservation,
-                                                            new ZLinkFrameworkException(
-                                                                    ZLinkFrameworkErrorKind
-                                                                            .PROTOCOL_ERROR,
-                                                                    "Actor create payload is invalid",
-                                                                    invalid));
+                                                            // Location runtime §7 Exception
+                                                            // row: every creation failure is
+                                                            // one typed Failed terminal,
+                                                            // actorCreateFailed (error model §2).
+                                                            ZLinkRequestFailureMapping
+                                                                    .receivedFailure(
+                                                                            ZLinkFrameworkErrorKind
+                                                                                    .INTERNAL_FAILURE,
+                                                                            "Actor create request"
+                                                                                    + " failed"
+                                                                                    + " integrity"
+                                                                                    + " validation",
+                                                                            (int)
+                                                                                    ServiceWireConstants
+                                                                                            .FRAMEWORK_ERROR_ACTOR_CREATE_FAILED,
+                                                                            Map.of(),
+                                                                            invalid));
                                                 }
                                                 return actors.createReservedActor(
                                                                 request.intent().actorId(),
@@ -630,23 +642,47 @@ public final class ZLinkActorCreationCoordinator
                                                                 createRequest,
                                                                 snapshot.objectGeneration(),
                                                                 snapshot.authorityOwnerGeneration())
-                                                        .thenCompose(
-                                                                result ->
-                                                                        completeTarget(
-                                                                                request,
-                                                                                operation,
-                                                                                snapshot,
-                                                                                reservation,
-                                                                                result))
-                                                        .exceptionallyCompose(
-                                                                failure ->
-                                                                        failReserved(
-                                                                                request,
-                                                                                operation,
-                                                                                reservation,
-                                                                                failure));
+                                                        .handle(
+                                                                (result, failure) ->
+                                                                        failure != null
+                                                                                // Factory or
+                                                                                // callback failure:
+                                                                                // one
+                                                                                // classification
+                                                                                // (§7 Exception
+                                                                                // row).
+                                                                                ? failReserved(
+                                                                                        request,
+                                                                                        operation,
+                                                                                        reservation,
+                                                                                        actorCreateFailed(
+                                                                                                failure))
+                                                                                : completeTarget(
+                                                                                                request,
+                                                                                                operation,
+                                                                                                snapshot,
+                                                                                                reservation,
+                                                                                                result)
+                                                                                        .exceptionallyCompose(
+                                                                                                completeFailure ->
+                                                                                                        failReserved(
+                                                                                                                request,
+                                                                                                                operation,
+                                                                                                                reservation,
+                                                                                                                completeFailure)))
+                                                        .thenCompose(stage -> stage);
                                             });
                         });
+    }
+
+    private static Throwable actorCreateFailed(Throwable failure) {
+        Throwable cause = unwrap(failure);
+        return ZLinkRequestFailureMapping.receivedFailure(
+                ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
+                "Actor creation failed",
+                (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_CREATE_FAILED,
+                Map.of(),
+                cause);
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> completeTarget(

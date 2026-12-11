@@ -628,53 +628,36 @@ class ZLinkEtcdProviderTest {
         }
     }
 
+    // Store-level only: this module has no dependency on the framework runtime, so the repository
+    // path (reserve with a 1 MiB request, read the pending creation, commit, record gone) is
+    // covered by ZLinkProviderCreationTerminalTest (one-MiB reservation) and
+    // ZLinkRedisProviderLocationRepositoryLiveTest.oneMiBCreationRequestAuthorityIsStoredAndCommitted.
+    // What only this store can show is that a maximum-size value and a second record are accepted
+    // together in one conditional batch.
     @Test
-    void storesOneMiBCreationRequestInTheAuthorityBatch() throws Exception {
+    void storesMaximumSizeValueTogetherWithAnotherRecordInOneBatch() throws Exception {
         try (var backend = new EtcdTestServer();
                 var store = new ZLinkEtcdLocationStore(backend.options())) {
             byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
             for (int index = 0; index < content.length; index++) {
                 content[index] = (byte) (index * 31 + 7);
             }
-            var digest = java.security.MessageDigest.getInstance("SHA-256");
-            var authorityKey = new ZLinkStoreKey("authority-one-mib");
-            var requestKey = new ZLinkStoreKey("creation-request:reservation-one-mib");
-            var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-            byte[] authority =
-                    mapper.writeValueAsBytes(
-                            mapper.createObjectNode()
-                                    .set(
-                                            "pendingCreation",
-                                            mapper.createObjectNode()
-                                                    .put("reservationId", "reservation-one-mib")
-                                                    .put("requestContentReference", "record-v1")
-                                                    .put("requestEncodedSize", content.length)
-                                                    .put(
-                                                            "requestSha256",
-                                                            HexFormat.of()
-                                                                    .formatHex(
-                                                                            digest.digest(
-                                                                                    content)))));
+            var otherKey = new ZLinkStoreKey("other-record");
+            var largeKey = new ZLinkStoreKey("maximum-size-record");
+            byte[] other = {1, 2, 3};
             var batch =
                     new ZLinkStoreWriteRequest(
                             List.of(
-                                    new ZLinkStoreMissingCondition(authorityKey),
-                                    new ZLinkStoreMissingCondition(requestKey)),
+                                    new ZLinkStoreMissingCondition(otherKey),
+                                    new ZLinkStoreMissingCondition(largeKey)),
                             List.of(
-                                    new ZLinkStorePut(authorityKey, authority, null),
-                                    new ZLinkStorePut(requestKey, content, null)));
+                                    new ZLinkStorePut(otherKey, other, null),
+                                    new ZLinkStorePut(largeKey, content, null)));
             assertInstanceOf(ZLinkStoreWriteApplied.class, await(store.write(batch, NEVER)));
 
-            var pending =
-                    mapper.readTree(found(store, authorityKey.value()).value().bytes())
-                            .path("pendingCreation");
-            assertEquals("record-v1", pending.path("requestContentReference").asText());
-            var stored = found(store, requestKey.value()).value();
+            assertArrayEquals(other, found(store, otherKey.value()).value().bytes());
+            var stored = found(store, largeKey.value()).value();
             assertArrayEquals(content, stored.bytes());
-            assertEquals(stored.bytes().length, pending.path("requestEncodedSize").asInt());
-            assertEquals(
-                    HexFormat.of().formatHex(digest.digest(stored.bytes())),
-                    pending.path("requestSha256").asText());
             assertNull(stored.expiresAt());
         }
     }

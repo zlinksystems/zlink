@@ -112,7 +112,7 @@ final class ZLinkUserSpotOperationHandler
                 .thenCompose(
                         terminal -> {
                             if (terminal instanceof ZLinkCreationTerminalFound found) {
-                                return replayInvalidRequest(found.terminalEnvelope());
+                                return replayFailedTerminal(found.terminalEnvelope());
                             }
                             return authorityStore
                                     .read(key, OPEN)
@@ -135,7 +135,7 @@ final class ZLinkUserSpotOperationHandler
                                                         .thenCompose(
                                                                 content -> {
                                                                     if (content.isEmpty()) {
-                                                                        return failInvalidRequest(
+                                                                        return failCreate(
                                                                                 request,
                                                                                 operation,
                                                                                 admission
@@ -159,7 +159,7 @@ final class ZLinkUserSpotOperationHandler
                                                                     } catch (
                                                                             IllegalArgumentException
                                                                                     invalid) {
-                                                                        return failInvalidRequest(
+                                                                        return failCreate(
                                                                                 request,
                                                                                 operation,
                                                                                 admission
@@ -167,6 +167,7 @@ final class ZLinkUserSpotOperationHandler
                                                                     }
                                                                     return prepare(
                                                                             request,
+                                                                            operation,
                                                                             snapshot,
                                                                             admission,
                                                                             createRequest);
@@ -177,6 +178,7 @@ final class ZLinkUserSpotOperationHandler
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> prepare(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
+            ZLinkCreationOperationIdentity operation,
             ZLinkAuthoritySnapshot snapshot,
             Admission admission,
             ZLinkMessage createRequest) {
@@ -190,17 +192,26 @@ final class ZLinkUserSpotOperationHandler
                         request.intent().spotId(),
                         snapshot.objectGeneration(),
                         createRequest)
-                .thenCompose(prepared -> finish(request, snapshot, admission, prepared))
-                .exceptionallyCompose(
-                        failure ->
-                                abort(admission.reservation())
-                                        .thenCompose(
-                                                ignored ->
-                                                        CompletableFuture.failedFuture(
-                                                                unwrap(failure))));
+                .handle(
+                        (prepared, failure) ->
+                                failure != null
+                                        // The create callback failed: one typed Failed
+                                        // terminal (location runtime §7 Exception row).
+                                        ? failCreate(request, operation, admission.reservation())
+                                        : finish(request, snapshot, admission, prepared)
+                                                .exceptionallyCompose(
+                                                        finishFailure ->
+                                                                abort(admission.reservation())
+                                                                        .thenCompose(
+                                                                                ignored ->
+                                                                                        CompletableFuture
+                                                                                                .failedFuture(
+                                                                                                        unwrap(
+                                                                                                                finishFailure)))))
+                .thenCompose(stage -> stage);
     }
 
-    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> failInvalidRequest(
+    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> failCreate(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
             ZLinkCreationOperationIdentity operation,
             ZLinkObjectReservation reservation) {
@@ -217,14 +228,14 @@ final class ZLinkUserSpotOperationHandler
                 .thenCompose(
                         result -> {
                             if (result == ZLinkObjectAbortResult.ABORTED) {
-                                return replayInvalidRequest(INVALID_REQUEST_TERMINAL);
+                                return replayFailedTerminal(INVALID_REQUEST_TERMINAL);
                             }
                             return authorityStore
                                     .readCreationTerminal(operation, OPEN)
                                     .thenCompose(
                                             read ->
                                                     read instanceof ZLinkCreationTerminalFound found
-                                                            ? replayInvalidRequest(
+                                                            ? replayFailedTerminal(
                                                                     found.terminalEnvelope())
                                                             : failed(
                                                                     TERMINAL_CONFLICT,
@@ -233,18 +244,28 @@ final class ZLinkUserSpotOperationHandler
                         });
     }
 
-    private static CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse>
-            replayInvalidRequest(byte[] envelope) {
-        if (!Arrays.equals(envelope, INVALID_REQUEST_TERMINAL)) {
+    /**
+     * Replays the retained Failed terminal from its stored result and failure code. The terminal is
+     * decoded, not compared with fixed bytes, so a terminal another language wrote replays too.
+     */
+    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> replayFailedTerminal(
+            byte[] envelope) {
+        ZLinkServiceM6BWireCodec.ActorCreationTerminal decoded;
+        try {
+            decoded =
+                    new ZLinkServiceM6BWireCodec()
+                            .decodeCreationOperationTerminal(
+                                    envelope, meshName, node.status().routingId());
+        } catch (RuntimeException undecodable) {
             return failed(
                     TERMINAL_CONFLICT,
                     FAILURE_SPOT_GENERATION_STALE,
                     "Invalid retained User Spot creation terminal");
         }
         return failed(
-                TERMINAL_REQUEST_FAILED,
-                FAILURE_SPOT_CREATE_FAILED,
-                "User Spot create payload failed integrity validation");
+                decoded.terminalResult(),
+                decoded.failureCode(),
+                "User Spot creation failed");
     }
 
     @Override

@@ -1791,7 +1791,9 @@ final class ZLinkProviderAuthorityRepository {
                         conditions.add(
                                 new ZLinkStoreVersionCondition(member.key(), member.version()));
                         mutations.add(new ZLinkStoreDelete(member.key()));
-                        addCreationRequestDelete(mutations, member.record());
+                        // No creation request record to delete: a member here is steady Ready
+                        // (readEndedMembers requires it, and a discarded Spot with members is
+                        // NOT_RECLAIMABLE), so it has no pendingCreation.
                     }
                     owners.forEach(
                             (id, read) ->
@@ -2134,9 +2136,10 @@ final class ZLinkProviderAuthorityRepository {
         }
     }
 
-    // The provider applies the same namespace to this key and the authority key.
+    // Opaque record key (location runtime §3.4, preimage `creation-request\0{reservationId}`);
+    // the provider hashes the preimage and applies the same namespace as the authority key.
     private static ZLinkStoreKey creationRequestKey(String reservationId) {
-        return new ZLinkStoreKey("creation-request:" + reservationId);
+        return ZLinkOpaqueRecordKey.of("creation-request", reservationId);
     }
 
     CompletionStage<Optional<byte[]>> readCreationRequest(
@@ -4799,6 +4802,21 @@ final class ZLinkProviderAuthorityRepository {
     // use the shared top-level fields during aggregate recovery.
 
     static byte[] encode(AuthorityRecord value) {
+        byte[] encoded = encodeUnchecked(value);
+        // Location runtime §3.2: the whole authority record value must fit the Store value
+        // limit. This is the single check; every authority write encodes through here and a
+        // record over the limit is rejected as a caller error before anything is written.
+        if (encoded.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
+            throw new IllegalArgumentException(
+                    "authority record encoded size "
+                            + encoded.length
+                            + " exceeds the Store value limit "
+                            + ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES);
+        }
+        return encoded;
+    }
+
+    private static byte[] encodeUnchecked(AuthorityRecord value) {
         ObjectNode root = CANONICAL_JSON.createObjectNode();
         root.put(FIELD_RECORD_VERSION, AUTHORITY_RECORD_VERSION);
         root.put("payload", Base64.getEncoder().encodeToString(value.payload()));

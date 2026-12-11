@@ -6,7 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR;
+import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_CREATE_FAILED;
 import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_SPOT_CREATE_FAILED;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.sockets.RequestResult;
@@ -51,6 +52,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkActorCreationDescriptorConflictTest {
     private static final AtomicInteger FACTORY_CALLS = new AtomicInteger();
+    private static final AtomicBoolean CREATE_THROWS = new AtomicBoolean();
     private static final AtomicInteger CALLBACK_CALLS = new AtomicInteger();
 
     @Test
@@ -176,16 +178,65 @@ final class ZLinkActorCreationDescriptorConflictTest {
                             .decodeCreationOperationTerminal(
                                     terminals.getFirst().value().bytes(), "invalid-request", rid);
             assertEquals(
-                    (actor ? RequestResult.PROTOCOL_ERROR : RequestResult.INTERNAL_ERROR).value(),
+                    RequestResult.INTERNAL_ERROR.value(),
                     terminal.terminalResult());
             assertEquals(
                     actor
-                            ? FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR
+                            ? FRAMEWORK_ERROR_ACTOR_CREATE_FAILED
                             : FRAMEWORK_ERROR_SPOT_CREATE_FAILED,
                     terminal.failureCode());
             assertNull(terminal.creation());
             assertNull(terminal.applicationPayloadFrame());
-            assertEquals(0, store.records("creation-request:").size());
+            assertEquals(0, store.records("creation-request\0").size());
+        }
+    }
+
+    // PM decision 12-11 #19-3 (location runtime §7 Exception row): a create callback that throws
+    // records one typed Failed terminal with the Actor / User Spot create-failed classification.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void throwingCreateCallbackRecordsOneTypedFailedTerminal(boolean actor) throws Exception {
+        FACTORY_CALLS.set(0);
+        CREATE_THROWS.set(true);
+        var store = new InvalidRequestStore(null);
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(store);
+        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+        var rid = RoutingId.from("throwing-create");
+        var mesh = options.addRouteMesh("throwing-create");
+        mesh.listen("inproc://throwing-create-" + System.nanoTime()).setRoutingId(rid);
+        var objects = mesh.objects().server();
+        objects.addEntrySpot(Entry.class);
+        objects.addActorFactory(
+                "player", Player.class, Factory.class, factory -> factory.disableRelocation());
+        objects.addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            var result =
+                    actor
+                            ? runtime.actorManager().create("player-1", "player").submit()
+                            : runtime.spotManager().create("room").submit();
+            assertThrows(
+                    ExecutionException.class,
+                    () -> result.toCompletableFuture().get(10, TimeUnit.SECONDS));
+
+            var terminals = store.records("creation-terminal\0");
+            assertEquals(1, terminals.size());
+            var terminal =
+                    new ZLinkServiceM6BWireCodec()
+                            .decodeCreationOperationTerminal(
+                                    terminals.getFirst().value().bytes(), "throwing-create", rid);
+            assertEquals(RequestResult.INTERNAL_ERROR.value(), terminal.terminalResult());
+            assertEquals(
+                    actor
+                            ? FRAMEWORK_ERROR_ACTOR_CREATE_FAILED
+                            : FRAMEWORK_ERROR_SPOT_CREATE_FAILED,
+                    terminal.failureCode());
+            assertEquals(0, store.records("creation-request\0").size());
+        } finally {
+            CREATE_THROWS.set(false);
         }
     }
 
@@ -213,12 +264,15 @@ final class ZLinkActorCreationDescriptorConflictTest {
         @Override
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            if (invalid == null) {
+                return inner.write(request, cancellation);
+            }
             var requestRecord =
                     request.mutations().stream()
                             .filter(ZLinkStorePut.class::isInstance)
                             .filter(
                                     mutation ->
-                                            mutation.key().value().startsWith("creation-request:"))
+                                            mutation.key().value().startsWith("creation-request\0"))
                             .findFirst()
                             .orElse(null);
             if (requestRecord == null) {
@@ -290,6 +344,7 @@ final class ZLinkActorCreationDescriptorConflictTest {
     public record Room(ZLinkSpotContext context) implements ZLinkSpot<ZLinkActor> {
         public Room {
             FACTORY_CALLS.incrementAndGet();
+            if (CREATE_THROWS.get()) throw new IllegalStateException("create callback failed");
         }
 
         public CompletionStage<Void> onJoinedActor(ZLinkActor actor) {
@@ -398,6 +453,7 @@ final class ZLinkActorCreationDescriptorConflictTest {
         @Override
         public CompletionStage<ZLinkActor> create(ZLinkActorContext context) {
             FACTORY_CALLS.incrementAndGet();
+            if (CREATE_THROWS.get()) throw new IllegalStateException("create callback failed");
             return CompletableFuture.completedFuture(new Player(context));
         }
     }

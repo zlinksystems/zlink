@@ -32,6 +32,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResul
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservationRequest;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOpaqueRecordKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing;
@@ -453,7 +454,7 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
             assertEquals(content.length, pending.requestEncodedSize());
             org.junit.jupiter.api.Assertions.assertArrayEquals(sha256, pending.requestSha256());
             assertEquals("record-v1", pending.requestContentReference());
-            var recordKey = new ZLinkStoreKey("creation-request:" + pending.reservationId());
+            var recordKey = ZLinkOpaqueRecordKey.of("creation-request", pending.reservationId());
             var record =
                     assertInstanceOf(
                                     ZLinkStoreReadFound.class,

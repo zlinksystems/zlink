@@ -625,11 +625,11 @@ final class ZLinkProviderCreationTerminalTest {
                                                                 candidate
                                                                         .value()
                                                                         .startsWith(
-                                                                                "creation-request:")))
+                                                                                "creation-request\0")))
                         .toList();
         var requestMutations =
                 write.mutations().stream()
-                        .filter(mutation -> mutation.key().value().startsWith("creation-request:"))
+                        .filter(mutation -> mutation.key().value().startsWith("creation-request\0"))
                         .toList();
         if (kind == ZLinkPlacementObjectKind.INSTANCE_SPOT) {
             assertEquals(List.of(), requestConditions);
@@ -728,7 +728,7 @@ final class ZLinkProviderCreationTerminalTest {
         assertEquals(content.length, pending.requestEncodedSize());
         assertArrayEquals(sha256, pending.requestSha256());
         assertEquals("record-v1", pending.requestContentReference());
-        var recordKey = new ZLinkStoreKey("creation-request:" + pending.reservationId());
+        var recordKey = ZLinkOpaqueRecordKey.of("creation-request", pending.reservationId());
         var record =
                 assertInstanceOf(
                                 ZLinkStoreReadFound.class,
@@ -743,6 +743,52 @@ final class ZLinkProviderCreationTerminalTest {
                         ZLinkAuthoritySnapshot.class,
                         await(repository.read(request.authorityKey(), () -> false)));
         assertTrue(committed.pendingCreation().isEmpty());
+    }
+
+    // Location runtime §3.2 (PM decision 12-11 #19-2): the whole authority record value must fit the
+    // Store value limit; over it, the request is a caller error and nothing is written.
+    @Test
+    void authorityRecordOverTheStoreValueLimitIsRejectedAsCallerErrorWithoutWriting() {
+        var fixture = new Fixture();
+        fixture.complete(fixture.terminal(ZLinkCreationTerminalState.FAILED));
+        fixture.provider.writes.clear();
+        // base64 expands the payload by 4/3, so 800000 bytes encode to more than 1 MiB.
+        var oversized = authorityRequest(fixture, "authority-over-limit", new byte[800_000]);
+
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () -> await(fixture.repository.reserve(oversized, () -> false)));
+        assertInstanceOf(IllegalArgumentException.class, failure.getCause());
+        assertTrue(fixture.provider.writes.isEmpty());
+        assertInstanceOf(
+                ZLinkAuthorityMissing.class,
+                await(fixture.repository.read(oversized.authorityKey(), () -> false)));
+    }
+
+    @Test
+    void authorityRecordWithinTheStoreValueLimitIsReserved() {
+        var fixture = new Fixture();
+        fixture.complete(fixture.terminal(ZLinkCreationTerminalState.FAILED));
+        var request = authorityRequest(fixture, "authority-within-limit", new byte[700_000]);
+
+        assertInstanceOf(
+                ZLinkObjectReserved.class, await(fixture.repository.reserve(request, () -> false)));
+    }
+
+    private static ZLinkObjectReservationRequest authorityRequest(
+            Fixture fixture, String actorId, byte[] creatingPayload) {
+        return new ZLinkObjectReservationRequest(
+                ZLinkPlacementObjectKind.ACTOR,
+                ZLinkAuthorityKeyCodec.actor(actorId),
+                "actor",
+                new byte[] {1},
+                new ZLinkMeshNodeDescriptorKey(
+                        fixture.descriptor.meshName(), fixture.descriptor.rid()),
+                fixture.descriptor.lifecycleGeneration(),
+                fixture.owner,
+                creatingPayload,
+                ZLinkPlacementCapacityBundle.actor(1));
     }
 
     private static <T> T await(CompletionStage<T> stage) {
@@ -823,7 +869,7 @@ final class ZLinkProviderCreationTerminalTest {
         }
 
         ZLinkStoreKey requestKey() {
-            return new ZLinkStoreKey("creation-request:" + reservation.reservationVersion());
+            return ZLinkOpaqueRecordKey.of("creation-request", reservation.reservationVersion());
         }
 
         int creationRequestCount() {
@@ -832,7 +878,7 @@ final class ZLinkProviderCreationTerminalTest {
                             await(
                                     provider.scan(
                                             new ZLinkStoreScanRequest(
-                                                    "creation-request:", null, 10),
+                                                    "creation-request\0", null, 10),
                                             () -> false)))
                     .value()
                     .items()

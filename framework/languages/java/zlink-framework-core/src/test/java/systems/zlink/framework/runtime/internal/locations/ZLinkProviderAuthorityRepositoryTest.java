@@ -394,7 +394,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         7,
                         ZLinkAuthorityGenerationTransition.PRESERVE,
                         json.writeValueAsBytes(seed));
-        var requestKey = new ZLinkStoreKey("creation-request:pending-reservation");
+        var requestKey = ZLinkOpaqueRecordKey.of("creation-request", "pending-reservation");
         assertInstanceOf(
                 ZLinkStoreWriteApplied.class,
                 fixture.store()

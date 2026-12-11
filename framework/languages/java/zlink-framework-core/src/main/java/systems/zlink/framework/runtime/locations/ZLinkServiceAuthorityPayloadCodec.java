@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.locations;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -125,7 +126,7 @@ public final class ZLinkServiceAuthorityPayloadCodec {
             byte[] digest = Objects.requireNonNull(sha256, "sha256").clone();
             if (digest.length != 32
                     || encodedSize < 0
-                    || encodedSize > 1024 * 1024
+                    || encodedSize > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES
                     || inboxSequence == 0
                     || Long.compareUnsigned(replayCursor, inboxSequence) > 0) {
                 throw new IllegalArgumentException("invalid activation recovery state");
