@@ -257,8 +257,13 @@ export function encodeChannelPublishEnvelopeParts(
   );
 }
 
+type ZLinkChannelReplyRequest = Pick<
+  ZLinkChannelEnvelopeHeader,
+  'channelName' | 'messageName' | 'correlationId' | 'flowId' | 'flowOrigin'
+>;
+
 export function encodeChannelReplyParts(
-  request: ZLinkChannelEnvelopeHeader,
+  request: ZLinkChannelReplyRequest,
   payload: unknown,
   codecs?: ZLinkChannelEnvelopeCodecRegistry,
   forService = false
@@ -363,11 +368,15 @@ export function encodeChannelErrorReplyParts(
   );
 }
 
+export interface ZLinkReplyDecodeContext<TReply> {
+  readonly codecs?: ZLinkChannelEnvelopeCodecRegistry;
+  readonly requestName?: string;
+  readonly replyType?: Type<TReply>;
+}
+
 export function decodeChannelReply<TReply>(
   parts: readonly Message[],
-  codecs?: ZLinkChannelEnvelopeCodecRegistry,
-  requestName?: string,
-  replyType?: Type<TReply>
+  context?: ZLinkReplyDecodeContext<TReply>
 ): TReply {
   const header = decodeChannelHeader(parts);
   if (header.kind === ZLinkChannelMessageKind.Error) {
@@ -376,7 +385,7 @@ export function decodeChannelReply<TReply>(
   if (header.kind !== ZLinkChannelMessageKind.Response) {
     throw new ZLinkConfigurationException(`Channel reply kind '${header.kind}' is not a response.`);
   }
-  const expectedReplyName = admissionQueueReplyName(requestName);
+  const expectedReplyName = admissionQueueReplyName(context?.requestName);
   if (expectedReplyName !== undefined && header.messageName !== expectedReplyName) {
     throw new ZLinkFrameworkException(
       ZLinkFrameworkErrorKind.ProtocolError,
@@ -386,8 +395,8 @@ export function decodeChannelReply<TReply>(
   requireAdmissionQueueJson(header);
   return decodeFrameworkPayloadMessage(
     parts[1]?.data(),
-    codecs,
-    replyType,
+    context?.codecs,
+    context?.replyType,
     header.contentType,
     header.messageName,
     'reply',
@@ -535,7 +544,7 @@ function encodePayload(
   createFlow: boolean,
   metadata: ReadonlyMap<string, string>,
   forService = false,
-  request?: ZLinkChannelEnvelopeHeader
+  request?: ZLinkChannelReplyRequest
 ): readonly MessageLike[] {
   let declaredType;
   let contentType: string;

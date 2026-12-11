@@ -1,10 +1,7 @@
 import type { Type } from '../../contracts/Common/CoreTypes';
 
-export function resolveRequestCallArguments<TReply>(
-  replyTypeOrSignal: Type<TReply> | AbortSignal | undefined,
-  signal?: AbortSignal
-): { readonly replyType?: Type<TReply>; readonly signal?: AbortSignal } {
-  return typeof replyTypeOrSignal === 'function'
-    ? { replyType: replyTypeOrSignal, signal }
-    : { signal: replyTypeOrSignal };
+export function isRequestReplyType<TReply>(
+  value: Type<TReply> | AbortSignal | undefined
+): value is Type<TReply> {
+  return typeof value === 'function';
 }

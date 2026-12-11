@@ -7210,12 +7210,13 @@ test('RouteMesh Channel send packs the envelope only for a mesh node that declar
   ]);
 });
 
-test('remote Channel requests decode protobuf replies with an optional reply class', async () => {
+test('remote Channel requests decode protobuf replies with an optional reply class', async (t) => {
   const { root } = require('protobufjs').parse('syntax = "proto3"; message Reply { string value = 1; }');
   const Reply = root.lookupType('Reply').ctor;
   const { ZLinkSpotSerialTurnExecutor } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
   const serial = new ZLinkSpotSerialTurnExecutor(true);
   class ProtobufQuery {}
+  class DefaultQuery {}
   class JsonQuery {}
   class OtherReply {}
   const server = new framework.ZLinkFrameworkRuntimeHost({
@@ -7228,6 +7229,11 @@ test('remote Channel requests decode protobuf replies with an optional reply cla
               packetName: 'ProtobufQuery',
               messageType: { type: ProtobufQuery },
               handler: { handle: () => Reply.create({ value: 'protobuf' }) }
+            },
+            {
+              packetName: 'DefaultQuery',
+              messageType: { type: DefaultQuery },
+              handler: { handle: () => Reply.create() }
             },
             {
               packetName: 'JsonQuery',
@@ -7270,6 +7276,17 @@ test('remote Channel requests decode protobuf replies with an optional reply cla
       await client.requestToChannel('play', new JsonQuery()).submit(Reply),
       { value: 'json' }
     );
+    const defaultCall = () => client.requestToChannel('play', new DefaultQuery()).timeout(1000);
+    await t.test('empty protobuf reply decodes as a default Reply instance', async () => {
+      assert.equal(Reply.encode(Reply.create()).finish().length, 0);
+      const reply = await defaultCall().submit(Reply);
+      assert.ok(reply instanceof Reply);
+      assert.equal(reply.value, '');
+    });
+    await t.test('empty protobuf reply requires a protobuf reply class', async () => {
+      await assert.rejects(defaultCall().submit(), typeMismatch);
+      await assert.rejects(defaultCall().submit(OtherReply), typeMismatch);
+    });
   } finally {
     serial.closeAdmission();
     await runtime.stop();

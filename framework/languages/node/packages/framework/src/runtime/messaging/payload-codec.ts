@@ -192,13 +192,6 @@ export function decodeFrameworkPayloadMessage<T>(
     registry,
     channelReply ? unsupportedChannelContentType : unsupportedContentType
   );
-  if (
-    message === undefined ||
-    (Buffer.isBuffer(message) ? message.length === 0 : message.isEmpty())
-  ) {
-    return undefined as T;
-  }
-
   const protobufReply =
     replySource !== undefined && contentType === FRAMEWORK_PROTOBUF_CONTENT_TYPE;
   if (protobufReply && (type === undefined || !isProtobufjsGeneratedMessageType(type))) {
@@ -207,6 +200,15 @@ export function decodeFrameworkPayloadMessage<T>(
       'A protobuf reply needs submit(ReplyClass) or yield(ReplyClass) with a generated protobuf class.'
     );
   }
+  if (
+    !protobufReply &&
+    (message === undefined ||
+      (Buffer.isBuffer(message) ? message.length === 0 : message.isEmpty()))
+  ) {
+    return undefined as T;
+  }
+
+  message ??= Buffer.alloc(0);
   const decodeType = replySource === undefined || protobufReply ? type : undefined;
   if (codec !== frameworkJsonReceiveCodec) {
     const payload =

@@ -543,12 +543,11 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
           );
           throw error;
         }
-        const reply = decodeChannelReply(
-          completion.parts,
-          this.options.codecs,
-          packetName,
+        const reply = decodeChannelReply(completion.parts, {
+          codecs: this.options.codecs,
+          requestName: packetName,
           replyType
-        );
+        });
         this.traceInstanceAddress(
           ZLinkMessageFlowOutcome.ReplyReceived,
           ZLinkDispatchMessageKind.Request,

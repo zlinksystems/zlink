@@ -1086,6 +1086,27 @@ test('IMP-ND-03 unknown channel content type fails before handler payload delive
   );
 });
 
+test('malformed JSON Channel reply is a ProtocolError', () => {
+  const parts = readable([
+    encodeChannelHeader({
+      kind: 2,
+      channelName: 'api',
+      messageName: 'Lookup',
+      contentType: 'application/json',
+      correlationId: 'malformed-json-reply',
+      deadline: null,
+      topic: null,
+      metadata: {}
+    }),
+    Buffer.from('{')
+  ]);
+  assert.throws(
+    () => envelope.decodeChannelReply(parts),
+    (error) => error instanceof framework.ZLinkFrameworkException
+      && error.kind === framework.ZLinkFrameworkErrorKind.ProtocolError
+  );
+});
+
 test('IMP-ND-03 unknown channel content type in a reply does not fall back to JSON', () => {
   const replyParts = readable([
     encodeChannelHeader({

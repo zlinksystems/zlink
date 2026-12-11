@@ -4,7 +4,11 @@ import type { Message } from '../../contracts/Common/Message';
 import type { ZLinkBackendSpot } from '../backend/contracts';
 import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import { throwIfAborted } from '../abort';
-import { closeMessages, ZLinkChannelMessageKind } from './channel-envelope';
+import {
+  closeMessages,
+  ZLinkChannelMessageKind,
+  type ZLinkReplyDecodeContext
+} from './channel-envelope';
 import { decodeSpotDirectReply, encodeSpotDirectEnvelope } from './spot-direct-envelope';
 
 export class ZLinkSourceSpotRouter {
@@ -22,7 +26,8 @@ export class ZLinkSourceSpotRouter {
     signal?: AbortSignal,
     onAdmitted?: () => void,
     existing?: PendingOperation<unknown>,
-    destination?: OperationObserver<unknown, unknown>
+    destination?: OperationObserver<unknown, unknown>,
+    replyDecode?: ZLinkReplyDecodeContext<TReply>
   ): Promise<TReply> {
     let parts: readonly Message[];
     const operation = this.requests.begin(
@@ -55,7 +60,7 @@ export class ZLinkSourceSpotRouter {
       (value) => {
         const replyParts = value as readonly Message[];
         try {
-          return decodeSpotDirectReply<TReply>(replyParts);
+          return decodeSpotDirectReply(replyParts, replyDecode);
         } finally {
           closeMessages(replyParts);
           closeMessages(parts);

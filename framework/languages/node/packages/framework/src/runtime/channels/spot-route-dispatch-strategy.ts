@@ -1,4 +1,3 @@
-import type { Type } from '../../contracts/Common/CoreTypes';
 import type { RequestRuntime } from '../foundation/request-runtime';
 import type { OperationObserver, PendingOperation } from '../foundation/operation-registry';
 import { identityRequestReply } from '../messaging/request-result';
@@ -14,6 +13,7 @@ import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import {
   encodeChannelEnvelopeParts,
   type ZLinkChannelEnvelopeCodecRegistry,
+  type ZLinkReplyDecodeContext,
   ZLinkChannelMessageKind
 } from './channel-envelope';
 import { codecsForFrameworkPacket } from './channel-framework-packets';
@@ -186,7 +186,7 @@ export class ZLinkSpotRouteDispatchStrategy {
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
     destination?: OperationObserver<unknown, unknown>,
-    replyType?: Type<TReply>
+    replyDecode?: ZLinkReplyDecodeContext<TReply>
   ): Promise<TReply> {
     return runWithOutboundFlow(this.options.flowCreationEnabled?.() ?? true, () => {
       if (requestOperation !== undefined) {
@@ -203,7 +203,7 @@ export class ZLinkSpotRouteDispatchStrategy {
               onAdmitted,
               requestOperation,
               receiver,
-              replyType
+              replyDecode
             );
           },
           (value) => value as TReply,
@@ -222,7 +222,7 @@ export class ZLinkSpotRouteDispatchStrategy {
           onAdmitted,
           requestOperation,
           destination,
-          replyType
+          replyDecode
         );
       } catch (error) {
         return Promise.reject(error);
@@ -240,7 +240,7 @@ export class ZLinkSpotRouteDispatchStrategy {
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
     receiver?: OperationObserver<unknown, unknown>,
-    replyType?: Type<TReply>
+    replyDecode?: ZLinkReplyDecodeContext<TReply>
   ): Promise<TReply> {
     throwIfAborted(signal);
     const localSpotRouteNode = this.targets.localRouteNode(spotRouteTarget);
@@ -258,6 +258,7 @@ export class ZLinkSpotRouteDispatchStrategy {
       );
     }
     const codecs = codecsForFrameworkPacket(packetName, this.options.codecs);
+    const decodeContext = { codecs, replyType: replyDecode?.replyType };
     const parts = encodeChannelEnvelopeParts(
       ZLinkChannelMessageKind.Request,
       spotRouteTarget.routerChannelId,
@@ -274,13 +275,12 @@ export class ZLinkSpotRouteDispatchStrategy {
       const namedSpotNodeRequest = this.spotNodeTransport.request<TReply>(
         spotRouteTarget,
         parts,
-        codecs,
+        decodeContext,
         timeoutMs,
         signal,
         onAdmitted,
         requestOperation,
-        receiver,
-        replyType
+        receiver
       );
       if (namedSpotNodeRequest !== undefined) return namedSpotNodeRequest;
     }
@@ -288,39 +288,36 @@ export class ZLinkSpotRouteDispatchStrategy {
       return this.bridgeTransport.request<TReply>(
         spotRouteTarget,
         parts,
-        codecs,
+        decodeContext,
         timeoutMs,
         signal,
         onAdmitted,
         requestOperation,
-        receiver,
-        replyType
+        receiver
       );
     }
     if (this.targets.hasBoundRouteRouter(spotRouteTarget.routerChannelId)) {
       return this.routerSocketTransport.request<TReply>(
         spotRouteTarget,
         parts,
-        codecs,
+        decodeContext,
         ZLINK_SEND_DONT_WAIT,
         timeoutMs,
         signal,
         onAdmitted,
         requestOperation,
-        receiver,
-        replyType
+        receiver
       );
     }
     const spotNodeRequest = this.spotNodeTransport.request<TReply>(
       spotRouteTarget,
       parts,
-      codecs,
+      decodeContext,
       timeoutMs,
       signal,
       onAdmitted,
       requestOperation,
-      receiver,
-      replyType
+      receiver
     );
     if (spotNodeRequest !== undefined) {
       return spotNodeRequest;
@@ -328,14 +325,13 @@ export class ZLinkSpotRouteDispatchStrategy {
     return this.routerSocketTransport.request<TReply>(
       spotRouteTarget,
       parts,
-      codecs,
+      decodeContext,
       0,
       timeoutMs,
       signal,
       onAdmitted,
       requestOperation,
-      receiver,
-      replyType
+      receiver
     );
   }
 
@@ -348,7 +344,8 @@ export class ZLinkSpotRouteDispatchStrategy {
     signal?: AbortSignal,
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
-    destination?: OperationObserver<unknown, unknown>
+    destination?: OperationObserver<unknown, unknown>,
+    replyDecode?: ZLinkReplyDecodeContext<TReply>
   ): Promise<TReply> {
     return this.sourceSpotRouter.request<TReply>(
       sourceSpot,
@@ -359,7 +356,8 @@ export class ZLinkSpotRouteDispatchStrategy {
       signal,
       onAdmitted,
       requestOperation,
-      destination
+      destination,
+      { codecs: this.options.codecs, replyType: replyDecode?.replyType }
     );
   }
 

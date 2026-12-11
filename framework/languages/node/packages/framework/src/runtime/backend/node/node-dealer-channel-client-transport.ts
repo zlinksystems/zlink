@@ -1,5 +1,4 @@
 import type { PendingOperation } from '../../foundation/operation-registry';
-import type { Type } from '../../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../../foundation/request-runtime';
 import {
   prepareZLinkRequestReply,
@@ -14,7 +13,8 @@ import { ZLinkSubmitStatus, type ZLinkSubmitResult } from '../../messaging/submi
 import {
   decodeChannelReply,
   encodeChannelEnvelopeParts,
-  ZLinkChannelMessageKind
+  ZLinkChannelMessageKind,
+  type ZLinkReplyDecodeContext
 } from '../../channels/channel-envelope';
 import { throwIfAborted } from '../../abort';
 import { appendParts, mapRequestFailure } from '../../channels/channel-multipart';
@@ -70,7 +70,7 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
     metadata: ReadonlyMap<string, string> = EMPTY_METADATA,
     onAdmitted?: () => void,
     _requestOperation?: PendingOperation<unknown>,
-    replyType?: Type<TReply>
+    replyDecode?: ZLinkReplyDecodeContext<TReply>
   ): ZLinkRequestResult<TReply> {
     try {
       throwIfAborted(signal);
@@ -101,7 +101,7 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
       const decode = (raw: unknown): TReply => {
         const reply = raw as readonly Message[];
         try {
-          return decodeChannelReply(reply, undefined, undefined, replyType);
+          return decodeChannelReply(reply, replyDecode);
         } finally {
           closeReply(reply);
         }

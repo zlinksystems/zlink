@@ -196,7 +196,7 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
                 },
                 (raw) => {
                   try {
-                    return decodeChannelReply(raw, registry);
+                    return decodeChannelReply(raw, { codecs: registry });
                   } finally {
                     closeMessages(raw);
                   }
@@ -958,7 +958,7 @@ for (const boundary of ['source', 'router', 'bridge']) {
             );
             pending = raw
               ? transport.requestRaw(target, request, 50, controller.signal)
-              : transport.request(target, [request], codecRegistry, 0, 50, controller.signal);
+              : transport.request(target, [request], { codecs: codecRegistry }, 0, 50, controller.signal);
           } else {
             const transport = new ZLinkSpotRouteBridgeTransport(
               new Map([['channel', bridge]]),
@@ -967,7 +967,7 @@ for (const boundary of ['source', 'router', 'bridge']) {
             );
             pending = raw
               ? transport.requestRaw(target, request, 50, controller.signal)
-              : transport.request(target, [request], codecRegistry, 50, controller.signal);
+              : transport.request(target, [request], { codecs: codecRegistry }, 50, controller.signal);
             assert.ok(bridgeCaller);
           }
           const caller = observe(pending);

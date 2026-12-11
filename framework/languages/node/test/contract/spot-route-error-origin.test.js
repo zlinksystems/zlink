@@ -47,6 +47,7 @@ function createReceived(parts) {
       parts,
       routingId: 'source-node',
       requestSeq: 7n,
+      replyToken: 7n,
       reply() {
         const operation = {
           message(part) {
@@ -184,4 +185,78 @@ test('D5 route requester decode classifies an unmarked (application) error reply
     () => channelEnvelope.decodeChannelReply(framed.map((part) => fakePart(part))),
     (error) => error.origin === 'application'
   );
+});
+
+
+test('Spot handler receives a typed protobuf reply from another Spot', async () => {
+  const framework = require('../../packages/framework/dist/internal');
+  const { root } = require('protobufjs').parse(
+    'syntax = "proto3"; message Reply { string value = 1; }'
+  );
+  const Reply = root.lookupType('Reply').ctor;
+  const { DefaultZLinkSpotOutbound } = require('../../packages/framework/dist/runtime/spots/spot-outbound');
+  const { ZLinkSpotSerialTurnExecutor } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
+  const registration = framework.createFrameworkRegistration({});
+  const manager = new framework.ZLinkChannelRuntimeManager(registration, {}, {});
+  const transport = new framework.ZLinkRuntimeRouteTransport(() => manager);
+  const target = {
+    meshName: 'mesh',
+    nodeRid: 'target-node',
+    spotId: 'target-spot'
+  };
+  const handle = framework.createSpotHandle(target.spotId, target, async () => target);
+  const serial = new ZLinkSpotSerialTurnExecutor(true, 'source-spot');
+
+  class Query {}
+  class ReplyHandler {
+    handle() { return Reply.create({ value: 'spot' }); }
+  }
+  const targetDispatch = new ZLinkSpotRoutePacketDispatch({
+    packetHandlers: new Map([['Query', [{ handlerType: ReplyHandler }]]]),
+    nativeSpotId: target.spotId,
+    serial: new ZLinkSpotSerialTurnExecutor(true, target.spotId),
+    getTarget: () => ({}),
+    messageSerializers: registration.messageSerializers
+  });
+  const outbound = new DefaultZLinkSpotOutbound({
+    serial,
+    routedTransport: transport,
+    sourceSpotProvider: () => ({
+      requestToSpot(nodeRid, spotId, parts, _timeout, onAdmitted, operation, receiver) {
+        assert.equal(String(nodeRid), target.nodeRid);
+        assert.equal(String(spotId), target.spotId);
+        const { received, replies } = createReceived(parts.map((part) => fakePart(part)));
+        onAdmitted?.();
+        targetDispatch.dispatch(received).then(
+          () => receiver.operationCompleted(
+            operation.id,
+            replies.map((part) => typeof part.data === 'function' ? part : fakePart(part))
+          ),
+          (error) => receiver.operationFailed(operation.id, error)
+        );
+      }
+    })
+  });
+  class ForwardHandler {
+    async handle() {
+      const reply = await outbound.requestToSpot(handle, new Query()).submit(Reply);
+      return { typed: reply instanceof Reply, value: reply.value };
+    }
+  }
+  const sourceDispatch = new ZLinkSpotRoutePacketDispatch({
+    packetHandlers: new Map([['Forward', [{ handlerType: ForwardHandler }]]]),
+    nativeSpotId: 'source-spot',
+    serial,
+    getTarget: () => ({})
+  });
+  try {
+    const { received, replies } = createReceived(encodeRequestParts('Forward', {}));
+    assert.equal(await sourceDispatch.dispatch(received), true);
+    assert.deepEqual(
+      channelEnvelope.decodeChannelReply(replies.map((part) => typeof part.data === 'function' ? part : fakePart(part))),
+      { typed: true, value: 'spot' }
+    );
+  } finally {
+    serial.closeAdmission();
+  }
 });

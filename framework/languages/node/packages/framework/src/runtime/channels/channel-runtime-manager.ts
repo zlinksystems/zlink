@@ -1,4 +1,3 @@
-import type { Type } from '../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
 import type { ZLinkMeshDispatchAdmission } from '../admission';
@@ -34,7 +33,7 @@ import {
   type ZLinkLocationEventSink,
   type ZLinkLocationRuntimeStores
 } from '../locations';
-import { type ZLinkChannelEnvelopeCodecRegistry } from './channel-envelope';
+import type { ZLinkChannelEnvelopeCodecRegistry, ZLinkReplyDecodeContext } from './channel-envelope';
 import { ZLinkChannelSocketRegistry } from './channel-socket-registry';
 import {
   type ZLinkRouteRuntimeRequestHandler,
@@ -275,7 +274,7 @@ export class ZLinkChannelRuntimeManager {
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
-    replyType?: Type<TReply>
+    replyDecode?: ZLinkReplyDecodeContext<TReply>
   ): ZLinkRequestResult<TReply> {
     try {
       const operation = this.requests.begin(timeoutMs, signal, requestOperation);
@@ -288,7 +287,7 @@ export class ZLinkChannelRuntimeManager {
         metadata,
         onAdmitted,
         operation,
-        replyType
+        replyDecode
       );
       return {
         pending,
@@ -342,7 +341,7 @@ export class ZLinkChannelRuntimeManager {
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
-    replyType?: Type<TReply>
+    replyDecode?: ZLinkReplyDecodeContext<TReply>
   ): Promise<TReply> {
     return this.outbound.routeRequest<TReply>(
       routerChannelId,
@@ -354,7 +353,7 @@ export class ZLinkChannelRuntimeManager {
       metadata,
       onAdmitted,
       requestOperation,
-      replyType
+      replyDecode
     );
   }
 
@@ -377,7 +376,7 @@ export class ZLinkChannelRuntimeManager {
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
     destination?: OperationObserver<unknown, unknown>,
-    replyType?: Type<TReply>
+    replyDecode?: ZLinkReplyDecodeContext<TReply>
   ): Promise<TReply> {
     return this.spotRoutes.routeRequestToSpot<TReply>(
       spotRouteTarget,
@@ -389,7 +388,7 @@ export class ZLinkChannelRuntimeManager {
       onAdmitted,
       requestOperation,
       destination,
-      replyType
+      replyDecode
     );
   }
 
@@ -402,7 +401,8 @@ export class ZLinkChannelRuntimeManager {
     signal?: AbortSignal,
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>,
-    destination?: OperationObserver<unknown, unknown>
+    destination?: OperationObserver<unknown, unknown>,
+    replyDecode?: ZLinkReplyDecodeContext<TReply>
   ): Promise<TReply> {
     return this.spotRoutes.routeRequestFromSpotToSpot<TReply>(
       sourceSpot,
@@ -413,7 +413,8 @@ export class ZLinkChannelRuntimeManager {
       signal,
       onAdmitted,
       requestOperation,
-      destination
+      destination,
+      replyDecode
     );
   }
 

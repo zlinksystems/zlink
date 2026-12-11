@@ -1,4 +1,3 @@
-import type { Type } from '../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
 import type { Message } from '../../contracts/Common/Message';
@@ -7,7 +6,7 @@ import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import {
   closeMessages,
   decodeChannelReply,
-  type ZLinkChannelEnvelopeCodecRegistry
+  type ZLinkReplyDecodeContext
 } from './channel-envelope';
 import type { ZLinkChannelSocketRegistry } from './channel-socket-registry';
 
@@ -33,14 +32,13 @@ export class ZLinkRouterSocketSpotRouteTransport {
   request<TReply>(
     target: ZLinkSpotRouteTarget,
     parts: readonly Message[],
-    codecs: ZLinkChannelEnvelopeCodecRegistry | undefined,
+    replyDecode: ZLinkReplyDecodeContext<TReply> | undefined,
     flags: ZLinkBackendSendFlags,
     timeoutMs: number | undefined,
     signal?: AbortSignal,
     onAdmitted?: () => void,
     existing?: PendingOperation<unknown>,
-    destination?: OperationObserver<unknown, unknown>,
-    replyType?: Type<TReply>
+    destination?: OperationObserver<unknown, unknown>
   ): Promise<TReply> {
     try {
       const operation = this.requests.begin(timeoutMs, signal, existing);
@@ -62,7 +60,7 @@ export class ZLinkRouterSocketSpotRouteTransport {
         (value) => {
           const replyParts = value as readonly Message[];
           try {
-            return decodeChannelReply(replyParts, codecs, undefined, replyType);
+            return decodeChannelReply(replyParts, replyDecode);
           } finally {
             closeMessages(replyParts);
             closeMessages(parts);
