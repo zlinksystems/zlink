@@ -516,13 +516,16 @@ test('remote Actor replies preserve generated Protobuf across two MeshNodes', { 
     AbortSignal.timeout(readinessBudget)
   );
 
-  const received = Promise.withResolvers();
+  let receive;
+  const received = new Promise((resolve) => {
+    receive = resolve;
+  });
   const streamRuntime = sessionOwner.host.streamBindingRuntime;
   const context = streamRuntime.createSessionContext({
     sessionId: 'protobuf-session',
     routingId: 'protobuf-session',
     async submitRaw(message) {
-      received.resolve(Buffer.from(message.data()));
+      receive(Buffer.from(message.data()));
       return { status: 'submitted' };
     }
   });
@@ -538,7 +541,7 @@ test('remote Actor replies preserve generated Protobuf across two MeshNodes', { 
     { routerChannelId: meshName, targetNodeRid: 'session-owner', spotId: 'session-owner' }
   );
 
-  const frame = decodeStreamFrame(await received.promise);
+  const frame = decodeStreamFrame(await received);
   const header = decodeStreamHeader(frame.header);
   assert.equal(header.kind, ZLinkStreamMessageKind.Response);
   assert.equal(header.requestSeq, 73n);
