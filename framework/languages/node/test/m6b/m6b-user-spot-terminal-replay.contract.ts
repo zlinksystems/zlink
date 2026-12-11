@@ -1,3 +1,4 @@
+import { decodeServiceWireRecord } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -62,7 +63,7 @@ test('command 48 returns the first binding failure without resubmitting', async 
 
   await assert.rejects(result, (error) => error === failure);
   assert.equal(requests.length, 1);
-  const first = decodeStatefulHeader(requests[0]!);
+  const first = decodeStatefulHeader(decodeServiceWireRecord([requests[0]!]).value);
   assert.equal(first.kind, 'userSpotClose');
   if (first.kind === 'userSpotClose') assert.equal(first.deadlineUnixMs, deadlineUnixMs);
   assert(attemptTimeouts[0]! > 0);
@@ -94,7 +95,7 @@ test('command 48 gives a healthy first attempt the whole remaining deadline', as
         throw new Error('healthy operation was cut short');
       }
       await new Promise((resolve) => setTimeout(resolve, healthyDurationMs));
-      const decoded = decodeStatefulHeader(head);
+      const decoded = decodeStatefulHeader(decodeServiceWireRecord([head]).value);
       assert.equal(decoded.kind, 'userSpotClose');
       return [
         encodeStatefulReply(decoded.correlation, RequestResult.Ok, 0, {
@@ -265,7 +266,7 @@ for (const wallJumpMs of [60_000, -60_000]) {
       async requestService(_target: string, parts: readonly Uint8Array[], timeoutMs: number) {
         requests.push(Buffer.from(parts[0]!));
         budgets.push(timeoutMs);
-        const record = decodeStatefulHeader(requests[0]!);
+        const record = decodeStatefulHeader(decodeServiceWireRecord([requests[0]!]).value);
         assert.equal(record.kind, 'userSpotClose');
         return [
           encodeStatefulReply(record.correlation, RequestResult.Ok, 0, {
@@ -303,7 +304,7 @@ for (const wallJumpMs of [60_000, -60_000]) {
     assert.equal(result.terminalResult, RequestResult.Ok);
     assert.deepEqual(budgets, [460]);
     assert.equal(requests.length, 1);
-    const record = decodeStatefulHeader(requests[0]!);
+    const record = decodeStatefulHeader(decodeServiceWireRecord([requests[0]!]).value);
     assert.equal(record.kind, 'userSpotClose');
     if (record.kind === 'userSpotClose') assert.equal(record.deadlineUnixMs, deadlineUnixMs);
   });

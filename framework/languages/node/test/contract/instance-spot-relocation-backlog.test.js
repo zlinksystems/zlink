@@ -1,3 +1,4 @@
+const relocationControlIngress = require('./helpers/relocation-control-ingress');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { replyFixture } = require('./helpers/relocation-reply');
@@ -14,7 +15,7 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const codec = require('../../packages/framework/dist/runtime/protocol/service_wire_codec.generated');
+const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
@@ -32,7 +33,6 @@ const {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
 const {
-  encodeApplicationPayload,
   encodeMultipartPayload,
   decodeMultipartParts
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
@@ -47,13 +47,9 @@ const {
 const {
   encodeServiceRelocationEnvelope,
   decodeServiceRelocationEnvelope,
-  crc32c
+  computeBoundaryChecksum
 } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
 
-const context = {
-  effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: 1024,
-  effectiveCompleteMessageBytes: 4096
-};
 const key = encodeAuthorityKey('instance_spot', 'room');
 const source = {
   nodeRid: 'source',
@@ -84,80 +80,32 @@ function frozenRecord(
   request,
   { application = payload, operation = requestOperation, replyRouteId = 41n } = {}
 ) {
-  const operationKind = request ? 'instanceSpotRequest' : 'none';
-  return Buffer.from(
-    codec.encodeFrozenRecord(
-      {
-        recordKind: 'instanceSpotActivation',
-        source: {
-          sourceKind: 'spot',
-          sourceNodeRid: Buffer.from(source.nodeRid),
-          sourceNodeGeneration: source.nodeGeneration,
-          sourceOwnerId: source.ownerId,
-          sourceOwnerLeaseGeneration: source.leaseGeneration,
-          sourceSpotId: 'source-room'
-        },
-        hasMetadata: 'true',
-        metadata: codec.decodeMetadataFrame(metadata, context),
-        operationId: request ? operation : sendOperation,
-        operationKind,
-        replyRoute: request
-          ? { originalOperationKind: operationKind, replyRouteId }
-          : { originalOperationKind: operationKind },
-        body: {
-          recordKind: 'instanceSpotActivation',
-          route: {
-            routeKind: 'ready',
-            targetNodeRid: Buffer.from(route.targetNodeRid),
-            targetNodeGeneration: route.targetNodeGeneration,
-            targetSpotId: route.targetSpotId,
-            instanceIntent: 'true',
-            authority: {
-              objectGeneration: route.objectGeneration,
-              ownerId: route.ownerId,
-              authorityOwnerGeneration: route.authorityOwnerGeneration,
-              leaseGeneration: route.leaseGeneration,
-              storeVersion: route.storeVersion
-            }
-          },
-          sourceNodeGeneration: source.nodeGeneration,
-          operationKind: request ? 'request' : 'send',
-          payload: application
-        }
-      },
-      context
-    )
-  );
+  return wire.freezeReadyInstanceSpot(source, {
+    kind: 'instanceSpot',
+    activation: 'ready',
+    route,
+    instanceIntent: true,
+    sourceNodeRid: source.nodeRid,
+    sourceNodeGeneration: source.nodeGeneration,
+    sourceSpotId: 'source-room',
+    operationKind: request ? 'request' : 'send',
+    operation: request ? operation : sendOperation,
+    replyRouteId: request ? replyRouteId : undefined
+  }, application, metadata).canonicalBytes;
 }
 
 function assertFrozen(bytes, request) {
-  const record = codec.decodeFrozenRecord(bytes, context);
-  assert.equal(record.recordKind, 'instanceSpotActivation');
-  assert.equal(record.operationKind, request ? 'instanceSpotRequest' : 'none');
+  const record = wire.decodeServiceWireFrozenRecord(bytes);
+  assert.equal(record.recordKind, 14);
+  assert.equal(record.operationKind, request ? 12 : 0);
   assert.deepEqual(record.operationId, request ? requestOperation : sendOperation);
-  assert.equal(record.replyRoute.replyRouteId, request ? 41n : undefined);
-  assert.deepEqual(Buffer.from(record.body.payload.payload), payload.payload);
+  assert.equal(record.replyRouteId, request ? 41n : undefined);
+  assert.deepEqual(Buffer.from(record.applicationPayload.bytes), payload.payload);
 }
 
-// Emitted by the Java generated codec at 913d848ff4 using the inputs from
-// ZLinkInstanceSpotFrozenRecordTest.encodeAccepted.
-const javaFrozenRecords = [
-  '0e02003006736f7572636500000000000000070c736f757263652d6f776e6572000000000000000b0b736f757263652d726f' +
-    '6f6d010101016b0001760000000000000000000000000000000000000000000001004906746172676574000000000000000d' +
-    '04726f6f6d00000000000000110c7461726765742d6f776e657200000000000000130000000000000017000d73746f72652d' +
-    '76657273696f6e01000000000000000701010000002c0b726f6f6d2d7061636b6574186170706c69636174696f6e2f6f6374' +
-    '65742d73747265616d00000003030508',
-  '0e02003006736f7572636500000000000000070c736f757263652d6f776e6572000000000000000b0b736f757263652d726f' +
-    '6f6d010101016b000176800000000000000000000000000000250000000c0008000000000000002901004906746172676574' +
-    '000000000000000d04726f6f6d00000000000000110c7461726765742d6f776e657200000000000000130000000000000017' +
-    '000d73746f72652d76657273696f6e01000000000000000702010000002c0b726f6f6d2d7061636b6574186170706c696361' +
-    '74696f6e2f6f637465742d73747265616d00000003030508'
-].map((hex) => Buffer.from(hex, 'hex'));
-
-test('reads Java Instance Spot frozen send and request records', () => {
-  for (const [index, bytes] of javaFrozenRecords.entries()) {
-    const request = index === 1;
-    assert.deepEqual(bytes, frozenRecord(request));
+test('reads v2 Instance Spot frozen send and request records', () => {
+  for (const request of [false, true]) {
+    const bytes = frozenRecord(request);
     assertFrozen(bytes, request);
     const decoded = wire.decodeServiceWireFrozenRecord(bytes);
     assert.equal(decoded.sourceSpotId, 'source-room');
@@ -165,6 +113,7 @@ test('reads Java Instance Spot frozen send and request records', () => {
     assert.equal(decoded.instanceSpot?.route.targetSpotId, 'room');
     assert.equal(decoded.instanceSpot?.route.objectGeneration, 17n);
     assert.equal(decoded.instanceSpot?.instanceIntent, true);
+    assert.throws(() => wire.decodeServiceWireFrozenRecord(bytes.subarray(0, -1)));
   }
 });
 
@@ -359,12 +308,12 @@ function peerDescriptor(rid, lifecycleGeneration, ownerId, leaseGeneration) {
 }
 
 function receiveControl(runtime, sender, frames) {
-  return runtime.tryHandleControl('mesh', {
+  return runtime.tryHandleControl('mesh', relocationControlIngress({
     kind: ReceiveKind.NodeSend,
     sourceNodeRid: sender.nodeRid,
     sourceNodeGeneration: sender.nodeGeneration,
     parts: (Array.isArray(frames) ? frames : [frames]).map(ZLinkBufferMessage.from)
-  });
+  }));
 }
 
 for (const relay of [false, true]) {
@@ -456,7 +405,7 @@ for (const relay of [false, true]) {
           ? [frozenRecord(false, { application: application('relay-send', false) }), request]
           : [];
         for (const bytes of records) {
-          const command = wire.encodeMaintenanceRelocationControl({
+          const command = wire.encodeMaintenanceRelocationFrames({
             ...control,
             kind: 'data',
             frozenRecord: wire.decodeServiceWireFrozenRecord(bytes)
@@ -467,7 +416,7 @@ for (const relay of [false, true]) {
           ...control,
           kind: 'cutover',
           boundaryRecordCount: BigInt(records.length),
-          boundaryChecksumCrc32c: crc32c(Buffer.concat(records))
+          boundaryChecksumCrc32c: computeBoundaryChecksum(records.map((bytes) => ({ frozenRecord: wire.decodeServiceWireFrozenRecord(bytes) })))
         };
         if (relay) {
           assert.throws(
@@ -564,10 +513,12 @@ test('source holds Ready Instance Spot ingress and freezes the original send and
         request ? 'request' : 'send',
         request ? requestOperation : sendOperation,
         request ? 41n : undefined,
+        metadata,
         true,
-        true
+        payload
       );
-      const parts = [header, metadata, encodeApplicationPayload(payload)];
+      const parts = [header, payload.payload];
+      const { value } = decodeServiceWireRecord(parts);
       const applicationJobOwner = ApplicationIngressRecordOwner.create(
         queue,
         await queue.acquire(undefined, 'remote'),
@@ -579,12 +530,12 @@ test('source holds Ready Instance Spot ingress and freezes the original send and
             sourceRoutingId: 'source',
             sourceNodeGeneration: 7n,
             parts,
-            flags: wire.M6bServiceWireFlag.metadata,
+            wire: value,
             applicationJobOwner,
             requestSequence: request ? 41n : undefined
           },
-          wire.decodeStatefulHeader(header),
-          parts[2],
+          wire.decodeStatefulHeader(value),
+          parts[1],
           metadata
         );
       } finally {
@@ -603,7 +554,7 @@ test('source holds Ready Instance Spot ingress and freezes the original send and
     ]);
     records.forEach((record, index) => {
       assertFrozen(record.canonicalBytes, index === 1);
-      assert.deepEqual(record.canonicalBytes, javaFrozenRecords[index]);
+      assert.deepEqual(record.canonicalBytes, frozenRecord(index === 1));
     });
     assert.equal(runtime.abortSpotMessageFollowIngress(seal), true);
     assert.deepEqual(

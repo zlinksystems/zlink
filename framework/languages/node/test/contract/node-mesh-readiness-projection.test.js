@@ -16,7 +16,8 @@ function backendFixture() {
   node.setBind('inproc://source');
   node.configureObjectPlacement({
     role: 'server', placementWeight: 1, activeCapacityLimit: 10, pendingCapacityLimit: 10,
-    objectCapabilities: ['object-type:settings', 'instance-spot-type:settings']
+    statefulCapabilities: [{ objectKind: 'instance_spot', stableType: 'settings', policy: 'disabled' }],
+    spotTypes: ['settings']
   });
   return node;
 }

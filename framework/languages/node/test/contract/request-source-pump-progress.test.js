@@ -10,7 +10,13 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
 const statefulWire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const constants = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { encodeMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { zlink } = require('../../packages/framework/dist/runtime/protocol/generated/service-wire-v1');
+const { encodeServiceRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const payloadDescriptor = {
+  packetName: constants.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+  contentType: constants.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+};
 
 for (const complete of [false, true]) {
   test(
@@ -55,13 +61,9 @@ for (const complete of [false, true]) {
             authorityOwnerGeneration: actor.authorityOwnerGeneration,
             ownerLeaseGeneration: localGeneration
           },
-          1n
+          1n, undefined, undefined, undefined, 0, payloadDescriptor
         ),
-        wire.encodeMultipartApplicationPayload(
-          [Buffer.from('header'), Buffer.from('{}')],
-          constants.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-          constants.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-        )
+        encodeMultipartPayload([Buffer.from('header'), Buffer.from('{}')])
       ];
       f.records.push(
         {
@@ -78,7 +80,7 @@ for (const complete of [false, true]) {
           sourceRid: 'other-peer',
           sourceRoute: Buffer.from('other-peer'),
           routeGeneration: 2n,
-          parts: [wire.encodeReject(1)],
+          parts: [encodeServiceRecord('reject', { reason: zlink.framework.service.v1.RejectReason.REJECT_REASON_IDENTITY_MISMATCH })],
           close() {
             controlClosed++;
           }

@@ -15,7 +15,7 @@ const {
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const wire = require('./helpers/route-mesh-wire');
 const {
   ApplicationIngressRecordOwner
 } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
@@ -200,7 +200,7 @@ for (const namespace of ['node', 'channel'])
         for (const reply of replies) {
           const id = Number(reply.correlation) - 1;
           assert.deepEqual(
-            reply.payload,
+            reply.payload.payload,
             wire.encodeMultipartApplicationPayload(
               [Buffer.from(`reply:${id}`)],
               SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,

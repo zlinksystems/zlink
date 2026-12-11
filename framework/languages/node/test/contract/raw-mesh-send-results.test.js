@@ -4,16 +4,28 @@ const { setImmediate: turn } = require('node:timers/promises');
 const { ZLinkBackendResultError, SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { RawServiceMeshRuntime } = require('../../packages/framework/dist/runtime/foundation/raw-service-mesh-runtime');
 const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } = require('../../packages/framework/dist/runtime/host/application-job-queue');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
-const { createServiceWireCodec } = require('../../packages/framework/dist/runtime/foundation/service-wire-codec');
-const codec = createServiceWireCodec({ magic: wire.M6A_SERVICE_WIRE_MAGIC, major: wire.M6A_SERVICE_WIRE_MAJOR, commands: wire.M6aServiceWireCommand });
+const {
+  encodeRouteMeshAdmission,
+  serviceRecordCommand
+} = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const {
+  decodeServiceWireRecord,
+  encodeServiceRecord
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+
+const applicationPayload = {
+  packetName: 'Notice',
+  contentType: 'application/octet-stream',
+  payload: Buffer.from('payload')
+};
 
 function fixture() {
   const descriptor = rid => ({
     meshName: 'send-results', nodeRoutingId: rid, lifecycleGeneration: 1n, descriptorRevision: 1n,
     advertisedEndpoint: `inproc://send-results-${rid}`, channels: [{ name: 'channel', weight: 100 }],
     state: 'serving', securityIdentity: 'default', applicationVersion: 1n,
-    protocolCapabilities: [wire.M6A_SERVICE_WIRE_REQUIRED_CAPABILITY], objectRole: 'server',
+    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY], objectRole: 'server',
     placementWeight: 100, activeCapacityLimit: 100, pendingCapacityLimit: 16,
     activeCapacityUsed: 0, pendingCapacityUsed: 0
   });
@@ -24,7 +36,7 @@ function fixture() {
   const router = {
     setRoutingId() {}, bind() {}, close() {}, setReceiveFlowState() {}, localEndpoint() { return descriptor("local").advertisedEndpoint; },
     submitSend(target, parts) {
-      sent.push({ target, command: wire.decodeHeader(parts[0]).command });
+      sent.push({ target, command: serviceRecordCommand(decodeServiceWireRecord(parts).value) });
       if (failure !== undefined) {
         const error = failure;
         failure = undefined;
@@ -36,7 +48,7 @@ function fixture() {
       return { result: SubmitResult.Ok, admitted: Promise.resolve() };
     },
     async send(target, parts) {
-      sent.push({ target, command: wire.decodeHeader(parts[0]).command });
+      sent.push({ target, command: serviceRecordCommand(decodeServiceWireRecord(parts).value) });
       if (failure !== undefined) { const error = failure; failure = undefined; throw error; }
     },
     receive() { return received.shift(); },
@@ -59,7 +71,7 @@ function fixture() {
     enqueue(rid, parts) { received.push({ sourceRid: rid, sourceRoute: Buffer.from(rid), routeGeneration: 1n, parts, close() {} }); },
     async admit(rid) {
       this.selectPeer(rid);
-      this.enqueue(rid, [wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.admit, descriptor(rid))]);
+      this.enqueue(rid, [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor(rid))]);
       assert.equal(await runtime.pumpOne(0), 'infrastructure');
       assert.ok(runtime.topology.peer(rid));
     },
@@ -81,7 +93,7 @@ for (const result of [SubmitResult.NotConnected, SubmitResult.NotFound]) {
         assert.equal(await f.runtime.announcePeer('peer'), phase !== 'submit');
         await turn();
         assert.equal(f.sent.length, 2);
-        assert.ok(f.sent.every(record => record.command === wire.M6aServiceWireCommand.hello));
+        assert.ok(f.sent.every(record => record.command === ServiceWireCommand.hello));
       } finally { f.runtime.close(); }
     });
     for (const response of ['reject', 'admit', 'livenessAck']) {
@@ -92,8 +104,8 @@ for (const result of [SubmitResult.NotConnected, SubmitResult.NotFound]) {
           await f.runtime.observeSelectedRoutes();
           if (response === 'livenessAck') await f.admit('peer');
           const parts = response === 'livenessAck'
-            ? [codec.encodeLivenessRecord({ command: wire.M6aServiceWireCommand.livenessProbe, probeId: 1n })]
-            : [wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.hello, {
+            ? [encodeServiceRecord('livenessProbe', { probeId: 1n })]
+            : [encodeRouteMeshAdmission(ServiceWireCommand.hello, {
                 ...f.descriptor('peer'), ...(response === 'reject' ? { meshName: 'wrong-mesh' } : {})
               })];
           f.enqueue('peer', parts);
@@ -113,12 +125,12 @@ for (const result of [SubmitResult.NotConnected, SubmitResult.NotFound]) {
         assert.deepEqual(f.sent.map(record => record.target), ['first', 'second']);
         const tick = await f.runtime.tickLiveness(0);
         for (const probe of tick.probes) {
-          f.enqueue(probe.nodeRoutingId, [codec.encodeLivenessRecord({ command: wire.M6aServiceWireCommand.livenessAck, probeId: probe.probeId })]);
+          f.enqueue(probe.nodeRoutingId, [encodeServiceRecord('livenessAck', { probeId: probe.probeId })]);
           assert.equal(await f.runtime.pumpOne(1), 'infrastructure');
         }
         assert.equal(f.runtime.isPeerRouteReady('first'), true);
         f.fail(routeError());
-        assert.equal(await f.runtime.sendToChannel('channel', Buffer.from('payload')), SubmitResult.NotConnected);
+        assert.equal(await f.runtime.sendToChannel('channel', applicationPayload), SubmitResult.NotConnected);
       } finally { f.runtime.close(); }
     });
   }
@@ -130,7 +142,7 @@ test('non-route submission failures propagate from receive and update paths', as
     try {
       f.selectPeer();
       await f.runtime.observeSelectedRoutes();
-      f.enqueue('peer', [wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.hello, f.descriptor('peer'))]); f.fail(cause);
+      f.enqueue('peer', [encodeRouteMeshAdmission(ServiceWireCommand.hello, f.descriptor('peer'))]); f.fail(cause);
       if (cause.phase === 'completion') {
         assert.equal(await f.runtime.pumpOne(0), 'infrastructure');
         await turn();
@@ -143,7 +155,6 @@ test('non-route submission failures propagate from receive and update paths', as
     } finally { f.runtime.close(); }
   }
 });
-
 
 test('route absence during a liveness probe does not prevent probes to later peers', async () => {
   const f = fixture();

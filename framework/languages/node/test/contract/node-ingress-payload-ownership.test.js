@@ -19,13 +19,10 @@ const {
 const {
   RawServiceMeshRuntime
 } = require('../../packages/framework/dist/runtime/foundation/raw-service-mesh-runtime');
-const {
-  decodeApplicationPayloadView,
-  decodeNodeRequestHeader,
-  encodeApplicationPayload,
-  encodeMultipartApplicationPayload,
-  encodeReplyHeader
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { encodeMultipartPayload } =
+  require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { decodeNodeRequestHeader, decodeRouteMeshIngress, encodeReplyHeader } =
+  require('./helpers/route-mesh-wire');
 const creationPayloadCodec =
   require('../../packages/framework/dist/runtime/messaging/creation-payload-codec');
 const {
@@ -165,6 +162,7 @@ test('native received binary payload has one retained view across completion and
 
 test('generic channel send writes one valid multipart application frame before source close', async () => {
   let replyFrame;
+  const replyDescriptor = { packetName: 'reply', contentType: 'application/octet-stream' };
   let sentParts;
   const router = {
     setRoutingId() {},
@@ -187,7 +185,7 @@ test('generic channel send writes one valid multipart application frame before s
       return { result: SubmitResult.Ok, admitted: Promise.resolve() };
     },
     request: (_target, parts, _timeout, onReply, onFailed) =>
-      Promise.resolve([encodeReplyHeader(decodeNodeRequestHeader(parts[0])), replyFrame]).then(
+      Promise.resolve([encodeReplyHeader(decodeNodeRequestHeader(parts[0]), 0, 0, replyDescriptor), replyFrame]).then(
         onReply,
         onFailed
       )
@@ -225,27 +223,23 @@ test('generic channel send writes one valid multipart application frame before s
   }
   try {
     assert.ok(sentParts);
-    const frame = sentParts[1];
-    const application = decodeApplicationPayloadView(frame);
-    assert.equal(application.packetName, 'ZLinkFrameworkMultipart');
-    assert.equal(application.contentType, 'application/x-zlink-multipart');
+    const application = decodeRouteMeshIngress(sentParts, false);
+    assert.equal(application.wire.channelSend.payloadDescriptor.packetName, 'ZLinkFrameworkMultipart');
+    assert.equal(application.wire.channelSend.payloadDescriptor.contentType, 'application/x-zlink-multipart');
+    assert.strictEqual(application.payload, sentParts[1]);
     assert.deepEqual(
       multipartParts(application.payload).map((part) => part.toString()),
       ['first', 'second']
     );
 
-    replyFrame = encodeApplicationPayload({
-      packetName: 'reply',
-      contentType: 'application/octet-stream',
-      payload: Buffer.from('view')
-    });
+    replyFrame = Buffer.from('view');
     const request = raw.requestToNode(
       target.nodeRoutingId,
-      encodeMultipartApplicationPayload(
-        [Buffer.from('request')],
-        'ZLinkFrameworkMultipart',
-        'application/x-zlink-multipart'
-      ),
+      {
+        packetName: 'ZLinkFrameworkMultipart',
+        contentType: 'application/x-zlink-multipart',
+        payload: encodeMultipartPayload([Buffer.from('request')])
+      },
       100
     );
     const reply = await request.promise;

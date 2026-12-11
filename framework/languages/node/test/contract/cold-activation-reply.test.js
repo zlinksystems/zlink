@@ -20,10 +20,8 @@ const {
   encodeApplicationPayload,
   M6aServiceWireCommand
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
-const {
-  SERVICE_WIRE_COMMAND_OFFSET,
-  SERVICE_WIRE_FLAGS_OFFSET
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-binary-primitives');
+const { decodeRouteMeshIngress, serviceRecordCommand } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const {
   encodeServiceMetadataFrame
 } = require('../../packages/framework/dist/runtime/foundation/service-metadata-codec');
@@ -89,7 +87,7 @@ function pair() {
       },
       async sendService(target, parts) {
         sent.push({ target, parts });
-        events.push(`send:${rid}:${parts[0][SERVICE_WIRE_COMMAND_OFFSET]}`);
+        events.push(`send:${rid}:${serviceRecordCommand(parseServiceWireMessage('ServiceRecord', parts[0]))}`);
         const destination = nodes.get(target);
         const received = { sourceRoutingId: rid, sourceNodeGeneration: generation, parts };
         const permit = await destination.applicationJobQueue.acquire(undefined, 'remote');
@@ -102,7 +100,7 @@ function pair() {
       },
       requestService(target, parts, timeoutMs) {
         requests.push({ target, parts, timeoutMs });
-        events.push(`request:${rid}:${parts[0][SERVICE_WIRE_COMMAND_OFFSET]}`);
+        events.push(`request:${rid}:${serviceRecordCommand(parseServiceWireMessage('ServiceRecord', parts[0]))}`);
         const destination = nodes.get(target);
         return new Promise((resolve, reject) => {
           let settled = false;
@@ -155,7 +153,7 @@ function pair() {
       replyService(record, parts) {
         if (record.requestSequence === undefined || record.reply === undefined)
           throw new Error('Native reply requires the original request capability.');
-        events.push(`reply:${rid}:${parts[0][SERVICE_WIRE_COMMAND_OFFSET]}`);
+        events.push(`reply:${rid}:${serviceRecordCommand(parseServiceWireMessage('ServiceRecord', parts[0]))}`);
         record.reply(parts);
       }
     };
@@ -171,8 +169,7 @@ function pair() {
       raw,
       receive: (record) =>
         ingress({
-          command: record.parts[0][SERVICE_WIRE_COMMAND_OFFSET],
-          flags: record.parts[0][SERVICE_WIRE_FLAGS_OFFSET],
+          ...decodeRouteMeshIngress(record.parts, record.requestSequence !== undefined),
           applicationJobOwner: ingressOwner(),
           ...record
         }),
@@ -280,7 +277,7 @@ for (const recovery of [false, true]) {
       pending.promise.catch(() => {});
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(p.source.requests.length, 1);
-      const request = wire.decodeStatefulHeader(p.source.requests[0].parts[0]);
+      const request = wire.decodeStatefulHeader(decodeRouteMeshIngress(p.source.requests[0].parts, true).wire);
       assert.equal(request.kind, 'instanceSpot');
       assert.equal(p.target.queued.length, 1);
       if (recovery) {
@@ -309,7 +306,8 @@ for (const recovery of [false, true]) {
       assert.equal(mailbox.stateful.sourceSpotId, 'origin');
       assert.deepEqual(mailbox.stateful.applicationMetadata, metadataFrame);
       assert.equal(mailbox.stateful.deadlineUnixMs, request.deadlineUnixMs);
-      assert.deepEqual(mailbox.parts[1], encodeApplicationPayload(p.payload));
+      assert.deepEqual(mailbox.parts[1], p.payload.payload);
+      assert.deepEqual(mailbox.stateful.payloadDescriptor, { packetName: p.payload.packetName, contentType: p.payload.contentType });
       mailbox.stateful.onHandlerTurnStarted?.();
       if (recovery) {
         assert.equal(mailbox.stateful.reply, undefined);

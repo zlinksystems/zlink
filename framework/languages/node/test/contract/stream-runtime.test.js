@@ -5125,7 +5125,7 @@ test('actual raw command 36 from an authenticated peer is admitted by the curren
   });
   for (const [peer, generation, route] of [['source', 4n, 1n], ['target', 5n, 2n]]) {
     records.push({ sourceRid: peer, sourceRoute: Buffer.from(peer), routeGeneration: route,
-      parts: [serviceWire.encodeRouteMeshAdmission(serviceWire.M6aServiceWireCommand.admit, testServiceNodeDescriptor(peer, generation))], close() {} });
+      parts: [require('./helpers/route-mesh-wire').encodeRouteMeshAdmission(serviceWire.M6aServiceWireCommand.admit, testServiceNodeDescriptor(peer, generation))], close() {} });
     assert.equal(await raw.pumpOne(0), 'infrastructure');
     assert.equal(raw.topology.peer(peer).descriptor.lifecycleGeneration, generation);
   }
@@ -5635,7 +5635,7 @@ test('M2 actorJoin A-to-B-to-A successor seal waits until predecessor exact term
         { routingId: 'target', lifecycleGeneration: 4n, state: 3 }
       ],
       sendToNode: (_target, bytes) => {
-        sentCommands.push(bytes[3]);
+        sentCommands.push(require('./helpers/route-mesh-wire').decodeHeader(bytes).command);
         return SubmitResult.Ok;
       }
     }),
@@ -5651,11 +5651,15 @@ test('M2 actorJoin A-to-B-to-A successor seal waits until predecessor exact term
       clear: () => hostRelay.boundSessions.clearServiceWireSessionRelocations()
     }
   });
-  const dispatch = async (sourceNodeRid, bytes) =>
-    await relocationRuntime.tryHandleControl('play.route', {
+  const dispatch = async (sourceNodeRid, bytes) => {
+    const parts = [bytes];
+    const ingress = require('./helpers/route-mesh-wire').decodeRouteMeshIngress(parts, false);
+    return await relocationRuntime.tryHandleControl('play.route', {
       sourceNodeRid,
-      parts: [toTestMessagePart(bytes)]
+      parts: [toTestMessagePart(bytes)],
+      serviceIngress: { ...ingress, sourceRoutingId: sourceNodeRid, parts }
     });
+  };
 
   try {
     assert.equal(
@@ -10275,7 +10279,7 @@ function testServiceNodeDescriptor(nodeRoutingId, lifecycleGeneration) {
     state: 'serving',
     securityIdentity: 'test',
     applicationVersion: 1n,
-    protocolCapabilities: ['framework-service-v14'],
+    protocolCapabilities: ['framework-service-v15'],
     objectRole: 'server',
     placementWeight: 100,
     activeCapacityLimit: 100,

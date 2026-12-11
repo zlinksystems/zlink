@@ -14,20 +14,23 @@ const {
   SubmitResult,
   ZLinkBackendResultError
 } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
-const zlink = require('@zlink-systems/zlink');
 const {
-  createServiceWireCodec
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-codec');
-const livenessCodec = createServiceWireCodec({
-  magic: wire.M6A_SERVICE_WIRE_MAGIC,
-  major: wire.M6A_SERVICE_WIRE_MAJOR,
-  commands: wire.M6aServiceWireCommand
-});
+  encodeRouteMeshAdmission,
+  routeMeshDescriptor,
+  serviceRecordCommand
+} = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const {
+  decodeServiceWireRecord,
+  encodeServiceRecord
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+
+const zlink = require('@zlink-systems/zlink');
 const {
   ZLinkNodeRawBindingPort
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-binding-port');
 const { setImmediate: turn } = require('node:timers/promises');
+const payloadDescriptor = { packetName: 'Ping', contentType: 'application/octet-stream' };
 
 //  Core ROUTER §10.1 selects one route per RID; the Framework observes that
 //  selection through its snapshot (transport liveness §5).
@@ -43,7 +46,7 @@ function descriptor(nodeRoutingId) {
     state: 'serving',
     securityIdentity: 'default',
     applicationVersion: 1n,
-    protocolCapabilities: [wire.M6A_SERVICE_WIRE_REQUIRED_CAPABILITY],
+    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
     objectRole: 'server',
     placementWeight: 100,
     activeCapacityLimit: 100,
@@ -80,12 +83,12 @@ function selectedRouteRuntime(routes, submit, options = {}) {
     routesSnapshot: () =>
       [...routes].map(([routingId, routeGeneration]) => ({ routingId, routeGeneration })),
     submitSend(target, parts) {
-      sent.push([target, wire.decodeHeader(parts[0]).command, Buffer.from(parts[0])]);
+      sent.push([target, serviceRecordCommand(decodeServiceWireRecord(parts).value), Buffer.from(parts[0])]);
       if (submit) return submit(target, parts);
       return { result: SubmitResult.Ok, admitted: Promise.resolve() };
     },
     async send(target, parts) {
-      sent.push([target, wire.decodeHeader(parts[0]).command, Buffer.from(parts[0])]);
+      sent.push([target, serviceRecordCommand(decodeServiceWireRecord(parts).value), Buffer.from(parts[0])]);
     },
     request(target) {
       //  Core decides whether the selected route carries the request.
@@ -119,7 +122,7 @@ function selectedRouteRuntime(routes, submit, options = {}) {
         {
           sourceRid: peer.nodeRoutingId,
           routeGeneration,
-          parts: [wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.hello, peer)]
+          parts: [encodeRouteMeshAdmission(ServiceWireCommand.hello, peer)]
         },
         nowMs
       );
@@ -139,7 +142,7 @@ for (const deferred of [false, true]) {
       new Map([['peer', 11n]]),
       deferred
         ? (_target, parts) =>
-            wire.decodeHeader(parts[0]).command === wire.M6aServiceWireCommand.hello
+            serviceRecordCommand(decodeServiceWireRecord(parts).value) === ServiceWireCommand.hello
               ? {
                   result: SubmitResult.Backpressured,
                   admitted: new Promise((resolve) => {
@@ -153,17 +156,13 @@ for (const deferred of [false, true]) {
       h.processReceived({
         sourceRid: 'peer',
         routeGeneration: 11n,
-        parts: [wire.encodeRouteMeshAdmission(command, descriptor('peer'))]
+        parts: [encodeRouteMeshAdmission(command, descriptor('peer'))]
       });
     try {
       h.runtime.connectPeerByRoutingId(descriptor('peer').advertisedEndpoint, 'peer');
       await h.runtime.observeSelectedRoutes();
       const first = h.sent[0][2];
-      const revision = wire.decodeRouteMeshAdmission(
-        first,
-        wire.M6aServiceWireCommand.hello,
-        'local'
-      ).descriptorRevision;
+      const revision = routeMeshDescriptor(decodeServiceWireRecord([first]).value, 'local').descriptorRevision;
       await h.runtime.updateLocalDescriptor({ channelName: 'alpha', channelWeight: 50 });
       if (deferred) {
         h.runtime.tickLiveness(0);
@@ -173,16 +172,16 @@ for (const deferred of [false, true]) {
       }
       h.runtime.tickLiveness(5000);
       await turn();
-      const hellos = h.sent.filter(([, command]) => command === wire.M6aServiceWireCommand.hello);
+      const hellos = h.sent.filter(([, command]) => command === ServiceWireCommand.hello);
       assert.equal(hellos.length, 2);
       assert.deepEqual(hellos[1][2], first);
       complete?.();
       await turn();
       // A crossed HELLO must respond with the same admission snapshot.
-      await receive(wire.M6aServiceWireCommand.hello);
-      const admit = h.sent.find(([, command]) => command === wire.M6aServiceWireCommand.admit)[2];
+      await receive(ServiceWireCommand.hello);
+      const admit = h.sent.find(([, command]) => command === ServiceWireCommand.admit)[2];
       assert.equal(
-        wire.decodeRouteMeshAdmission(admit, wire.M6aServiceWireCommand.admit, 'local')
+        routeMeshDescriptor(decodeServiceWireRecord([admit]).value, 'local')
           .descriptorRevision,
         revision
       );
@@ -191,14 +190,14 @@ for (const deferred of [false, true]) {
       const unsubscribe = h.runtime.observePeerRouteChanged((rid) => {
         void h.runtime.announcePeer(rid);
       });
-      await receive(wire.M6aServiceWireCommand.admit);
+      await receive(ServiceWireCommand.admit);
       unsubscribe();
       const update = h.sent.find(
-        ([, command]) => command === wire.M6aServiceWireCommand.update
+        ([, command]) => command === ServiceWireCommand.update
       )?.[2];
       assert.ok(update, 'ADMIT publishes the current descriptor through UPDATE');
       assert.equal(
-        wire.decodeRouteMeshAdmission(update, wire.M6aServiceWireCommand.update, 'local')
+        routeMeshDescriptor(decodeServiceWireRecord([update]).value, 'local')
           .descriptorRevision,
         revision + 1n
       );
@@ -206,7 +205,7 @@ for (const deferred of [false, true]) {
       await turn();
       h.runtime.tickLiveness(0);
       assert.equal(
-        h.sent.filter(([, command]) => command === wire.M6aServiceWireCommand.hello).length,
+        h.sent.filter(([, command]) => command === ServiceWireCommand.hello).length,
         2
       );
     } finally {
@@ -216,7 +215,7 @@ for (const deferred of [false, true]) {
   });
 }
 
-for (const command of [wire.M6aServiceWireCommand.hello, wire.M6aServiceWireCommand.admit]) {
+for (const command of [ServiceWireCommand.hello, ServiceWireCommand.admit]) {
   test(`wire admission rejects an increased revision for command ${command}`, async () => {
     const h = selectedRouteRuntime(new Map([['peer', 11n]]));
     const receive = (revision) =>
@@ -224,7 +223,7 @@ for (const command of [wire.M6aServiceWireCommand.hello, wire.M6aServiceWireComm
         sourceRid: 'peer',
         routeGeneration: 11n,
         parts: [
-          wire.encodeRouteMeshAdmission(command, {
+          encodeRouteMeshAdmission(command, {
             ...descriptor('peer'),
             descriptorRevision: revision
           })
@@ -289,14 +288,14 @@ test('RouteMesh admission follows the observed Core selected route (FW01)', asyn
     processReceived({
       sourceRid: 'peer',
       routeGeneration,
-      parts: [Buffer.from(wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.admit, peer))]
+      parts: [Buffer.from(encodeRouteMeshAdmission(ServiceWireCommand.admit, peer))]
     });
   try {
     runtime.connectPeerByRoutingId(peer.advertisedEndpoint, 'peer');
     await runtime.observeSelectedRoutes();
     assert.equal(
       sent.filter(
-        ([target, command]) => target === 'peer' && command === wire.M6aServiceWireCommand.hello
+        ([target, command]) => target === 'peer' && command === ServiceWireCommand.hello
       ).length,
       1
     );
@@ -307,7 +306,7 @@ test('RouteMesh admission follows the observed Core selected route (FW01)', asyn
     for (let round = 0; round < 3; round++) await runtime.pumpBatch(false, true);
     assert.equal(
       sent.filter(
-        ([target, command]) => target === 'peer' && command === wire.M6aServiceWireCommand.hello
+        ([target, command]) => target === 'peer' && command === ServiceWireCommand.hello
       ).length,
       1
     );
@@ -319,7 +318,7 @@ test('RouteMesh admission follows the observed Core selected route (FW01)', asyn
     assert.equal(runtime.topology.peer('peer'), undefined);
     assert.ok(
       sent.some(
-        ([target, command]) => target === 'peer' && command === wire.M6aServiceWireCommand.hello
+        ([target, command]) => target === 'peer' && command === ServiceWireCommand.hello
       )
     );
     assert.equal(await admit(12n), 'infrastructure');
@@ -327,7 +326,7 @@ test('RouteMesh admission follows the observed Core selected route (FW01)', asyn
     for (let round = 0; round < 3; round++) await runtime.pumpBatch(false, true);
     assert.equal(
       sent.filter(
-        ([target, command]) => target === 'peer' && command === wire.M6aServiceWireCommand.hello
+        ([target, command]) => target === 'peer' && command === ServiceWireCommand.hello
       ).length,
       1
     );
@@ -435,7 +434,7 @@ test('native target removal settles pending admission once on liveness expiry', 
       sourceRid: 'peer',
       sourceRoute: Buffer.from('peer'),
       routeGeneration: route.routeGeneration,
-      parts: [wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.hello, descriptor('peer'))],
+      parts: [encodeRouteMeshAdmission(ServiceWireCommand.hello, descriptor('peer'))],
       close() {}
     };
     router.receive = () => {
@@ -537,7 +536,7 @@ test('a direct RID request selects only the logical target and leaves route acce
         'route:21',
         undefined,
         undefined,
-        wire.M6aServiceWireCommand.admit
+        ServiceWireCommand.admit
       ),
       'admitted'
     );
@@ -571,27 +570,29 @@ for (const admittedGeneration of [undefined, 11n]) {
       if (admittedGeneration !== undefined)
         assert.equal(await h.admit(descriptor('peer'), admittedGeneration, 0), 'infrastructure');
       routes.set('peer', 12n);
-      for (const parts of [
-        [],
-        [Buffer.alloc(0)],
-        [
-          Buffer.from(
-            wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.update, descriptor('peer'))
-          )
-        ],
-        [Buffer.from([0])],
-        [Buffer.from(wire.encodeNodeRequestHeader(1n)), Buffer.from([0])]
+      const update = [encodeRouteMeshAdmission(ServiceWireCommand.update, descriptor('peer'))];
+      const request = [
+        encodeServiceRecord('nodeRequest', { correlation: 1n, payloadDescriptor }),
+        Buffer.from([0])
+      ];
+      for (const { parts, requestSeq, expected } of [
+        { parts: [], requestSeq: 1n, expected: 'protocolError' },
+        { parts: [Buffer.alloc(0)], requestSeq: 1n, expected: 'protocolError' },
+        { parts: [Buffer.from([0])], requestSeq: 1n, expected: 'protocolError' },
+        { parts: update, requestSeq: 1n, expected: 'protocolError' },
+        { parts: update, expected: 'dropped' },
+        { parts: request, requestSeq: 1n, expected: 'dropped' }
       ]) {
         const result = await h.processReceived({
           sourceRid: 'peer',
           routeGeneration: 12n,
           parts,
-          requestSeq: 1n,
+          requestSeq,
           reply() {
             replies++;
           }
         });
-        assert.equal(result, 'dropped');
+        assert.equal(result, expected);
       }
       assert.equal(dispatches, 0);
       assert.equal(replies, 0);
@@ -606,7 +607,7 @@ test('inbound selected route sends HELLO without an outbound intent', async () =
   try {
     await h.runtime.observeSelectedRoutes();
     assert.equal(
-      h.sent.filter(([, command]) => command === wire.M6aServiceWireCommand.hello).length,
+      h.sent.filter(([, command]) => command === ServiceWireCommand.hello).length,
       1
     );
   } finally {
@@ -624,19 +625,19 @@ for (const crossedHello of [false, true]) {
       h.processReceived({
         sourceRid: 'peer',
         routeGeneration: 11n,
-        parts: [wire.encodeRouteMeshAdmission(command, descriptor('peer'))]
+        parts: [encodeRouteMeshAdmission(command, descriptor('peer'))]
       });
     try {
       await h.runtime.observeSelectedRoutes();
-      if (crossedHello) await receive(wire.M6aServiceWireCommand.hello);
+      if (crossedHello) await receive(ServiceWireCommand.hello);
       h.runtime.liveness.tick(now);
       assert.equal(h.runtime.nextMaintenanceDeadlineMs(now), now + 5000);
       const hellos = () =>
-        h.sent.filter(([, command]) => command === wire.M6aServiceWireCommand.hello).length;
+        h.sent.filter(([, command]) => command === ServiceWireCommand.hello).length;
       const initial = hellos();
       h.runtime.tickLiveness(now + 5000);
       assert.equal(hellos(), initial + 1);
-      await receive(wire.M6aServiceWireCommand.admit);
+      await receive(ServiceWireCommand.admit);
       h.runtime.liveness.tick(now);
       assert.ok(h.runtime.nextMaintenanceDeadlineMs(now) > now);
       h.runtime.tickLiveness(now);
@@ -654,12 +655,12 @@ test('liveness maintenance resends HELLO until the selected route receives ADMIT
     h.runtime.connectPeerByRoutingId(descriptor('peer').advertisedEndpoint, 'peer');
     await h.runtime.observeSelectedRoutes();
     const initial = h.sent.filter(
-      ([, command]) => command === wire.M6aServiceWireCommand.hello
+      ([, command]) => command === ServiceWireCommand.hello
     ).length;
     h.runtime.tickLiveness(5000);
     await turn();
     assert.equal(
-      h.sent.filter(([, command]) => command === wire.M6aServiceWireCommand.hello).length,
+      h.sent.filter(([, command]) => command === ServiceWireCommand.hello).length,
       initial + 1
     );
   } finally {
@@ -677,27 +678,27 @@ for (const beforeSnapshot of [false, true]) {
       h.processReceived({
         sourceRid: 'peer',
         routeGeneration,
-        parts: [wire.encodeRouteMeshAdmission(command, descriptor('peer'))]
+        parts: [encodeRouteMeshAdmission(command, descriptor('peer'))]
       });
     const hellos = () =>
-      h.sent.filter(([, command]) => command === wire.M6aServiceWireCommand.hello).length;
+      h.sent.filter(([, command]) => command === ServiceWireCommand.hello).length;
     try {
       if (!beforeSnapshot) await h.runtime.observeSelectedRoutes();
-      await receive(wire.M6aServiceWireCommand.admit, 11n);
+      await receive(ServiceWireCommand.admit, 11n);
       await h.runtime.observeSelectedRoutes();
       const accepted = hellos();
-      await receive(wire.M6aServiceWireCommand.hello, 11n);
-      await receive(wire.M6aServiceWireCommand.update, 11n);
+      await receive(ServiceWireCommand.hello, 11n);
+      await receive(ServiceWireCommand.update, 11n);
       h.runtime.tickLiveness();
       await turn();
       assert.equal(hellos(), accepted, 'HELLO and UPDATE must preserve the received ADMIT');
       routes.set('peer', 12n);
       // Core can deliver the new route handshake before the Framework observes its snapshot.
-      if (beforeSnapshot) await receive(wire.M6aServiceWireCommand.admit, 12n);
+      if (beforeSnapshot) await receive(ServiceWireCommand.admit, 12n);
       await h.runtime.observeSelectedRoutes();
       assert.equal(hellos(), accepted + (beforeSnapshot ? 0 : 1));
       if (!beforeSnapshot) {
-        await receive(wire.M6aServiceWireCommand.hello, 12n);
+        await receive(ServiceWireCommand.hello, 12n);
         now += 5000;
         h.runtime.tickLiveness();
         await turn();
@@ -706,7 +707,7 @@ for (const beforeSnapshot of [false, true]) {
           accepted + 2,
           'receiving HELLO alone must not stop HELLO submission'
         );
-        await receive(wire.M6aServiceWireCommand.admit, 12n);
+        await receive(ServiceWireCommand.admit, 12n);
       }
       const completed = hellos();
       h.runtime.tickLiveness();
@@ -729,7 +730,7 @@ test('peer route readiness wait uses existing admission notifications and remove
     await h.processReceived({
       sourceRid: 'peer',
       routeGeneration: 11n,
-      parts: [Buffer.from(wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.admit, peer))]
+      parts: [Buffer.from(encodeRouteMeshAdmission(ServiceWireCommand.admit, peer))]
     });
     await ready;
     assert.equal(h.runtime.pendingOperationCount, 0);
@@ -785,7 +786,7 @@ test('idle liveness maintenance does not enumerate routes or control sends', asy
     await h.processReceived({
       sourceRid: 'peer',
       routeGeneration: 11n,
-      parts: [wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.admit, descriptor('peer'))]
+      parts: [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))]
     });
     assert.equal(h.runtime.tickLiveness(0).probes.length, 1);
     assert.equal(h.runtime.liveness.nextDeadlineMs(), 5000);
@@ -816,7 +817,7 @@ for (const requestCount of [1, 64]) {
       await h.processReceived({
         sourceRid: 'peer',
         routeGeneration: 11n,
-        parts: [wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.admit, descriptor('peer'))]
+        parts: [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))]
       });
       h.runtime.tickLiveness(0);
       t.mock.method(performance, 'now', () => 1000);
@@ -831,7 +832,7 @@ for (const requestCount of [1, 64]) {
               sourceRoute: Buffer.from('peer'),
               routeGeneration: 11n,
               requestSeq: BigInt(received + 1),
-              parts: [wire.encodeNodeRequestHeader(BigInt(received + 1)), Buffer.from([0])],
+              parts: [encodeServiceRecord('nodeRequest', { correlation: BigInt(received + 1), payloadDescriptor }), Buffer.from([0])],
               close() {
                 closedRecords++;
               }
@@ -867,13 +868,13 @@ test('maintenance preserves probe boundaries, ACK expiry and replacement admissi
     h.processReceived({
       sourceRid: 'peer',
       routeGeneration: generation,
-      parts: [wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.admit, descriptor('peer'))]
+      parts: [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))]
     });
   try {
     await h.runtime.observeSelectedRoutes();
     await admit(11n);
     const probesSent = () =>
-      h.sent.filter(([, command]) => command === wire.M6aServiceWireCommand.livenessProbe).length;
+      h.sent.filter(([, command]) => command === ServiceWireCommand.livenessProbe).length;
     const first = h.runtime.tickLiveness(0).probes[0];
     assert.equal(probesSent(), 1);
     assert.equal(h.runtime.tickLiveness(4999).probes.length, 0);
@@ -885,10 +886,7 @@ test('maintenance preserves probe boundaries, ACK expiry and replacement admissi
       sourceRid: 'peer',
       routeGeneration: 11n,
       parts: [
-        livenessCodec.encodeLivenessRecord({
-          command: wire.M6aServiceWireCommand.livenessAck,
-          probeId: first.probeId
-        })
+        encodeServiceRecord('livenessAck', { probeId: first.probeId })
       ]
     });
     assert.equal(h.runtime.tickLiveness(9999).probes.length, 0);
@@ -921,7 +919,7 @@ for (const initiallySealed of [false, true]) {
       peerAdmissionSealed: () => sealed
     });
     const hellos = () =>
-      h.sent.filter(([, command]) => command === wire.M6aServiceWireCommand.hello);
+      h.sent.filter(([, command]) => command === ServiceWireCommand.hello);
     try {
       await h.runtime.observeSelectedRoutes();
       const before = hellos().length;
@@ -996,7 +994,7 @@ test('a pending non-HELLO control with a current route waits for completion read
   try {
     h.runtime.startControlSend(
       'peer',
-      wire.M6aServiceWireCommand.livenessProbe,
+      ServiceWireCommand.livenessProbe,
       () => {
         attempts++;
         return new Promise((resolve) => {
@@ -1030,12 +1028,12 @@ for (const phase of ['unadmitted', 'hello', 'admit']) {
     t.mock.method(performance, 'now', () => now);
     const routes = new Map([['peer', 11n]]);
     const h = selectedRouteRuntime(routes, undefined, { probeIntervalMs: 100 });
-    const helloCount = () => h.sent.filter(([, command]) => command === wire.M6aServiceWireCommand.hello).length;
+    const helloCount = () => h.sent.filter(([, command]) => command === ServiceWireCommand.hello).length;
     const receive = (command) => h.processReceived({
       sourceRid: 'peer', routeGeneration: 11n,
-      parts: [command === wire.M6aServiceWireCommand.reject
-        ? wire.encodeReject(1)
-        : wire.encodeRouteMeshAdmission(command, descriptor('peer'))]
+      parts: [command === ServiceWireCommand.reject
+        ? encodeServiceRecord('reject', { reason: 2 })
+        : encodeRouteMeshAdmission(command, descriptor('peer'))]
     });
     let intentRemoved = 0;
     const stop = h.runtime.observePeerConnectionIntentRemoved(() => intentRemoved++);
@@ -1043,14 +1041,14 @@ for (const phase of ['unadmitted', 'hello', 'admit']) {
       h.runtime.connectPeer(descriptor('peer').advertisedEndpoint, descriptor('peer'));
       await h.runtime.observeSelectedRoutes();
       if (phase !== 'unadmitted') {
-        await receive(wire.M6aServiceWireCommand[phase]);
+        await receive(ServiceWireCommand[phase]);
         assert.ok(h.runtime.topology.admittedPeer('peer'));
         assert.ok(h.runtime.liveness.peers.has('peer'));
       }
       h.runtime.tickLiveness(now);
       assert.equal(helloCount(), 1);
       now = 1020;
-      assert.equal(await receive(wire.M6aServiceWireCommand.reject), 'infrastructure');
+      assert.equal(await receive(ServiceWireCommand.reject), 'infrastructure');
       assert.equal(h.runtime.topology.admittedPeer('peer'), undefined, 'REJECT removes admission');
       assert.equal(h.runtime.liveness.peers.has('peer'), false, 'REJECT removes liveness admission');
       assert.equal(h.runtime.isPeerRouteReady('peer'), false);
@@ -1064,7 +1062,7 @@ for (const phase of ['unadmitted', 'hello', 'admit']) {
       const deadline = h.runtime.nextMaintenanceDeadlineMs(now);
       assert.ok(deadline > now && deadline <= due);
       now += 10;
-      await receive(wire.M6aServiceWireCommand.reject);
+      await receive(ServiceWireCommand.reject);
       assert.equal(h.runtime.nextMaintenanceDeadlineMs(now), deadline, 'repeated REJECT does not restart a timer');
       now = due - 1;
       assert.deepEqual(h.runtime.tickLiveness(now), { probes: [], timedOutNodes: [] });
@@ -1076,7 +1074,7 @@ for (const phase of ['unadmitted', 'hello', 'admit']) {
       now += 100;
       h.runtime.tickLiveness(now);
       assert.equal(helloCount(), 3);
-      await receive(wire.M6aServiceWireCommand.admit);
+      await receive(ServiceWireCommand.admit);
       assert.equal(h.runtime.isPeerRouteReady('peer'), true);
       now += 100;
       h.runtime.tickLiveness(now);
@@ -1097,9 +1095,9 @@ for (const invalid of ['ended-route', 'malformed']) {
       await h.runtime.observeSelectedRoutes();
       await h.processReceived({
         sourceRid: 'peer', routeGeneration: 11n,
-        parts: [wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.admit, descriptor('peer'))]
+        parts: [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))]
       });
-      const frame = wire.encodeReject(1);
+      const frame = encodeServiceRecord('reject', { reason: 2 });
       const result = await h.processReceived({
         sourceRid: 'peer', routeGeneration: invalid === 'ended-route' ? 10n : 11n,
         parts: [invalid === 'malformed' ? frame.subarray(0, frame.length - 1) : frame]

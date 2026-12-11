@@ -275,7 +275,7 @@ test('receive rotation returns capacity at handler entry and retains storage thr
 });
 
 test('ordinary ingress transfers its existing permit and payload without operation Promises', async () => {
-  const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+  const wire = require('./helpers/route-mesh-wire');
   const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
   const descriptor = {
     meshName: 'mesh',
