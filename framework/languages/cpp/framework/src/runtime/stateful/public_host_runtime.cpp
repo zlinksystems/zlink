@@ -1366,14 +1366,9 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
     } else {
         if (query.error)
             std::rethrow_exception (query.error);
-        if (!query.header)
-            throw protocol::service_wire_error_t ("Spot ingress requires a header");
-        if (query.application_route) {
-            header = std::get<protocol::spot_message_header_t> (query.application_route->route);
-        } else {
-            const auto bytes = protocol::message_bytes (*query.header);
-            header = protocol::decode_spot_message_header (bytes, query.service_header->kind);
-        }
+        if (!query.application_route)
+            throw protocol::service_wire_error_t ("Spot ingress requires a service route");
+        header = std::get<protocol::spot_message_header_t> (query.application_route->route);
     }
     auto [error, authority] = co_await _stateful_dispatch->accepted_spot_authority (
       object, header, std::move (query.source_routing_id), query.source_node_generation,
@@ -1385,11 +1380,8 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
     // while the host is running or closing.
     std::vector<zlink::message_t> parts;
     try {
-        if (!application) {
-            parts = query.application_route
-                      ? protocol::decode_service_multipart (std::move (*query.body))
-                      : protocol::decode_application_parts (std::move (*query.body), capture_flow ());
-        }
+        if (!application)
+            parts = protocol::decode_service_multipart (std::move (*query.body));
         if (application ? application->parts.empty () : parts.empty ())
             throw protocol::service_wire_error_t ("Spot application envelope is empty");
     }
@@ -1961,18 +1953,14 @@ public_host_runtime_t::dispatch_application_claim (
                 record.channel_name = owner.channel_name;
             } else if (kind == record_kind_t::spot_send || kind == record_kind_t::spot_request) {
                 owner.owner_kind = owner_kind_t::spot;
-                const auto spot = mailbox_record.application_route
-                  ? std::get<protocol::spot_message_header_t> (mailbox_record.application_route->route)
-                  : protocol::decode_spot_message_header (
-                      protocol::message_bytes (mailbox_record.parts ().front ()), wire.kind);
+                const auto &spot = std::get<protocol::spot_message_header_t> (
+                  mailbox_record.application_route->route);
                 owner.spot_id = spot.target.spot_id;
                 record.spot_route = spot.target;
             } else if (kind == record_kind_t::actor_send || kind == record_kind_t::actor_request) {
                 owner.owner_kind = owner_kind_t::actor;
-                const auto actor = mailbox_record.application_route
-                  ? std::get<protocol::actor_message_header_t> (mailbox_record.application_route->route)
-                  : protocol::decode_actor_message_header (
-                      protocol::message_bytes (mailbox_record.parts ().front ()), wire.kind);
+                const auto &actor = std::get<protocol::actor_message_header_t> (
+                  mailbox_record.application_route->route);
                 record.actor_route = actor.target;
                 record.message_follow_hop_count = actor.message_follow_hop_count;
                 record.reply_route_id = actor.correlation.value_or (0);
@@ -1999,11 +1987,8 @@ public_host_runtime_t::dispatch_application_claim (
                 owner.owner_kind = owner_kind_t::node;
             }
             record.metadata = std::move (mailbox_record.service_metadata);
-            auto parts = (mailbox_record.application_route || detail::is_node_or_channel_record_kind (kind))
-                           ? protocol::decode_service_multipart (
-                               std::move (mailbox_record.body_parts ()[0]))
-                           : protocol::decode_application_parts (
-                               std::move (mailbox_record.body_parts ()[0]), capture_flow ());
+            auto parts =
+              protocol::decode_service_multipart (std::move (mailbox_record.body_parts ()[0]));
             if (mailbox_record.envelope_header.flow_id && !parts.empty ()) {
                 auto codec = messaging::envelope_codec_t{};
                 auto header = codec.decode_header (parts.front (), true);

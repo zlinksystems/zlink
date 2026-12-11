@@ -24,6 +24,22 @@ bool has_original (const service_mailbox_record_t &record) noexcept
 }
 } // namespace
 
+service_application_route_t
+service_application_route_t::read (const service::v1::ServiceRecord &record)
+{
+    if (record.has_actor_send () || record.has_actor_request ()) {
+        const auto &payload = record.has_actor_send ()
+                                ? record.actor_send ().payload_descriptor ()
+                                : record.actor_request ().payload_descriptor ();
+        return {protocol::read_route_mesh_actor (record), payload.packet_name (),
+                payload.content_type ()};
+    }
+    const auto &payload = record.has_spot_send () ? record.spot_send ().payload_descriptor ()
+                                                  : record.spot_request ().payload_descriptor ();
+    return {protocol::read_route_mesh_spot (record), payload.packet_name (),
+            payload.content_type ()};
+}
+
 const protocol::service_wire_header_t &service_mailbox_record_t::service_header () const
 {
     if (!_service_header) {
@@ -43,6 +59,10 @@ const protocol::service_wire_header_t &service_mailbox_record_t::service_header 
         if (parsed->record.has_instance_spot () || parsed->record.has_instance_spot_follow ())
             instance_spot = std::make_unique<protocol::instance_spot_service_record_t> (
               protocol::read_instance_spot_service_record (parsed->record));
+        if (parsed->record.has_actor_send () || parsed->record.has_actor_request ()
+            || parsed->record.has_spot_send () || parsed->record.has_spot_request ())
+            application_route = std::make_shared<const service_application_route_t> (
+              service_application_route_t::read (parsed->record));
         classify ({static_cast<protocol::command> (parsed->record.command_case ()), 0});
         service_control = std::move (parsed);
     }
