@@ -131,6 +131,8 @@ struct authority_snapshot_t
     }
 };
 
+namespace runtime
+{
 inline std::optional<instance_closing_state_t>
 decode_instance_closing_state (const authority_snapshot_t &snapshot)
 {
@@ -141,6 +143,8 @@ decode_instance_closing_state (const authority_snapshot_t &snapshot)
                                        snapshot.authority_owner_generation};
     return decode_instance_closing_state (snapshot.payload);
 }
+
+} // namespace runtime
 
 struct authority_missing_t
 {
