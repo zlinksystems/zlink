@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import jdk.jfr.Event;
@@ -24,7 +25,6 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTesting;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.testsupport.ChildJvm;
 
 import java.lang.reflect.Proxy;
@@ -69,7 +69,7 @@ public final class ZLinkJavaRequestCompletionCostTest {
             var topology =
                     new systems.zlink.framework.runtime.internal.service
                             .ZLinkServiceTopologyRegistry(actorDescriptor(local));
-            topology.admit(actorDescriptor(remote), "1", ServiceWireConstants.COMMAND_ADMIT);
+            topology.admit(actorDescriptor(remote), "1", ServiceRecord.ADMIT_FIELD_NUMBER);
             var mesh =
                     ZLinkJavaRawMeshNodeTesting.create(
                             "actor-completion",
@@ -170,7 +170,7 @@ public final class ZLinkJavaRequestCompletionCostTest {
                             new systems.zlink.framework.runtime.internal.service
                                     .ZLinkServiceTopologyRegistry(actorDescriptor(local));
                     topology.admit(
-                            actorDescriptor(remote), "1", ServiceWireConstants.COMMAND_ADMIT);
+                            actorDescriptor(remote), "1", ServiceRecord.ADMIT_FIELD_NUMBER);
                     var mesh =
                             ZLinkJavaRawMeshNodeTesting.create(
                                     "actor-completion",

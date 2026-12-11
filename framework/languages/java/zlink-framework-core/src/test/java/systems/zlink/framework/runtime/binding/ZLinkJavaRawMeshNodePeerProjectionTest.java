@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -130,7 +131,7 @@ class ZLinkJavaRawMeshNodePeerProjectionTest {
             topology.admit(
                     remote,
                     "7",
-                    systems.zlink.framework.runtime.protocol.ServiceWireConstants.COMMAND_ADMIT);
+                    ServiceRecord.ADMIT_FIELD_NUMBER);
             try (var node =
                     ZLinkJavaRawMeshNodeTesting.create(
                             "mesh",

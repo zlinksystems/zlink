@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.backend;
 
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -74,11 +75,9 @@ final class ZLinkRequestFailureMappingTest {
                         ZLinkRequestFailureMapping.outgoingCode(kind(send), code));
             }
             assertTrue(
-                    systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                            .validTerminalFailure(row.get("terminalResult").asInt(), code));
+                    validTerminalFailure(row.get("terminalResult").asInt(), code));
             assertFalse(
-                    systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                            .validTerminalFailure(0, code));
+                    validTerminalFailure(0, code));
         }
         assertNull(ZLinkRequestFailureMapping.incoming(0));
         assertNull(ZLinkRequestFailureMapping.incoming(999));

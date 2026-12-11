@@ -7,13 +7,13 @@ import org.junit.jupiter.api.function.Executable;
 
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import zlink.framework.channel.v1.ChannelHeaderV1.ChannelHeader;
 import zlink.framework.channel.v1.ChannelHeaderV1.MetadataEntry;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 final class ZLinkMetadataBoundaryTest {
@@ -42,20 +42,11 @@ final class ZLinkMetadataBoundaryTest {
                         .setChannelName("c")
                         .setMessageName("m")
                         .setContentType("x");
-        var frame = new ByteArrayOutputStream();
-        frame.write(1);
-        frame.write(metadata.size());
-        metadata.forEach(
-                (key, value) -> {
-                    proto.addMetadata(MetadataEntry.newBuilder().setKey(key).setValue(value));
-                    byte[] k = key.getBytes(StandardCharsets.UTF_8);
-                    byte[] v = value.getBytes(StandardCharsets.UTF_8);
-                    frame.write(k.length);
-                    frame.writeBytes(k);
-                    frame.write(v.length >>> 8);
-                    frame.write(v.length);
-                    frame.writeBytes(v);
-                });
+        var frame = ServiceWireV1.MetadataFrame.newBuilder();
+        metadata.forEach((key, value) -> {
+            proto.addMetadata(MetadataEntry.newBuilder().setKey(key).setValue(value));
+            frame.addItems(ServiceWireV1.MetadataEntry.newBuilder().setKey(key).setValue(value));
+        });
         if (accepted) {
             ZLinkChannelEnvelope.encodeHeaderBytes(header);
             assertEquals(
@@ -63,8 +54,9 @@ final class ZLinkMetadataBoundaryTest {
                     ZLinkChannelEnvelope.decodeHeader(
                                     ByteBuffer.wrap(proto.build().toByteArray()), false)
                             .metadata());
-            ZLinkApplicationMetadata.copyOf(metadata).encode();
-            assertEquals(metadata, ZLinkApplicationMetadata.decode(frame.toByteArray()));
+            assertEquals(frame.build(), ZLinkApplicationMetadata.copyOf(metadata).frame());
+            assertNull(ServiceWireValidator.validate(frame.build()));
+            assertEquals(metadata, ZLinkApplicationMetadata.values(frame.build()));
         } else {
             assertProtocolError(() -> ZLinkChannelEnvelope.encodeHeaderBytes(header));
             assertProtocolError(
@@ -73,10 +65,8 @@ final class ZLinkMetadataBoundaryTest {
                                     ByteBuffer.wrap(proto.build().toByteArray()), false));
             assertThrows(
                     IllegalArgumentException.class,
-                    () -> ZLinkApplicationMetadata.copyOf(metadata).encode());
-            assertThrows(
-                    IllegalArgumentException.class,
-                    () -> ZLinkApplicationMetadata.decode(frame.toByteArray()));
+                    () -> ZLinkApplicationMetadata.copyOf(metadata).frame());
+            assertNotNull(ServiceWireValidator.validate(frame.build()));
         }
     }
 

@@ -15,6 +15,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -124,7 +126,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
     }
 
     default Optional<CompletionStage<Integer>> submitLocalNodeSend(
-            RoutingId targetNodeRid, byte[] metadata, List<Message> parts) {
+            RoutingId targetNodeRid, MetadataFrame metadata, List<Message> parts) {
         return Optional.empty();
     }
 
@@ -162,8 +164,8 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
     }
 
     default CompletionStage<Void> sendToNode(
-            RoutingId targetNodeRid, byte[] metadata, List<Message> parts) {
-        if (metadata == null || metadata.length == 0) {
+            RoutingId targetNodeRid, MetadataFrame metadata, List<Message> parts) {
+        if (metadata == null || metadata.getItemsCount() == 0) {
             return sendToNode(targetNodeRid, parts);
         }
         throw new UnsupportedOperationException("MeshNode node metadata is unavailable");
@@ -175,8 +177,8 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
     }
 
     default CompletionStage<Void> sendToChannel(
-            String channelName, byte[] metadata, List<Message> parts) {
-        if (metadata == null || metadata.length == 0) {
+            String channelName, MetadataFrame metadata, List<Message> parts) {
+        if (metadata == null || metadata.getItemsCount() == 0) {
             return sendToChannel(channelName, parts);
         }
         throw new UnsupportedOperationException("MeshNode channel metadata is unavailable");
@@ -190,10 +192,10 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
     default void publish(
             String channelName,
             String topic,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             SendFlags flags) {
-        if (metadata == null || metadata.length == 0) {
+        if (metadata == null || metadata.getItemsCount() == 0) {
             publish(channelName, topic, parts, flags);
             return;
         }
@@ -652,7 +654,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                 Supplier<CompletionStage<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>>
                         sourceAuthority,
                 ZLinkServiceM6BWireCodec.InstanceSpotFollow follow,
-                byte[] metadata,
+                MetadataFrame metadata,
                 ZLinkServiceM6AWireCodec.ApplicationPayload payload,
                 Consumer<Throwable> failure) {
             return false;
@@ -661,7 +663,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
         boolean handleSpot(
                 ZLinkInternalMeshNode.PeerAuthorityFence source,
                 ZLinkServiceM6BWireCodec.SpotMessage header,
-                byte[] metadata,
+                MetadataFrame metadata,
                 Supplier<WireRecord> acceptedJournalRecord,
                 int acceptedJournalRecordSizeHint,
                 List<Message> parts,
@@ -672,7 +674,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
         default boolean handleSpot(
                 ZLinkInternalMeshNode.PeerAuthorityFence source,
                 ZLinkServiceM6BWireCodec.SpotMessage header,
-                byte[] metadata,
+                MetadataFrame metadata,
                 Supplier<WireRecord> acceptedJournalRecord,
                 int acceptedJournalRecordSizeHint,
                 List<Message> parts,
@@ -722,7 +724,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
 
     CompletionStage<ZLinkBackendReceived> requestToNode(
             RoutingId targetNodeRid,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             Duration timeout,
             ZLinkServiceOperationRegistry operations,
@@ -731,7 +733,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
 
     CompletionStage<ZLinkBackendReceived> requestToChannel(
             String channelName,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             Duration timeout,
             ZLinkServiceOperationRegistry operations,
@@ -740,7 +742,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
 
     default <R> void requestToNode(
             RoutingId target,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             Duration timeout,
             ZLinkServiceOperationRegistry operations,
@@ -763,7 +765,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
 
     default <R> void requestToChannel(
             String channel,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             Duration timeout,
             ZLinkServiceOperationRegistry operations,

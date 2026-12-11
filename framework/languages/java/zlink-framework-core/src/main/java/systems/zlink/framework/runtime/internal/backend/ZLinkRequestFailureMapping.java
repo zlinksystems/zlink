@@ -1,9 +1,11 @@
 package systems.zlink.framework.runtime.internal.backend;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static systems.zlink.framework.errors.ZLinkFrameworkErrorKind.*;
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.*;
 
 import systems.zlink.contracts.sockets.RequestResult;
+import zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 
@@ -17,54 +19,55 @@ public final class ZLinkRequestFailureMapping {
     private record Row(
             ZLinkFrameworkErrorKind kind, int terminal, int code, int codeOnly, boolean receive) {}
 
-    private static Row row(ZLinkFrameworkErrorKind kind, RequestResult terminal, long code) {
-        return new Row(kind, terminal.value(), (int) code, (int) code, true);
+    private static Row row(ZLinkFrameworkErrorKind kind, RequestResult terminal, FrameworkErrorCode error) {
+        int code = ZLinkServiceM6AWireCodec.failureCode(error);
+        return new Row(kind, terminal.value(), code, code, true);
     }
 
     // Each kind's representative precedes its other codes.
     private static final Row[] ROWS = {
-        row(NOT_FOUND, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_REQUEST_TARGET_NOT_FOUND),
-        row(NOT_FOUND, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_ACTOR_ROUTE_NOT_FOUND),
-        row(NOT_FOUND, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_SPOT_ROUTE_NOT_FOUND),
-        row(NOT_FOUND, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_HANDLER_NOT_FOUND),
-        row(NOT_FOUND, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_ROUTE_HANDLER_NOT_FOUND),
-        row(NOT_FOUND, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_ACTOR_DISPATCH_HANDLER_NOT_FOUND),
-        row(ALREADY_EXISTS, RequestResult.CONFLICT, FRAMEWORK_ERROR_ACTOR_ALREADY_EXISTS),
-        row(TYPE_MISMATCH, RequestResult.CONFLICT, FRAMEWORK_ERROR_SPOT_TYPE_MISMATCH),
-        row(TYPE_MISMATCH, RequestResult.CONFLICT, FRAMEWORK_ERROR_ACTOR_TYPE_MISMATCH),
-        row(REJECTED, RequestResult.REJECTED, FRAMEWORK_ERROR_REQUEST_REJECTED),
-        row(REJECTED, RequestResult.REJECTED, FRAMEWORK_ERROR_ACTOR_CREATE_REJECTED),
-        row(UNAVAILABLE, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED),
-        row(UNAVAILABLE, RequestResult.REJECTED, FRAMEWORK_ERROR_WORKER_QUEUE_FULL),
-        row(UNAVAILABLE, RequestResult.CONFLICT, FRAMEWORK_ERROR_ACTOR_LOCATION_STALE),
-        row(UNAVAILABLE, RequestResult.CONFLICT, FRAMEWORK_ERROR_SPOT_MOVING),
-        row(DEADLINE_EXCEEDED, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_WORKER_TIMED_OUT),
+        row(NOT_FOUND, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND),
+        row(NOT_FOUND, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND),
+        row(NOT_FOUND, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_CODE_SPOT_ROUTE_NOT_FOUND),
+        row(NOT_FOUND, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND),
+        row(NOT_FOUND, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_CODE_ROUTE_HANDLER_NOT_FOUND),
+        row(NOT_FOUND, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_CODE_ACTOR_DISPATCH_HANDLER_NOT_FOUND),
+        row(ALREADY_EXISTS, RequestResult.CONFLICT, FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS),
+        row(TYPE_MISMATCH, RequestResult.CONFLICT, FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH),
+        row(TYPE_MISMATCH, RequestResult.CONFLICT, FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH),
+        row(REJECTED, RequestResult.REJECTED, FRAMEWORK_ERROR_CODE_REQUEST_REJECTED),
+        row(REJECTED, RequestResult.REJECTED, FRAMEWORK_ERROR_CODE_ACTOR_CREATE_REJECTED),
+        row(UNAVAILABLE, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED),
+        row(UNAVAILABLE, RequestResult.REJECTED, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL),
+        row(UNAVAILABLE, RequestResult.CONFLICT, FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE),
+        row(UNAVAILABLE, RequestResult.CONFLICT, FRAMEWORK_ERROR_CODE_SPOT_MOVING),
+        row(DEADLINE_EXCEEDED, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT),
         new Row(
                 SHUTTING_DOWN,
                 RequestResult.TERMINATED.value(),
-                (int) FRAMEWORK_ERROR_NONE,
-                (int) FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED,
+                0,
+                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED),
                 true),
-        row(PROTOCOL_ERROR, RequestResult.PROTOCOL_ERROR, FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR),
-        row(PROTOCOL_ERROR, RequestResult.PROTOCOL_ERROR, FRAMEWORK_ERROR_PAYLOAD_DECODE_FAILED),
+        row(PROTOCOL_ERROR, RequestResult.PROTOCOL_ERROR, FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR),
+        row(PROTOCOL_ERROR, RequestResult.PROTOCOL_ERROR, FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED),
         new Row(
                 INVALID_OPERATION,
                 RequestResult.INVALID_STATE.value(),
-                (int) FRAMEWORK_ERROR_NONE,
-                (int) FRAMEWORK_ERROR_REQUEST_FAILED,
+                0,
+                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
                 true),
-        row(INVALID_OPERATION, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_ACTOR_SESSION_NOT_BOUND),
-        row(INVALID_OPERATION, RequestResult.CONFLICT, FRAMEWORK_ERROR_SPOT_GENERATION_STALE),
-        row(DATA_LOST, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_RELOCATION_DATA_LOST),
-        row(INTERNAL_FAILURE, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_REQUEST_FAILED),
-        row(INTERNAL_FAILURE, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_WORKER_FAILED),
-        row(INTERNAL_FAILURE, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_ACTOR_CREATE_FAILED),
-        row(INTERNAL_FAILURE, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_SPOT_CREATE_FAILED),
+        row(INVALID_OPERATION, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND),
+        row(INVALID_OPERATION, RequestResult.CONFLICT, FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE),
+        row(DATA_LOST, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST),
+        row(INTERNAL_FAILURE, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+        row(INTERNAL_FAILURE, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_CODE_WORKER_FAILED),
+        row(INTERNAL_FAILURE, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED),
+        row(INTERNAL_FAILURE, RequestResult.INTERNAL_ERROR, FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
         new Row(
                 NOT_CONFIGURED,
                 RequestResult.INTERNAL_ERROR.value(),
-                (int) FRAMEWORK_ERROR_REQUEST_FAILED,
-                (int) FRAMEWORK_ERROR_REQUEST_FAILED,
+                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
                 false),
     };
 
@@ -116,27 +119,29 @@ public final class ZLinkRequestFailureMapping {
     public static int causeCode(Throwable failure) {
         for (Throwable current = failure; current != null; current = current.getCause()) {
             if (current instanceof ReceivedFailure received
-                    && received.failureCode != FRAMEWORK_ERROR_NONE) return received.failureCode;
+                    && received.failureCode != 0) {
+                return received.failureCode;
+            }
             if (current.getCause() == current) break;
         }
-        return (int) FRAMEWORK_ERROR_NONE;
+        return 0;
     }
 
     public static int[] outgoing(ZLinkFrameworkErrorKind kind) {
-        return outgoing(kind, (int) FRAMEWORK_ERROR_NONE);
+        return outgoing(kind, 0);
     }
 
     /** Maps the cause before Actor creation writes or replies with a failed terminal. */
     public static int[] actorCreation(Throwable failure) {
         Throwable cause = unwrap(failure);
         if (!(cause instanceof ZLinkFrameworkException framework)) {
-            return outgoing(INTERNAL_FAILURE, (int) FRAMEWORK_ERROR_ACTOR_CREATE_FAILED);
+            return outgoing(INTERNAL_FAILURE, ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED));
         }
         ZLinkFrameworkErrorKind kind = framework.kind();
         int code = causeCode(framework);
-        if (kind == UNAVAILABLE && code == FRAMEWORK_ERROR_NONE) {
+        if (kind == UNAVAILABLE && code == 0) {
             // RouteNotConnected explicitly asks creation placement to exclude this target.
-            code = (int) FRAMEWORK_ERROR_ACTOR_LOCATION_STALE;
+            code = ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE);
         }
         return outgoing(kind, code);
     }
@@ -173,9 +178,9 @@ public final class ZLinkRequestFailureMapping {
         Row representative = null;
         for (Row row : ROWS) {
             if (row.kind() == kind) {
-                if (causeCode == FRAMEWORK_ERROR_NONE) return row;
+                if (causeCode == 0) return row;
                 if (representative == null) representative = row;
-                if (causeCode != FRAMEWORK_ERROR_NONE && row.code() == causeCode) return row;
+                if (causeCode != 0 && row.code() == causeCode) return row;
             }
         }
         return representative != null ? representative : outgoingRow(INTERNAL_FAILURE, 0);
@@ -183,7 +188,7 @@ public final class ZLinkRequestFailureMapping {
 
     /** Code absence is resolved by the caller's terminal result. */
     public static ZLinkFrameworkErrorKind incoming(int code) {
-        if (code == FRAMEWORK_ERROR_NONE) return null;
+        if (code == 0) return null;
         for (Row row : ROWS) {
             if (row.receive() && row.code() == code) return row.kind();
         }

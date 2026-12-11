@@ -47,6 +47,8 @@ import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.testutil.PerCallAllocation;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -154,7 +156,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                             Optional.of(node),
                             Optional.of("room"),
                             Optional.empty(),
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
                             List.of(packetName),
                             1,
                             2,
@@ -876,7 +878,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                             new ZLinkInternalMeshNode.PeerAuthorityFence(
                                     sourceRid, 11, "wrong-owner", 12),
                             stagedHeader,
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
                             () -> stagedRecord,
                             stagedRecord.size(),
                             List.of(wrongSourcePart),
@@ -889,7 +891,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                             new ZLinkInternalMeshNode.PeerAuthorityFence(
                                     sourceRid, 11, "source-owner", 12),
                             stagedHeader,
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
                             () -> stagedRecord,
                             stagedRecord.size(),
                             List.of(Message.from("target-staged-request")),

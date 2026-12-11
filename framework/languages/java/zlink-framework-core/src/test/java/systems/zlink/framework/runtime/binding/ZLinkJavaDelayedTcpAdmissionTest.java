@@ -10,6 +10,8 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshApplicationReceiver;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -48,7 +50,7 @@ final class ZLinkJavaDelayedTcpAdmissionTest {
 
                         @Override
                         public CompletionStage<Integer> submitLocalNodeSend(
-                                RoutingId sourceRid, byte[] metadata, List<Message> parts) {
+                                RoutingId sourceRid, MetadataFrame metadata, List<Message> parts) {
                             throw new AssertionError("remote request expected");
                         }
                     });

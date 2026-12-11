@@ -930,7 +930,7 @@ final class InstanceSpotColdActivationTest {
                                                 envelope.deadlineUnixMs()),
                                         "cold",
                                         null,
-                                        ZLinkRouteMeshApplicationWire.metadata(envelope.metadata()),
+                                        envelope.metadata(),
                                         parts,
                                         Duration.ofSeconds(5),
                                         null)

@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -21,7 +22,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResul
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
@@ -376,7 +376,7 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                                 "an unrelated invalid operation"));
         assertArrayEquals(new int[] {111, 0}, unrelatedInvalidOperation);
         assertTrue(
-                ServiceWireConstants.validTerminalFailure(
+                validTerminalFailure(
                         unrelatedInvalidOperation[0], unrelatedInvalidOperation[1]));
         assertEquals(
                 ZLinkFrameworkErrorKind.INVALID_OPERATION,

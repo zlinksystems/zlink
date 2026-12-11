@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -20,7 +21,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicatio
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -53,7 +53,7 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
                 assertNotEquals(ended, selected);
                 assertTrue(fixture.channelPayloads.isEmpty());
 
-                fixture.handshake(replacement, ServiceWireConstants.COMMAND_HELLO);
+                fixture.handshake(replacement, ServiceRecord.HELLO_FIELD_NUMBER);
                 assertFalse(fixture.topology.isReady(fixture.sourceRid));
                 // The receiver admitted the replacement HELLO, so it processes the record
                 // before its own HELLO is answered (mesh-node receive admission).
@@ -64,7 +64,7 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
                 fixture.node.dispatch(beforeAdmit);
                 assertEquals(List.of("before ADMIT", "buffered"), fixture.channelPayloads);
 
-                fixture.handshake(replacement, ServiceWireConstants.COMMAND_ADMIT);
+                fixture.handshake(replacement, ServiceRecord.ADMIT_FIELD_NUMBER);
                 assertTrue(fixture.topology.isReady(fixture.sourceRid));
                 fixture.node.dispatch(afterAdmit);
                 fixture.sendChannel(replacement, "after ADMIT");
@@ -164,12 +164,12 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
         long queueAndEndRoute() {
             long generation;
             try (var source = connect()) {
-                generation = handshake(source, ServiceWireConstants.COMMAND_ADMIT);
+                generation = handshake(source, ServiceRecord.ADMIT_FIELD_NUMBER);
                 assertTrue(topology.isReady(sourceRid));
                 assertEquals(generation, port.routesSnapshot(target).getFirst().routeGeneration());
                 sendChannel(source, "buffered");
                 sendChannel(source, "buffered");
-                sendAdmission(source, ServiceWireConstants.COMMAND_ADMIT);
+                sendAdmission(source, ServiceRecord.ADMIT_FIELD_NUMBER);
                 awaitReadable();
             }
             long deadline = System.nanoTime() + WAIT.toNanos();

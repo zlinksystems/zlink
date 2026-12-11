@@ -12,6 +12,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import zlink.framework.service.v1.ServiceWireV1;
+import zlink.framework.service.v1.ServiceWireV1.MetadataEntry;
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.io.IOException;
 import java.util.Optional;
@@ -21,7 +23,8 @@ final class ZLinkInstanceSpotFrozenRecordTest {
     private static final long REQUEST_ID_HIGH = Long.MIN_VALUE;
     private static final long REQUEST_ID_LOW = 37;
     private static final long REPLY_ROUTE_ID = 41;
-    private static final byte[] METADATA = {1, 1, 1, 'k', 0, 1, 'v'};
+    private static final MetadataFrame METADATA = MetadataFrame.newBuilder()
+            .addItems(MetadataEntry.newBuilder().setKey("k").setValue("v")).build();
     private static final byte[] PAYLOAD = {3, 5, 8};
 
     @ParameterizedTest
@@ -72,7 +75,7 @@ final class ZLinkInstanceSpotFrozenRecordTest {
         assertEquals(Optional.of("source-room"), decoded.sourceSpotId());
         assertEquals(
                 request ? Optional.of(REPLY_ROUTE_ID) : Optional.empty(), decoded.replyRouteId());
-        assertArrayEquals(METADATA, decoded.metadataFrame());
+        assertEquals(METADATA, decoded.metadataFrame());
         assertArrayEquals(PAYLOAD, decoded.payload());
 
         var relay = zlink.framework.service.v1.ServiceWireV1.ServiceRecord.newBuilder()

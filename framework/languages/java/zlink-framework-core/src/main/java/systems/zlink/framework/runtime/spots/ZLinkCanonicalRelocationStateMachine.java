@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import com.google.protobuf.ByteString;
@@ -49,7 +51,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEn
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -2357,9 +2358,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                         ZLinkRequestFailureMapping.receivedFailure(
                                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                                 "relocation target attempt does not follow authority state",
-                                                (int)
-                                                        ServiceWireConstants
-                                                                .FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                                                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE),
                                                 Map.of()));
                             }
                             var payload = request.payload();

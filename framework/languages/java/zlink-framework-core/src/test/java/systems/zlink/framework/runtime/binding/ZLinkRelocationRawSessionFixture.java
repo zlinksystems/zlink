@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import systems.zlink.contracts.core.Context;
@@ -12,7 +13,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicatio
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 
@@ -46,7 +46,7 @@ public final class ZLinkRelocationRawSessionFixture implements AutoCloseable {
                 assertEquals(peerRid, inbound.source());
             }
             var topology = new ZLinkServiceTopologyRegistry(descriptor(localRid, 17));
-            topology.admit(descriptor(peerRid, 31), "ready", ServiceWireConstants.COMMAND_ADMIT);
+            topology.admit(descriptor(peerRid, 31), "ready", ServiceRecord.ADMIT_FIELD_NUMBER);
             node =
                     ZLinkJavaRawMeshNodeTesting.create(
                             "mesh",

@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocol.State;
@@ -19,7 +21,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.nio.ByteBuffer;
 import java.io.IOException;
@@ -96,7 +97,7 @@ final class ZLinkCanonicalRelocationProtocolTest {
                         target,
                         object,
                         ZLinkCanonicalRelocationProtocol.TARGET,
-                        ServiceWireConstants.FRAMEWORK_ERROR_RELOCATION_DATA_LOST);
+                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST));
         var data =
                 new ZLinkCanonicalRelocationProtocol.Data(
                         RELOCATION,
@@ -141,23 +142,23 @@ final class ZLinkCanonicalRelocationProtocolTest {
                         ZLinkCanonicalRelocationProtocolTest.encodeCutover(cutover)));
 
         assertEquals(
-                ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
                 ServiceWireV1.ServiceRecord.parseFrom(ZLinkCanonicalRelocationProtocolTest.encodePrepare(prepare))
                         .getCommandCase().getNumber());
         assertEquals(
-                ServiceWireConstants.COMMAND_RELOCATION_READY,
+                ServiceRecord.RELOCATION_READY_FIELD_NUMBER,
                 ServiceWireV1.ServiceRecord.parseFrom(ZLinkCanonicalRelocationProtocolTest.encodeReady(ready))
                         .getCommandCase().getNumber());
         assertEquals(
-                ServiceWireConstants.COMMAND_RELOCATION_FAILED,
+                ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER,
                 ServiceWireV1.ServiceRecord.parseFrom(ZLinkCanonicalRelocationProtocolTest.encodeFailed(failed))
                         .getCommandCase().getNumber());
         assertEquals(
-                ServiceWireConstants.COMMAND_RELOCATION_DATA,
+                ServiceRecord.RELOCATION_DATA_FIELD_NUMBER,
                 ServiceWireV1.ServiceRecord.parseFrom(ZLinkCanonicalRelocationProtocolTest.encodeData(data).getFirst())
                         .getCommandCase().getNumber());
         assertEquals(
-                ServiceWireConstants.COMMAND_RELOCATION_CUTOVER,
+                ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER,
                 ServiceWireV1.ServiceRecord.parseFrom(ZLinkCanonicalRelocationProtocolTest.encodeCutover(cutover))
                         .getCommandCase().getNumber());
     }

@@ -12,6 +12,8 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.List;
 
 final class ZLinkSpotSubscriptionChannelTest {
@@ -37,7 +39,7 @@ final class ZLinkSpotSubscriptionChannelTest {
             target.setSubscription("events", topic);
             try (var part = Message.from("payload")) {
                 spots.enqueueLogicalMulticast(
-                        "other", topic, RoutingId.from("source"), new byte[0], null, List.of(part));
+                        "other", topic, RoutingId.from("source"), MetadataFrame.getDefaultInstance(), null, List.of(part));
                 var wrongChannel = target.subscribe(ZLinkBackendRecvMode.DONT_WAIT);
                 if (wrongChannel != null) wrongChannel.parts().forEach(Message::close);
                 assertNull(wrongChannel);
@@ -45,7 +47,7 @@ final class ZLinkSpotSubscriptionChannelTest {
                         "events",
                         topic,
                         RoutingId.from("source"),
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         null,
                         List.of(part));
                 var received = target.subscribe(ZLinkBackendRecvMode.DONT_WAIT);

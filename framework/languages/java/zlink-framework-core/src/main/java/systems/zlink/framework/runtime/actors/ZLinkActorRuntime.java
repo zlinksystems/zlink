@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.actors;
 
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -74,7 +77,6 @@ import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.spots.SpotHandle;
@@ -2821,8 +2823,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                         // handling the close. The Actor owner's binding removal
                                         // confirms completion of this destroy step.
                                         if (ZLinkRequestFailureMapping.causeCode(failure)
-                                                        == ServiceWireConstants
-                                                                .FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED
+                                                        == ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)
                                                 && node.boundSessionRoute(actorRef).isEmpty()) {
                                             return CompletableFuture.completedFuture(null);
                                         }
@@ -3387,7 +3388,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
         Consumer<Throwable> onFailure = failure == null ? ignored -> {} : failure;
         int nextHop = header.messageFollowHopCount() + 1;
-        if (nextHop > ZLinkServiceMessageFollowWireCodec.MAX_HOP_COUNT) {
+        if (nextHop > ServiceWireValidator.BOUNDS.messageFollowHopCount) {
             onFailure.accept(
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
@@ -3510,7 +3511,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             Consumer<Throwable> failure,
             Runnable terminalRelease) {
         Consumer<Throwable> onFailure = failure == null ? ignored -> {} : failure;
-        if (header.messageFollowHopCount() + 1 > ZLinkServiceMessageFollowWireCodec.MAX_HOP_COUNT) {
+        if (header.messageFollowHopCount() + 1 > ServiceWireValidator.BOUNDS.messageFollowHopCount) {
             return rejectRetainedMessageFollowIngress(
                     parts,
                     failure,
@@ -3618,7 +3619,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             return;
         }
         int hopCount = staleHeader.messageFollowHopCount() + 1;
-        if (hopCount > ZLinkServiceMessageFollowWireCodec.MAX_HOP_COUNT) {
+        if (hopCount > ServiceWireValidator.BOUNDS.messageFollowHopCount) {
             followSource.abortMessageFollowNotice(noticeClaim);
             return;
         }

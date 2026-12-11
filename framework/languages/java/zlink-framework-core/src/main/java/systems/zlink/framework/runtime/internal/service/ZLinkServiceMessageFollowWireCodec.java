@@ -9,8 +9,6 @@ import java.util.Objects;
 
 /** Encodes the service-wire command 50 Message Follow notice. */
 public final class ZLinkServiceMessageFollowWireCodec {
-    public static final int MAX_HOP_COUNT = 8;
-
     public byte[] encode(Notice notice) {
         return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
                 .setMessageFollow(ServiceWireV1.MessageFollow.newBuilder()
@@ -153,7 +151,7 @@ public final class ZLinkServiceMessageFollowWireCodec {
             Objects.requireNonNull(target, "target");
             if (source.getClass() != target.getClass()
                     || hopCount < 1
-                    || hopCount > MAX_HOP_COUNT
+                    || hopCount > ServiceWireValidator.BOUNDS.messageFollowHopCount
                     || queuedMessages < 0 || queuedMessages > 0xffff_ffffL
                     || queuedBytes < 0 || queuedBytes > 0xffff_ffffL
                     || (originalOperationHigh == 0 && originalOperationLow == 0)) {

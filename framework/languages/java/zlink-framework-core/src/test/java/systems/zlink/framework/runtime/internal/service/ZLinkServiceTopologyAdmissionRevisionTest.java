@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.params.ParameterizedTest;
@@ -8,7 +9,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.util.List;
 import java.util.stream.Stream;
@@ -17,49 +17,49 @@ final class ZLinkServiceTopologyAdmissionRevisionTest {
     static Stream<Arguments> revisionCases() {
         return Stream.of(
                 Arguments.of(
-                        ServiceWireConstants.COMMAND_HELLO,
+                        ServiceRecord.HELLO_FIELD_NUMBER,
                         3,
                         ZLinkServiceNodeDescriptor.State.SERVING,
                         false,
                         false),
                 Arguments.of(
-                        ServiceWireConstants.COMMAND_ADMIT,
+                        ServiceRecord.ADMIT_FIELD_NUMBER,
                         3,
                         ZLinkServiceNodeDescriptor.State.SERVING,
                         false,
                         false),
                 Arguments.of(
-                        ServiceWireConstants.COMMAND_UPDATE,
+                        ServiceRecord.UPDATE_FIELD_NUMBER,
                         3,
                         ZLinkServiceNodeDescriptor.State.SERVING,
                         false,
                         true),
                 Arguments.of(
-                        ServiceWireConstants.COMMAND_HELLO,
+                        ServiceRecord.HELLO_FIELD_NUMBER,
                         2,
                         ZLinkServiceNodeDescriptor.State.PREPARING,
                         false,
                         true),
                 Arguments.of(
-                        ServiceWireConstants.COMMAND_HELLO,
+                        ServiceRecord.HELLO_FIELD_NUMBER,
                         2,
                         ZLinkServiceNodeDescriptor.State.SERVING,
                         false,
                         false),
                 Arguments.of(
-                        ServiceWireConstants.COMMAND_HELLO,
+                        ServiceRecord.HELLO_FIELD_NUMBER,
                         1,
                         ZLinkServiceNodeDescriptor.State.SERVING,
                         false,
                         false),
                 Arguments.of(
-                        ServiceWireConstants.COMMAND_HELLO,
+                        ServiceRecord.HELLO_FIELD_NUMBER,
                         3,
                         ZLinkServiceNodeDescriptor.State.SERVING,
                         true,
                         false),
                 Arguments.of(
-                        ServiceWireConstants.COMMAND_UPDATE,
+                        ServiceRecord.UPDATE_FIELD_NUMBER,
                         3,
                         ZLinkServiceNodeDescriptor.State.SERVING,
                         true,
@@ -82,7 +82,7 @@ final class ZLinkServiceTopologyAdmissionRevisionTest {
             var original = descriptor("peer", 2, ZLinkServiceNodeDescriptor.State.PREPARING, false);
             assertEquals(
                     ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                    registry.admit(original, "route", ServiceWireConstants.COMMAND_HELLO));
+                    registry.admit(original, "route", ServiceRecord.HELLO_FIELD_NUMBER));
             var incoming = descriptor("peer", revision, state, changedEndpoint);
             var result = registry.admit(incoming, connection, command);
             assertEquals(
@@ -105,7 +105,7 @@ final class ZLinkServiceTopologyAdmissionRevisionTest {
         if (knownPeer) {
             assertEquals(
                     ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                    registry.admit(original, "route", ServiceWireConstants.COMMAND_HELLO));
+                    registry.admit(original, "route", ServiceRecord.HELLO_FIELD_NUMBER));
         }
         var incoming =
                 descriptor(
@@ -116,7 +116,7 @@ final class ZLinkServiceTopologyAdmissionRevisionTest {
                         knownPeer ? 8 : 7);
         assertEquals(
                 ZLinkServiceTopologyRegistry.AdmissionResult.STALE_DESCRIPTOR,
-                registry.admit(incoming, "replacement", ServiceWireConstants.COMMAND_UPDATE));
+                registry.admit(incoming, "replacement", ServiceRecord.UPDATE_FIELD_NUMBER));
         if (knownPeer) {
             var peer = registry.peer(original.nodeRoutingId()).orElseThrow();
             assertEquals(original, peer.descriptor());
@@ -141,13 +141,13 @@ final class ZLinkServiceTopologyAdmissionRevisionTest {
             lane.awaitTurn(
                     () -> {
                         if (helloFirst) {
-                            registry.admit(peer, "1", ServiceWireConstants.COMMAND_HELLO);
+                            registry.admit(peer, "1", ServiceRecord.HELLO_FIELD_NUMBER);
                             registry.bindLiveness(
                                     peer.nodeRoutingId(),
                                     liveness.admit(peer.nodeRoutingId(), "1", 0));
                             assertTrue(registry.selectReadyChannel("orders").isEmpty());
                         }
-                        registry.admit(peer, "1", ServiceWireConstants.COMMAND_ADMIT);
+                        registry.admit(peer, "1", ServiceRecord.ADMIT_FIELD_NUMBER);
                         var receipt = liveness.admit(peer.nodeRoutingId(), "1", 1);
                         registry.bindLiveness(peer.nodeRoutingId(), receipt);
                         assertSame(
@@ -161,8 +161,8 @@ final class ZLinkServiceTopologyAdmissionRevisionTest {
                                 "same receipt is a value-preserving no-op");
                         for (int command :
                                 new int[] {
-                                    ServiceWireConstants.COMMAND_ADMIT,
-                                    ServiceWireConstants.COMMAND_HELLO
+                                    ServiceRecord.ADMIT_FIELD_NUMBER,
+                                    ServiceRecord.HELLO_FIELD_NUMBER
                                 }) {
                             registry.admit(peer, "1", command);
                             assertSame(receipt, liveness.admit(peer.nodeRoutingId(), "1", 2));
@@ -197,8 +197,8 @@ final class ZLinkServiceTopologyAdmissionRevisionTest {
                                         weightedDescriptor("a", 5),
                                         weightedDescriptor("b", 3),
                                         weightedDescriptor("c", 1))) {
-                            expected.admit(peer, "1", ServiceWireConstants.COMMAND_ADMIT);
-                            actual.admit(peer, "1", ServiceWireConstants.COMMAND_ADMIT);
+                            expected.admit(peer, "1", ServiceRecord.ADMIT_FIELD_NUMBER);
+                            actual.admit(peer, "1", ServiceRecord.ADMIT_FIELD_NUMBER);
                         }
                         for (int index = 0; index < 128; index++) {
                             if (index == 7) {

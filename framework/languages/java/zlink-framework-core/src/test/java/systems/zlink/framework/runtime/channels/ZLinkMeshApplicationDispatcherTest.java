@@ -39,6 +39,8 @@ import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.runtime.messaging.ZLinkStringMessageSerializer;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
@@ -1016,7 +1018,8 @@ final class ZLinkMeshApplicationDispatcherTest {
                         base.receive(),
                         base.parts(),
                         base.frameworkReply(),
-                        () -> assertTrue(released.complete(null)));
+                        () -> assertTrue(released.complete(null)),
+                        base.applicationMetadata());
         try (var scope =
                 systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext.enter(
                         permit)) {
@@ -1100,7 +1103,7 @@ final class ZLinkMeshApplicationDispatcherTest {
 
         Integer status =
                 dispatcher
-                        .submitLocalNodeSend(RoutingId.from("source-node"), new byte[0], parts)
+                        .submitLocalNodeSend(RoutingId.from("source-node"), MetadataFrame.getDefaultInstance(), parts)
                         .toCompletableFuture()
                         .get(2, TimeUnit.SECONDS);
         parts.forEach(Message::close);
@@ -1324,7 +1327,7 @@ final class ZLinkMeshApplicationDispatcherTest {
                         Message.from(value.getBytes(StandardCharsets.UTF_8)));
         try {
             return dispatcher.submitLocalNodeSend(
-                    RoutingId.from("source-node"), new byte[0], parts);
+                    RoutingId.from("source-node"), MetadataFrame.getDefaultInstance(), parts);
         } finally {
             parts.forEach(Message::close);
         }
@@ -1401,7 +1404,6 @@ final class ZLinkMeshApplicationDispatcherTest {
                         channelName,
                         null,
                         contentType,
-                        ZLinkApplicationMetadata.copyOf(metadata).encode(),
                         0,
                         0,
                         0,
@@ -1432,7 +1434,7 @@ final class ZLinkMeshApplicationDispatcherTest {
                 receive,
                 ZLinkChannelEnvelope.encode(
                         header, Message.from(value.getBytes(StandardCharsets.UTF_8))),
-                reply);
+                reply, () -> {}, ZLinkApplicationMetadata.copyOf(metadata).frame());
     }
 
     private static ZLinkMeshDispatchRecord recordWithWireContentType(
@@ -1452,7 +1454,6 @@ final class ZLinkMeshApplicationDispatcherTest {
                         null,
                         null,
                         null,
-                        ZLinkApplicationMetadata.copyOf(Map.of()).encode(),
                         0,
                         0,
                         0,
@@ -1496,7 +1497,6 @@ final class ZLinkMeshApplicationDispatcherTest {
                         channelName,
                         null,
                         null,
-                        ZLinkApplicationMetadata.copyOf(metadata).encode(),
                         0,
                         0,
                         0,
@@ -1520,7 +1520,7 @@ final class ZLinkMeshApplicationDispatcherTest {
                                 null,
                                 null),
                         Message.from(value.getBytes(StandardCharsets.UTF_8))),
-                null);
+                null, () -> {}, ZLinkApplicationMetadata.copyOf(metadata).frame());
     }
 
     private static ZLinkMeshDispatchRecord recordWithFlow() {
@@ -1539,7 +1539,6 @@ final class ZLinkMeshApplicationDispatcherTest {
                         "flow-profile",
                         null,
                         "application/json",
-                        ZLinkApplicationMetadata.copyOf(Map.of()).encode(),
                         0,
                         0,
                         0,
@@ -1579,7 +1578,6 @@ final class ZLinkMeshApplicationDispatcherTest {
                         "flow-profile",
                         null,
                         "application/json",
-                        ZLinkApplicationMetadata.copyOf(Map.of()).encode(),
                         0,
                         0,
                         0,

@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -9,7 +10,6 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.sockets.ReceiveFlowState;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.time.Duration;
 import java.util.List;
@@ -69,7 +69,7 @@ final class ZLinkJavaRawMeshNodeLivenessCloseTest {
                             topology.admit(
                                     descriptor(rid),
                                     "route:" + rid,
-                                    ServiceWireConstants.COMMAND_ADMIT));
+                                    ServiceRecord.ADMIT_FIELD_NUMBER));
                     topology.bindLiveness(
                             rid, node.livenessForTest().admit(rid, "route:" + rid, 0));
                 }
@@ -151,9 +151,9 @@ final class ZLinkJavaRawMeshNodeLivenessCloseTest {
                             java.util.Map.of(),
                             Runnable::run)) {
                 var liveness = node.livenessForTest();
-                topology.admit(descriptor(peer), "route:11", ServiceWireConstants.COMMAND_HELLO);
+                topology.admit(descriptor(peer), "route:11", ServiceRecord.HELLO_FIELD_NUMBER);
                 topology.bindLiveness(peer, liveness.admit(peer, "route:11", 0));
-                topology.admit(descriptor(peer), "route:12", ServiceWireConstants.COMMAND_HELLO);
+                topology.admit(descriptor(peer), "route:12", ServiceRecord.HELLO_FIELD_NUMBER);
                 topology.bindLiveness(
                         peer, liveness.admit(peer, "route:12", Duration.ofSeconds(14).toNanos()));
 
@@ -202,7 +202,7 @@ final class ZLinkJavaRawMeshNodeLivenessCloseTest {
                             topology.admit(
                                     descriptor(peer, channels),
                                     "route:" + peer,
-                                    ServiceWireConstants.COMMAND_ADMIT));
+                                    ServiceRecord.ADMIT_FIELD_NUMBER));
                     topology.bindLiveness(peer, liveness.admit(peer, "route:" + peer, 0));
                     assertTrue(topology.isReady(peer));
                 }
@@ -258,7 +258,7 @@ final class ZLinkJavaRawMeshNodeLivenessCloseTest {
             assertEquals(
                     ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
                     topology.admit(
-                            descriptor(peer), "route:11", ServiceWireConstants.COMMAND_HELLO));
+                            descriptor(peer), "route:11", ServiceRecord.HELLO_FIELD_NUMBER));
             var liveness = node.liveness;
             var retired = liveness.admit(peer, "route:11", 0);
             topology.bindLiveness(peer, retired);

@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import zlink.framework.service.v1.ServiceWireV1;
 
@@ -147,7 +147,7 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
 
         byte[] encoded = codec.encodeBoundSessionReplaced(replacement);
         assertEquals(
-                ServiceWireConstants.COMMAND_BOUND_SESSION_REPLACED,
+                ServiceRecord.BOUND_SESSION_REPLACED_FIELD_NUMBER,
                 ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded)).getCommandCase().getNumber());
         assertEquals(replacement, ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, encoded));
         assertArrayEquals(

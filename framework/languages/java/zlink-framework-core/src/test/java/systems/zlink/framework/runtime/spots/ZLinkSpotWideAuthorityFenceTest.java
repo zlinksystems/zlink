@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -48,7 +49,6 @@ import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import java.nio.charset.StandardCharsets;
@@ -106,7 +106,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
         var id = UUID.randomUUID();
         store.seedRepresentativeCapture(id);
         assertEquals(
-                ServiceWireConstants.COMMAND_RELOCATION_READY,
+                ServiceRecord.RELOCATION_READY_FIELD_NUMBER,
                 prepare(store, id, SOURCE_OWNER, LEASE, SPOT_BASELINE));
         assertEquals(
                 MEMBER_BASELINE,
@@ -126,7 +126,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
         int reply = prepare(store, id, SOURCE_OWNER, LEASE, SPOT_BASELINE);
         assertEquals(SOURCE_OWNER, store.rows.get(ACTOR).ownerId());
         assertEquals(SOURCE_OWNER, store.rows.get(SPOT).ownerId());
-        assertEquals(ServiceWireConstants.COMMAND_RELOCATION_FAILED, reply);
+        assertEquals(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER, reply);
     }
 
     @Test
@@ -138,7 +138,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
 
         int reply = prepare(store, id, SOURCE_OWNER, LEASE, SPOT_BASELINE);
 
-        assertEquals(ServiceWireConstants.COMMAND_RELOCATION_FAILED, reply);
+        assertEquals(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER, reply);
         assertNull(store.prepared);
         assertEquals(SOURCE_OWNER, store.rows.get(ACTOR).ownerId());
         assertEquals(SOURCE_OWNER, store.rows.get(SPOT).ownerId());
@@ -157,7 +157,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
                         change.equals("owner") ? "other-owner" : SOURCE_OWNER,
                         change.equals("lease") ? LEASE + 1 : LEASE,
                         change.equals("baseline") ? "other-baseline" : SPOT_BASELINE);
-        assertEquals(ServiceWireConstants.COMMAND_RELOCATION_FAILED, reply);
+        assertEquals(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER, reply);
         assertNull(store.prepared);
         assertEquals(SOURCE_OWNER, store.rows.get(ACTOR).ownerId());
         assertEquals(SOURCE_OWNER, store.rows.get(SPOT).ownerId());
@@ -229,10 +229,10 @@ final class ZLinkSpotWideAuthorityFenceTest {
                         Instant.parse("2100-01-01T00:00:00Z").toEpochMilli());
         var reply =
                 ZLinkCanonicalRelocationProtocolTest.applyControl(runtime, SOURCE, 1L,
-                                ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                                ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
                                 ZLinkCanonicalRelocationProtocolTest.encodePrepare(prepare))
                         .toCompletableFuture();
-        ZLinkCanonicalRelocationProtocolTest.applyControl(runtime, SOURCE, ServiceWireConstants.COMMAND_RELOCATION_STATE,
+        ZLinkCanonicalRelocationProtocolTest.applyControl(runtime, SOURCE, ServiceRecord.RELOCATION_STATE_FIELD_NUMBER,
                         ZLinkCanonicalRelocationProtocolTest.encodeState(
                                 new ZLinkCanonicalRelocationProtocol.State(
                                         id,

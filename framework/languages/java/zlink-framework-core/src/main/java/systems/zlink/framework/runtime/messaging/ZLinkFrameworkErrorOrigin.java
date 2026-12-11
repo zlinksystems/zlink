@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.messaging;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -94,9 +96,7 @@ public final class ZLinkFrameworkErrorOrigin {
                 framework(
                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                         message,
-                        (int)
-                                systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                        .FRAMEWORK_ERROR_SPOT_MOVING));
+                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_MOVING)));
     }
 
     public static boolean isFramework(Throwable error) {

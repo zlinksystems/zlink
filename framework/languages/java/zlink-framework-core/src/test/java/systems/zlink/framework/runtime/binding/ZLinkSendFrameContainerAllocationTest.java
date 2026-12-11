@@ -18,6 +18,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicatio
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.testsupport.ChildJvm;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -182,7 +184,7 @@ public final class ZLinkSendFrameContainerAllocationTest {
         final ZLinkJavaRawMeshNode target = new ZLinkJavaRawMeshNode(context, "send-frames");
         final RoutingId targetId = RoutingId.from("send-frames-target");
         final AtomicReference<Throwable> receiveFailure = new AtomicReference<>();
-        final byte[] metadata = ZLinkApplicationMetadata.empty().with("trace", "value").encode();
+        final MetadataFrame metadata = ZLinkApplicationMetadata.empty().with("trace", "value").frame();
         volatile CountDownLatch deliveries;
         volatile java.util.Map<String, String> expectedMetadata = java.util.Map.of();
 
@@ -203,7 +205,7 @@ public final class ZLinkSendFrameContainerAllocationTest {
                         record -> {
                             try (record) {
                                 assertArrayEquals(PAYLOAD, record.parts().getFirst().toByteArray());
-                                assertEquals(expectedMetadata, ZLinkApplicationMetadata.decode(record.receive().applicationMetadata()));
+                                assertEquals(expectedMetadata, ZLinkApplicationMetadata.values(record.applicationMetadata()));
                             } catch (Throwable failure) {
                                 receiveFailure.compareAndSet(null, failure);
                             } finally {

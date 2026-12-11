@@ -1,5 +1,9 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
+import static zlink.framework.service.v1.ServiceWireV1.RequestTerminalResult.*;
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -14,7 +18,6 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.ByteBuffer;
@@ -112,9 +115,9 @@ final class ZLinkServiceM6AWireCodecTest {
 
         for (int command :
                 List.of(
-                        ServiceWireConstants.COMMAND_HELLO,
-                        ServiceWireConstants.COMMAND_ADMIT,
-                        ServiceWireConstants.COMMAND_UPDATE)) {
+                        ServiceRecord.HELLO_FIELD_NUMBER,
+                        ServiceRecord.ADMIT_FIELD_NUMBER,
+                        ServiceRecord.UPDATE_FIELD_NUMBER)) {
             assertEquals(
                     descriptor,
                     ZLinkControlWireTestDecoder.decodeAdmission(codec,
@@ -473,13 +476,13 @@ final class ZLinkServiceM6AWireCodecTest {
     void malformedAndNonCanonicalRecordsAreRejected() {
         byte[] admission =
                 codec.encodeAdmission(
-                        ServiceWireConstants.COMMAND_HELLO, descriptor(RoutingId.from("node-a")));
+                        ServiceRecord.HELLO_FIELD_NUMBER, descriptor(RoutingId.from("node-a")));
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
                         ZLinkControlWireTestDecoder.decodeAdmission(codec,
                                 truncated(admission),
-                                ServiceWireConstants.COMMAND_HELLO,
+                                ServiceRecord.HELLO_FIELD_NUMBER,
                                 RoutingId.from("node-a")));
 
         assertThrows(
@@ -549,7 +552,7 @@ final class ZLinkServiceM6AWireCodecTest {
             var source = RoutingId.from("node-a");
             byte[] frame =
                     codec.encodeAdmission(
-                            ServiceWireConstants.COMMAND_HELLO,
+                            ServiceRecord.HELLO_FIELD_NUMBER,
                             descriptor(source, expected.state()));
             var extension = ServiceWireV1.ServiceRecord.parseFrom(frame)
                     .getHello().getAdmission().getCase1().getRouteMesh().getExtension();
@@ -563,10 +566,10 @@ final class ZLinkServiceM6AWireCodecTest {
                 ZLinkServiceNodeDescriptor.State.DRAINING,
                 ZLinkControlWireTestDecoder.decodeAdmission(codec,
                                 codec.encodeAdmission(
-                                        ServiceWireConstants.COMMAND_HELLO,
+                                        ServiceRecord.HELLO_FIELD_NUMBER,
                                         descriptor(
                                                 source, ZLinkServiceNodeDescriptor.State.RETIRING)),
-                                ServiceWireConstants.COMMAND_HELLO,
+                                ServiceRecord.HELLO_FIELD_NUMBER,
                                 source)
                         .state());
     }
@@ -609,8 +612,8 @@ final class ZLinkServiceM6AWireCodecTest {
             assertEquals(
                     descriptor,
                     ZLinkControlWireTestDecoder.decodeAdmission(codec,
-                            codec.encodeAdmission(ServiceWireConstants.COMMAND_HELLO, descriptor),
-                            ServiceWireConstants.COMMAND_HELLO,
+                            codec.encodeAdmission(ServiceRecord.HELLO_FIELD_NUMBER, descriptor),
+                            ServiceRecord.HELLO_FIELD_NUMBER,
                             source),
                     "lifecycle generation " + Long.toUnsignedString(generation));
         }
@@ -627,19 +630,17 @@ final class ZLinkServiceM6AWireCodecTest {
 
     @Test
     void terminalFailurePairsFollowTheSchemaIntegrityTable() {
-        //  Schema terminal-failure-integrity (spec 51:43-47,
-        //  service-wire-v1.schema.json): exact typed pairs and boundary
-        //  terminals with none are valid; mismatched or unknown pairs are not.
-        assertTrue(ServiceWireConstants.validTerminalFailure(102, 9));
-        assertTrue(ServiceWireConstants.validTerminalFailure(105, 17));
-        assertTrue(ServiceWireConstants.validTerminalFailure(106, 18));
-        assertTrue(ServiceWireConstants.validTerminalFailure(104, 16));
-        assertTrue(ServiceWireConstants.validTerminalFailure(108, 0));
-        assertFalse(ServiceWireConstants.validTerminalFailure(104, 3));
-        assertFalse(ServiceWireConstants.validTerminalFailure(102, 18));
-        assertFalse(ServiceWireConstants.validTerminalFailure(108, 5));
-        assertFalse(ServiceWireConstants.validTerminalFailure(102, 23));
-        assertFalse(ServiceWireConstants.validTerminalFailure(102, 99));
+        // The generated v2 rule accepts the exact typed pairs and rejects unknown codes.
+        assertTrue(validTerminalFailure(REQUEST_TERMINAL_RESULT_NOT_FOUND, FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND_VALUE));
+        assertTrue(validTerminalFailure(REQUEST_TERMINAL_RESULT_INTERNAL_ERROR, FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE));
+        assertTrue(validTerminalFailure(REQUEST_TERMINAL_RESULT_REJECTED, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE));
+        assertTrue(validTerminalFailure(REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR, FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE));
+        assertTrue(validTerminalFailure(REQUEST_TERMINAL_RESULT_BUSY, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE));
+        assertFalse(validTerminalFailure(REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR, FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE));
+        assertFalse(validTerminalFailure(REQUEST_TERMINAL_RESULT_NOT_FOUND, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE));
+        assertFalse(validTerminalFailure(REQUEST_TERMINAL_RESULT_BUSY, FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE));
+        assertFalse(validTerminalFailure(REQUEST_TERMINAL_RESULT_NOT_FOUND, 24));
+        assertFalse(validTerminalFailure(REQUEST_TERMINAL_RESULT_NOT_FOUND, 99));
         //  The codec enforces the same rule on encode and decode.
         assertThrows(RuntimeException.class, () -> ZLinkServiceM6AWireCodec.encodeGenericReply(1, 104, 3));
         assertThrows(RuntimeException.class, () -> ZLinkServiceM6AWireCodec.encodeGenericReply(1, 102, 18));

@@ -76,6 +76,8 @@ import systems.zlink.framework.spots.ZLinkSpotPacketHandler;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -2110,7 +2112,7 @@ final class EntrySpotActorDispatchTests {
         @Override
         public java.util.concurrent.CompletionStage<ZLinkBackendReceived> requestToNode(
                 systems.zlink.contracts.core.RoutingId targetNodeRid,
-                byte[] metadata,
+                MetadataFrame metadata,
                 java.util.List<systems.zlink.contracts.messaging.Message> parts,
                 java.time.Duration timeout,
                 systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
@@ -2127,7 +2129,7 @@ final class EntrySpotActorDispatchTests {
         @Override
         public java.util.concurrent.CompletionStage<ZLinkBackendReceived> requestToChannel(
                 String channelName,
-                byte[] metadata,
+                MetadataFrame metadata,
                 java.util.List<systems.zlink.contracts.messaging.Message> parts,
                 java.time.Duration timeout,
                 systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
@@ -2390,7 +2392,7 @@ final class EntrySpotActorDispatchTests {
                             Optional.of(RoutingId.from("message-follow-source")),
                             Optional.of("message-follow-source-spot"),
                             Optional.empty(),
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
                             copyParts(parts),
                             null,
                             () -> {}));
@@ -2405,7 +2407,7 @@ final class EntrySpotActorDispatchTests {
                 String spotId,
                 long spotGeneration,
                 long targetNodeGeneration,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 ZLinkServiceOperationRegistry operations,
                 ZLinkServiceOperationRegistry.Operation<?> operation,
@@ -2418,7 +2420,7 @@ final class EntrySpotActorDispatchTests {
                             Optional.of(RoutingId.from("message-follow-source")),
                             Optional.of("message-follow-source-spot"),
                             Optional.of(requestSequence),
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
                             copyParts(parts),
                             replyParts ->
                                     result.complete(

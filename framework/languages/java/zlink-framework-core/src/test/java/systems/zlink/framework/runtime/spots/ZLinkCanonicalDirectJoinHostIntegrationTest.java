@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -65,10 +66,8 @@ import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettl
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -1624,10 +1623,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
 
             byte[] cutover = link.cutover.get();
             assertNotNull(cutover);
-            ZLinkCanonicalRelocationProtocolTest.applyControl(targetMachine, SOURCE_RID, ServiceWireConstants.COMMAND_RELOCATION_CUTOVER, cutover)
+            ZLinkCanonicalRelocationProtocolTest.applyControl(targetMachine, SOURCE_RID, ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, cutover)
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
-            ZLinkCanonicalRelocationProtocolTest.applyControl(targetMachine, SOURCE_RID, ServiceWireConstants.COMMAND_RELOCATION_CUTOVER, cutover)
+            ZLinkCanonicalRelocationProtocolTest.applyControl(targetMachine, SOURCE_RID, ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, cutover)
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
             assertEquals(1, targetCommits.get(), "late and duplicate CUTOVER must mutate nothing");
@@ -2103,10 +2102,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         return null;
     }
 
-    private static byte[] rewriteSessionBinding(ZLinkServiceRelocationEnvelopeCodec.Envelope value,
+    private static byte[] rewriteSessionBinding(byte[] value,
             zlink.framework.service.v1.ServiceWireV1.RelocationSessionBinding binding)
             throws java.io.IOException {
-        var input = com.google.protobuf.CodedInputStream.newInstance(value.canonicalBytes());
+        var input = com.google.protobuf.CodedInputStream.newInstance(value);
         var bytes = new java.io.ByteArrayOutputStream();
         var output = com.google.protobuf.CodedOutputStream.newInstance(bytes);
         while (!input.isAtEnd()) {
@@ -2314,7 +2313,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             var target = targetMachine.get();
             var reply =
                     ZLinkCanonicalRelocationProtocolTest.applyControl(target, SOURCE_RID, 2L,
-                            ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                            ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
                             ZLinkCanonicalRelocationProtocolTest.encodePrepare(late));
             // If a late attempt reaches assembly, terminate it with an out-of-range chunk.
             var chunk =
@@ -2326,7 +2325,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             late.object(),
                             late.manifest().chunkCount(),
                             new byte[] {1});
-            return ZLinkCanonicalRelocationProtocolTest.applyControl(target, SOURCE_RID, ServiceWireConstants.COMMAND_RELOCATION_STATE,
+            return ZLinkCanonicalRelocationProtocolTest.applyControl(target, SOURCE_RID, ServiceRecord.RELOCATION_STATE_FIELD_NUMBER,
                             ZLinkCanonicalRelocationProtocolTest.encodeState(chunk))
                     .thenCompose(ignored -> reply)
                     .thenApply(
@@ -2347,9 +2346,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             .getFirst();
             var changedBinding = binding.toBuilder()
                     .setBindingGeneration(binding.getBindingGeneration() + 1).build();
-            var originalEnvelope = ZLinkRelocationStreamFixture.decode(original.relocationPayload());
             byte[] changedPayload = org.junit.jupiter.api.Assertions.assertDoesNotThrow(
-                    () -> rewriteSessionBinding(originalEnvelope, changedBinding));
+                    () -> rewriteSessionBinding(original.relocationPayload(), changedBinding));
             var checksum = new java.util.zip.CRC32C();
             checksum.update(changedPayload);
             var changedPrepare =
@@ -2369,14 +2367,14 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             prepare.applicationVersion(),
                             prepare.deadlineUnixMs());
             return ZLinkCanonicalRelocationProtocolTest.applyControl(targetMachine.get(), SOURCE_RID, 1L,
-                            ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                            ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
                             prepareBytes)
                     .thenCompose(
                             reply -> {
                                 ZLinkCanonicalRelocationProtocolTest.decodeReady(reply);
                                 EVENTS.add("route.duplicate.noop");
                                 return ZLinkCanonicalRelocationProtocolTest.applyControl(targetMachine.get(), SOURCE_RID, 2L,
-                                                ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                                                ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
                                                 ZLinkCanonicalRelocationProtocolTest.encodePrepare(
                                                         changedPrepare));
                             })
@@ -2499,8 +2497,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                             yield reply.thenApply(
                                                     encoded -> {
                                                         if (ZLinkCanonicalRelocationProtocolTest.command(encoded)
-                                                                == ServiceWireConstants
-                                                                        .COMMAND_RELOCATION_READY) {
+                                                                == ServiceRecord.RELOCATION_READY_FIELD_NUMBER) {
                                                             if (readyInjected.compareAndSet(
                                                                     false, true)) {
                                                                 EVENTS.add("canonical.ready");
@@ -2519,27 +2516,23 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                             int code = ZLinkCanonicalRelocationProtocolTest.command(command);
                                             if (!sourceSide
                                                     && code
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_READY
+                                                            == ServiceRecord.RELOCATION_READY_FIELD_NUMBER
                                                     && readyInjected.compareAndSet(false, true)) {
                                                 EVENTS.add("canonical.ready");
                                                 readyHook.get().run();
                                             }
                                             if (sourceSide
                                                     && code
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_PREPARE) {
+                                                            == ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER) {
                                                 EVENTS.add("canonical.prepare");
                                                 canonicalPrepare.set(command.clone());
                                             } else if (sourceSide
                                                     && code
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_DATA) {
+                                                            == ServiceRecord.RELOCATION_DATA_FIELD_NUMBER) {
                                                 EVENTS.add("canonical.data");
                                             } else if (sourceSide
                                                     && code
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_CUTOVER) {
+                                                            == ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER) {
                                                 EVENTS.add("canonical.cutover");
                                                 cutover.set(command.clone());
                                             }
@@ -2548,8 +2541,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                     ZLinkCanonicalRelocationProtocolTest.deliverControl(peer.get(), descriptor.rid(), frames);
                                             if (!sourceSide
                                                     && code
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_READY) {
+                                                            == ServiceRecord.RELOCATION_READY_FIELD_NUMBER) {
                                                 delivered =
                                                         delivered.whenComplete(
                                                                 (ignored, failure) -> {

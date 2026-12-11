@@ -8,8 +8,11 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResul
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 final class ZLinkSpotAcceptedJournal {
@@ -67,7 +70,7 @@ final class ZLinkSpotAcceptedJournal {
             Optional<RoutingId> routingId,
             Optional<String> spotId,
             Optional<Long> requestSequence,
-            byte[] applicationMetadata,
+            MetadataFrame applicationMetadata,
             List<byte[]> parts,
             long operationHigh,
             long operationLow,
@@ -89,13 +92,8 @@ final class ZLinkSpotAcceptedJournal {
                     || objectGeneration <= 0) {
                 throw new IllegalArgumentException("accepted Spot source fence is invalid");
             }
-            applicationMetadata = applicationMetadata.clone();
+            applicationMetadata = Objects.requireNonNull(applicationMetadata, "applicationMetadata");
             parts = parts.stream().map(byte[]::clone).toList();
-        }
-
-        @Override
-        public byte[] applicationMetadata() {
-            return applicationMetadata.clone();
         }
 
         @Override

@@ -6,6 +6,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -57,7 +59,7 @@ public class ZLinkServiceRequestProgress {
     public ZLinkBackendReceived receiveInstance(
             RoutingId source,
             ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             InstanceReply reply,
             String contentType) {
@@ -68,7 +70,7 @@ public class ZLinkServiceRequestProgress {
     public ZLinkBackendReceived receiveInstance(
             RoutingId source,
             ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             InstanceReply reply,
             String contentType,
@@ -190,7 +192,7 @@ public class ZLinkServiceRequestProgress {
         public ZLinkBackendReceived receiveInstance(
                 RoutingId source,
                 ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 InstanceReply reply,
                 String contentType,
@@ -297,7 +299,7 @@ public class ZLinkServiceRequestProgress {
         private ObservedInstance(
                 RoutingId source,
                 ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 InstanceReply reply,
                 String contentType,

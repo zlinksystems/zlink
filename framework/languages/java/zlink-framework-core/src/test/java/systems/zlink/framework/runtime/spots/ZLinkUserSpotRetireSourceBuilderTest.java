@@ -36,6 +36,8 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireSourceFixture.LiveSpot;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireSourceFixture.SnapshotAdapter;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
@@ -726,7 +728,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                         Optional.of(RoutingId.from("journal-node")),
                         Optional.of(SPOT_ID),
                         Optional.of(41L),
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         accepted,
                         List.of(),
                         parts -> replies.incrementAndGet(),

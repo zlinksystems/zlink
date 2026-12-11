@@ -11,6 +11,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.Map;
 
 final class ZLinkAcceptedJournalTestRecords {
@@ -138,7 +140,7 @@ final class ZLinkAcceptedJournalTestRecords {
                 applicationPayload);
     }
 
-    private static byte[] metadata(Map<String, String> metadata) {
-        return systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata.copyOf(metadata).encode();
+    private static MetadataFrame metadata(Map<String, String> metadata) {
+        return systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata.copyOf(metadata).frame();
     }
 }

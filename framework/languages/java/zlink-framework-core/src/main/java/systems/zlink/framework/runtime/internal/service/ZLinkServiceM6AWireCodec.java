@@ -10,7 +10,6 @@ import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode;
 import zlink.framework.service.v1.ServiceWireV1.RequestTerminalResult;
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -42,58 +41,59 @@ public final class ZLinkServiceM6AWireCodec {
                     Map.entry(RequestResult.INVALID_STATE.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_INVALID_STATE),
                     Map.entry(RequestResult.NOT_SUPPORTED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_SUPPORTED),
                     Map.entry(RequestResult.BACKPRESSURED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_BACKPRESSURED)));
-    // 07-service-wire-schema.ko.md:98. Map the native error IDs to the v2 enum.
+    // 07-service-wire-schema.ko.md:98. Native Framework error IDs at the backend boundary.
+    // The protobuf enum owns the wire numbers.
     private static final WireStatuses<FrameworkErrorCode> FAILURES =
             new WireStatuses<>(Map.ofEntries(
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_ROUTE_NOT_FOUND,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_CREATE_FAILED,
+                    Map.entry(0, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED),
+                    Map.entry(1, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND),
+                    Map.entry(2,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_ALREADY_EXISTS,
+                    Map.entry(3,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_TYPE_MISMATCH,
+                    Map.entry(4,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_CREATE_FAILED,
+                    Map.entry(5,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_ROUTE_NOT_FOUND,
+                    Map.entry(6,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_ROUTE_NOT_FOUND),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_TYPE_MISMATCH,
+                    Map.entry(7,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_SESSION_NOT_BOUND,
+                    Map.entry(8,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_HANDLER_NOT_FOUND,
+                    Map.entry(9,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_HANDLER_NOT_FOUND,
+                    Map.entry(10,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_HANDLER_NOT_FOUND),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_DISPATCH_HANDLER_NOT_FOUND,
+                    Map.entry(11,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_DISPATCH_HANDLER_NOT_FOUND),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_PAYLOAD_DECODE_FAILED,
+                    Map.entry(12,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED,
+                    Map.entry(13,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_TARGET_NOT_FOUND,
+                    Map.entry(14,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_REJECTED,
+                    Map.entry(15,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_REJECTED),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR,
+                    Map.entry(16,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_FAILED,
+                    Map.entry(17,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_WORKER_QUEUE_FULL,
+                    Map.entry(18,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_WORKER_TIMED_OUT,
+                    Map.entry(19,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_WORKER_FAILED,
+                    Map.entry(20,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_FAILED),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                    Map.entry(21,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_CREATE_REJECTED,
+                    Map.entry(22,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_REJECTED),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_GENERATION_STALE,
+                    Map.entry(33,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_MOVING,
+                    Map.entry(34,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING),
-                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_RELOCATION_DATA_LOST,
+                    Map.entry(35,
                             FrameworkErrorCode.FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST)));
 
     private record WireStatuses<E>(Map<Integer, E> outbound, Map<E, Integer> inbound) {
@@ -126,6 +126,22 @@ public final class ZLinkServiceM6AWireCodec {
 
     public static FrameworkErrorCode protobufFailure(int code) {
         return FAILURES.write(code);
+    }
+
+    public static FrameworkErrorCode protobufFailureOrUnspecified(int code) {
+        return FAILURES.outbound().getOrDefault(code, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED);
+    }
+
+    public static boolean allowsBareTerminal(RequestResult result) {
+        var candidate = ServiceWireV1.Reply.newBuilder()
+                .setCorrelation(1)
+                .setTerminalResult(protobufTerminal(result.value()))
+                .setTail(genericReplyTail())
+                .build();
+        var context = new ServiceWireValidator.ValidatorContext(1, -1, false, 0,
+                ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
+                ServiceWireValidator.NO_CONTEXT);
+        return ServiceWireValidator.validate(candidate, context) == null;
     }
 
     static int terminalResult(RequestTerminalResult value) {
@@ -278,6 +294,7 @@ public final class ZLinkServiceM6AWireCodec {
     /** Returns the nested FrozenRecord body spans from a validated relocation data head. */
     public static ByteString relocationFrozenField(ByteBuffer head) {
         var input = CodedInputStream.newInstance(head);
+        input.enableAliasing(true);
         var frozen = ByteString.EMPTY;
         try {
             for (int tag; (tag = input.readTag()) != 0; ) {
@@ -285,18 +302,17 @@ public final class ZLinkServiceM6AWireCodec {
                 if (WireFormat.getTagWireType(tag) != WireFormat.WIRETYPE_LENGTH_DELIMITED) {
                     input.skipField(tag);
                 } else if (field == ServiceWireV1.ServiceRecord.RELOCATION_DATA_FIELD_NUMBER) {
-                    int limit = input.pushLimit(input.readRawVarint32());
-                    for (int nested; (nested = input.readTag()) != 0; ) {
+                    var data = CodedInputStream.newInstance(input.readByteBuffer());
+                    for (int nested; (nested = data.readTag()) != 0; ) {
                         if (WireFormat.getTagFieldNumber(nested)
                                         == ServiceWireV1.RelocationData.RECORD_FIELD_NUMBER
                                 && WireFormat.getTagWireType(nested)
                                         == WireFormat.WIRETYPE_LENGTH_DELIMITED) {
-                            frozen = frozen.concat(input.readBytes());
+                            frozen = frozen.concat(data.readBytes());
                         } else {
-                            input.skipField(nested);
+                            data.skipField(nested);
                         }
                     }
-                    input.popLimit(limit);
                 } else {
                     if (ServiceWireV1.ServiceRecord.CommandCase.forNumber(field) != null) {
                         frozen = ByteString.EMPTY;

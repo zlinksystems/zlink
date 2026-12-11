@@ -11,7 +11,6 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 import static zlink.framework.service.v1.ServiceWireV1.*;
 
@@ -39,13 +38,13 @@ public final class ZLinkRouteMeshApplicationWire {
         return List.of(record.toByteArray(), payload);
     }
 
-    public static List<Message> channelMessages(ServiceRecord record, byte[] metadata, List<Message> parts) {
+    public static List<Message> channelMessages(ServiceRecord record, MetadataFrame metadata, List<Message> parts) {
         try (Message header = channelHeaderWithMetadata(metadata, parts)) {
             return messages(record, replaceChannelHeader(parts, header));
         }
     }
 
-    public static List<byte[]> channelBytes(ServiceRecord record, byte[] metadata, List<Message> parts) {
+    public static List<byte[]> channelBytes(ServiceRecord record, MetadataFrame metadata, List<Message> parts) {
         try (Message header = channelHeaderWithMetadata(metadata, parts)) {
             return bytes(record, replaceChannelHeader(parts, header));
         }
@@ -58,11 +57,11 @@ public final class ZLinkRouteMeshApplicationWire {
         return updated;
     }
 
-    private static Message channelHeaderWithMetadata(byte[] metadata, List<Message> parts) {
+    private static Message channelHeaderWithMetadata(MetadataFrame metadata, List<Message> parts) {
         if (!present(metadata)) return null;
         var header = ZLinkChannelEnvelope.decodeDispatchHeader(parts, true);
-        var values = ZLinkApplicationMetadata.copyOf(header.metadata())
-                .withAll(ZLinkApplicationMetadata.decode(metadata)).values();
+        var values = new LinkedHashMap<>(header.metadata());
+        for (var entry : metadata.getItemsList()) values.put(entry.getKey(), entry.getValue());
         if (values.equals(header.metadata())) return null;
         return ZLinkChannelEnvelope.encodeHeader(new ZLinkChannelEnvelope.Header(
                 header.kind(), header.channelName(), header.messageName(), header.contentType(),
@@ -70,16 +69,16 @@ public final class ZLinkRouteMeshApplicationWire {
                 header.errorMessage(), header.source(), values, header.flowId(), header.flowOrigin()));
     }
 
-    public static ServiceRecord node(Long correlation, byte[] metadata) {
+    public static ServiceRecord node(Long correlation, MetadataFrame metadata) {
         var descriptor = ZLinkServiceM6AWireCodec.multipartDescriptor();
         var record = ServiceRecord.newBuilder();
         if (correlation == null) {
             var send = NodeSend.newBuilder().setPayloadDescriptor(descriptor);
-            if (present(metadata)) send.setMetadata(metadata(metadata));
+            if (present(metadata)) send.setMetadata(metadata);
             return record.setNodeSend(send).build();
         }
         var request = NodeRequest.newBuilder().setCorrelation(correlation).setPayloadDescriptor(descriptor);
-        if (present(metadata)) request.setMetadata(metadata(metadata));
+        if (present(metadata)) request.setMetadata(metadata);
         return record.setNodeRequest(request).build();
     }
 
@@ -94,11 +93,11 @@ public final class ZLinkRouteMeshApplicationWire {
                         .setPayloadDescriptor(descriptor)).build();
     }
 
-    public static ServiceRecord multicast(String channel, String topic, String source, byte[] metadata) {
+    public static ServiceRecord multicast(String channel, String topic, String source, MetadataFrame metadata) {
         var send = ServiceWireV1.LogicalMulticast.newBuilder()
                 .setChannelName(channel).setTopic(topic).setSourceSpotId(source)
                 .setPayloadDescriptor(ZLinkServiceM6AWireCodec.multipartDescriptor());
-        if (present(metadata)) send.setMetadata(metadata(metadata));
+        if (present(metadata)) send.setMetadata(metadata);
         return ServiceRecord.newBuilder().setLogicalMulticast(send).build();
     }
 
@@ -135,7 +134,7 @@ public final class ZLinkRouteMeshApplicationWire {
                 body.getSourceSpotId(), spotRoute(body.getTargetSpot()));
     }
 
-    public static ServiceRecord actor(ZLinkServiceM6BWireCodec.ActorMessage message, byte[] metadata) {
+    public static ServiceRecord actor(ZLinkServiceM6BWireCodec.ActorMessage message, MetadataFrame metadata) {
         var descriptor = ZLinkServiceM6AWireCodec.multipartDescriptor();
         var operation = OperationId.newBuilder().setHigh(message.operationHigh()).setLow(message.operationLow());
         var target = ZLinkServiceM6BWireCodec.protobufActorRoute(message.target());
@@ -155,7 +154,7 @@ public final class ZLinkRouteMeshApplicationWire {
             body.setCorrelation(message.correlation());
             if (source != null) body.setSourceActor(source);
             if (tail != null) body.setBoundSessionTail(tail);
-            if (present(metadata)) body.setMetadata(metadata(metadata));
+            if (present(metadata)) body.setMetadata(metadata);
             return record.setActorRequest(body).build();
         }
         var body = ActorSend.newBuilder()
@@ -163,7 +162,7 @@ public final class ZLinkRouteMeshApplicationWire {
                 .setTargetActor(target).setPayloadDescriptor(descriptor);
         if (source != null) body.setSourceActor(source);
         if (tail != null) body.setBoundSessionTail(tail);
-        if (present(metadata)) body.setMetadata(metadata(metadata));
+        if (present(metadata)) body.setMetadata(metadata);
         return record.setActorSend(body).build();
     }
 
@@ -227,7 +226,7 @@ public final class ZLinkRouteMeshApplicationWire {
         return ByteString.copyFrom(rid.toBytes());
     }
 
-    public static ServiceRecord instance(ZLinkServiceM6BWireCodec.InstanceSpotMessage message, byte[] metadata) {
+    public static ServiceRecord instance(ZLinkServiceM6BWireCodec.InstanceSpotMessage message, MetadataFrame metadata) {
         var body = InstanceSpot.newBuilder().setRoute(instanceRoute(message))
                 .setSourceNodeGeneration(message.sourceNodeGeneration()).setSourceNodeRid(rid(message.sourceNodeRid()))
                 .setOperationKind(message.request() ? InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST
@@ -237,7 +236,7 @@ public final class ZLinkRouteMeshApplicationWire {
         if (message.request() || message.route() instanceof ZLinkServiceM6BWireCodec.InstanceColdActivation)
             body.setOperation(OperationId.newBuilder().setHigh(message.operationHigh()).setLow(message.operationLow()));
         if (message.request()) body.setReplyRoute(InstanceReplyRoute.newBuilder().setReplyRouteId(message.replyRouteId()));
-        if (present(metadata)) body.setMetadata(metadata(metadata));
+        if (present(metadata)) body.setMetadata(metadata);
         return ServiceRecord.newBuilder().setInstanceSpot(body).build();
     }
 
@@ -280,12 +279,12 @@ public final class ZLinkRouteMeshApplicationWire {
     }
 
     public static ServiceRecord follow(ZLinkServiceM6BWireCodec.InstanceSpotFollow follow,
-            ZLinkServiceM6BWireCodec.SpotRouteFence target, byte[] metadata, PayloadDescriptor descriptor) {
+            ZLinkServiceM6BWireCodec.SpotRouteFence target, MetadataFrame metadata, PayloadDescriptor descriptor) {
         var body = InstanceSpotFollow.newBuilder().setSourceNodeGeneration(follow.sourceNodeGeneration())
                 .setSourceNodeRid(rid(follow.sourceNodeRid())).setMessageFollowHopCount(follow.hop() + 1)
                 .setTargetSpot(spotRoute(target)).setPayloadDescriptor(descriptor);
         if (follow.sourceSpotId() != null) body.setSourceSpotId(follow.sourceSpotId());
-        if (present(metadata)) body.setMetadata(metadata(metadata));
+        if (present(metadata)) body.setMetadata(metadata);
         return ServiceRecord.newBuilder().setInstanceSpotFollow(body).build();
     }
 
@@ -296,33 +295,14 @@ public final class ZLinkRouteMeshApplicationWire {
                 spotRoute(body.getTargetSpot()));
     }
 
-    public static byte[] channelMetadata(List<Message> parts) {
+    public static MetadataFrame channelMetadata(List<Message> parts) {
         var header = ZLinkChannelEnvelope.tryDecodeHeader(parts, false);
-        return header == null ? new byte[0] : ZLinkApplicationMetadata.copyOf(header.metadata()).encode();
+        return header == null ? MetadataFrame.getDefaultInstance()
+                : ZLinkApplicationMetadata.frameOf(header.metadata());
     }
 
-    private static boolean present(byte[] bytes) {
-        return bytes != null && bytes.length != 0;
-    }
-
-    public static MetadataFrame metadata(byte[] bytes) {
-        return metadata(ZLinkApplicationMetadata.decode(bytes));
-    }
-
-    public static MetadataFrame metadata(Map<String, String> values) {
-        var frame = MetadataFrame.newBuilder();
-        var order = ByteString.unsignedLexicographicalComparator();
-        values.entrySet().stream()
-                .sorted(Map.Entry.comparingByKey((left, right) ->
-                        order.compare(ByteString.copyFromUtf8(left), ByteString.copyFromUtf8(right))))
-                .forEach(entry -> frame.addItems(MetadataEntry.newBuilder().setKey(entry.getKey()).setValue(entry.getValue())));
-        return frame.build();
-    }
-
-    public static byte[] metadata(MetadataFrame frame) {
-        var values = new LinkedHashMap<String, String>();
-        for (var entry : frame.getItemsList()) values.put(entry.getKey(), entry.getValue());
-        return ZLinkApplicationMetadata.copyOf(values).encode();
+    private static boolean present(MetadataFrame metadata) {
+        return metadata != null && metadata.getItemsCount() != 0;
     }
 
     public static ZLinkFrameworkMultipartView parts(PayloadDescriptor descriptor, ByteBuffer payload) {

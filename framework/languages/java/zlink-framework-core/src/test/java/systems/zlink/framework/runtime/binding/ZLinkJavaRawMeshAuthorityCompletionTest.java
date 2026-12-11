@@ -19,6 +19,8 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueu
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -103,7 +105,7 @@ final class ZLinkJavaRawMeshAuthorityCompletionTest {
                                 public boolean handleSpot(
                                         ZLinkInternalMeshNode.PeerAuthorityFence fence,
                                         ZLinkServiceM6BWireCodec.SpotMessage header,
-                                        byte[] metadata,
+                                        MetadataFrame metadata,
                                         Supplier<WireRecord> record,
                                         int size,
                                         List<Message> parts,
@@ -161,7 +163,7 @@ final class ZLinkJavaRawMeshAuthorityCompletionTest {
                                                             "missing-spot",
                                                             1,
                                                             target.lifecycleGeneration(),
-                                                            new byte[0],
+                                                            MetadataFrame.getDefaultInstance(),
                                                             List.of(payload),
                                                             source.operationRegistry(),
                                                             operation,

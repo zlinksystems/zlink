@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -12,7 +13,6 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.util.List;
 import java.util.Map;
@@ -30,7 +30,7 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
             var topology = new ZLinkServiceTopologyRegistry(local, port.stateLane());
             assertEquals(
                     ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                    topology.admit(peer, "1", ServiceWireConstants.COMMAND_HELLO));
+                    topology.admit(peer, "1", ServiceRecord.HELLO_FIELD_NUMBER));
             try (var source =
                             ZLinkJavaRawMeshNodeTesting.create(
                                     "mesh",
@@ -54,7 +54,7 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
                         "a HELLO descriptor alone must not cross the relocation route barrier");
                 assertEquals(
                         ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                        topology.admit(peer, "1", ServiceWireConstants.COMMAND_ADMIT));
+                        topology.admit(peer, "1", ServiceRecord.ADMIT_FIELD_NUMBER));
                 var wrongGeneration =
                         new ZLinkServiceM6BWireCodec.SpotRouteFence(
                                 "target-spot", 1, peerRid, peer.lifecycleGeneration() + 1, 1, 1);

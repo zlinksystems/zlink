@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -21,8 +23,9 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMappi
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.*;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -79,7 +82,7 @@ final class ZLinkTargetEarlyAdmissionTest {
         assertArrayEquals(
                 new int[] {
                     RequestResult.CONFLICT.value(),
-                    (int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_GENERATION_STALE
+                    ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE)
                 },
                 ZLinkRequestFailureMapping.outgoing(rejection));
         fixture.open();
@@ -232,7 +235,7 @@ final class ZLinkTargetEarlyAdmissionTest {
             assertArrayEquals(
                     new int[] {
                         RequestResult.CONFLICT.value(),
-                        (int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_GENERATION_STALE
+                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE)
                     },
                     ZLinkRequestFailureMapping.outgoing(rejection));
             fixture.open();
@@ -476,7 +479,7 @@ final class ZLinkTargetEarlyAdmissionTest {
                                     (long) value,
                                     "source-spot",
                                     new SpotRouteFence(SPOT, 3, TARGET, 17, generation, 23)),
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
                             () -> acceptedSpotRequest(SPOT, value),
                             0,
                             List.of(),

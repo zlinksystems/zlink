@@ -20,6 +20,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegi
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.testsupport.ChildJvm;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -223,7 +225,7 @@ public final class ZLinkJavaIngressAllocationTest {
 
                         @Override
                         public CompletionStage<Integer> submitLocalNodeSend(
-                                RoutingId sourceNodeRid, byte[] metadata, List<Message> parts) {
+                                RoutingId sourceNodeRid, MetadataFrame metadata, List<Message> parts) {
                             throw new AssertionError("remote ingress fixture");
                         }
                     });

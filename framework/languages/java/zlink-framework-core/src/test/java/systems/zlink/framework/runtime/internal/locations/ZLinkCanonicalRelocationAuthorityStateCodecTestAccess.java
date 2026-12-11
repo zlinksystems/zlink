@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.internal.locations;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
+import com.google.protobuf.ExtensionRegistryLite;
 
 import systems.zlink.contracts.core.RoutingId;
 import zlink.framework.service.v1.ServiceWireV1;
@@ -24,17 +25,16 @@ public final class ZLinkCanonicalRelocationAuthorityStateCodecTestAccess {
             var stream = HexFormat.of().parseHex(
                     fixture.path("canonical").get(0).path("streamHex").asText());
             var input = CodedInputStream.newInstance(stream);
-            int length = input.readRawVarint32();
-            var header = ServiceWireV1.RelocationRecordHeader.parseFrom(input.readRawBytes(length));
+            var header = input.readMessage(ServiceWireV1.RelocationRecordHeader.parser(),
+                    ExtensionRegistryLite.getEmptyRegistry());
             var root = header.getRoot().toBuilder().setRelocation(
                     ServiceWireV1.RelocationId.newBuilder()
                             .setHigh(relocation.getMostSignificantBits())
                             .setLow(relocation.getLeastSignificantBits()));
-            byte[] changed = header.toBuilder().setRoot(root).build().toByteArray();
+            var changed = header.toBuilder().setRoot(root).build();
             var bytes = new ByteArrayOutputStream(stream.length);
             var output = CodedOutputStream.newInstance(bytes);
-            output.writeUInt32NoTag(changed.length);
-            output.writeRawBytes(changed);
+            output.writeMessageNoTag(changed);
             int consumed = input.getTotalBytesRead();
             output.writeRawBytes(stream, consumed, stream.length - consumed);
             output.flush();
