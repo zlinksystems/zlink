@@ -159,7 +159,7 @@ export class ZLinkBoundSessionService {
             unreliableChannel,
             generation
           )(frame);
-        })) ?? classifySubmitResult(SubmitResult.NotAdmitted, 'Actor bound-session send')
+        })) ?? classifySubmitResult(SubmitResult.NotConnected, 'Actor bound-session send')
       );
     } finally {
       frame.close();

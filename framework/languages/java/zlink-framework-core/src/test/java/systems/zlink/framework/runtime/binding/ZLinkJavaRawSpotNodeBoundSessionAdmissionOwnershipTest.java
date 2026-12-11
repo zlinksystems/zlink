@@ -3,14 +3,17 @@ package systems.zlink.framework.runtime.binding;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
@@ -42,7 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class ZLinkJavaRawSpotNodeBoundSessionAdmissionOwnershipTest {
     @Test
     @SuppressWarnings("unchecked")
-    void publicPushRejectsWhenLocalBindingIsGoneAtAdmission() {
+    void publicPushIsUnavailableWhenLocalBindingIsGoneAtAdmission() {
         try (var context = Zlink.createContext();
                 var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
             RoutingId owner = RoutingId.from("local-push-owner");
@@ -73,8 +76,10 @@ final class ZLinkJavaRawSpotNodeBoundSessionAdmissionOwnershipTest {
 
             var failure = assertThrows(CompletionException.class, () ->
                     actor.context().boundSession().send("payload").submit().toCompletableFuture().join());
-            assertEquals(ZLinkFrameworkErrorKind.REJECTED,
-                    ((ZLinkFrameworkException) failure.getCause()).kind());
+            var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+            var submitFailure = assertInstanceOf(ZlinkSubmitException.class, error.getCause());
+            assertEquals(SubmitResult.NOT_CONNECTED, submitFailure.getResult());
         }
     }
 

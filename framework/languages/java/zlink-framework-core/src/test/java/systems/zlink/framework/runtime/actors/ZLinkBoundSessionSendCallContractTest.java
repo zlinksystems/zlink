@@ -568,7 +568,7 @@ final class ZLinkBoundSessionSendCallContractTest {
     }
 
     @Test
-    void missingBoundSessionRouteForLocalOwnerRejectsWithoutSending() {
+    void missingBoundSessionRouteForLocalOwnerIsUnavailableWithoutSending() {
         AtomicInteger sends = new AtomicInteger();
         AtomicInteger admissions = new AtomicInteger();
         ZLinkInternalSpotNode spotNode =
@@ -576,7 +576,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                         sends,
                         admissions,
                         CompletableFuture.failedFuture(
-                                new ZlinkSubmitException(SubmitResult.NOT_ADMITTED)),
+                                new ZlinkSubmitException(SubmitResult.NOT_CONNECTED)),
                         new AtomicBoolean(false));
         ZLinkActorRuntime actors =
                 new ZLinkActorRuntime(
@@ -615,7 +615,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                                         .join());
 
         assertEquals(
-                ZLinkFrameworkErrorKind.REJECTED,
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
                 ((ZLinkFrameworkException) failure.getCause()).kind());
         assertEquals(1, admissions.get());
         assertEquals(0, sends.get());

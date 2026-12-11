@@ -22,7 +22,8 @@ const {
   encodeActorUnboundFrame
 } = require('../../packages/framework/dist/runtime/streams/protocol');
 const {
-  ZLinkSubmitStatus
+  ZLinkSubmitStatus,
+  requireOneWayCompletion
 } = require('../../packages/framework/dist/runtime/messaging/submission-result');
 
 const {
@@ -95,7 +96,7 @@ async function fixture(onSubmit = () => Promise.resolve()) {
 }
 
 for (const generation of [1n, 2n]) {
-  test(`public local native push rejects a missing delivery for generation ${generation}`, async () => {
+  test(`public local native push is unavailable with missing delivery for generation ${generation}`, async () => {
     const nodeRid = 'local-owner';
     const mesh = new ServiceStatefulRuntime({ setServiceIngress() {} }, nodeRid, 1n);
     try {
@@ -131,7 +132,7 @@ for (const generation of [1n, 2n]) {
       });
       await assert.rejects(bound.send({}).packetName('push').submit(), {
         name: ZLinkFrameworkException.name,
-        kind: ZLinkFrameworkErrorKind.Rejected
+        kind: ZLinkFrameworkErrorKind.Unavailable
       });
     } finally {
       mesh.close();
@@ -139,7 +140,7 @@ for (const generation of [1n, 2n]) {
   });
 }
 
-test('public local unreliable push rejects a binding retired before admission', async () => {
+test('public local unreliable push is unavailable when its binding retires before admission', async () => {
   const { registry, context, factory, service, frames } = await fixture();
   const create = factory.createJsonFrameMessage.bind(factory);
   let unbind;
@@ -154,7 +155,7 @@ test('public local unreliable push rejects a binding retired before admission', 
     .unreliable(0);
   await assert.rejects(call.submit(), {
     name: ZLinkFrameworkException.name,
-    kind: ZLinkFrameworkErrorKind.Rejected
+    kind: ZLinkFrameworkErrorKind.Unavailable
   });
   await unbind;
   assert.deepEqual(frames.map((header) => header.name), ['$zlink.actor.unbound']);
@@ -193,15 +194,18 @@ for (const [name, send] of Object.entries(operations)) {
       unbind = registry.unbind('actor', context, 'token');
       return frame;
     };
-    const result = await send(service).catch((error) => {
-      if (name !== 'submit' || !(error instanceof ZLinkFrameworkException)) throw error;
-      return error;
-    });
+    if (name === 'submit') {
+      await assert.rejects(async () => {
+        const result = await send(service);
+        requireOneWayCompletion(result, 'Bound session send');
+      }, {
+        name: ZLinkFrameworkException.name,
+        kind: ZLinkFrameworkErrorKind.Unavailable
+      });
+    } else {
+      assert.equal(await send(service), false);
+    }
     await unbind;
-    assert.equal(
-      name === 'submit' ? result.kind : result,
-      name === 'submit' ? ZLinkFrameworkErrorKind.Rejected : false
-    );
     assert.deepEqual(
       frames.map((header) => header.name),
       ['$zlink.actor.unbound']

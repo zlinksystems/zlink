@@ -933,10 +933,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                     ZLinkSessionOutboundDelivery.Delivered => ZLinkOneWaySubmitStatus.Submitted,
                     ZLinkSessionOutboundDelivery.Backpressured =>
                         ZLinkOneWaySubmitStatus.Backpressured,
-                    _ => throw ZLinkSubmitFailureMapper.CreateException(
-                        SubmitResult.NotAdmitted,
-                        "Actor bound-session send"
-                    ),
+                    _ => ZLinkOneWaySubmitStatus.TargetNotFound,
                 };
                 return new ZLinkOneWaySubmitResult(status);
             }
@@ -967,9 +964,10 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 .ConfigureAwait(false);
 
         if (!ZLinkActorBoundSessionBindingToken.IsNative(session.BindingToken))
-            throw ZLinkSubmitFailureMapper.CreateException(
-                SubmitResult.NotAdmitted,
-                "Actor bound-session send"
+            throw Error(
+                ZLinkFrameworkErrorKind.InvalidOperation,
+                $"Actor '{actorId}' no longer has the selected local session binding.",
+                ZLinkRetryAdvice.RetryAfterBackoff
             );
         var nativeActorRef =
             state.NativeActorRef
