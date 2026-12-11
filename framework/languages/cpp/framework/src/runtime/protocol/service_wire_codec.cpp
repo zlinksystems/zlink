@@ -5,6 +5,9 @@
 
 #include "runtime/transport/endpoint_notation.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
+#include "runtime/mesh/mesh_metadata_codec.hpp"
+
+#include "service_wire_validator.generated.hpp"
 
 #include <service_wire_pilot_codec.hpp>
 #include <service_wire_codec.hpp>
@@ -27,11 +30,6 @@ namespace
 {
 
 constexpr std::size_t liveness_size = prefix_size + sizeof (std::uint64_t);
-constexpr std::array<std::uint8_t, 5> instance_activation_recovery_prefix{'Z', 'L', 'I', 'A', 1};
-constexpr std::size_t instance_activation_recovery_minimum_size =
-  instance_activation_recovery_prefix.size () + sizeof (std::uint16_t) + sizeof (std::uint32_t)
-  + sizeof (std::uint32_t);
-
 enum class descriptor_tlv_t : std::uint8_t
 {
     runtime_state = 1,
@@ -2755,136 +2753,173 @@ decode_instance_spot_follow_header (std::span<const std::uint8_t> bytes)
             .message_follow_hop_count = follow.messageFollowHopCount.value};
 }
 
+namespace
+{
+template <class Payload> std::uint64_t application_body_size (const Payload &payload)
+{
+    const auto *parts = payload.parts ();
+    std::uint64_t payload_size = 0;
+    if (parts) {
+        if (parts->size () > std::numeric_limits<std::uint32_t>::max ())
+            throw std::length_error ("framework multipart part count is too large");
+        payload_size = 4;
+        for (const auto &part : *parts) {
+            if (part.size () > std::numeric_limits<std::uint32_t>::max ())
+                throw std::length_error ("framework multipart part is too large");
+            payload_size += 4 + part.size ();
+            if (payload_size > std::numeric_limits<std::uint32_t>::max ())
+                throw service_wire_error_t ("application payload exceeds u32");
+        }
+    } else {
+        payload_size = payload.payload_bytes ().size ();
+    }
+    return payload_size;
+}
+
+template <class Buffer, class Payload>
+void append_application_body (Buffer &result, const Payload &payload)
+{
+    const auto *parts = payload.parts ();
+    if (parts) {
+        append_u32 (result, static_cast<std::uint32_t> (parts->size ()));
+        for (const auto &part : *parts) {
+            append_u32 (result, static_cast<std::uint32_t> (part.size ()));
+            if constexpr (requires { part.append_to (result); }) {
+                part.append_to (result);
+            } else {
+                const auto bytes = part.bytes ();
+                if (!bytes.empty ()) {
+                    const auto *begin = reinterpret_cast<const std::uint8_t *> (bytes.data ());
+                    result.insert (result.end (), begin, begin + bytes.size ());
+                }
+            }
+        }
+    } else {
+        const auto &bytes = payload.payload_bytes ();
+        result.insert (result.end (), bytes.begin (), bytes.end ());
+    }
+}
+
+[[noreturn]] void throw_recovery_validation_error (const service_wire::ValidationError &error)
+{
+    throw service_wire_error_t (std::string (error.rule) + " " + std::string (error.field.view ()));
+}
+} // namespace
+
 std::vector<std::uint8_t>
 encode_instance_activation_recovery (const instance_activation_recovery_t &record)
 {
+    namespace wire = service_wire;
     const auto &activation = record.activation;
-    if (activation.has_metadata != record.metadata.has_value ()) {
-        throw service_wire_error_t (
-          "Instance activation recovery metadata presence is inconsistent");
-    }
-    /* Reuse command-39 validation without persisting its transport prefix. */
-    (void) encode_instance_spot_activation_header (activation);
-    std::vector<std::uint8_t> body;
-    append_text8 (body, activation.target.spot_id, "target SpotId");
-    append_text8 (body, activation.target.stable_type, "stable type");
-    append_text8 (body, activation.target.mesh_name, "target MeshName");
-    append_bytes8 (body, activation.target.target_node_routing_id, "target node RID");
-    append_u64 (body, activation.target.target_node_generation);
-    append_text8 (body, activation.target.descriptor_version, "target descriptor version");
-    append_bytes8 (body, activation.source_node_routing_id, "source node RID");
-    append_u64 (body, activation.source_node_generation);
-    body.push_back (activation.source_spot_id ? 1 : 0);
+    const auto &target = activation.target;
+    wire::pb::InstanceActivationRecoveryV2 recovery;
+    recovery.set_target_spot_id (target.spot_id);
+    recovery.set_stable_type (target.stable_type);
+    recovery.set_target_mesh_name (target.mesh_name);
+    recovery.set_target_node_rid (target.target_node_routing_id.data (),
+                                  target.target_node_routing_id.size ());
+    recovery.set_target_node_generation (target.target_node_generation);
+    recovery.set_target_descriptor_version (target.descriptor_version);
+    recovery.set_source_node_rid (activation.source_node_routing_id.data (),
+                                  activation.source_node_routing_id.size ());
+    recovery.set_source_node_generation (activation.source_node_generation);
     if (activation.source_spot_id)
-        append_text8 (body, *activation.source_spot_id, "source SpotId");
-    body.push_back (activation.request ? 2 : 1);
-    append_u64 (body, activation.operation.high);
-    append_u64 (body, activation.operation.low);
+        recovery.set_source_spot_id (*activation.source_spot_id);
+    recovery.set_operation_kind (activation.request ? wire::pb::INSTANCE_OPERATION_KIND_REQUEST
+                                                    : wire::pb::INSTANCE_OPERATION_KIND_SEND);
+    recovery.mutable_operation ()->set_high (activation.operation.high);
+    recovery.mutable_operation ()->set_low (activation.operation.low);
     if (activation.request)
-        append_u64 (body, activation.reply_route_id);
-    append_u64 (body, activation.target.deadline_unix_ms);
-    body.push_back (activation.has_metadata ? 1 : 0);
+        recovery.mutable_reply_route ()->set_reply_route_id (activation.reply_route_id);
+    recovery.set_deadline_unix_ms (target.deadline_unix_ms);
+
     if (record.metadata) {
-        if (record.metadata->empty ())
-            throw service_wire_error_t ("Instance activation recovery metadata frame is empty");
-        body.insert (body.end (), record.metadata->begin (), record.metadata->end ());
+        // The caller still uses the in-process mesh metadata representation.
+        std::map<std::string, std::string> metadata;
+        if (!zlink::framework::detail::mesh_metadata_codec_t::decode (*record.metadata, metadata))
+            throw service_wire_error_t ("invalid Instance activation metadata");
+        auto &frame = *recovery.mutable_metadata ();
+        for (auto &[key, value] : metadata) {
+            auto &entry = *frame.add_items ();
+            entry.set_key (key);
+            entry.set_value (std::move (value));
+        }
     }
-    const auto application = encode_application_payload (record.application_payload);
-    body.insert (body.end (), application.begin (), application.end ());
-    if (body.size () > std::numeric_limits<std::uint32_t>::max ()) {
-        throw service_wire_error_t ("Instance activation recovery exceeds u32 body bound");
-    }
-    std::vector<std::uint8_t> result (instance_activation_recovery_prefix.begin (),
-                                      instance_activation_recovery_prefix.end ());
-    append_u16 (result, 0);
-    append_u32 (result, static_cast<std::uint32_t> (body.size ()));
-    result.insert (result.end (), body.begin (), body.end ());
-    append_u32 (result, zlink::framework::detail::crc32c (std::span<const std::uint8_t> (result)));
-    return result;
+
+    constexpr auto format = wire::DURABLE::InstanceActivationRecoveryV2;
+    constexpr auto max_body = format.maxEnvelopeBytes - wire::DURABLE_OVERHEAD;
+    const auto payload_size = application_body_size (record.application_payload);
+    if (payload_size > max_body)
+        throw service_wire_error_t ("Instance activation payload exceeds durable envelope bound");
+    auto &descriptor = *recovery.mutable_payload_descriptor ();
+    descriptor.set_packet_name (record.application_payload.packet_name ());
+    descriptor.set_content_type (record.application_payload.content_type ());
+    auto &payload = *recovery.mutable_payload ();
+    payload.reserve (payload_size);
+    append_application_body (payload, record.application_payload);
+
+    if (const auto error = wire::validate (recovery))
+        throw_recovery_validation_error (*error);
+    const auto body_size = recovery.ByteSizeLong ();
+    std::vector<std::uint8_t> bytes (body_size + wire::DURABLE_OVERHEAD);
+    // Write directly into the envelope's body region.
+    auto output = std::as_writable_bytes (std::span (bytes));
+    auto body = output.subspan (wire::DURABLE_OVERHEAD - sizeof (std::uint32_t), body_size);
+    if (!recovery.SerializeToArray (body.data (), static_cast<int> (body.size ())))
+        throw service_wire_error_t ("Instance activation protobuf serialization failed");
+    if (const auto sealed = wire::seal_durable (format, body, output);
+        std::holds_alternative<wire::ValidationError> (sealed))
+        throw_recovery_validation_error (std::get<wire::ValidationError> (sealed));
+    return bytes;
 }
 
-instance_activation_recovery_t
-decode_instance_activation_recovery (std::span<const std::uint8_t> bytes, bool capture_flow)
+instance_activation_recovery_t decode_instance_activation_recovery (
+  std::span<const std::uint8_t> bytes)
 {
-    if (bytes.size () < instance_activation_recovery_minimum_size
-        || !std::equal (instance_activation_recovery_prefix.begin (),
-                        instance_activation_recovery_prefix.end (), bytes.begin ())) {
-        throw service_wire_error_t ("Instance activation recovery prefix is invalid");
+    namespace wire = service_wire;
+    const auto opened =
+      wire::open_durable (wire::DURABLE::InstanceActivationRecoveryV2, std::as_bytes (bytes));
+    if (const auto *error = std::get_if<wire::ValidationError> (&opened))
+        throw_recovery_validation_error (*error);
+    const auto body = std::get<wire::ByteView> (opened);
+    wire::pb::InstanceActivationRecoveryV2 recovery;
+    if (!recovery.ParseFromArray (body.data (), static_cast<int> (body.size ())))
+        throw service_wire_error_t ("Instance activation protobuf parsing failed");
+    if (const auto error = wire::validate (recovery))
+        throw_recovery_validation_error (*error);
+
+    const auto copy_bytes = [] (const std::string &value) -> std::vector<std::uint8_t> {
+        return {value.begin (), value.end ()};
+    };
+    instance_activation_recovery_t result;
+    auto &activation = result.activation;
+    auto &target = activation.target;
+    target.target_node_routing_id = copy_bytes (recovery.target_node_rid ());
+    target.target_node_generation = recovery.target_node_generation ();
+    target.spot_id = recovery.target_spot_id ();
+    target.mesh_name = recovery.target_mesh_name ();
+    target.stable_type = recovery.stable_type ();
+    target.descriptor_version = recovery.target_descriptor_version ();
+    target.deadline_unix_ms = recovery.deadline_unix_ms ();
+    activation.source_node_generation = recovery.source_node_generation ();
+    activation.source_node_routing_id = copy_bytes (recovery.source_node_rid ());
+    if (recovery.has_source_spot_id ())
+        activation.source_spot_id = recovery.source_spot_id ();
+    activation.request = recovery.operation_kind () == wire::pb::INSTANCE_OPERATION_KIND_REQUEST;
+    activation.operation = {recovery.operation ().high (), recovery.operation ().low ()};
+    activation.reply_route_id = recovery.reply_route ().reply_route_id ();
+    activation.has_metadata = recovery.has_metadata ();
+    if (recovery.has_metadata ()) {
+        std::map<std::string, std::string> metadata;
+        for (const auto &entry : recovery.metadata ().items ())
+            metadata.emplace (entry.key (), entry.value ());
+        result.metadata = zlink::framework::detail::mesh_metadata_codec_t::encode (metadata);
     }
-    std::size_t offset = instance_activation_recovery_prefix.size ();
-    if (read_u16 (bytes, offset) != 0) {
-        throw service_wire_error_t ("Instance activation recovery flags are invalid");
-    }
-    const auto body_length = read_u32 (bytes, offset);
-    if (body_length != bytes.size () - offset - 4) {
-        throw service_wire_error_t (
-          "Instance activation recovery body length does not match frame");
-    }
-    std::size_t checksum_offset = bytes.size () - 4;
-    auto checksum_read_offset = checksum_offset;
-    const auto expected_checksum = read_u32 (bytes, checksum_read_offset);
-    if (expected_checksum != zlink::framework::detail::crc32c (bytes.first (checksum_offset))) {
-        throw service_wire_error_t ("Instance activation recovery checksum mismatch");
-    }
-    const auto body_end = checksum_offset;
-    instance_activation_recovery_t record;
-    auto &activation = record.activation;
-    activation.target.spot_id = read_text8 (bytes, offset, "target SpotId");
-    activation.target.stable_type = read_text8 (bytes, offset, "stable type");
-    activation.target.mesh_name = read_text8 (bytes, offset, "target MeshName");
-    activation.target.target_node_routing_id = read_bytes8 (bytes, offset, "target node RID");
-    activation.target.target_node_generation = read_u64 (bytes, offset);
-    activation.target.descriptor_version = read_text8 (bytes, offset, "target descriptor version");
-    activation.source_node_routing_id = read_bytes8 (bytes, offset, "source node RID");
-    activation.source_node_generation = read_u64 (bytes, offset);
-    if (offset >= body_end)
-        throw service_wire_error_t ("Instance activation recovery source SpotId is truncated");
-    const auto has_source_spot = bytes[offset++];
-    if (has_source_spot == 1)
-        activation.source_spot_id = read_text8 (bytes, offset, "source SpotId");
-    else if (has_source_spot != 0)
-        throw service_wire_error_t ("Instance activation recovery source SpotId flag is invalid");
-    if (offset >= body_end || (bytes[offset] != 1 && bytes[offset] != 2))
-        throw service_wire_error_t ("Instance activation recovery operation kind is invalid");
-    activation.request = bytes[offset++] == 2;
-    activation.operation.high = read_u64 (bytes, offset);
-    activation.operation.low = read_u64 (bytes, offset);
-    if (activation.request)
-        activation.reply_route_id = read_u64 (bytes, offset);
-    activation.target.deadline_unix_ms = read_u64 (bytes, offset);
-    if (offset >= body_end || bytes[offset] > 1)
-        throw service_wire_error_t ("Instance activation recovery metadata flag is invalid");
-    activation.has_metadata = bytes[offset++] == 1;
-    if (activation.has_metadata) {
-        /* metadata-frame v1: version u8, entry count u16, then
-         * text8 key and u16-length value for each entry. Keep the exact bytes. */
-        const auto metadata_start = offset;
-        if (offset >= body_end || bytes[offset++] != 1)
-            throw service_wire_error_t ("Instance activation recovery metadata version is invalid");
-        if (offset >= body_end)
-            throw service_wire_error_t ("Instance activation recovery metadata count is truncated");
-        const auto count = bytes[offset++];
-        for (std::uint16_t index = 0; index < count; ++index) {
-            (void) read_text8 (bytes, offset, "metadata key");
-            const auto value_length = read_u16 (bytes, offset);
-            if (body_end - offset < value_length)
-                throw service_wire_error_t (
-                  "Instance activation recovery metadata value is truncated");
-            offset += value_length;
-        }
-        record.metadata =
-          std::vector<std::uint8_t> (bytes.begin () + static_cast<std::ptrdiff_t> (metadata_start),
-                                     bytes.begin () + static_cast<std::ptrdiff_t> (offset));
-    }
-    if (offset >= body_end)
-        throw service_wire_error_t ("Instance activation recovery application payload is missing");
-    /* flow-correlation §4: forward the capture gate for the recovered
-     * payload's observation-only flow pair. */
-    record.application_payload =
-      decode_application_payload (bytes.subspan (offset, body_end - offset), capture_flow);
-    activation.has_metadata = record.metadata.has_value ();
-    (void) encode_instance_spot_activation_header (activation);
-    return record;
+    if (recovery.has_payload ())
+        result.application_payload = application_payload_t{
+          recovery.payload_descriptor ().packet_name (),
+          recovery.payload_descriptor ().content_type (), copy_bytes (recovery.payload ())};
+    return result;
 }
 
 std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &record)
@@ -3189,10 +3224,9 @@ zlink::message_t decode_application_header (const application_payload_t &payload
     return std::move (parts.front ());
 }
 
-bool operator== (const application_payload_t &left, const application_payload_t &right)
+bool same_application_body (const application_payload_t &left, const application_payload_t &right)
 {
-    if (left.packet_name () != right.packet_name () || left.content_type () != right.content_type ()
-        || left.flow_id != right.flow_id || left.flow_origin != right.flow_origin)
+    if (left.packet_name () != right.packet_name () || left.content_type () != right.content_type ())
         return false;
     const auto *left_parts = left.parts ();
     const auto *right_parts = right.parts ();
@@ -3231,6 +3265,12 @@ bool operator== (const application_payload_t &left, const application_payload_t 
     return offset == bytes.size ();
 }
 
+bool operator== (const application_payload_t &left, const application_payload_t &right)
+{
+    return left.flow_id == right.flow_id && left.flow_origin == right.flow_origin
+           && same_application_body (left, right);
+}
+
 template <typename Buffer, typename Payload>
 Buffer encode_application_payload_into (const Payload &payload)
 {
@@ -3241,22 +3281,7 @@ Buffer encode_application_payload_into (const Payload &payload)
     if (payload.flow_id && !flow_id_t::is_valid (*payload.flow_id)) {
         throw service_wire_error_t ("application payload flow id is invalid");
     }
-    const auto *parts = payload.parts ();
-    std::uint64_t payload_size = 0;
-    if (parts) {
-        if (parts->size () > std::numeric_limits<std::uint32_t>::max ())
-            throw std::length_error ("framework multipart part count is too large");
-        payload_size = 4;
-        for (const auto &part : *parts) {
-            if (part.size () > std::numeric_limits<std::uint32_t>::max ())
-                throw std::length_error ("framework multipart part is too large");
-            payload_size += 4 + part.size ();
-            if (payload_size > std::numeric_limits<std::uint32_t>::max ())
-                throw service_wire_error_t ("application payload exceeds u32");
-        }
-    } else {
-        payload_size = payload.payload_bytes ().size ();
-    }
+    const auto payload_size = application_body_size (payload);
     const auto body_size = std::uint64_t{6} + payload.packet_name ().size ()
                            + payload.content_type ().size () + payload_size
                            + (payload.flow_id ? 2 + payload.flow_id->size () : 0);
@@ -3270,24 +3295,7 @@ Buffer encode_application_payload_into (const Payload &payload)
     append_text8 (result, payload.packet_name (), "packet name");
     append_text8 (result, payload.content_type (), "content type");
     append_u32 (result, static_cast<std::uint32_t> (payload_size));
-    if (parts) {
-        append_u32 (result, static_cast<std::uint32_t> (parts->size ()));
-        for (const auto &part : *parts) {
-            append_u32 (result, static_cast<std::uint32_t> (part.size ()));
-            if constexpr (requires { part.append_to (result); }) {
-                part.append_to (result);
-            } else {
-                const auto bytes = part.bytes ();
-                if (!bytes.empty ()) {
-                    const auto *begin = reinterpret_cast<const std::uint8_t *> (bytes.data ());
-                    result.insert (result.end (), begin, begin + bytes.size ());
-                }
-            }
-        }
-    } else {
-        const auto &bytes = payload.payload_bytes ();
-        result.insert (result.end (), bytes.begin (), bytes.end ());
-    }
+    append_application_body (result, payload);
     if (payload.flow_id) {
         append_text8 (result, *payload.flow_id, "flow id");
         result.push_back (static_cast<std::uint8_t> (*payload.flow_origin));

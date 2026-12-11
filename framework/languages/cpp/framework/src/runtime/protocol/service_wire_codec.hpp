@@ -141,6 +141,8 @@ struct application_payload_t
     mutable std::variant<byte_payload_t, multipart_t, application_envelope_encoder_t> _body;
 };
 
+bool same_application_body (const application_payload_t &left, const application_payload_t &right);
+
 // Shared inverse of application_payload_t::from_parts; used by dispatch and diagnostics.
 application_payload_t::multipart_t decode_application_parts (const application_payload_t &payload);
 zlink::message_t decode_application_header (const application_payload_t &payload);
@@ -1118,10 +1120,8 @@ instance_spot_activation_header_t
 decode_instance_spot_follow_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t>
 encode_instance_activation_recovery (const instance_activation_recovery_t &record);
-/* capture_flow=false (flow-correlation §4): the recovered application
- * payload's flow pair is skipped structurally. */
 instance_activation_recovery_t
-decode_instance_activation_recovery (std::span<const std::uint8_t> bytes, bool capture_flow = true);
+decode_instance_activation_recovery (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_user_spot_close_header (const user_spot_close_header_t &record);
 user_spot_close_header_t decode_user_spot_close_header (std::span<const std::uint8_t> bytes);
 service_wire_header_t decode_header (std::span<const std::uint8_t> bytes);

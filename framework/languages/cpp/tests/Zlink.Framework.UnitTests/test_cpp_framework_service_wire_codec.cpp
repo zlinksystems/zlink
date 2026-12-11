@@ -1739,13 +1739,10 @@ int main (int argc, char **argv)
       instance_activation,
       from_hex ("01010574726163650003616263"),
       {"quest.start", "application/json", {'{', '"', 'x', '"', ':', '1', '}'}}};
+    const auto recovery_fixture = nlohmann::json::parse (
+      std::ifstream (ZLINK_INSTANCE_ACTIVATION_RECOVERY_GOLDEN_PATH));
     const auto golden_instance_recovery =
-      from_hex ("5a4c4941010000000000a00673706f742d31057175657374046d61696e067461"
-                "7267657400000000000000070c64657363726970746f722d3906736f75726365"
-                "00000000000000030105656e7472790200000000000000000000000000000009"
-                "000000000000000b0000018bcfe5680001010105747261636500036162630100"
-                "0000280b71756573742e7374617274106170706c69636174696f6e2f6a736f6e"
-                "000000077b2278223a317de138c97b");
+      from_hex (recovery_fixture.at ("canonical").at (0).at ("hex").get<std::string> ());
     assert (protocol::encode_instance_activation_recovery (instance_recovery)
             == golden_instance_recovery);
     assert (protocol::decode_instance_activation_recovery (golden_instance_recovery)
