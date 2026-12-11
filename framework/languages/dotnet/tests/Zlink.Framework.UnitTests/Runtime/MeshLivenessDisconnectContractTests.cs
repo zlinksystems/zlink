@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Diagnostics;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
@@ -163,7 +164,7 @@ public sealed partial class StatefulServiceRuntimeTests
         using (
             var hello = Message.From(
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    ServiceWireConstants.Command.Hello,
+                    WireCommand.Hello,
                     "mesh",
                     peerEndpoint,
                     7,
@@ -186,7 +187,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Interlocked.Exchange(ref failure, new ZlinkSubmitException(result));
         using (
             var probe = Message.From(
-                ZLinkServiceWireCodec.EncodeLiveness(ServiceWireConstants.Command.LivenessProbe, 1)
+                ZLinkServiceWireCodec.EncodeLiveness(WireCommand.LivenessProbe, 1)
             )
         )
             await peer.Send().Message(probe).Async().EnsureAcceptedAsync();

@@ -4,6 +4,8 @@ using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 
 // RouteMesh 10.0.0 MeshNode-backed implementation of the framework SpotNode seam.
@@ -452,7 +454,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         bool request,
         ulong deadlineUnixMs,
         TimeSpan timeout,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         CancellationToken cancellationToken,
         ZLinkRequestAdmission? requestAdmission = null
     )
@@ -1298,7 +1300,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         RoutingId targetNodeRid,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         Action<Exception>? failureObserver = null
     )
     {
@@ -1310,7 +1312,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         IReadOnlyList<Message> parts,
         SendFlags flags,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     ) => _node.SendToNodeDirectAsync(targetNodeRid, parts, flags, metadata, cancellationToken);
 
     public bool RequestToNode(
@@ -1319,7 +1321,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         ZLinkBackendRequestCallback callback,
         SendFlags flags,
         TimeSpan timeout,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         var submit = _node.RequestToNode(targetNodeRid, parts, callback, timeout, flags, metadata);
@@ -1343,7 +1345,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         CancellationToken cancellationToken,
         Func<ZLinkBackendRouteReceived, TReply> decodeReply,
         Func<Exception?, Exception?> receive,
-        ReadOnlyMemory<byte> metadata = default,
+        Pb.MetadataFrame? metadata = default,
         ZLinkRequestAdmission? requestAdmission = null
     ) =>
         _node.RequestToNodeDirectAsync(
@@ -1646,7 +1648,10 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 DeadlineUnixMs: ingress.DeadlineUnixMs,
                 IsBoundSessionRoute: ingress.BoundSession is not null,
                 BoundSession: ingress.BoundSession
-            );
+            )
+            {
+                WireMetadata = ingress.WireMetadata,
+            };
             var backendParts = new ZLinkBackendActorPart[parts.Count];
             for (var index = 0; index < backendParts.Length; index++)
                 backendParts[index] = new ZLinkBackendActorPart(

@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Reflection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Dispatch;
@@ -73,7 +74,7 @@ public sealed class MeshPermitHandoffTests
             {
                 using var header = Message.From(
                     ZLinkServiceWireCodec.EncodeApplicationRecord(
-                        ServiceWireConstants.Command.NodeSend,
+                        WireCommand.NodeSend,
                         0,
                         null,
                         default, 9
@@ -502,7 +503,7 @@ public sealed class MeshPermitHandoffTests
         internal void SupplyNodeSend(int index) =>
             Supply(
                 ZLinkServiceWireCodec.EncodeApplicationRecord(
-                    ServiceWireConstants.Command.NodeSend,
+                    WireCommand.NodeSend,
                     0,
                     null,
                     default, 9
@@ -514,7 +515,7 @@ public sealed class MeshPermitHandoffTests
         {
             using var header = Message.From(
                 ZLinkServiceWireCodec.EncodeApplicationRecord(
-                    ServiceWireConstants.Command.NodeRequest,
+                    WireCommand.NodeRequest,
                     checked((ulong)correlation),
                     null,
                     default, 9

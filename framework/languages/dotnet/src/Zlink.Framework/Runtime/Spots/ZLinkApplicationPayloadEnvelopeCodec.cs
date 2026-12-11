@@ -554,6 +554,30 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         }
     }
 
+    internal static bool TrySliceMultipartPayload(
+        ReadOnlyMemory<byte> payload,
+        out IReadOnlyList<ReadOnlyMemory<byte>> parts
+    )
+    {
+        parts = [];
+        if (!TryReadMultipartRanges(payload.Span, 0, out var count, out var first, out var second, out var ranges))
+            return false;
+        if (ranges is null)
+        {
+            var firstPart = payload.Slice(first.Offset, first.Length);
+            parts = count == 1 ? [firstPart] : [firstPart, payload.Slice(second.Offset, second.Length)];
+            return true;
+        }
+        var result = new ReadOnlyMemory<byte>[count];
+        for (var index = 0; index < count; index++)
+        {
+            var offset = index * ZLinkMultipartPayloadView.RangeWidth;
+            result[index] = payload.Slice(ranges[offset], ranges[offset + 1]);
+        }
+        parts = result;
+        return true;
+    }
+
     private static bool TryDecodeMultipartView(
         Message frame,
         ReadOnlySpan<byte> span,
@@ -562,25 +586,39 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
     )
     {
         parts = default;
+        if (!TryReadMultipartRanges(span, payloadOffset, out var count, out var first, out var second, out var ranges))
+            return false;
+        parts = new ZLinkMultipartPayloadView(frame, count, first, second, ranges);
+        return true;
+    }
+
+    private static bool TryReadMultipartRanges(
+        ReadOnlySpan<byte> span,
+        int payloadOffset,
+        out int count,
+        out (int Offset, int Length) first,
+        out (int Offset, int Length) second,
+        out int[]? ranges
+    )
+    {
+        count = 0;
+        first = second = default;
+        ranges = null;
         if (span.Length - payloadOffset < sizeof(uint))
             return false;
 
-        var count = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(payloadOffset, sizeof(uint)));
+        var declaredCount = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(payloadOffset, sizeof(uint)));
         if (
-            count == 0
-            || count > int.MaxValue / 2
-            || count > (span.Length - payloadOffset - sizeof(uint)) / sizeof(uint)
+            declaredCount == 0
+            || declaredCount > int.MaxValue / 2
+            || declaredCount > (span.Length - payloadOffset - sizeof(uint)) / sizeof(uint)
         )
             return false;
-
-        var ranges =
-            count > ZLinkMultipartPayloadView.InlinePartCount
-                ? new int[checked((int)count * ZLinkMultipartPayloadView.RangeWidth)]
-                : null;
-        (int Offset, int Length) first = default;
-        (int Offset, int Length) second = default;
+        count = checked((int)declaredCount);
+        if (count > ZLinkMultipartPayloadView.InlinePartCount)
+            ranges = new int[checked(count * ZLinkMultipartPayloadView.RangeWidth)];
         var offset = payloadOffset + sizeof(uint);
-        for (var index = 0; index < checked((int)count); index++)
+        for (var index = 0; index < count; index++)
         {
             if (span.Length - offset < sizeof(uint))
                 return false;
@@ -603,7 +641,6 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         if (offset != span.Length)
             return false;
 
-        parts = new ZLinkMultipartPayloadView(frame, checked((int)count), first, second, ranges);
         return true;
     }
 }

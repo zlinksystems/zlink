@@ -400,7 +400,7 @@ public sealed partial class RelocationRuntimeTests
     {
         var logical = ReadCanonicalRelocationGolden();
 
-        var envelope = ZLinkRelocationEnvelopeCodec.Decode(logical);
+        var envelope = ZLinkRelocationEnvelopeCodec.DecodeOwned(logical, expectedStream: GeneratedRelocationCodecConformanceTests.LogicalGoldenManifest);
 
         Assert.Equal(logical, ZLinkRelocationEnvelopeCodec.Encode(envelope));
         Assert.Collection(
@@ -501,9 +501,7 @@ public sealed partial class RelocationRuntimeTests
             RoutingId.From("target"),
             1
         );
-        var transported = ZLinkRelocationEnvelopeCodec.Decode(
-            ZLinkRelocationEnvelopeCodec.Encode(canonical)
-        );
+        var transported = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(canonical);
         var transportedTimer = Assert.Single(Assert.Single(transported.Participants).LogicalTimers);
         var canonicalTimer = Assert.IsType<ZLinkCanonicalLogicalTimer>(
             transportedTimer.CanonicalTimer
@@ -526,11 +524,13 @@ public sealed partial class RelocationRuntimeTests
         var trailing = logical.Append((byte)0).ToArray();
         var truncated = logical[..^1];
 
-        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.Decode(trailing));
+        var extra = Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.DecodeOwned(
+            trailing, expectedStream: GeneratedRelocationCodecConformanceTests.LogicalGoldenManifest));
+        Assert.Contains("relocation-stream-trailing-bytes", extra.Message, StringComparison.Ordinal);
         var failure = Assert.Throws<InvalidDataException>(() =>
-            ZLinkRelocationEnvelopeCodec.Decode(truncated)
+            ZLinkRelocationEnvelopeCodec.DecodeOwned(truncated, expectedStream: GeneratedRelocationCodecConformanceTests.LogicalGoldenManifest)
         );
-        Assert.Contains("relocation-stream-envelope-size", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("relocation-record-incomplete", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -613,9 +613,7 @@ public sealed partial class RelocationRuntimeTests
         );
 
         Assert.False(canonical.CanonicalLogicalStream.IsEmpty);
-        var restored = ZLinkRelocationEnvelopeCodec.Decode(
-            ZLinkRelocationEnvelopeCodec.Encode(canonical)
-        );
+        var restored = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(canonical);
         var request = Assert.Single(restored.Participants[0].AcceptedJobs).CanonicalRequest;
         Assert.NotNull(request);
         Assert.Equal("caller-owner", request!.Source.OwnerId);
@@ -699,9 +697,7 @@ public sealed partial class RelocationRuntimeTests
             RoutingId.From("target"),
             12
         );
-        var restored = ZLinkRelocationEnvelopeCodec.Decode(
-            ZLinkRelocationEnvelopeCodec.Encode(canonical)
-        );
+        var restored = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(canonical);
         var actor = restored.Participants.Single(static participant =>
             participant.CanonicalParticipantId == 1
         );
@@ -710,7 +706,7 @@ public sealed partial class RelocationRuntimeTests
         Assert.NotNull(restoredJob.CanonicalRequest);
         Assert.Equal(
             sourceActor,
-            ZLinkCanonicalActorAcceptedJournal.Decode(restoredJob.Payload.Span, 1).TargetActor
+            ZLinkCanonicalActorAcceptedJournal.Decode(restoredJob.RequireFrozenRecord(), 1).TargetActor
         );
     }
 
@@ -718,7 +714,7 @@ public sealed partial class RelocationRuntimeTests
     public async Task CanonicalTreeRoundTripPreservesFrozenLogicalStream()
     {
         var logical = ReadCanonicalRelocationGolden();
-        var canonical = ZLinkRelocationEnvelopeCodec.Decode(logical);
+        var canonical = ZLinkRelocationEnvelopeCodec.DecodeOwned(logical, expectedStream: GeneratedRelocationCodecConformanceTests.LogicalGoldenManifest);
         var store = new RecordingRelocationStore();
 
         var stored = await ZLinkRelocationTreeStore.PutAsync(
@@ -779,9 +775,7 @@ public sealed partial class RelocationRuntimeTests
             RoutingId.From("target"),
             12
         );
-        var restored = ZLinkRelocationEnvelopeCodec.Decode(
-            ZLinkRelocationEnvelopeCodec.Encode(canonical)
-        );
+        var restored = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(canonical);
 
         Assert.True(Assert.Single(restored.Participants).RecoveryPayload.IsEmpty);
     }
@@ -863,7 +857,7 @@ public sealed partial class RelocationRuntimeTests
         Assert.True(objectIdentityStart > 0);
         logical[objectIdentityStart] = 0xff;
 
-        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.Decode(logical));
+        Assert.Throws<InvalidDataException>(() => ZLinkRelocationEnvelopeCodec.DecodeOwned(logical, expectedStream: GeneratedRelocationCodecConformanceTests.LogicalGoldenManifest));
     }
 
     private static byte[] ReadCanonicalRelocationGolden() =>
@@ -1984,7 +1978,7 @@ public sealed partial class RelocationRuntimeTests
     {
         const int recordCount = 65_537;
         var frozenRecord = CreateMinimalCanonicalFrozenRecord();
-        Assert.True(ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(frozenRecord));
+        Assert.Null(ServiceWireValidator.Validate(frozenRecord.Head));
         var accepted = Enumerable
             .Range(1, recordCount)
             .Select(index => new ZLinkRelocationQueuedJob(checked((ulong)index), frozenRecord))
@@ -2026,8 +2020,7 @@ public sealed partial class RelocationRuntimeTests
             RoutingId.From("target"),
             1
         );
-        var canonicalEncoded = ZLinkRelocationEnvelopeCodec.Encode(canonical);
-        var canonicalDecoded = ZLinkRelocationEnvelopeCodec.Decode(canonicalEncoded);
+        var canonicalDecoded = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(canonical);
         var restoredAccepted = canonicalDecoded.Participants[0].AcceptedJobs;
         Assert.Equal(recordCount, restoredAccepted.Count);
         Assert.Equal<ulong>(1, restoredAccepted[0].AcceptedSequence);
@@ -2486,7 +2479,7 @@ public sealed partial class RelocationRuntimeTests
             System.Diagnostics.Stopwatch.GetElapsedTime(0) + TimeSpan.FromSeconds(30),
             new ZLinkBoundedIngressAdmission(8, byteCapacity)
         );
-        var metadata = ZLinkMeshMetadataCodec.Encode(
+        var metadata = ZLinkMeshMetadataCodec.CreateWireMetadata(
             new ZLinkMessageMetadata(
                 new Dictionary<string, string>(StringComparer.Ordinal)
                 {
@@ -3831,9 +3824,10 @@ public sealed partial class RelocationRuntimeTests
             "spot-7",
             44,
             reply: null,
-            metadata: new ZLinkMessageMetadata(
-                new Dictionary<string, string>(StringComparer.Ordinal) { ["trace"] = "abc" }
-            ),
+            wireMetadata: new Pb.MetadataFrame
+            {
+                Items = { new Pb.MetadataEntry { Key = "trace", Value = "abc" } },
+            },
             operationId: new MeshOperationId(11, 44),
             targetNodeGeneration: 12,
             authorityOwnerGeneration: 13,
@@ -3869,7 +3863,7 @@ public sealed partial class RelocationRuntimeTests
         Assert.Equal<ulong>(13, restored.AuthorityOwnerGeneration);
         Assert.Equal<ulong>(14, restored.OwnerLeaseGeneration);
         Assert.Equal<byte>(2, restored.MessageFollowHopCount);
-        Assert.Equal("abc", restored.Metadata.Find("trace"));
+        Assert.Contains(restored.Metadata!.Items, static item => item.Key == "trace" && item.Value == "abc");
         Assert.Equal(new byte[] { 1, 2 }, restored.Parts[0].ToArray());
         Assert.Equal(new byte[] { 3 }, restored.Parts[1].ToArray());
     }
@@ -4333,64 +4327,21 @@ public sealed partial class RelocationRuntimeTests
         );
     }
 
-    private static byte[] CreateMinimalCanonicalFrozenRecord(string messageName = "p")
-    {
-        using var source = new MemoryStream();
-        WriteText8(source, "n");
-        WriteUInt64(source, 1);
-        WriteText8(source, "o");
-        WriteUInt64(source, 1);
-
-        using var payload = new MemoryStream();
-        WriteText8(payload, messageName);
-        WriteText8(payload, "application/octet-stream");
-        WriteUInt32(payload, 0);
-
-        using var record = new MemoryStream();
-        record.WriteByte(1);
-        record.WriteByte(1);
-        WriteUInt16(record, checked((ushort)source.Length));
-        source.Position = 0;
-        source.CopyTo(record);
-        record.WriteByte(0);
-        WriteUInt64(record, 0);
-        WriteUInt64(record, 0);
-        WriteUInt32(record, 0);
-        WriteUInt16(record, 0);
-        record.WriteByte(1);
-        WriteUInt32(record, checked((uint)payload.Length));
-        payload.Position = 0;
-        payload.CopyTo(record);
-        return record.ToArray();
-
-        static void WriteText8(Stream stream, string value)
+    private static Zlink.Framework.Runtime.Service.ZLinkServiceWireCodec.FrozenRecord CreateMinimalCanonicalFrozenRecord() =>
+        new(new Pb.FrozenRecord
         {
-            var bytes = Encoding.UTF8.GetBytes(value);
-            stream.WriteByte(checked((byte)bytes.Length));
-            stream.Write(bytes);
-        }
-
-        static void WriteUInt16(Stream stream, ushort value)
-        {
-            Span<byte> bytes = stackalloc byte[sizeof(ushort)];
-            BinaryPrimitives.WriteUInt16BigEndian(bytes, value);
-            stream.Write(bytes);
-        }
-
-        static void WriteUInt32(Stream stream, uint value)
-        {
-            Span<byte> bytes = stackalloc byte[sizeof(uint)];
-            BinaryPrimitives.WriteUInt32BigEndian(bytes, value);
-            stream.Write(bytes);
-        }
-
-        static void WriteUInt64(Stream stream, ulong value)
-        {
-            Span<byte> bytes = stackalloc byte[sizeof(ulong)];
-            BinaryPrimitives.WriteUInt64BigEndian(bytes, value);
-            stream.Write(bytes);
-        }
-    }
+            Source = new() { Case1 = new()
+            {
+                SourceNodeRid = ByteString.CopyFromUtf8("n"),
+                SourceNodeGeneration = 1,
+                SourceOwnerId = "o",
+                SourceOwnerLeaseGeneration = 1,
+            } },
+            Body = new() { Case1 = new()
+            {
+                PayloadDescriptor = new() { PacketName = "p", ContentType = "application/octet-stream" },
+            } },
+        }, ReadOnlyMemory<byte>.Empty);
 
     private static ZLinkRelocationEnvelope CreateLargeEnvelope(int participantCount)
     {
@@ -5313,9 +5264,7 @@ public sealed partial class RelocationRuntimeTests
             targetRid,
             1
         );
-        var decoded = ZLinkRelocationEnvelopeCodec.Decode(
-            ZLinkRelocationEnvelopeCodec.Encode(canonical)
-        );
+        var decoded = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(canonical);
         Assert.True(Assert.Single(decoded.Participants).CompletionPayload.IsEmpty);
         var staged = decoded with
         {

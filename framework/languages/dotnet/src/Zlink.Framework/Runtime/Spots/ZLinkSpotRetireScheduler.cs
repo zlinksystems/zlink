@@ -1435,6 +1435,8 @@ internal sealed class ZLinkSpotRetireScheduler(
         return records
             .Select(record =>
             {
+                if (record.State is ZLinkRelocationQueuedJob frozen)
+                    return frozen with { AcceptedSequence = record.AcceptedSequence };
                 var journal = ZLinkSpotAcceptedJournal.Decode(record.Payload.Span);
                 if (journal.RequestSource is not { } source)
                     throw new ZLinkRelocationDataLostException(

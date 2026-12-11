@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Host;
 
@@ -14,7 +15,7 @@ internal sealed class ZLinkSessionRelocationBarrierOwner(ZLinkFrameworkRuntime r
     {
         if (seal.Coordinator.NodeRid != authenticatedSourceNodeRid)
             throw new InvalidDataException(
-                $"Command {(byte)ServiceWireConstants.Command.SessionRelocationSeal} coordinator does not match the authenticated source."
+                $"Command {(byte)WireCommand.SessionRelocationSeal} coordinator does not match the authenticated source."
             );
         return runtime.SealCanonicalSessionActorRouteAsync(seal, cancellationToken);
     }

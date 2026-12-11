@@ -11,7 +11,8 @@ internal static class ZLinkActorRemoteJoinRecoverySavedWork
         ReadOnlyMemory<byte> encoded
     )
     {
-        _ = ZLinkActorRemoteJoinRecoveryCodec.Decode(encoded.Span, out var generatedSource);
+        var (record, attachment) = ZLinkActorRemoteJoinRecoveryCodec.ReadSavedWork(encoded.Span);
+        _ = ZLinkActorRemoteJoinRecoveryCodec.Project(record.Head, attachment, out var generatedSource);
         if (
             !StringComparer.Ordinal.Equals(source.OwnerId, generatedSource.OwnerId)
             || source.OwnerLeaseGeneration != generatedSource.OwnerLeaseGeneration
@@ -21,32 +22,7 @@ internal static class ZLinkActorRemoteJoinRecoverySavedWork
             throw new InvalidDataException(
                 "Actor Join recovery source fence does not match its frozen record."
             );
-        return new ZLinkRelocationQueuedJob(order, encoded);
-    }
-
-    internal static bool TryDecode(
-        ReadOnlySpan<byte> encoded,
-        out ZLinkActorRelocationSourceFence source,
-        out ZLinkActorRelocationRecoveryRecord recovery
-    )
-    {
-        source = default!;
-        recovery = default!;
-        try
-        {
-            recovery = ZLinkActorRemoteJoinRecoveryCodec.Decode(encoded, out source);
-            return true;
-        }
-        catch (Exception error)
-            when (error
-                    is InvalidDataException
-                        or EndOfStreamException
-                        or ArgumentException
-                        or OverflowException
-            )
-        {
-            return false;
-        }
+        return new ZLinkRelocationQueuedJob(order, record) { JoinRecovery = attachment };
     }
 
     internal static bool TryReadUnique(
@@ -60,12 +36,11 @@ internal static class ZLinkActorRemoteJoinRecoverySavedWork
         var found = false;
         foreach (var job in participant.AcceptedJobs)
         {
-            if (!TryDecode(job.Payload.Span, out var candidateSource, out var candidateRecovery))
+            if (!job.IsJoinRecovery)
                 continue;
-            if (found)
+            if (found || job.JoinRecovery is not { } attachment)
                 return false;
-            source = candidateSource;
-            recovery = candidateRecovery;
+            recovery = ZLinkActorRemoteJoinRecoveryCodec.Project(job.RequireFrozenRecord().Head, attachment, out source);
             found = true;
         }
         return found;

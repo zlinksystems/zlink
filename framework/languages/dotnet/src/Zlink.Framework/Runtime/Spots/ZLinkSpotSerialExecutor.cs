@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Locations;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -1245,7 +1246,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
     internal ValueTask<Task> ImportAcceptedRelocationAsync(
         ZLinkSpotExecutionRelocationSeal seal,
-        ReadOnlyMemory<byte> acceptedJournalRecord,
+        ZLinkRelocationQueuedJob job,
         Func<ZLinkSpotActivation, CancellationToken, ValueTask> operation,
         Action relocationRelease
     ) =>
@@ -1256,7 +1257,9 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                     _relocationBarrier?.Generation != seal.Generation
                     || _queue.TryImportAcceptedRelocation(
                         seal.QueueSeal,
-                        acceptedJournalRecord,
+                        job.FrozenRecord is null ? job.Payload : default,
+                        job.FrozenRecord?.MeasureLength() ?? job.Payload.Length,
+                        job.FrozenRecord is null ? null : job,
                         CreateAcceptedOperation(operation, relocationRelease),
                         relocationRelease,
                         out var admitted

@@ -1,7 +1,5 @@
 using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
-using Zlink.Framework.Contracts.Streams;
-using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -12,7 +10,7 @@ internal static class ZLinkInstanceActivationRecoveryCodec
 {
     internal static byte[] Encode(
         InstanceSpotActivationOperation operation,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> parts
     )
     {
@@ -33,7 +31,7 @@ internal static class ZLinkInstanceActivationRecoveryCodec
             Operation = new() { High = operation.OperationId.High, Low = operation.OperationId.Low },
             ReplyRoute = operation.IsRequest ? new() { ReplyRouteId = operation.ReplyRouteId } : null,
             DeadlineUnixMs = operation.DeadlineUnixMs,
-            Metadata = ToWireMetadata(metadata),
+            Metadata = metadata,
             PayloadDescriptor = new()
             {
                 PacketName = ServiceWireConstants.FrameworkMultipartPacketName,
@@ -64,20 +62,4 @@ internal static class ZLinkInstanceActivationRecoveryCodec
             throw ZLinkServiceDurableEnvelope.InvalidRecord(format, error);
         return record;
     }
-
-    internal static Pb.MetadataFrame? ToWireMetadata(ReadOnlyMemory<byte>? metadata)
-    {
-        if (!ZLinkMeshMetadataCodec.TryDecode(metadata.GetValueOrDefault().Span, out var decoded))
-            throw new InvalidDataException("Invalid Instance activation metadata.");
-        return ZLinkMeshMetadataCodec.CreateWireMetadata(decoded);
-    }
-
-    internal static ReadOnlyMemory<byte>? FromWireMetadata(Pb.MetadataFrame? metadata) =>
-        metadata is not { Items.Count: > 0 }
-            ? (ReadOnlyMemory<byte>?)null
-            : ZLinkMeshMetadataCodec.Encode(
-                new ZLinkMessageMetadata(metadata.Items.ToDictionary(
-                    static entry => entry.Key, static entry => entry.Value, StringComparer.Ordinal
-                ))
-            );
 }

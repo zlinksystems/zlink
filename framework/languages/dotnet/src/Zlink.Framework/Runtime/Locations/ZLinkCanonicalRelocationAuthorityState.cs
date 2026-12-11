@@ -1,3 +1,4 @@
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using System.Buffers.Binary;
 using System.Text;
 using Systems.Zlink.Framework.Runtime.Protocol;
@@ -602,7 +603,7 @@ internal static class ZLinkCanonicalRelocationAuthorityStateCodec
     {
         var bytes = StrictUtf8.GetBytes(value);
         if (
-            bytes.Length is < 1 or > (int)ServiceWireConstants.RelocationReferenceBytes
+            bytes.Length is < 1 or > (int)ServiceWireValidator.BOUNDS.relocationReferenceBytes
             || bytes.AsSpan().Contains((byte)0)
         )
             throw new ArgumentOutOfRangeException(nameof(value));

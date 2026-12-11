@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -20,18 +21,18 @@ internal static class ZLinkServiceAdmissionGuard
 {
     internal static ZLinkServiceAdmissionDecision Evaluate(
         ZLinkServiceWireCodec.AdmissionRecord? current,
-        ServiceWireConstants.Command command,
+        WireCommand command,
         ZLinkServiceWireCodec.AdmissionRecord incoming
     )
     {
         if (current is null)
-            return command == ServiceWireConstants.Command.Update
+            return command == WireCommand.Update
                 ? ZLinkServiceAdmissionDecision.Reject
                 : ZLinkServiceAdmissionDecision.Accept;
 
         var existing = current.Value;
         if (incoming.LifecycleGeneration != existing.LifecycleGeneration)
-            return command == ServiceWireConstants.Command.Update
+            return command == WireCommand.Update
                 ? ZLinkServiceAdmissionDecision.Reject
                 : ZLinkServiceAdmissionDecision.Accept;
 
@@ -41,7 +42,7 @@ internal static class ZLinkServiceAdmissionGuard
             return Equals(incoming.Descriptor, existing.Descriptor)
                 ? ZLinkServiceAdmissionDecision.Idempotent
                 : ZLinkServiceAdmissionDecision.Reject;
-        if (command != ServiceWireConstants.Command.Update)
+        if (command != WireCommand.Update)
             return ZLinkServiceAdmissionDecision.Reject;
 
         return ImmutableFieldsMatch(existing, incoming)

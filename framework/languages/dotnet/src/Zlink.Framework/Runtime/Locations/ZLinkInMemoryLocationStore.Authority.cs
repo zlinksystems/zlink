@@ -1,3 +1,4 @@
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using System.Text;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Internal;
@@ -1752,7 +1753,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
             request.CreationIntentHash.Length != 32
             || request.CreationIntentEncodedSize
                 is < 0
-                    or > (int)ServiceWireConstants.CreationIntentBytes
+                    or > (int)ServiceWireValidator.BOUNDS.creationIntentBytes
             || request.CreatingPayload.Length > (int)ServiceWireConstants.AuthorityEnvelopeBytes
             || !IsAllocationCapacityValid(request.ObjectKind, request.StableType, request.Capacity)
             || request.TargetNodeLifecycleGeneration == 0
@@ -1781,7 +1782,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
         ValidateCreationOperation(publication.Operation);
         if (
             publication.TerminalEnvelope.Length
-            > (int)ServiceWireConstants.CreationTerminalEnvelopeBytes
+            > (int)ServiceWireValidator.BOUNDS.creationTerminalEnvelopeBytes
         )
             throw new ArgumentException(
                 "The creation terminal publication does not match its reservation.",

@@ -1,4 +1,4 @@
-using System.Text;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Configuration;
@@ -10,27 +10,21 @@ namespace Zlink.Framework.Runtime.Service;
 
 internal static partial class ZLinkServiceWireCodec
 {
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-
     internal enum DecodeError
     {
         None = 0,
-        InvalidMagic,
-        UnsupportedVersion,
         UnknownCommand,
-        ForbiddenFlag,
         InvalidField,
         TruncatedField,
-        TrailingByte,
     }
 
     internal readonly record struct LivenessRecord(
-        ServiceWireConstants.Command Command,
+        WireCommand Command,
         ulong ProbeId
     );
 
     internal readonly record struct ApplicationRecord(
-        ServiceWireConstants.Command Command,
+        WireCommand Command,
         ulong Correlation,
         string? ChannelName,
         bool HasMetadata
@@ -44,7 +38,7 @@ internal static partial class ZLinkServiceWireCodec
     );
 
     internal readonly record struct StatefulRecord(
-        ServiceWireConstants.Command Command,
+        WireCommand Command,
         ulong Correlation,
         MeshOperationId OperationId,
         string SourceSpotId,
@@ -68,7 +62,7 @@ internal static partial class ZLinkServiceWireCodec
     }
 
     internal readonly record struct UserSpotOperationRecord(
-        ServiceWireConstants.Command Command,
+        WireCommand Command,
         UserSpotCreateOperation Create,
         UserSpotCloseOperation Close
     );
@@ -97,15 +91,15 @@ internal static partial class ZLinkServiceWireCodec
         Pb.RouteMeshAdmission? Descriptor
     );
 
-    internal static byte[] EncodeLiveness(ServiceWireConstants.Command command, ulong probeId)
+    internal static byte[] EncodeLiveness(WireCommand command, ulong probeId)
     {
         var wire = command switch
         {
-            ServiceWireConstants.Command.LivenessProbe => new Pb.ServiceRecord
+            WireCommand.LivenessProbe => new Pb.ServiceRecord
             {
                 LivenessProbe = new() { ProbeId = probeId },
             },
-            ServiceWireConstants.Command.LivenessAck => new Pb.ServiceRecord
+            WireCommand.LivenessAck => new Pb.ServiceRecord
             {
                 LivenessAck = new() { ProbeId = probeId },
             },
@@ -116,23 +110,10 @@ internal static partial class ZLinkServiceWireCodec
         return wire.ToByteArray();
     }
 
-    internal static bool TryDecodeLiveness(
-        ReadOnlySpan<byte> bytes, out LivenessRecord record, out DecodeError error
-    )
-    {
-        record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-            return false;
-        if (TryProjectLiveness(wire, out record))
-            return true;
-        error = DecodeError.UnknownCommand;
-        return false;
-    }
-
     internal static bool TryProjectLiveness(Pb.ServiceRecord wire, out LivenessRecord record)
     {
         var probeId = wire.LivenessProbe?.ProbeId ?? wire.LivenessAck?.ProbeId;
-        record = probeId is { } id ? new((ServiceWireConstants.Command)wire.CommandCase, id) : default;
+        record = probeId is { } id ? new(wire.CommandCase, id) : default;
         return probeId.HasValue;
     }
 
@@ -328,7 +309,7 @@ internal static partial class ZLinkServiceWireCodec
         string sourceSpotId,
         MeshOperationId operationId,
         bool request,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         long payloadBytes
     ) => EncodeInstanceSpot(
         new Pb.InstanceRouteV1
@@ -387,7 +368,7 @@ internal static partial class ZLinkServiceWireCodec
         var request = wire.OperationKind == Pb.InstanceOperationKind.Request;
         sourceNodeRid = RoutingId.From(wire.SourceNodeRid.Span);
         record = new StatefulRecord(
-            request ? ServiceWireConstants.Command.SpotRequest : ServiceWireConstants.Command.SpotSend,
+            request ? WireCommand.SpotRequest : WireCommand.SpotSend,
             wire.ReplyRoute?.ReplyRouteId ?? 0,
             wire.Operation is { } operation ? new(operation.High, operation.Low) : default,
             wire.SourceSpotId,
@@ -410,7 +391,7 @@ internal static partial class ZLinkServiceWireCodec
     {
         var target = follow.TargetSpot;
         return new StatefulRecord(
-            ServiceWireConstants.Command.SpotSend,
+            WireCommand.SpotSend,
             0,
             default,
             follow.SourceSpotId,
@@ -433,7 +414,7 @@ internal static partial class ZLinkServiceWireCodec
         string? sourceSpotId,
         string targetSpotId,
         byte previousHop,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         int payloadBytes,
         ZLinkSpotMessageFollow route
     )
@@ -452,7 +433,7 @@ internal static partial class ZLinkServiceWireCodec
                 ExpectedAuthorityOwnerGeneration = route.TargetAuthorityOwnerGeneration,
                 ExpectedOwnerLeaseGeneration = checked((ulong)route.TargetOwner.LeaseGeneration),
             },
-            Metadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata),
+            Metadata = metadata,
             PayloadDescriptor = FrameworkMultipartDescriptor(),
         };
         if (!string.IsNullOrEmpty(sourceSpotId))
@@ -465,7 +446,7 @@ internal static partial class ZLinkServiceWireCodec
 
     internal static byte[] EncodeInstanceSpotActivation(
         InstanceSpotActivationOperation operation,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         long payloadBytes
     )
     {
@@ -503,7 +484,7 @@ internal static partial class ZLinkServiceWireCodec
         MeshOperationId operationId,
         bool request,
         ulong replyRouteId,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         long payloadBytes
     )
     {
@@ -515,7 +496,7 @@ internal static partial class ZLinkServiceWireCodec
             OperationKind = request ? Pb.InstanceOperationKind.Request : Pb.InstanceOperationKind.Send,
             Operation = operationId == default ? null : new() { High = operationId.High, Low = operationId.Low },
             ReplyRoute = request ? new() { ReplyRouteId = replyRouteId } : null,
-            Metadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata),
+            Metadata = metadata,
             PayloadDescriptor = FrameworkMultipartDescriptor(),
         };
         if (!string.IsNullOrEmpty(sourceSpotId))
@@ -557,13 +538,13 @@ internal static partial class ZLinkServiceWireCodec
     }
 
     internal static byte[] EncodeRouteAdmission(
-        ServiceWireConstants.Command command,
+        WireCommand command,
         AdmissionRecord descriptor
     ) => EncodeRouteAdmission(command, descriptor.Descriptor
         ?? throw new ArgumentException("A route admission descriptor is required.", nameof(descriptor)));
 
     internal static byte[] EncodeRouteAdmission(
-        ServiceWireConstants.Command command,
+        WireCommand command,
         string meshName,
         string advertisedEndpoint,
         ulong lifecycleGeneration,
@@ -606,19 +587,19 @@ internal static partial class ZLinkServiceWireCodec
     }
 
     private static byte[] EncodeRouteAdmission(
-        ServiceWireConstants.Command command,
+        WireCommand command,
         Pb.RouteMeshAdmission descriptor
     )
     {
         var admission = new Pb.ServiceAdmission { Case1 = new() { RouteMesh = descriptor } };
         var wire = command switch
         {
-            ServiceWireConstants.Command.Hello => new Pb.ServiceRecord
+            WireCommand.Hello => new Pb.ServiceRecord
             {
                 Hello = new() { WireMajor = ServiceWireValidator.CONSTANTS.wireMajor, Admission = admission },
             },
-            ServiceWireConstants.Command.Admit => new Pb.ServiceRecord { Admit = new() { Admission = admission } },
-            ServiceWireConstants.Command.Update => new Pb.ServiceRecord { Update = new() { Admission = admission } },
+            WireCommand.Admit => new Pb.ServiceRecord { Admit = new() { Admission = admission } },
+            WireCommand.Update => new Pb.ServiceRecord { Update = new() { Admission = admission } },
             _ => throw new ArgumentOutOfRangeException(nameof(command)),
         };
         if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
@@ -628,7 +609,7 @@ internal static partial class ZLinkServiceWireCodec
 
     internal static bool TryDecodeRouteAdmission(
         ReadOnlySpan<byte> bytes,
-        out ServiceWireConstants.Command command,
+        out WireCommand command,
         out AdmissionRecord admission,
         out DecodeError error
     )
@@ -637,7 +618,7 @@ internal static partial class ZLinkServiceWireCodec
         admission = default;
         if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
             return false;
-        command = (ServiceWireConstants.Command)wire.CommandCase;
+        command = wire.CommandCase;
         if (TryProjectRouteAdmission(wire, out admission))
             return true;
         error = DecodeError.UnknownCommand;
@@ -772,29 +753,4 @@ internal static partial class ZLinkServiceWireCodec
             : DecodeError.InvalidField;
         return error == DecodeError.None;
     }
-
-    internal static byte[] EncodeText(string value)
-    {
-        var bytes = new byte[TextLength(value)];
-        WriteText(bytes, value);
-        return bytes;
-    }
-
-    private static int TextLength(string value)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(value);
-        if (value.Contains('\0'))
-            throw new ArgumentException("Text must not contain NUL.", nameof(value));
-        var count = StrictUtf8.GetByteCount(value);
-        if (count is 0 or > byte.MaxValue)
-            throw new ArgumentOutOfRangeException(nameof(value));
-        return count + 1;
-    }
-
-    private static void WriteText(Span<byte> bytes, string value)
-    {
-        bytes[0] = checked((byte)(bytes.Length - 1));
-        StrictUtf8.GetBytes(value, bytes[1..]);
-    }
-
 }

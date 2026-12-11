@@ -21,18 +21,18 @@ public sealed class ServiceWireRelocationCodecTests
         repeatedScalar[2] = 0xcd; // Delimited RelocationData size, previously 203.
         repeatedScalar[88] = 120; // Delimited FrozenRecord size, previously 118.
 
-        Assert.True(ZLinkServiceWireCodec.TryDecodeRelocationData(
+        Assert.True(ServiceWireIngressTestDecoders.TryDecodeRelocationData(
             [frames[0], frames[1]], out var canonical, out _
         ));
-        Assert.True(ZLinkServiceWireCodec.TryDecodeRelocationData(
+        Assert.True(ServiceWireIngressTestDecoders.TryDecodeRelocationData(
             [repeatedScalar, frames[1]], out var received, out _
         ));
         Assert.Equal(canonical.FrozenRecord.Head, received.FrozenRecord.Head);
-        Assert.Equal(repeatedScalar[89..], received.FrozenRecord.Encoded.ToArray());
+        Assert.Equal(repeatedScalar[89..], received.FrozenRecord.ReceivedBytes!.Value.ToArray());
         // CRC-32C constants were calculated from the two wire bodies using
         // the reflected Castagnoli polynomial and no Framework codec.
-        Assert.Equal(0x1b9eec58U, ZLinkRelocationBoundaryBatch.ComputeChecksum([canonical.FrozenRecord.Encoded]));
-        Assert.Equal(0xbac58ba6U, ZLinkRelocationBoundaryBatch.ComputeChecksum([received.FrozenRecord.Encoded]));
+        Assert.Equal(0x1b9eec58U, ZLinkRelocationBoundaryBatch.ComputeChecksum([canonical.FrozenRecord.ReceivedBytes!.Value]));
+        Assert.Equal(0xbac58ba6U, ZLinkRelocationBoundaryBatch.ComputeChecksum([received.FrozenRecord.ReceivedBytes!.Value]));
     }
 
     [Fact]
@@ -83,7 +83,7 @@ public sealed class ServiceWireRelocationCodecTests
         var wire = Pb.ServiceRecord.Parser.ParseFrom(encoded);
         Assert.Equal(deadline, wire.RelocationPrepare.DeadlineUnixMs);
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeRelocationPrepare(encoded, out var decoded, out _)
+            ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(encoded, out var decoded, out _)
         );
         Assert.Equal(record, decoded);
         foreach (var invalidDeadline in new[] { 0UL, ulong.MaxValue })
@@ -95,7 +95,7 @@ public sealed class ServiceWireRelocationCodecTests
             var invalid = wire.ToByteArray();
             Assert.Equal(invalidDeadline, Pb.ServiceRecord.Parser.ParseFrom(invalid).RelocationPrepare.DeadlineUnixMs);
             Assert.False(
-                ZLinkServiceWireCodec.TryDecodeRelocationPrepare(invalid, out _, out var error)
+                ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(invalid, out _, out var error)
             );
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, error);
         }
@@ -120,7 +120,7 @@ public sealed class ServiceWireRelocationCodecTests
                 2
             ),
             ZLinkServiceWireCodec.EncodeRelocationReady,
-            ZLinkServiceWireCodec.TryDecodeRelocationReady
+            ServiceWireIngressTestDecoders.TryDecodeRelocationReady
         );
 
         var data = AssertRelocationDataGolden("relocationDataPostCaptureIngress");
@@ -139,28 +139,31 @@ public sealed class ServiceWireRelocationCodecTests
             1,
             objectRecord,
             2,
-            ZLinkRelocationBoundaryBatch.ComputeChecksum([data.FrozenRecord.Encoded, second.FrozenRecord.Encoded])
+            0x4E0E20D7U
         );
+        Assert.Equal(0x4E0E20D7U, ZLinkRelocationBoundaryBatch.ComputeChecksum([
+            data.FrozenRecord.ReceivedBytes!.Value, second.FrozenRecord.ReceivedBytes!.Value,
+        ]));
         Assert.Equal(goldenCutover, ZLinkServiceWireCodec.EncodeRelocationCutover(expectedCutover));
-        Assert.True(ZLinkServiceWireCodec.TryDecodeRelocationCutover(goldenCutover, out var cutover, out var cutoverError));
+        Assert.True(ServiceWireIngressTestDecoders.TryDecodeRelocationCutover(goldenCutover, out var cutover, out var cutoverError));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, cutoverError);
         Assert.Equal(expectedCutover, cutover);
         Assert.Equal(goldenCutover, ZLinkServiceWireCodec.EncodeRelocationCutover(cutover));
         Assert.NotEqual(
             cutover.BoundaryChecksumCrc32c,
-            ZLinkRelocationBoundaryBatch.ComputeChecksum([second.FrozenRecord.Encoded, data.FrozenRecord.Encoded])
+            ZLinkRelocationBoundaryBatch.ComputeChecksum([second.FrozenRecord.ReceivedBytes!.Value, data.FrozenRecord.ReceivedBytes!.Value])
         );
-        Assert.False(ZLinkServiceWireCodec.TryDecodeRelocationCutover(goldenCutover[..^1], out _, out var truncatedCutover));
+        Assert.False(ServiceWireIngressTestDecoders.TryDecodeRelocationCutover(goldenCutover[..^1], out _, out var truncatedCutover));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, truncatedCutover);
-        Assert.False(ZLinkServiceWireCodec.TryDecodeRelocationCutover([.. goldenCutover, 0], out _, out var trailingCutover));
+        Assert.False(ServiceWireIngressTestDecoders.TryDecodeRelocationCutover([.. goldenCutover, 0], out _, out var trailingCutover));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailingCutover);
         var invalidCutover = Pb.ServiceRecord.Parser.ParseFrom(goldenCutover);
         invalidCutover.RelocationCutover.ClearBoundaryRecordCount();
-        Assert.False(ZLinkServiceWireCodec.TryDecodeRelocationCutover(invalidCutover.ToByteArray(), out _, out var missingCount));
+        Assert.False(ServiceWireIngressTestDecoders.TryDecodeRelocationCutover(invalidCutover.ToByteArray(), out _, out var missingCount));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, missingCount);
         using (var cutoverHead = Message.From(goldenCutover))
         using (var unexpected = Message.From(new byte[] { 1 }))
-            Assert.False(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([cutoverHead, unexpected], out _));
+            Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([cutoverHead, unexpected], out _));
 
         var goldenPrepare = ReadRelocationControlV2("canonical", "relocationPrepareRestore")[0];
         var expected = new ZLinkServiceWireCodec.RelocationPrepareRecord(
@@ -179,22 +182,22 @@ public sealed class ServiceWireRelocationCodecTests
             Pb.ServiceRecord.Parser.ParseFrom(goldenPrepare).RelocationPrepare.DeadlineUnixMs
         );
         Assert.Equal(goldenPrepare, ZLinkServiceWireCodec.EncodeRelocationPrepare(expected));
-        Assert.True(ZLinkServiceWireCodec.TryDecodeRelocationPrepare(goldenPrepare, out var decoded, out var error));
+        Assert.True(ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(goldenPrepare, out var decoded, out var error));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
         Assert.Equal(expected, decoded);
-        Assert.False(ZLinkServiceWireCodec.TryDecodeRelocationPrepare(
+        Assert.False(ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(
             ReadRelocationControlGolden("relocationPrepareRestore"), out _, out _
         ));
-        Assert.False(ZLinkServiceWireCodec.TryDecodeRelocationPrepare(goldenPrepare[..^1], out _, out var truncated));
+        Assert.False(ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(goldenPrepare[..^1], out _, out var truncated));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, truncated);
-        Assert.False(ZLinkServiceWireCodec.TryDecodeRelocationPrepare([.. goldenPrepare, 0], out _, out _));
+        Assert.False(ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare([.. goldenPrepare, 0], out _, out _));
 
         var withFrame = ReadRelocationControlV2("reject", "relocationPrepareWithFrame");
         using var head = Message.From(withFrame[0]);
         using var payload = Message.From(withFrame[1]);
-        Assert.True(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([head], out var command));
-        Assert.Equal(ServiceWireConstants.Command.RelocationPrepare, command);
-        Assert.False(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([head, payload], out _));
+        Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([head], out var command));
+        Assert.Equal(Pb.ServiceRecord.CommandOneofCase.RelocationPrepare, command.CommandCase);
+        Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([head, payload], out _));
     }
 
     [Fact]
@@ -214,7 +217,7 @@ public sealed class ServiceWireRelocationCodecTests
         {
             var golden = ReadRelocationControlV2("canonical", name)[0];
             Assert.True(
-                ZLinkServiceWireCodec.TryDecodeRelocationState(
+                ServiceWireIngressTestDecoders.TryDecodeRelocationState(
                     golden,
                     out var decoded,
                     out var error
@@ -231,7 +234,7 @@ public sealed class ServiceWireRelocationCodecTests
             Assert.Equal(firstByte, decoded.ChunkData.Span[0]);
             Assert.Equal(golden, ZLinkServiceWireCodec.EncodeRelocationState(decoded));
             Assert.False(
-                ZLinkServiceWireCodec.TryDecodeRelocationState(
+                ServiceWireIngressTestDecoders.TryDecodeRelocationState(
                     golden[..^1],
                     out _,
                     out var truncated
@@ -239,7 +242,7 @@ public sealed class ServiceWireRelocationCodecTests
             );
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, truncated);
             Assert.False(
-                ZLinkServiceWireCodec.TryDecodeRelocationState(
+                ServiceWireIngressTestDecoders.TryDecodeRelocationState(
                     [.. golden, 0],
                     out _,
                     out var trailing
@@ -265,7 +268,7 @@ public sealed class ServiceWireRelocationCodecTests
         {
             var malformed = ReadRelocationControlV2("reject", name)[0];
             Assert.False(
-                ZLinkServiceWireCodec.TryDecodeRelocationState(malformed, out _, out var error)
+                ServiceWireIngressTestDecoders.TryDecodeRelocationState(malformed, out _, out var error)
             );
             Assert.Equal(expected, error);
         }
@@ -281,10 +284,10 @@ public sealed class ServiceWireRelocationCodecTests
         );
         using var head = Message.From(encoded);
         using var extra = Message.From(new byte[] { 1 });
-        Assert.True(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([head], out var command));
-        Assert.Equal(ServiceWireConstants.Command.RelocationState, command);
-        Assert.False(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([head, extra], out _));
-        Assert.True(ZLinkServiceWireCodec.TryDecodeRelocationState(encoded, out var decoded, out _));
+        Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([head], out var command));
+        Assert.Equal(Pb.ServiceRecord.CommandOneofCase.RelocationState, command.CommandCase);
+        Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([head, extra], out _));
+        Assert.True(ServiceWireIngressTestDecoders.TryDecodeRelocationState(encoded, out var decoded, out _));
         Assert.True(chunk.AsSpan().SequenceEqual(decoded.ChunkData.Span));
     }
 
@@ -305,14 +308,14 @@ public sealed class ServiceWireRelocationCodecTests
         Assert.Equal(ReadRelocationControlV2("canonical", "relocationFailed")[0], encoded);
         Assert.Equal(Pb.ServiceRecord.CommandOneofCase.RelocationFailed, Pb.ServiceRecord.Parser.ParseFrom(encoded).CommandCase);
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeRelocationFailed(encoded, out var decoded, out var error)
+            ServiceWireIngressTestDecoders.TryDecodeRelocationFailed(encoded, out var decoded, out var error)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
         Assert.Equal(record, decoded);
         var invalidFailure = Pb.ServiceRecord.Parser.ParseFrom(encoded);
         invalidFailure.RelocationFailed.FailureCode = (Pb.FrameworkErrorCode)0;
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeRelocationFailed(invalidFailure.ToByteArray(), out _, out var invalid)
+            ServiceWireIngressTestDecoders.TryDecodeRelocationFailed(invalidFailure.ToByteArray(), out _, out var invalid)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, invalid);
     }
@@ -419,7 +422,7 @@ public sealed class ServiceWireRelocationCodecTests
                 output.WriteMessage(ready);
             }
             Assert.False(
-                ZLinkServiceWireCodec.TryDecodeRelocationReady(frame.ToArray(), out _, out var error)
+                ServiceWireIngressTestDecoders.TryDecodeRelocationReady(frame.ToArray(), out _, out var error)
             );
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.UnknownCommand, error);
         }
@@ -466,7 +469,7 @@ public sealed class ServiceWireRelocationCodecTests
 
         var encoded = ZLinkServiceWireCodec.EncodeRelocationPrepare(prepare);
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeRelocationPrepare(
+            ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(
                 encoded,
                 out var decoded,
                 out var error
@@ -561,7 +564,7 @@ public sealed class ServiceWireRelocationCodecTests
         var encoded = ZLinkServiceWireCodec.EncodeReplyRelayAck(expected);
         Assert.Equal(ReadReplyRelayGolden("replyRelayAlreadyTerminalAck"), encoded);
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeReplyRelayAck(encoded, out var actual, out var error)
+            ServiceWireIngressTestDecoders.TryDecodeReplyRelayAck(encoded, out var actual, out var error)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
         Assert.Equal(expected, actual);
@@ -569,7 +572,7 @@ public sealed class ServiceWireRelocationCodecTests
         var invalid = Pb.ServiceRecord.Parser.ParseFrom(encoded);
         invalid.ReplyRelayAck.Status = (Pb.ReplyRelayAckStatus)0;
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeReplyRelayAck(invalid.ToByteArray(), out _, out var invalidStatus)
+            ServiceWireIngressTestDecoders.TryDecodeReplyRelayAck(invalid.ToByteArray(), out _, out var invalidStatus)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, invalidStatus);
     }
@@ -604,24 +607,24 @@ public sealed class ServiceWireRelocationCodecTests
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, senderError);
         using var head = Message.From(encoded);
         using var unexpected = Message.From(new byte[] { 1 });
-        Assert.False(ZLinkManagedMeshNode.IsAllowedInfrastructureControl([head, unexpected], out _));
+        Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([head, unexpected], out _));
     }
 
     private static ZLinkServiceWireCodec.RelocationDataRecord AssertRelocationDataGolden(string name)
     {
         var frames = ReadRelocationControlV2("canonical", name);
-        Assert.True(ZLinkServiceWireCodec.TryDecodeRelocationData([frames[0], frames[1]], out var decoded, out var error));
+        Assert.True(ServiceWireIngressTestDecoders.TryDecodeRelocationData([frames[0], frames[1]], out var decoded, out var error));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
         var encoded = ZLinkServiceWireCodec.EncodeRelocationData(decoded);
         Assert.Equal(2, encoded.Count);
         Assert.Equal(frames[0], encoded[0].ToArray());
         Assert.Equal(frames[1], encoded[1].ToArray());
-        Assert.False(ZLinkServiceWireCodec.TryDecodeRelocationData([frames[0][..^1], frames[1]], out _, out var truncated));
+        Assert.False(ServiceWireIngressTestDecoders.TryDecodeRelocationData([frames[0][..^1], frames[1]], out _, out var truncated));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, truncated);
         byte[] withTrailingByte = [.. frames[0], 0];
-        Assert.False(ZLinkServiceWireCodec.TryDecodeRelocationData([withTrailingByte, frames[1]], out _, out var trailing));
+        Assert.False(ServiceWireIngressTestDecoders.TryDecodeRelocationData([withTrailingByte, frames[1]], out _, out var trailing));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailing);
-        Assert.False(ZLinkServiceWireCodec.TryDecodeRelocationData([frames[0]], out _, out var missingFrame));
+        Assert.False(ServiceWireIngressTestDecoders.TryDecodeRelocationData([frames[0]], out _, out var missingFrame));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, missingFrame);
         return decoded;
     }

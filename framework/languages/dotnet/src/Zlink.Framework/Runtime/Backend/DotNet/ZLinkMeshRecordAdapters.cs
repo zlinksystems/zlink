@@ -227,7 +227,11 @@ internal static class ZLinkMeshRecordAdapters
             DeadlineUnixMs: NormalizeDeadline(record.DeadlineUnixMs),
             IsBoundSessionRoute: boundSession is not null,
             BoundSession: boundSession
-        );
+        )
+        {
+            WireMetadata = record.ApplicationMetadata
+                ?? packet?.ActorSend?.Metadata ?? packet?.ActorRequest?.Metadata,
+        };
         var parts = new ZLinkBackendActorPart[partCount];
         var messages = batch.TakeMessage(index);
         for (var i = 0; i < parts.Length; i++)
@@ -242,8 +246,7 @@ internal static class ZLinkMeshRecordAdapters
                 RouteContext: routeContext,
                 SourceNodeGeneration: record.SourceBindingGeneration,
                 RequestSource: requestSource,
-                DirectReply: i == 0 ? directReply : null,
-                ApplicationMetadata: record.ApplicationMetadata ?? ReadOnlyMemory<byte>.Empty
+                DirectReply: i == 0 ? directReply : null
             );
         return parts;
     }

@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Execution;
@@ -332,7 +333,7 @@ internal sealed class ZLinkSessionActorBindingTable
 
     private sealed record CanonicalSealResult(
         ZLinkServiceWireCodec.SessionRelocationSealRecord Request,
-        ServiceWirePilotCodec.SessionSealResult Result,
+        Pb.SessionSealResult Result,
         TimeSpan? ExpiresAt = null,
         bool Closed = false
     )
@@ -1173,7 +1174,7 @@ internal sealed class ZLinkSessionActorBindingTable
         var prepared = await _lane
             .RunAsync(() => PrepareCanonicalRouteSeal(request))
             .ConfigureAwait(false);
-        if (prepared.Reply is { SealResult: ServiceWirePilotCodec.SessionSealResult.Sealed })
+        if (prepared.Reply is { SealResult: Pb.SessionSealResult.Sealed })
             onSealInstalled?.Invoke();
         if (prepared.Complete)
             return prepared.Reply;
@@ -1229,7 +1230,7 @@ internal sealed class ZLinkSessionActorBindingTable
                 );
                 return (true, null, null);
             }
-            if (recorded.Result == ServiceWirePilotCodec.SessionSealResult.BindingAbsent)
+            if (recorded.Result == Pb.SessionSealResult.BindingAbsent)
                 return (true, recorded.Reply, null);
             if (
                 TryGetCurrentEntry(
@@ -1251,7 +1252,7 @@ internal sealed class ZLinkSessionActorBindingTable
         {
             reply = reply with
             {
-                SealResult = ServiceWirePilotCodec.SessionSealResult.BindingAbsent,
+                SealResult = Pb.SessionSealResult.BindingAbsent,
             };
             _canonicalSealResults.Add(
                 resultKey,
@@ -1306,7 +1307,7 @@ internal sealed class ZLinkSessionActorBindingTable
                         new(request.RelocationId, request.Actor.ActorId),
                         out var result
                     )
-                    && result.Result == ServiceWirePilotCodec.SessionSealResult.BindingAbsent
+                    && result.Result == Pb.SessionSealResult.BindingAbsent
                 )
                 {
                     LogLateSessionControl(

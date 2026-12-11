@@ -1417,9 +1417,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
             Assert.Equal(RoutingId.From("target-node"), node.LastNodeSendTarget);
             Assert.Equal(SendFlags.None, node.LastNodeSendFlags);
-            Assert.True(
-                ZLinkMeshMetadataCodec.TryDecode(node.LastNodeSendMetadata, out var metadata)
-            );
+            Assert.NotNull(node.LastNodeSendMetadata);
+            var metadata = ZLinkMeshMetadataCodec.ProjectWireMetadata(node.LastNodeSendMetadata);
             Assert.Equal("last", metadata.Find("trace-id"));
         }
         finally
@@ -1455,9 +1454,8 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal("request captured", failure.Message);
             Assert.Equal(RoutingId.From("target-node"), node.LastNodeRequestTarget);
             Assert.Equal(SendFlags.None, node.LastNodeRequestFlags);
-            Assert.True(
-                ZLinkMeshMetadataCodec.TryDecode(node.LastNodeRequestMetadata, out var metadata)
-            );
+            Assert.NotNull(node.LastNodeRequestMetadata);
+            var metadata = ZLinkMeshMetadataCodec.ProjectWireMetadata(node.LastNodeRequestMetadata);
             Assert.Equal("request", metadata.Find("trace-id"));
         }
         finally
@@ -15689,7 +15687,7 @@ public sealed partial class EntrySpotActorDispatchTests
             SendFlags flags,
             TimeSpan timeout,
             CancellationToken cancellationToken,
-            ReadOnlyMemory<byte> metadata = default,
+            Pb.MetadataFrame? metadata = default,
             ZLinkRequestAdmission? requestAdmission = null
         ) =>
             ChannelRequestSubmissionHandler?.Invoke(parts)
@@ -15703,7 +15701,7 @@ public sealed partial class EntrySpotActorDispatchTests
             ZLinkBackendRequestCallback callback,
             SendFlags flags,
             TimeSpan? timeout,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         ) => false;
 
         public bool RequestToChannel(
@@ -15712,21 +15710,21 @@ public sealed partial class EntrySpotActorDispatchTests
             ZLinkBackendRequestCallback callback,
             SendFlags flags,
             TimeSpan? timeout,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         ) => false;
 
         public SubmitResult SendToChannel(
             string channelName,
             Message message,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         ) => SubmitResult.Backpressured;
 
         public SubmitResult SendToChannel(
             string channelName,
             IReadOnlyList<Message> parts,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         ) => SubmitResult.Backpressured;
 
         public void Publish(
@@ -15734,7 +15732,7 @@ public sealed partial class EntrySpotActorDispatchTests
             string topic,
             Message message,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             _ = topic;
@@ -15748,7 +15746,7 @@ public sealed partial class EntrySpotActorDispatchTests
             string topic,
             IReadOnlyList<Message> parts,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             _ = topic;
@@ -15763,7 +15761,7 @@ public sealed partial class EntrySpotActorDispatchTests
             ulong spotGeneration,
             Message message,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             SpotSends.Add((targetRid, targetSpotId, spotGeneration));
@@ -15776,7 +15774,7 @@ public sealed partial class EntrySpotActorDispatchTests
             ulong spotGeneration,
             IReadOnlyList<Message> parts,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             SpotSends.Add((targetRid, targetSpotId, spotGeneration));
@@ -15790,7 +15788,7 @@ public sealed partial class EntrySpotActorDispatchTests
             IReadOnlyList<Message> parts,
             SendFlags flags,
             CancellationToken cancellationToken,
-            ReadOnlyMemory<byte> metadata = default,
+            Pb.MetadataFrame? metadata = default,
             Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
                 null
         )
@@ -15820,7 +15818,7 @@ public sealed partial class EntrySpotActorDispatchTests
             SendFlags flags,
             TimeSpan timeout,
             CancellationToken cancellationToken,
-            ReadOnlyMemory<byte> metadata = default,
+            Pb.MetadataFrame? metadata = default,
             Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
                 null,
             Zlink.Framework.Runtime.Messaging.ZLinkRequestAdmission? requestAdmission = null
@@ -15861,7 +15859,7 @@ public sealed partial class EntrySpotActorDispatchTests
             ZLinkBackendRequestCallback callback,
             SendFlags flags,
             TimeSpan? timeout,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             if (SpotRequestHandler is null)
@@ -15882,7 +15880,7 @@ public sealed partial class EntrySpotActorDispatchTests
             ZLinkBackendRequestCallback callback,
             SendFlags flags,
             TimeSpan? timeout,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             if (SpotRequestHandler is null)
@@ -16418,7 +16416,7 @@ public sealed partial class EntrySpotActorDispatchTests
 
         public SendFlags LastNodeSendFlags { get; private set; }
 
-        public byte[] LastNodeSendMetadata { get; private set; } = [];
+        public Pb.MetadataFrame? LastNodeSendMetadata { get; private set; }
 
         public IReadOnlyList<byte[]> LastNodeSendParts { get; private set; } = [];
 
@@ -16442,7 +16440,7 @@ public sealed partial class EntrySpotActorDispatchTests
 
         public SendFlags LastNodeRequestFlags { get; private set; }
 
-        public byte[] LastNodeRequestMetadata { get; private set; } = [];
+        public Pb.MetadataFrame? LastNodeRequestMetadata { get; private set; }
 
         public Func<
             IReadOnlyList<Message>,
@@ -17123,13 +17121,13 @@ public sealed partial class EntrySpotActorDispatchTests
             RoutingId targetNodeRid,
             IReadOnlyList<Message> parts,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata,
+            Pb.MetadataFrame? metadata,
             Action<Exception>? failureObserver = null
         )
         {
             LastNodeSendTarget = targetNodeRid;
             LastNodeSendFlags = flags;
-            LastNodeSendMetadata = metadata.ToArray();
+            LastNodeSendMetadata = metadata;
             var copied = CopyParts(parts);
             LastNodeSendParts = copied;
             if (OnNodeSendAttemptCountPublished is { } onNodeSendAttemptCountPublished)
@@ -17151,7 +17149,7 @@ public sealed partial class EntrySpotActorDispatchTests
             IReadOnlyList<Message> parts,
             SendFlags flags,
             CancellationToken cancellationToken,
-            ReadOnlyMemory<byte> metadata = default
+            Pb.MetadataFrame? metadata = default
         )
         {
             NodeSendAsyncCalls++;
@@ -17179,7 +17177,7 @@ public sealed partial class EntrySpotActorDispatchTests
             ZLinkBackendRequestCallback callback,
             SendFlags flags,
             TimeSpan timeout,
-            ReadOnlyMemory<byte> metadata = default
+            Pb.MetadataFrame? metadata = default
         )
         {
             NodeRequestAttempts++;
@@ -17188,7 +17186,7 @@ public sealed partial class EntrySpotActorDispatchTests
             _ = callback;
             LastNodeRequestFlags = flags;
             _ = timeout;
-            LastNodeRequestMetadata = metadata.ToArray();
+            LastNodeRequestMetadata = metadata;
             throw NodeRequestFailure
                 ?? new NotSupportedException(
                     "No node request result was configured for this test."
@@ -17219,7 +17217,7 @@ public sealed partial class EntrySpotActorDispatchTests
             CancellationToken cancellationToken,
             Func<ZLinkBackendRouteReceived, TReply> decodeReply,
             Func<Exception?, Exception?> receive,
-            ReadOnlyMemory<byte> metadata = default,
+            Pb.MetadataFrame? metadata = default,
             Zlink.Framework.Runtime.Messaging.ZLinkRequestAdmission? requestAdmission = null
         )
         {
@@ -17233,7 +17231,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 _ = parts;
                 LastNodeRequestFlags = flags;
                 _ = timeout;
-                LastNodeRequestMetadata = metadata.ToArray();
+                LastNodeRequestMetadata = metadata;
                 var received = NodeRequestHandler is { } handler
                     ? await handler(parts, timeout).ConfigureAwait(false)
                     : throw NodeRequestFailure

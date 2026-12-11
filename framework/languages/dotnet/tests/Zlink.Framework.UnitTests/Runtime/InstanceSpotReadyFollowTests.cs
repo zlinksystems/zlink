@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Diagnostics;
 using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
@@ -427,18 +428,17 @@ public sealed class InstanceSpotReadyFollowTests
         );
         var invalidHop = wireValue is 0 or 9;
         var reservedCommand = wireValue >= 56;
-        var codecContext = ServiceWireCodec.DecodeContext.Empty;
-        var metadata = ServiceWireCodec.EncodeMetadataFrame(
-            new ServiceWireCodec.MetadataFrame([new(new("test"), new("follow"))]),
-            codecContext
-        );
+        var metadata = new Pb.MetadataFrame
+        {
+            Items = { new Pb.MetadataEntry { Key = "test", Value = "follow" } },
+        };
         var record = CreateFollow(
             original,
             19,
             snapshot,
             invalidHop || reservedCommand ? (byte)1 : wireValue
         );
-        record.InstanceSpotFollow.Metadata = ZLinkInstanceActivationRecoveryCodec.ToWireMetadata(metadata);
+        record.InstanceSpotFollow.Metadata = metadata;
         using var body = Message.From(new byte[] { 42 });
         var payloadBytes = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([body]);
         var validationContext = new ValidatorContext { FrameCount = 2, PayloadBytes = payloadBytes.Length };
@@ -583,7 +583,7 @@ public sealed class InstanceSpotReadyFollowTests
         var advertised = $"inproc://follow-forwarder-{id}";
         using var hello = Message.From(
             ZLinkServiceWireCodec.EncodeRouteAdmission(
-                ServiceWireConstants.Command.Hello,
+                WireCommand.Hello,
                 mesh,
                 advertised,
                 lifecycleGeneration: 11,

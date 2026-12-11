@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
@@ -162,9 +163,9 @@ public sealed partial class SessionActorCoordinatorTests
             );
             var bytes = ZLinkServiceWireCodec.EncodeSessionRelocationSealed(response!.Value);
             Assert.True(
-                ZLinkServiceWireCodec.TryDecodeSessionRelocationSealed(bytes, out var decoded, out _)
+                ServiceWireIngressTestDecoders.TryDecodeSessionRelocationSealed(bytes, out var decoded, out _)
             );
-            Assert.Equal(ServiceWirePilotCodec.SessionSealResult.BindingAbsent, decoded.SealResult);
+            Assert.Equal(Pb.SessionSealResult.BindingAbsent, decoded.SealResult);
         }
         finally
         {
@@ -190,7 +191,7 @@ public sealed partial class SessionActorCoordinatorTests
         var context = CreateSessionContext(runtime, "absent-current");
         var seal = BindingAbsentSeal("absent-actor", context);
         var absent = (await table.SealCanonicalRouteAsync(seal, CancellationToken.None))!.Value;
-        Assert.Equal(ServiceWirePilotCodec.SessionSealResult.BindingAbsent, absent.SealResult);
+        Assert.Equal(Pb.SessionSealResult.BindingAbsent, absent.SealResult);
         Assert.Equal(0, time.ActiveTimerCount);
         await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await table.SealCanonicalRouteAsync(
@@ -210,7 +211,7 @@ public sealed partial class SessionActorCoordinatorTests
         var otherResult = (
             await table.SealCanonicalRouteAsync(other, CancellationToken.None)
         )!.Value;
-        Assert.Equal(ServiceWirePilotCodec.SessionSealResult.Sealed, otherResult.SealResult);
+        Assert.Equal(Pb.SessionSealResult.Sealed, otherResult.SealResult);
         Assert.Equal(1, time.ActiveTimerCount);
         await BindSealParticipantAsync(
             table,
@@ -328,7 +329,7 @@ public sealed partial class SessionActorCoordinatorTests
         Assert.True(await table.RouteCanonicalAsync(BindingAbsentAbort(next), default));
         await table.UnbindAsync("closed-actor", binding.Context, binding.BindingToken);
         var absent = (await table.SealCanonicalRouteAsync(next, CancellationToken.None))!.Value;
-        Assert.Equal(ServiceWirePilotCodec.SessionSealResult.BindingAbsent, absent.SealResult);
+        Assert.Equal(Pb.SessionSealResult.BindingAbsent, absent.SealResult);
         await table.ResetGenerationAsync();
     }
 

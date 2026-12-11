@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Google.Protobuf;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Diagnostics;
@@ -142,25 +143,25 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         await using var fixture = await WireAdmissionFixture.CreateAsync();
         var request = fixture.CreateRequest();
         var correlation = request.Correlation;
-        Pb.ServiceRecord invalid = (ServiceWireConstants.Command)command switch
+        Pb.ServiceRecord invalid = (WireCommand)command switch
         {
-            ServiceWireConstants.Command.NodeRequest => new()
+            WireCommand.NodeRequest => new()
             {
                 NodeRequest = new() { Correlation = correlation },
             },
-            ServiceWireConstants.Command.ChannelRequest => new()
+            WireCommand.ChannelRequest => new()
             {
                 ChannelRequest = new() { Correlation = correlation },
             },
-            ServiceWireConstants.Command.SpotRequest => new()
+            WireCommand.SpotRequest => new()
             {
                 SpotRequest = new() { Correlation = correlation },
             },
-            ServiceWireConstants.Command.ActorRequest => new()
+            WireCommand.ActorRequest => new()
             {
                 ActorRequest = new() { Correlation = correlation },
             },
-            ServiceWireConstants.Command.ActorJoin => new()
+            WireCommand.ActorJoin => new()
             {
                 ActorJoin = new() { Correlation = correlation },
             },
@@ -507,16 +508,16 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 // Transport liveness §3: a raw admitted peer answers the first probe.
                 using var probe = await ReceiveAsync(source);
                 Assert.True(
-                    ZLinkServiceWireCodec.TryDecodeLiveness(
+                    ServiceWireIngressTestDecoders.TryDecodeLiveness(
                         Assert.Single(probe.Parts).AsReadOnlyMemory().Span,
                         out var liveness,
                         out _
                     )
                 );
-                Assert.Equal(ServiceWireConstants.Command.LivenessProbe, liveness.Command);
+                Assert.Equal(WireCommand.LivenessProbe, liveness.Command);
                 using var ack = Message.From(
                     ZLinkServiceWireCodec.EncodeLiveness(
-                        ServiceWireConstants.Command.LivenessAck,
+                        WireCommand.LivenessAck,
                         liveness.ProbeId
                     )
                 );
@@ -663,7 +664,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 try
                 {
                     var helloBytes = ZLinkServiceWireCodec.EncodeRouteAdmission(
-                        ServiceWireConstants.Command.Hello,
+                        WireCommand.Hello,
                         meshName,
                         sourceEndpoint,
                         lifecycleGeneration: 1,

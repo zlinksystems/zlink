@@ -33,7 +33,7 @@ internal static partial class ZLinkRelocationTreeStore
     private const int StreamBufferBytes = 1024 * 1024;
     internal const int ChunkBytes = (int)ZLinkServiceWireCodec.RelocationChunkBytesBound;
     internal const int MaxChunks = (int)ZLinkServiceWireCodec.RelocationChunkCountBound;
-    internal const ulong MaxLogicalBytes = ServiceWireConstants.RelocationLogicalBytes;
+    internal const ulong MaxLogicalBytes = (ulong)ChunkBytes * MaxChunks;
 
     // Component concurrency and its encoded byte budget stay private so
     // applications and providers do not need to coordinate I/O scheduling.
@@ -235,18 +235,25 @@ internal static partial class ZLinkRelocationTreeStore
         {
             var entry = manifest.Chunks[0];
             var chunk = await ReadChunkAsync(store, entry, cancellationToken).ConfigureAwait(false);
-            if (entry.ChecksumCrc32c != manifest.LogicalChecksumCrc32c)
+            if (ZLinkRelocationEnvelopeCodec.IsVersionedEnvelope(chunk.Data.Span)
+                && entry.ChecksumCrc32c != manifest.LogicalChecksumCrc32c)
                 throw DataLost("Relocation logical stream checksum is invalid.");
-            return CreateReadResult(
-                manifest,
-                ZLinkRelocationEnvelopeCodec.DecodeOwned(chunk.Data, manifest.InventoryDigest)
-            );
+            try
+            {
+                return CreateReadResult(manifest, ZLinkRelocationEnvelopeCodec.DecodeOwned(
+                    chunk.Data, manifest.InventoryDigest, (manifest.LogicalLength, manifest.LogicalChecksumCrc32c)));
+            }
+            catch (Exception error) when (error is InvalidDataException or EndOfStreamException or OverflowException)
+            {
+                throw DataLost("Relocation logical stream is malformed.", error);
+            }
         }
 
         var path = Path.GetTempFileName();
         try
         {
             var crcState = uint.MaxValue;
+            var versioned = false;
             ulong length = 0;
             await using (
                 var output = new FileStream(
@@ -276,7 +283,10 @@ internal static partial class ZLinkRelocationTreeStore
                         var chunk = batch[index];
                         if (chunk.Order != manifest.Chunks[firstIndex + index].Order)
                             throw DataLost("Relocation chunk completion order is invalid.");
-                        ZLinkCrc32C.Append(ref crcState, chunk.Data.Span);
+                        if (firstIndex == 0 && index == 0)
+                            versioned = ZLinkRelocationEnvelopeCodec.IsVersionedEnvelope(chunk.Data.Span);
+                        if (versioned)
+                            ZLinkCrc32C.Append(ref crcState, chunk.Data.Span);
                         length = checked(length + (uint)chunk.Data.Length);
                         await output
                             .WriteAsync(chunk.Data, cancellationToken)
@@ -286,7 +296,7 @@ internal static partial class ZLinkRelocationTreeStore
                 }
                 await output.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
-            if (length != manifest.LogicalLength || ~crcState != manifest.LogicalChecksumCrc32c)
+            if (versioned && (length != manifest.LogicalLength || ~crcState != manifest.LogicalChecksumCrc32c))
                 throw DataLost("Relocation logical stream checksum is invalid.");
 
             ZLinkRelocationEnvelope envelope;
@@ -300,8 +310,12 @@ internal static partial class ZLinkRelocationTreeStore
                     FileOptions.SequentialScan
                 )
             )
-                envelope = ZLinkRelocationEnvelopeCodec.Decode(input, manifest.InventoryDigest);
+                envelope = ZLinkRelocationEnvelopeCodec.Decode(input, manifest.InventoryDigest, (manifest.LogicalLength, manifest.LogicalChecksumCrc32c));
             return CreateReadResult(manifest, envelope);
+        }
+        catch (Exception error) when (error is InvalidDataException or EndOfStreamException or OverflowException)
+        {
+            throw DataLost("Relocation logical stream is malformed.", error);
         }
         finally
         {

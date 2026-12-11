@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -8,7 +9,7 @@ namespace Zlink.Framework.Runtime.Actors;
 
 internal static class ZLinkActorRemoteJoinRecoveryCodec
 {
-    internal static byte[] Encode(ZLinkActorRelocationRecoveryRecord value)
+    internal static ZLinkServiceWireCodec.FrozenRecord Create(ZLinkActorRelocationRecoveryRecord value)
     {
         ArgumentNullException.ThrowIfNull(value);
         var request = value.Request;
@@ -74,16 +75,7 @@ internal static class ZLinkActorRemoteJoinRecoveryCodec
         };
         if (value.ReplyContentType is { } replyContentType)
             attachment.ReplyContentType = replyContentType;
-        var payload = attachment.ToByteArray();
-        var header = new Pb.RelocationRecordHeader
-        {
-            PayloadLength = (ulong)payload.Length,
-            SavedWork = new() { ParticipantId = 1, Order = 1, Record = record },
-        };
-        Validate(header, payload);
-        using var output = new MemoryStream();
-        ZLinkRelocationEnvelopeCodec.WriteStreamRecord(output, header, payload);
-        return output.ToArray();
+        return new(record, attachment.ToByteArray());
     }
 
     internal static ZLinkActorRelocationRecoveryRecord Decode(ReadOnlySpan<byte> encoded) =>
@@ -94,12 +86,17 @@ internal static class ZLinkActorRemoteJoinRecoveryCodec
         out ZLinkActorRelocationSourceFence source
     )
     {
-        source = default!;
-        if (!TryReadSavedWork(encoded, out var header, out var payload))
-            throw new InvalidDataException("Canonical Actor Join recovery record framing is invalid.");
-        var attachment = Validate(header, payload);
+        var (record, attachment) = ReadSavedWork(encoded);
+        return Project(record.Head, attachment, out source);
+    }
+
+    internal static ZLinkActorRelocationRecoveryRecord Project(
+        Pb.FrozenRecord record,
+        Pb.JoinRelocationSavedWorkPayload attachment,
+        out ZLinkActorRelocationSourceFence source
+    )
+    {
         var metadata = attachment.Metadata;
-        var record = header.SavedWork.Record;
         var savedWork = record.Body.JoinRelocationSavedWork;
         var from = record.Source.Case1;
         var sourceRid = from.SourceNodeRid.ToByteArray();
@@ -162,38 +159,27 @@ internal static class ZLinkActorRemoteJoinRecoveryCodec
         );
     }
 
-    internal static bool TryReadSavedWork(
-        ReadOnlySpan<byte> encoded,
-        out Pb.RelocationRecordHeader header,
-        out ReadOnlySpan<byte> payload
-    )
+    internal static (ZLinkServiceWireCodec.FrozenRecord Record, Pb.JoinRelocationSavedWorkPayload Attachment)
+        ReadSavedWork(ReadOnlySpan<byte> encoded)
     {
-        header = default!;
-        payload = default;
-        var headerLength = 0;
-        for (var index = 0; index < Math.Min(encoded.Length, 3); index++)
+        try
         {
-            var value = encoded[index];
-            headerLength |= (value & 0x7f) << (index * 7);
-            if ((value & 0x80) != 0)
-                continue;
-            var remainder = encoded[(index + 1)..];
-            if (headerLength is 0 or > ServiceWireValidator.BOUNDS.relocationRecordHeaderBytes
-                || remainder.Length < headerLength)
-                return false;
-            try
-            {
-                header = Pb.RelocationRecordHeader.Parser.ParseFrom(remainder[..headerLength]);
-                payload = remainder[headerLength..];
-                return header.SavedWork?.Record?.Body?.JoinRelocationSavedWork is not null
-                    && header.PayloadLength == (ulong)payload.Length;
-            }
-            catch (InvalidProtocolBufferException)
-            {
-                return false;
-            }
+            using var input = new CodedInputStream(encoded.ToArray());
+            var headerLength = input.ReadLength();
+            var offset = checked((int)input.Position);
+            if (headerLength is <= 0 or > ServiceWireValidator.BOUNDS.relocationRecordHeaderBytes
+                || headerLength > encoded.Length - offset)
+                throw new InvalidDataException("Canonical Actor Join recovery record framing is invalid.");
+            var header = Pb.RelocationRecordHeader.Parser.ParseFrom(encoded.Slice(offset, headerLength));
+            var payload = encoded[(offset + headerLength)..];
+            if (header.SavedWork?.Record?.Body?.JoinRelocationSavedWork is null)
+                throw new InvalidDataException("Canonical Actor Join recovery record is missing.");
+            return (new(header.SavedWork.Record, payload.ToArray()), Validate(header, payload));
         }
-        return false;
+        catch (InvalidProtocolBufferException error)
+        {
+            throw new InvalidDataException("Canonical Actor Join recovery record framing is invalid.", error);
+        }
     }
 
     private static Pb.JoinRelocationSavedWorkPayload Validate(

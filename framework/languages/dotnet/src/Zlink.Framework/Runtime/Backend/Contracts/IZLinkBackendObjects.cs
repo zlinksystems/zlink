@@ -195,6 +195,8 @@ internal readonly record struct ZLinkBackendActorRouteContext(
     Protocol.ServiceWireV1.BoundSessionTail? BoundSession = null
 )
 {
+    internal Protocol.ServiceWireV1.MetadataFrame? WireMetadata { get; init; }
+
     internal bool IsDirectRoute => OperationId != default && !IsBoundSessionRoute;
 }
 

@@ -8,6 +8,8 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class InstanceSpotActivationJournalTests
@@ -65,7 +67,7 @@ public sealed class InstanceSpotActivationJournalTests
         var relocations = new InMemoryRelocationStore();
         var root = ZLinkInstanceActivationRecoveryCodec.Encode(
             stored,
-            field is "metadata" or "metadataBytes" ? new byte[] { 1, 1, 1, 107, 0, 1, 97 } : null,
+            field is "metadata" or "metadataBytes" ? new Pb.MetadataFrame { Items = { new Pb.MetadataEntry { Key = "k", Value = "a" } } } : null,
             [new byte[] { 1 }]
         );
         if (field == "corruptRecord")
@@ -135,7 +137,7 @@ public sealed class InstanceSpotActivationJournalTests
         var task = target.ActivateAsync(
             operation,
             field == "metadataBytes"
-                ? (ReadOnlyMemory<byte>?)new byte[] { 1, 1, 1, 107, 0, 1, 118 }
+                ? new Pb.MetadataFrame { Items = { new Pb.MetadataEntry { Key = "k", Value = "v" } } }
                 : null,
             new ReadOnlyMemory<byte>[] { new byte[] { 1 } },
             CancellationToken.None
@@ -220,8 +222,8 @@ public sealed class InstanceSpotActivationJournalTests
         Assert.Equal(operation.ReplyRouteId, root.ReplyRoute.ReplyRouteId);
         Assert.Equal(bytes, ZLinkInstanceActivationRecoveryCodec.Encode(root));
         Assert.Null(root.Metadata);
-        Assert.Equal(bytes, ZLinkInstanceActivationRecoveryCodec.Encode(
-            operation, new byte[] { 1, 0 }, [new byte[] { 1, 2, 3 }]
+        Assert.Throws<InvalidDataException>(() => ZLinkInstanceActivationRecoveryCodec.Encode(
+            operation, new Pb.MetadataFrame(), [new byte[] { 1, 2, 3 }]
         ));
     }
 

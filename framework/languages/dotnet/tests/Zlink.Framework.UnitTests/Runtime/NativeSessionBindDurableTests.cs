@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -675,7 +676,7 @@ public sealed partial class StatefulServiceRuntimeTests
             node.TryClaimIngressSource(
                 sourceRid,
                 routeGeneration,
-                ServiceWireConstants.Command.BoundSessionBind,
+                WireCommand.BoundSessionBind,
                 out var sourceGeneration
             )
         );

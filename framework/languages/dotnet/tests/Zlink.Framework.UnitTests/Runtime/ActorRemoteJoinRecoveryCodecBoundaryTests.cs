@@ -8,6 +8,14 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
 {
+    internal static byte[] EncodeSavedWork(ZLinkActorRelocationRecoveryRecord value)
+    {
+        using var stream = new MemoryStream();
+        Zlink.Framework.Runtime.Locations.ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(
+            stream, 1, new(1, ZLinkActorRemoteJoinRecoveryCodec.Create(value)));
+        return stream.ToArray();
+    }
+
     [Theory]
     [InlineData(0, true)]
     [InlineData(1, false)]
@@ -32,7 +40,7 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
         Assert.Equal("actor-a", recovery.Request.ActorId);
         Assert.Equal("{}"u8.ToArray(), recovery.Request.Request);
         Assert.Equal("[]"u8.ToArray(), recovery.Reply);
-        Assert.Equal(encoded, ZLinkActorRemoteJoinRecoveryCodec.Encode(recovery));
+        Assert.Equal(encoded, ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(recovery));
 
         var invalid = Pb.RelocationRecordHeader.Parser.ParseFrom(header);
         var savedWork = invalid.SavedWork.Record.Body.JoinRelocationSavedWork;
@@ -62,7 +70,7 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
                 .FrameworkMultipartContentType,
         };
         var restored = ZLinkActorRemoteJoinRecoveryCodec.Decode(
-            ZLinkActorRemoteJoinRecoveryCodec.Encode(expected)
+            ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(expected)
         );
         Assert.Equal(expected.ReplyContentType, restored.ReplyContentType);
         Assert.Equal(expected.Reply, restored.Reply);
@@ -73,7 +81,7 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
     {
         var expected = CreateRecovery([1, 2, 3], []) with { ReplyContentType = null };
         var restored = ZLinkActorRemoteJoinRecoveryCodec.Decode(
-            ZLinkActorRemoteJoinRecoveryCodec.Encode(expected)
+            ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(expected)
         );
         Assert.Null(restored.ReplyContentType);
         Assert.True(restored.CompletionRequested);
@@ -88,7 +96,7 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
         var expected = CreateRecovery([1, 2, 3], [4, 5, 6]);
 
         var restored = ZLinkActorRemoteJoinRecoveryCodec.Decode(
-            ZLinkActorRemoteJoinRecoveryCodec.Encode(expected)
+            ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(expected)
         );
 
         Assert.Equal(expected.OperationIdHigh, restored.OperationIdHigh);
@@ -131,7 +139,7 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
         );
 
         var restored = ZLinkActorRemoteJoinRecoveryCodec.Decode(
-            ZLinkActorRemoteJoinRecoveryCodec.Encode(expected)
+            ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(expected)
         );
 
         Assert.Equal(expected.Request.Request, restored.Request.Request);
@@ -141,7 +149,7 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
     [Fact]
     public void Truncated_payload_is_rejected()
     {
-        var encoded = ZLinkActorRemoteJoinRecoveryCodec.Encode(
+        var encoded = ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(
             CreateRecovery([1, 2, 3], [4, 5, 6])
         );
 
@@ -153,10 +161,12 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
     [Fact]
     public void Corrupt_request_length_is_rejected()
     {
-        var encoded = ZLinkActorRemoteJoinRecoveryCodec.Encode(
+        var encoded = ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(
             CreateRecovery([1, 2, 3], [4, 5, 6])
         );
-        Assert.True(ZLinkActorRemoteJoinRecoveryCodec.TryReadSavedWork(encoded, out _, out var attachment));
+        using var input = new CodedInputStream(encoded);
+        var headerLength = input.ReadLength();
+        var attachment = encoded.AsSpan(checked((int)input.Position + headerLength));
         var requestField = attachment.IndexOf(new byte[] { 0x12, 3, 1, 2, 3 });
         Assert.True(requestField >= 0);
         encoded[encoded.Length - attachment.Length + requestField + 1] = 127;
@@ -171,7 +181,7 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
     {
         var expected = CreateRecovery([1, 2, 3], [4, 5, 6]);
         var legacyJson = JsonSerializer.SerializeToUtf8Bytes(expected);
-        var encoded = ZLinkActorRemoteJoinRecoveryCodec.Encode(expected);
+        var encoded = ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(expected);
         var restored = ZLinkActorRemoteJoinRecoveryCodec.Decode(encoded);
         Assert.Throws<InvalidDataException>(() =>
             ZLinkActorRemoteJoinRecoveryCodec.Decode(legacyJson)
@@ -200,7 +210,7 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
     public void New_and_legacy_recovery_cannot_be_published_together()
     {
         var recovery = CreateRecovery([1], [2]);
-        var current = ZLinkActorRemoteJoinRecoveryCodec.Encode(recovery);
+        var current = ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(recovery);
         var legacy = JsonSerializer.SerializeToUtf8Bytes(recovery);
 
         Assert.Throws<InvalidDataException>(() =>

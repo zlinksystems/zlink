@@ -72,7 +72,9 @@ public sealed partial class RelocationRuntimeTests
                 }
             )
         );
-        Assert.Equal(frozenRecord, Assert.Single(stage.SnapshotHeldRecords()).Payload.ToArray());
+        var held = Assert.Single(stage.SnapshotHeldRecords()).RequireFrozenRecord();
+        Assert.Equal(frozenRecord, held.ReceivedBytes!.Value.ToArray());
+        Assert.Empty(held.Payload!.Value.ToArray());
     }
 
     [Theory]

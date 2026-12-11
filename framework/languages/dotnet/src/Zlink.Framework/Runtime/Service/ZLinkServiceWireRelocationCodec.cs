@@ -162,24 +162,6 @@ internal static partial class ZLinkServiceWireCodec
         return wire.ToByteArray();
     }
 
-    internal static bool TryDecodeReplyRelayAck(
-        ReadOnlySpan<byte> bytes,
-        out ReplyRelayAckRecord record,
-        out DecodeError error
-    )
-    {
-        record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-            return false;
-        if (wire.ReplyRelayAck is not { } ack)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        record = ProjectReplyRelayAck(ack);
-        return true;
-    }
-
     internal static ReplyRelayAckRecord ProjectReplyRelayAck(Pb.ReplyRelayAck ack) =>
         new(
             new(ack.Relocation.High, ack.Relocation.Low),

@@ -170,7 +170,7 @@ public sealed class ActorRelocationProtocolTests
         var requestPayload = Enumerable.Repeat((byte)0x5a, maximumMessageBytes).ToArray();
         var replyPayload = Enumerable.Repeat((byte)0xa5, maximumMessageBytes).ToArray();
         var recovery = CreateRecovery(requestPayload, replyPayload);
-        var remoteJoinRecovery = ZLinkActorRemoteJoinRecoveryCodec.Encode(recovery);
+        var remoteJoinRecovery = ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(recovery);
         Assert.True(remoteJoinRecovery.Length > 2 * maximumMessageBytes);
 
         var sourceRid = RoutingId.From("source-node");
@@ -210,13 +210,11 @@ public sealed class ActorRelocationProtocolTests
             ]
         );
         var canonical = ZLinkCanonicalActorRelocationWriter.CreateInitial(inventory, 0);
-        var restored = ZLinkRelocationEnvelopeCodec.Decode(
-            ZLinkRelocationEnvelopeCodec.Encode(canonical)
-        );
+        var restored = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(canonical);
         var restoredParticipant = Assert.Single(restored.Participants);
         Assert.True(
-            ZLinkActorRemoteJoinRecoverySavedWork.TryDecode(
-                Assert.Single(restoredParticipant.AcceptedJobs).Payload.Span,
+            ZLinkActorRemoteJoinRecoverySavedWork.TryReadUnique(
+                restoredParticipant,
                 out _,
                 out var restoredRecovery
             )
@@ -817,19 +815,10 @@ public sealed class ActorRelocationProtocolTests
             new byte[] { 2 },
             [],
             default,
-            ZLinkActorRemoteJoinRecoveryCodec.Encode(recovery)
+            recovery
         );
-        var initialEnvelope = ZLinkRelocationTransferPayload.DecodeEnvelope(
-            ZLinkRelocationTransferPayload
-                .Create(
-                    ZLinkCanonicalActorRelocationWriter.CreateInitial(
-                        envelope,
-                        applicationVersion: 1
-                    ),
-                    effectiveChunkLimit: 1024
-                )
-                .Encoded
-        );
+        var initialEnvelope = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(
+            ZLinkCanonicalActorRelocationWriter.CreateInitial(envelope, applicationVersion: 1));
         var matchingWire = request with
         {
             RelocationAggregateGeneration = initialEnvelope.AggregateGeneration,

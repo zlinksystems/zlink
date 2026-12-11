@@ -50,8 +50,8 @@ internal static partial class ZLinkServiceWireCodec
         RelocationCoordinatorFence Coordinator,
         SessionActorRouteFenceRecord Actor,
         SessionOwnerFenceRecord Session,
-        ServiceWirePilotCodec.SessionSealResult SealResult =
-            ServiceWirePilotCodec.SessionSealResult.Sealed
+        Pb.SessionSealResult SealResult =
+            Pb.SessionSealResult.Sealed
     );
 
     internal readonly record struct SessionRelocationRouteUpdateRecord(
@@ -130,22 +130,6 @@ internal static partial class ZLinkServiceWireCodec
         });
     }
 
-    internal static bool TryDecodeSessionRelocationSeal(
-        ReadOnlySpan<byte> bytes, out SessionRelocationSealRecord record, out DecodeError error
-    )
-    {
-        record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-            return false;
-        if (wire.SessionRelocationSeal is not { } body)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        record = ProjectSessionRelocationSeal(body);
-        return true;
-    }
-
     internal static byte[] EncodeSessionRelocationSealed(SessionRelocationSealedRecord record)
     {
         return EncodeInfrastructureRecord(new()
@@ -163,25 +147,9 @@ internal static partial class ZLinkServiceWireCodec
                 SessionOwnerLeaseGeneration = record.Session.SessionOwnerLeaseGeneration,
                 SessionRid = ByteString.CopyFrom(record.Session.SessionRid.ToBytes()),
                 BindingGeneration = record.Session.BindingGeneration,
-                SealResult = (Pb.SessionSealResult)((int)record.SealResult + 1),
+                SealResult = record.SealResult,
             },
         });
-    }
-
-    internal static bool TryDecodeSessionRelocationSealed(
-        ReadOnlySpan<byte> bytes, out SessionRelocationSealedRecord record, out DecodeError error
-    )
-    {
-        record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-            return false;
-        if (wire.SessionRelocationSealed is not { } body)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        record = ProjectSessionRelocationSealed(body);
-        return true;
     }
 
     internal static byte[] EncodeSessionRelocationRoute(SessionRelocationRouteRecord record)
@@ -217,26 +185,6 @@ internal static partial class ZLinkServiceWireCodec
         });
     }
 
-    internal static bool TryDecodeSessionRelocationRoute(
-        ReadOnlySpan<byte> bytes, out SessionRelocationRouteRecord record, out DecodeError error
-    )
-    {
-        record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-            return false;
-        if (wire.SessionRelocationRoute is not { } body)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        if (!TryProjectSessionRelocationRoute(body, out record))
-        {
-            error = DecodeError.InvalidField;
-            return false;
-        }
-        return true;
-    }
-
     internal static SessionRelocationSealRecord ProjectSessionRelocationSeal(Pb.SessionRelocationSeal body) =>
         new(
             new(body.Relocation.High, body.Relocation.Low),
@@ -255,7 +203,7 @@ internal static partial class ZLinkServiceWireCodec
             ProjectSessionActorFence(body.Actor),
             new(RoutingId.From(body.SessionOwnerNodeRid.Span), body.SessionOwnerNodeGeneration, body.SessionOwnerId,
                 body.SessionOwnerLeaseGeneration, RoutingId.From(body.SessionRid.Span), body.BindingGeneration),
-            (ServiceWirePilotCodec.SessionSealResult)((int)body.SealResult - 1)
+            body.SealResult
         );
 
     internal static bool TryProjectSessionRelocationRoute(Pb.SessionRelocationRoute body,

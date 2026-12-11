@@ -1,3 +1,4 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Actors;
@@ -84,24 +85,6 @@ internal static partial class ZLinkServiceWireCodec
         return request.ToByteArray();
     }
 
-    internal static bool TryDecodeActorCreateOperation(
-        ReadOnlySpan<byte> bytes,
-        out ActorCreateOperationRecord record,
-        out DecodeError error
-    )
-    {
-        record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-            return false;
-        if (wire.ActorCreate is not { } body)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        record = ProjectActorCreateOperation(body);
-        return true;
-    }
-
     internal static ActorCreateOperationRecord ProjectActorCreateOperation(Pb.ActorCreate body) =>
         new(new ActorCreateOperation(
             body.Correlation,
@@ -114,29 +97,11 @@ internal static partial class ZLinkServiceWireCodec
             body.DeadlineUnixMs
         ));
 
-    internal static bool TryDecodeUserSpotOperation(
-        ReadOnlySpan<byte> bytes,
-        out UserSpotOperationRecord record,
-        out DecodeError error
-    )
-    {
-        record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-            return false;
-        if (wire.UserSpotCreate is null && wire.UserSpotClose is null)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        record = ProjectUserSpotOperation(wire);
-        return true;
-    }
-
     internal static UserSpotOperationRecord ProjectUserSpotOperation(Pb.ServiceRecord wire)
     {
         if (wire.UserSpotCreate is { } create)
             return new(
-                ServiceWireConstants.Command.UserSpotCreate,
+                WireCommand.UserSpotCreate,
                 new(
                     create.Correlation,
                     new(create.Operation.High, create.Operation.Low),
@@ -151,7 +116,7 @@ internal static partial class ZLinkServiceWireCodec
             );
         var close = wire.UserSpotClose!;
         return new(
-            ServiceWireConstants.Command.UserSpotClose,
+            WireCommand.UserSpotClose,
             default,
             new(
                 close.Correlation,

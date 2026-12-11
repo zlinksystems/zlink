@@ -66,17 +66,9 @@ internal static partial class ZLinkServiceWireCodec
 
     internal sealed record FrozenRecord(Pb.FrozenRecord Head, ReadOnlyMemory<byte>? Payload)
     {
-        internal FrozenRecord(ReadOnlyMemory<byte> replay)
-            : this(ZLinkFrozenRecordCodec.Encode(replay.Span)) { }
-
-        private FrozenRecord((Pb.FrozenRecord Head, ReadOnlyMemory<byte>? Payload) record)
-            : this(record.Head, record.Payload) { }
-
         internal ReadOnlyMemory<byte>? ReceivedBytes { get; init; }
 
-        internal ReadOnlyMemory<byte> Encoded => ReceivedBytes ?? Head.ToByteArray();
-
-        internal byte[] EncodeReplay() => ZLinkFrozenRecordCodec.EncodeReplay(Head, Payload.GetValueOrDefault().Span);
+        internal int MeasureLength() => checked(Head.CalculateSize() + Payload.GetValueOrDefault().Length);
     }
 
     internal sealed record RelocationDataRecord(
@@ -86,7 +78,10 @@ internal static partial class ZLinkServiceWireCodec
         byte SenderRole,
         RelocationObjectRecord Object,
         FrozenRecord FrozenRecord
-    );
+    )
+    {
+        internal IReadOnlyList<ReadOnlyMemory<byte>>? EncodedParts { get; init; }
+    }
 
     internal sealed record RelocationCutoverRecord(
         RelocationWireId RelocationId,
@@ -224,6 +219,8 @@ internal static partial class ZLinkServiceWireCodec
 
     internal static IReadOnlyList<ReadOnlyMemory<byte>> EncodeRelocationData(RelocationDataRecord record)
     {
+        if (record.EncodedParts is { } encoded)
+            return encoded;
         var wire = new Pb.ServiceRecord
         {
             RelocationData = new()
@@ -344,31 +341,6 @@ internal static partial class ZLinkServiceWireCodec
         return wire.ToByteArray();
     }
 
-    internal static bool TryDecodeRelocationPrepare(
-        ReadOnlySpan<byte> bytes,
-        out RelocationPrepareRecord record,
-        out DecodeError error
-    ) => TryDecodeRelocationPrepare(bytes, 1, out record, out error);
-
-    internal static bool TryDecodeRelocationPrepare(
-        ReadOnlySpan<byte> bytes,
-        int frameCount,
-        out RelocationPrepareRecord record,
-        out DecodeError error
-    )
-    {
-        record = null!;
-        if (!TryDecodeServiceRecord(bytes, frameCount, out var wire, out error))
-            return false;
-        if (wire.RelocationPrepare is not { } prepare)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        record = ProjectRelocationPrepare(prepare);
-        return true;
-    }
-
     internal static RelocationPrepareRecord ProjectRelocationPrepare(Pb.RelocationPrepare prepare) =>
         new(
             new(prepare.Relocation.High, prepare.Relocation.Low),
@@ -415,28 +387,6 @@ internal static partial class ZLinkServiceWireCodec
             target.TargetOwnerLeaseGeneration
         );
 
-    internal static bool TryDecodeRelocationReady(
-        ReadOnlySpan<byte> bytes,
-        out RelocationReadyRecord record,
-        out DecodeError error
-    )
-    {
-        record = null!;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-        {
-            if (wire?.CommandCase == Pb.ServiceRecord.CommandOneofCase.None)
-                error = DecodeError.UnknownCommand;
-            return false;
-        }
-        if (wire.RelocationReady is not { } ready)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        record = ProjectRelocationReady(ready);
-        return true;
-    }
-
     internal static RelocationReadyRecord ProjectRelocationReady(Pb.RelocationReady ready) =>
         new(
             new(ready.Relocation.High, ready.Relocation.Low),
@@ -446,24 +396,6 @@ internal static partial class ZLinkServiceWireCodec
             ProjectRelocationObject(ready.Object),
             (byte)((int)ready.SenderRole - 1)
         );
-
-    internal static bool TryDecodeRelocationFailed(
-        ReadOnlySpan<byte> bytes,
-        out RelocationFailedRecord record,
-        out DecodeError error
-    )
-    {
-        record = null!;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-            return false;
-        if (wire.RelocationFailed is not { } failed)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        record = ProjectRelocationFailed(failed);
-        return true;
-    }
 
     internal static RelocationFailedRecord ProjectRelocationFailed(Pb.RelocationFailed failed) =>
         new(
@@ -476,28 +408,6 @@ internal static partial class ZLinkServiceWireCodec
             (ServiceWireConstants.FrameworkErrorCode)((uint)failed.FailureCode - 1)
         );
 
-    internal static bool TryDecodeRelocationData(
-        IReadOnlyList<ReadOnlyMemory<byte>> frames,
-        out RelocationDataRecord record,
-        out DecodeError error
-    )
-    {
-        record = null!;
-        error = DecodeError.InvalidField;
-        if (frames.Count == 0 || !TryDecodeServiceRecord(
-            frames[0].Span, frames.Count, out var wire, out error,
-            frames.Count == 2 ? frames[1].Length : null
-        ))
-            return false;
-        if (wire.RelocationData is not { } data)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        record = ProjectRelocationData(data, frames.Count == 2 ? frames[1] : null, frames[0]);
-        return true;
-    }
-
     internal static RelocationDataRecord ProjectRelocationData(
         Pb.RelocationData data, ReadOnlyMemory<byte>? payload, ReadOnlyMemory<byte> receivedHead
     ) =>
@@ -507,10 +417,10 @@ internal static partial class ZLinkServiceWireCodec
             ProjectRelocationCoordinator(data.Coordinator),
             (byte)((int)data.SenderRole - 1),
             ProjectRelocationObject(data.Object),
-            new(data.Record, payload) { ReceivedBytes = ReadReceivedFrozenRecord(receivedHead) }
+            new(data.Record, payload) { ReceivedBytes = ReadFrozenRecordField(receivedHead) }
         );
 
-    private static ReadOnlyMemory<byte> ReadReceivedFrozenRecord(ReadOnlyMemory<byte> head)
+    internal static ReadOnlyMemory<byte> ReadFrozenRecordField(ReadOnlyMemory<byte> head)
     {
         ReadOnlyMemory<byte> first = default;
         System.Buffers.ArrayBufferWriter<byte>? merged = null;
@@ -564,24 +474,6 @@ internal static partial class ZLinkServiceWireCodec
         }
     }
 
-    internal static bool TryDecodeRelocationCutover(
-        ReadOnlySpan<byte> bytes,
-        out RelocationCutoverRecord record,
-        out DecodeError error
-    )
-    {
-        record = null!;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-            return false;
-        if (wire.RelocationCutover is not { } cutover)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        record = ProjectRelocationCutover(cutover);
-        return true;
-    }
-
     internal static RelocationCutoverRecord ProjectRelocationCutover(Pb.RelocationCutover cutover) =>
         new(
             new(cutover.Relocation.High, cutover.Relocation.Low),
@@ -592,24 +484,6 @@ internal static partial class ZLinkServiceWireCodec
             cutover.BoundaryRecordCount,
             cutover.BoundaryChecksumCrc32C
         );
-
-    internal static bool TryDecodeRelocationState(
-        ReadOnlySpan<byte> bytes,
-        out RelocationStateRecord record,
-        out DecodeError error
-    )
-    {
-        record = null!;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-            return false;
-        if (wire.RelocationState is not { } state)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        record = ProjectRelocationState(state);
-        return true;
-    }
 
     internal static RelocationStateRecord ProjectRelocationState(Pb.RelocationState state) =>
         new(
