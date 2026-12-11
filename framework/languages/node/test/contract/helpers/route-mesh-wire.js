@@ -1,5 +1,7 @@
 'use strict';
 
+const assert = require('node:assert/strict');
+
 const foundation = '../../../packages/framework/dist/runtime/foundation/';
 const {
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME: packetName,
@@ -41,7 +43,11 @@ function encodeReplyHeader(correlation, terminalResult = 0, failureCode = 0, des
 module.exports = {
   decodeRouteMeshIngress,
   encodeRouteMeshAdmission,
-  decodeRouteMeshAdmission(head, _command, rid) { return routeMeshDescriptor(parse(head), rid); },
+  decodeRouteMeshAdmission(head, command, rid) {
+    const record = parse(head);
+    assert.equal(serviceRecordCommand(record), command);
+    return routeMeshDescriptor(record, rid);
+  },
   decodeHeader(head) { return { command: serviceRecordCommand(parse(head)) }; },
   encodeNodeSendHeader: nodeSend,
   encodeNodeRequestHeader: nodeRequest,
