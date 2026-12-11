@@ -253,17 +253,15 @@ connection_t::connection_t (const std::string &conninfo, deadline_t deadline) :
         throw database_error_t (true);
 }
 
-void connection_t::set_timeout (deadline_t deadline)
-{
-    const auto milliseconds = std::min<std::int64_t> (remaining (deadline).count (), INT_MAX);
-    execute (deadline, "SET statement_timeout = " + std::to_string (milliseconds), {}, {});
-}
-
+// The operation deadline has one owner: the client. Every connect, flush and poll
+// waits at most until `deadline`, and an expired statement throws
+// query_deadline_error_t, whose cancel_query sends PQcancel (08 section 11,
+// 339-340: all statements of an operation use its remaining time). No server-side
+// statement_timeout is sent, so a statement costs one round trip.
 query_result_t connection_t::query (deadline_t deadline,
                                     const std::string &sql,
                                     std::span<const sql_parameter_t> parameters)
 {
-    set_timeout (deadline);
     return execute (deadline, sql, parameters, {});
 }
 
@@ -272,7 +270,6 @@ void connection_t::each_row (deadline_t deadline,
                              std::span<const sql_parameter_t> parameters,
                              const row_reader_t &read_row)
 {
-    set_timeout (deadline);
     execute (deadline, sql, parameters, read_row);
 }
 

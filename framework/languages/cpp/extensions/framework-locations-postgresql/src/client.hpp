@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <mutex>
 #include <thread>
 
 namespace zlink::framework::postgresql::detail
@@ -127,7 +128,6 @@ class connection_t
                             const std::string &sql,
                             std::span<const sql_parameter_t> parameters,
                             const row_reader_t &read_row);
-    void set_timeout (deadline_t deadline);
 
   public:
     void each_row (deadline_t deadline,

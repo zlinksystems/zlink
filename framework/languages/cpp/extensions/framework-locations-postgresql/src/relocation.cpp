@@ -74,7 +74,6 @@ struct postgresql_relocation_store_t::impl_t final : store_worker_t
     blob_read_result_t read (const blob_reference_t &reference, deadline_t deadline) const
     {
         auto connection = db.connect (deadline);
-        connection.query (deadline, "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED");
         const auto result = connection.query (
           deadline,
           "SELECT c.now_ms,b.payload,b.expires_ms FROM " + db.clock + " c LEFT JOIN " + db.blobs

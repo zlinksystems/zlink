@@ -192,7 +192,7 @@ struct postgresql_location_store_t::impl_t final : store_worker_t
     read_decision (connection_t &connection, deadline_t deadline, const key_set_t &keys) const
     {
         if (keys.empty ())
-            return {db.now (connection, deadline), {}};
+            return {db.now (connection, deadline, database_t::clock_read_t::check_primary), {}};
         std::string sql = "WITH keys(key) AS (VALUES ";
         std::vector<sql_parameter_t> parameters;
         for (const auto key : keys) {
@@ -205,7 +205,7 @@ struct postgresql_location_store_t::impl_t final : store_worker_t
         sql += ") SELECT c.now_ms,k.key,r.value,r.version,r.expires_ms FROM " + db.clock
                + " c CROSS JOIN keys k LEFT JOIN " + db.records
                + " r ON r.namespace=c.namespace AND r.key=k.key WHERE c.namespace=$"
-               + std::to_string (parameters.size ());
+               + std::to_string (parameters.size ()) + " AND " + primary_predicate;
         std::optional<std::int64_t> now;
         decision_rows_t rows;
         connection.each_row (deadline, sql, parameters, [&] (const auto &reply) {
@@ -289,7 +289,6 @@ struct postgresql_location_store_t::impl_t final : store_worker_t
                                 lock_number_override_t override) const
     {
         auto connection = db.connect (deadline);
-        db.check_primary (connection, deadline);
         const auto keys = batch_keys (request);
         std::vector<std::int64_t> numbers;
         numbers.reserve (keys.size ());
@@ -418,8 +417,7 @@ struct postgresql_location_store_t::impl_t final : store_worker_t
                 throw database_error_t ();
             auto connection = db.connect (deadline);
             db.check_primary (connection, deadline);
-            connection.query (deadline, "BEGIN ISOLATION LEVEL REPEATABLE READ");
-            connection.query (deadline, "SET TRANSACTION READ ONLY");
+            connection.query (deadline, "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
             const auto now = db.now (connection, deadline);
             auto inserted =
               snapshots.emplace (snapshot_id (), snapshot_t{std::move (connection), request.prefix,
