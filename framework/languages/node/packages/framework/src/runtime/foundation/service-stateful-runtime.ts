@@ -4727,6 +4727,7 @@ export class ServiceStatefulRuntime {
   ): Promise<number> {
     const { actor, sessionRid } = delivery.binding;
     const job = ingressOwner?.takeInitial('application');
+    let result: number;
     try {
       const submitted = await this.enqueueSessionDelivery(delivery, () => {
         job?.releaseBeforeHandler();
@@ -4739,13 +4740,10 @@ export class ServiceStatefulRuntime {
         sessionRid,
         ZLinkDispatchErrorReason.StaleTarget
       );
-      return localUnreliable ? SubmitResult.NotConnected : SubmitResult.NotFound;
+      result = SubmitResult.NotFound;
     } catch (error) {
-      const result =
-        isZLinkBackendResultError(error) && error.operation === 'submit' ? error.result : undefined;
-      // Mesh ingress owns protocol errors and unexpected infrastructure exceptions.
-      // Local callers receive those same exceptions directly.
-      if (result === undefined) throw error;
+      if (!isZLinkBackendResultError(error) || error.operation !== 'submit') throw error;
+      result = error.result;
       this.traceRejectedBoundSessionSend(
         actor.actorId,
         sourceRid,
@@ -4753,12 +4751,10 @@ export class ServiceStatefulRuntime {
         submitResultReason(result),
         error
       );
-      return localUnreliable && result === SubmitResult.NotFound
-        ? SubmitResult.NotConnected
-        : result;
     } finally {
       job?.close();
     }
+    return localUnreliable && result === SubmitResult.NotFound ? SubmitResult.NotConnected : result;
   }
 
   private traceRejectedBoundSessionSend(
