@@ -366,18 +366,30 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
         }
     }
 
-    public void deliverAnnouncement(Messages.DeliverAnnounceMsg message) {
+    public CompletionStage<Void> deliverAnnouncement(Messages.DeliverAnnounceMsg message) {
+        String zoneId = context.spotId();
         System.out.println(
                 "zone spot: announcement delivered zone="
-                        + context.spotId()
+                        + zoneId
                         + " id="
                         + message.announcementId());
-        for (PlayerActor actor : List.copyOf(residents.values())) {
-            if (!actor.isBot())
-                actor.send(
-                        new Messages.WorldAnnounceNotify(message.announcementId(), message.text()));
+        var delivery =
+                new Messages.DeliverWorldAnnounceMsg(
+                        message.announcementId(), message.text(), zoneId);
+        CompletionStage<Void> sends = CompletableFuture.completedFuture(null);
+        for (String actorId : List.copyOf(residents.keySet())) {
+            sends = sends.thenCompose(ignored -> {
+                var send = actorClient.sendToActor(actorId, delivery).submit();
+                return send.exceptionally(error -> {
+                    System.out.println("zone announcement delivery error zone=" + zoneId
+                            + " actor=" + actorId + " detail=" + error);
+                    return null;
+                });
+            });
         }
-        if (testD1LeavingPlayer != null) removeLeavingActor(testD1LeavingPlayer);
+        return sends.whenComplete((ignored, error) -> {
+            if (testD1LeavingPlayer != null) removeLeavingActor(testD1LeavingPlayer);
+        });
     }
 
     public int playerCount() {

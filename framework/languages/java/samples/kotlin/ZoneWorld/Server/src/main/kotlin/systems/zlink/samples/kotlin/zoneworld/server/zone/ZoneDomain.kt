@@ -24,6 +24,7 @@ import systems.zlink.framework.actors.ZLinkActorRelocationAdapter
 import systems.zlink.framework.actors.ZLinkRelocationCancellation
 import systems.zlink.framework.channels.ZLinkPublishMessageContext
 import systems.zlink.framework.channels.ZLinkRouteClient
+import systems.zlink.framework.errors.ZLinkFrameworkException
 import systems.zlink.framework.handlers.ZLinkHandlerGroup
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest
 import systems.zlink.framework.handlers.ZLinkSpotActorSend
@@ -187,6 +188,14 @@ class PlayerActor(val actorId: String, override val context: ZLinkActorContext) 
 
     suspend fun send(message: Any) {
         if (!isBot) context.boundSession().kotlin().send(message).await()
+    }
+
+    suspend fun deliverWorldAnnouncement(message: Messages.DeliverWorldAnnounceMsg) {
+        if (isBot || zoneId != message.zoneId) return
+        context.boundSession()
+            .kotlin()
+            .send(Messages.WorldAnnounceNotify(message.announcementId, message.text))
+            .await()
     }
 
     // --8<-- [start:doc-zw-join-completed]
@@ -668,12 +677,16 @@ class ZoneSpot(
     }
 
     suspend fun announce(message: Messages.DeliverAnnounceMsg) {
-        println(
-            "zone spot: announcement delivered zone=${context.spotId()} id=${message.announcementId}"
-        )
-        residents.values
-            .filterNot { it.isBot }
-            .forEach { it.send(Messages.WorldAnnounceNotify(message.announcementId, message.text)) }
+        val zoneId = context.spotId()
+        println("zone spot: announcement delivered zone=$zoneId id=${message.announcementId}")
+        val delivery = Messages.DeliverWorldAnnounceMsg(message.announcementId, message.text, zoneId)
+        for (actorId in residents.keys.toList()) {
+            try {
+                kotlinActors.sendToActor(actorId, delivery).await()
+            } catch (error: ZLinkFrameworkException) {
+                println("zone announcement delivery error zone=$zoneId actor=$actorId detail=$error")
+            }
+        }
         testD1LeavingPlayer?.let(::removeLeavingActor)
     }
 
@@ -838,6 +851,18 @@ class DeliverZoneStateHandler :
         context: ZLinkMessageContext,
         message: Messages.DeliverZoneStateMsg,
     ) = spot.deliverState(actor, message)
+}
+
+@ZLinkHandlerGroup(ZoneWorldNames.ZONE_CHANNEL)
+class DeliverWorldAnnouncementHandler :
+    ZLinkSuspendingSpotActorSendHandler<ZoneSpot, PlayerActor, Messages.DeliverWorldAnnounceMsg> {
+    @ZLinkSpotActorSend
+    override suspend fun handle(
+        spot: ZoneSpot,
+        actor: PlayerActor,
+        context: ZLinkMessageContext,
+        message: Messages.DeliverWorldAnnounceMsg,
+    ) = actor.deliverWorldAnnouncement(message)
 }
 
 @ZLinkHandlerGroup(ZoneWorldNames.ZONE_CHANNEL)
