@@ -6419,7 +6419,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     if (head.length >= PREFIX_BYTES
                             && head[0] == (byte) ServiceWireConstants.MAGIC_0
                             && head[1] == (byte) ServiceWireConstants.MAGIC_1) {
-                        int command = inbound.commandByte();
+                        int command = Byte.toUnsignedInt(head[3]);
                         if (!usesGeneratedRouteMeshHead(command)) {
                             int infrastructure = allowedInfrastructureControlCommand(head);
                             if (infrastructure < 0
@@ -7055,18 +7055,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 Level.WARNING,
                 "ProtocolError: rejected service record from {0}",
                 inbound.source());
-        Long correlation =
-                inbound.frames().isEmpty()
-                        ? null
-                        : ServiceWireConstants.recoverRequestCorrelation(
-                                inbound.frames().getFirst());
+        byte[] head = inbound.frames().isEmpty() ? null : inbound.frames().getFirst();
+        Long correlation = head == null ? null : ServiceWireConstants.recoverRequestCorrelation(head);
         if (inbound.requestSequence() == null || correlation == null) {
             messageMetrics.dropped(surface, "decode_error");
             return;
         }
         int terminal = RequestResult.PROTOCOL_ERROR.value();
         int failure = (int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR;
-        int command = inbound.commandByte();
+        int command = Byte.toUnsignedInt(head[3]);
         byte[] reply;
         if (command == ServiceWireConstants.COMMAND_NODE_REQUEST
                 || command == ServiceWireConstants.COMMAND_CHANNEL_REQUEST
