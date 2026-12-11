@@ -3821,9 +3821,15 @@ internal sealed partial class ZLinkProviderLocationRepository
             )
                 throw new InvalidDataException("The authority record has invalid required fields.");
 
-            ZLinkLocationStoreRead.ValidateAuthorityPayload(
-                DecodeAuthorityKey(key), allocation, meta.Payload, requireTypedPayload
-            );
+            var payload = meta.Payload.AsSpan();
+            if (
+                (
+                    requireTypedPayload && allocation.State == ZLinkPlacementAllocationState.Active
+                    || payload.StartsWith(ZLinkCanonicalRelocationAuthorityStateCodec.AuthorityMagic)
+                )
+                && !CanReadTypedAuthorityPayload(payload, allocation.ObjectKind)
+            )
+                throw new InvalidDataException("The authority payload is invalid.");
             return meta;
         }
         catch (Exception error) when (
@@ -3832,6 +3838,26 @@ internal sealed partial class ZLinkProviderLocationRepository
         {
             throw ZLinkLocationStoreFailure.UnreadableAuthority(DecodeAuthorityKey(key), key, error);
         }
+    }
+
+    private static bool CanReadTypedAuthorityPayload(
+        ReadOnlySpan<byte> payload,
+        ZLinkPlacementObjectKind kind
+    )
+    {
+        if (kind == ZLinkPlacementObjectKind.Actor)
+            return ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(payload, out _);
+        payload = ZLinkRelocationAuthorityPayloadCodec.ApplicationPayloadOrOriginal(payload);
+        return kind switch
+        {
+            ZLinkPlacementObjectKind.UserSpot => ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
+                payload, out _
+            ),
+            ZLinkPlacementObjectKind.InstanceSpot => ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                payload, out _
+            ),
+            _ => false,
+        };
     }
 
     // Authority-record reader (spec 21 §420-425: every opaque record reader
