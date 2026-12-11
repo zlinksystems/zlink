@@ -21,6 +21,7 @@ using clock_type = std::chrono::steady_clock;
 constexpr int wait_ms = 3000;
 constexpr size_t frame_size = 65536;
 constexpr uint32_t client_window = 4096;
+constexpr unsigned receive_frame_count = 8;
 using bytes_t = std::vector<uint8_t>;
 
 void test_quic_send_buffer_boundaries ()
@@ -182,20 +183,24 @@ bytes_t packet (uint16_t header_size_, uint32_t body_size_, uint8_t seed_)
     return wire;
 }
 
-void send_from_client (size_t offset_, size_t size_)
+void send_from_client (unsigned index_, size_t offset_, size_t size_)
 {
     // The descriptor and bytes stay alive through SEND_COMPLETE or StreamClose.
-    static QUIC_BUFFER buffers[3];
-    const unsigned index = sent.load ();
-    TEST_ASSERT_TRUE (index < 3);
-    buffers[index] = {static_cast<uint32_t> (size_), outgoing.data () + offset_};
+    static QUIC_BUFFER buffers[receive_frame_count];
+    buffers[index_] = {static_cast<uint32_t> (size_), outgoing.data () + offset_};
     TEST_ASSERT_TRUE (QUIC_SUCCEEDED (api->StreamSend (
-      stream, &buffers[index], 1, QUIC_SEND_FLAG_NONE, nullptr)));
+      stream, &buffers[index_], 1, QUIC_SEND_FLAG_NONE, nullptr)));
 }
 
-zlink_submit_result_t send_from_server (const zlink_routing_id_t &rid_,
-                                        const bytes_t &wire_,
-                                        zlink_completion_id_t *id_ = nullptr)
+struct send_result_t
+{
+    zlink_submit_result_t result;
+    int error;
+};
+
+send_result_t send_from_server (const zlink_routing_id_t &rid_,
+                                const bytes_t &wire_,
+                                zlink_completion_id_t *id_ = nullptr)
 {
     zlink_msg_t message;
     TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&message, wire_.size ()));
@@ -205,9 +210,7 @@ zlink_submit_result_t send_from_server (const zlink_routing_id_t &rid_,
     const int error = zlink_errno ();
     TEST_ASSERT_EQUAL_UINT64 (0, zlink_msg_size (&message));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&message));
-    if (result == ZLINK_SUBMIT_BACKPRESSURED)
-        TEST_ASSERT_EQUAL_INT (EAGAIN, error);
-    return result;
+    return {result, error};
 }
 
 void receive_packet (const zlink_routing_id_t &rid_, const bytes_t &wire_,
@@ -268,20 +271,20 @@ void test_bidi_packet_echo ()
 
     // ACK each prefix before sending the rest so the receiver sees a split
     // length field. Send both short frames and the start of a third together.
-    send_from_client (0, 3);
+    send_from_client (0, 0, 3);
     wait_until ([] { return sent == 1; }, "Expected ACK for the partial prefix");
     expect_no_packet ();
     const size_t split = frames[0].size () + frames[1].size () + 32;
-    send_from_client (3, split - 3);
+    send_from_client (1, 3, split - 3);
     wait_until ([] { return sent == 2; }, "Expected ACK for the partial payload");
     for (size_t i = 0; i < 2; ++i)
         receive_packet (rid, frames[i], headers[i]);
     expect_no_packet ();
-    send_from_client (split, outgoing.size () - split);
+    send_from_client (2, split, outgoing.size () - split);
     for (size_t i = 2; i < sizeof headers / sizeof headers[0]; ++i)
         receive_packet (rid, frames[i], headers[i]);
     for (const auto &wire : frames)
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_from_server (rid, wire));
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_from_server (rid, wire).result);
     wait_until ([] { return received >= outgoing.size (); }, "Expected PACKET echo bytes");
     const auto echo = snapshot_incoming ();
     TEST_ASSERT_EQUAL_UINT64 (outgoing.size (), echo.size ());
@@ -291,24 +294,45 @@ void test_bidi_packet_echo ()
 
 void test_receive_pause_and_resume ()
 {
-    const auto rid = start (0, frame_size + sizeof (zlink_msg_t));
-    constexpr unsigned count = 8;
-    for (unsigned i = 0; i < count; ++i) {
+    constexpr size_t receive_hwm = frame_size + sizeof (zlink_msg_t);
+    constexpr size_t receive_window = 128 * 1024;
+    constexpr size_t ack_limit = receive_hwm + receive_window + frame_size;
+    const auto rid = start (0, receive_hwm);
+    for (unsigned i = 0; i < receive_frame_count; ++i) {
         const auto wire = packet (1, frame_size - 7, static_cast<uint8_t> (i));
         outgoing.insert (outgoing.end (), wire.begin (), wire.end ());
     }
-    send_from_client (0, outgoing.size ());
-    wait_until ([] {
+    for (unsigned i = 0; i < receive_frame_count; ++i)
+        send_from_client (i, i * frame_size, frame_size);
+
+    // With MsQuic send buffering disabled, each completion acknowledges one
+    // full frame. The window alone can pause a send, so require the ACK count
+    // to stay within the HWM plus the window and one frame of granularity
+    // while the stream accumulates additional flow-control blocked time.
+    unsigned previous_ack_count = 0;
+    uint64_t previous_blocked_us = 0;
+    wait_until ([&] {
+        std::this_thread::sleep_for (std::chrono::milliseconds (100));
         QUIC_STREAM_STATISTICS stats = {};
         uint32_t size = sizeof stats;
         TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->GetParam (
           stream, QUIC_PARAM_STREAM_STATISTICS, &size, &stats));
-        return stats.StreamBlockedByFlowControlUs || stats.ConnBlockedByFlowControlUs;
-    }, "Expected QUIC flow control while the server receive queue is full");
-    TEST_ASSERT_EQUAL_UINT (0, sent.load ());
-    for (unsigned i = 0; i < count; ++i)
+        const unsigned ack_count = sent.load ();
+        TEST_ASSERT_LESS_OR_EQUAL_UINT64_MESSAGE (
+          ack_limit, ack_count * frame_size,
+          "RCVHWM must cap ACKed bytes while the server app is not reading");
+        const auto blocked_us = stats.StreamBlockedByFlowControlUs;
+        const bool stalled = ack_count > 0 && ack_count == previous_ack_count
+                             && previous_blocked_us > 0
+                             && blocked_us - previous_blocked_us >= 50000;
+        previous_ack_count = ack_count;
+        previous_blocked_us = blocked_us;
+        return stalled;
+    }, "Expected sustained RCVHWM backpressure before the server app reads");
+    for (unsigned i = 0; i < receive_frame_count; ++i)
         receive_packet (rid, packet (1, frame_size - 7, static_cast<uint8_t> (i)), 1);
-    wait_until ([] { return sent == 1; }, "Expected ACK after draining the server receive queue");
+    wait_until ([] { return sent == receive_frame_count; },
+                "Expected all ACKs after draining the server receive queue");
     expect_no_packet ();
 }
 
@@ -316,11 +340,15 @@ void wait_for_blocked_send (const zlink_routing_id_t &rid_, const bytes_t &wire_
                             zlink_completion_id_t *id_)
 {
     pause_receive = true;
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_from_server (rid_, wire_));
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_from_server (rid_, wire_).result);
     wait_until ([] { return pending_receive > 0; },
                 "Expected server delivery to the paused QUIC receiver");
     TEST_ASSERT_TRUE (pending_receive < wire_.size ());
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, send_from_server (rid_, wire_, id_));
+    // Core STREAM spec (08-stream.ko.md:150-152) includes QUIC bytes held
+    // until ACK in SNDHWM. The first frame uses the entire send budget.
+    const auto blocked = send_from_server (rid_, wire_, id_);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, blocked.result);
+    TEST_ASSERT_EQUAL_INT (EAGAIN, blocked.error);
     TEST_ASSERT_NOT_EQUAL (0, *id_);
 }
 
@@ -357,7 +385,7 @@ void test_send_backpressure_and_writable ()
     receive_writable (rid, id, completion);
     TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, completion.send_result);
     zlink_completion_close (&completion);
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_from_server (rid, wire));
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_from_server (rid, wire).result);
     wait_until ([&] { return received >= 2 * wire.size (); }, "Expected both server packets");
     const auto echo = snapshot_incoming ();
     TEST_ASSERT_EQUAL_UINT64 (2 * wire.size (), echo.size ());
@@ -380,7 +408,9 @@ void test_peer_close_with_blocked_send ()
     TEST_ASSERT_EQUAL_UINT (rid.size, disconnected.routing_id.size);
     TEST_ASSERT_EQUAL_MEMORY (rid.data, disconnected.routing_id.data, rid.size);
     TEST_ASSERT_EQUAL_UINT64 (0, read_event (ZLINK_EVENT_CONNECTION_READY).value);
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, send_from_server (rid, wire));
+    const auto closed = send_from_server (rid, wire);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, closed.result);
+    TEST_ASSERT_EQUAL_INT (EHOSTUNREACH, closed.error);
     zlink_completion_t completion = {};
     completion.struct_size = sizeof completion;
     receive_writable (rid, id, completion);
