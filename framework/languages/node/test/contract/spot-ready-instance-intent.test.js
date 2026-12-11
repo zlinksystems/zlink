@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { readyInstance } = require('../fixtures/service-record-v2-protoc.json');
+const { encodeSavedWork, readSavedWork } = require('./helpers/relocation-stream');
 const framework = require('../../packages/framework/dist');
 const internal = require('../../packages/framework/dist/internal');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
@@ -7,7 +9,7 @@ const protocol = require('../../packages/framework/dist/runtime/channels/channel
 const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
 const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const { ZLinkRuntimeRouteTransport } = require('../../packages/framework/dist/runtime/channels/channel-transports');
-const { decodeServiceWireRecord, encodeServiceRecord, parseServiceWireMessage } =
+const { decodeServiceWireRecord, parseServiceWireMessage, ServiceWireValidationError } =
   require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const payload = { packetName: 'Ping', contentType: 'application/json', payload: Buffer.from('{}') };
 
@@ -22,22 +24,32 @@ for (const instanceIntent of [false, true]) {
   test(`Ready route and saved work preserve the generated InstanceIntent field (${instanceIntent})`, () => {
     const header = wire.encodeInstanceSpotHeader(route, 1n, 'source', undefined,
       'request', { high: 1n, low: 2n }, 2n, undefined, instanceIntent, payload);
-    const record = decodeServiceWireRecord([header, payload.payload]);
-    const decoded = wire.decodeStatefulHeader(record.value);
+    const golden = readyInstance[String(instanceIntent)];
+    assert.equal(header.toString('hex'), golden.head);
+    const decoded = wire.decodeStatefulHeader(decodeServiceWireRecord([
+      Buffer.from(golden.head, 'hex'), payload.payload
+    ]).value);
     assert.equal(decoded.activation, 'ready');
     assert.equal(decoded.instanceIntent, instanceIntent);
     assert.deepEqual(decoded.route, route);
-    const instance = record.value.instanceSpot;
-    assert.deepEqual(encodeServiceRecord('instanceSpot', instance), header);
-    delete instance.route.case_1.instanceIntent;
-    const malformed = encodeServiceRecord('instanceSpot', instance);
-    assert.throws(() => decodeServiceWireRecord([malformed, payload.payload]), /instanceIntent/);
+    const missingIntent = (error) =>
+      error instanceof ServiceWireValidationError && error.message.includes('instanceIntent');
+    assert.throws(
+      () => decodeServiceWireRecord([Buffer.from(readyInstance.absent.head, 'hex'), payload.payload]),
+      missingIntent
+    );
     const frozen = wire.freezeReadyInstanceSpot({
       nodeRid: 'source', nodeGeneration: 1n, ownerId: 'source-owner', leaseGeneration: 1n
     }, decoded, payload);
-    const recovered = wire.decodeServiceWireFrozenRecord(frozen.canonicalBytes);
+    assert.equal(encodeSavedWork(frozen.wire, frozen.rawPayload).toString('hex'), golden.wrapped);
+    const recovered = readSavedWork(Buffer.from(golden.wrapped, 'hex'));
     assert.equal(recovered.instanceSpot.instanceIntent, instanceIntent);
-    assert.deepEqual(recovered.canonicalBytes, frozen.canonicalBytes);
+    assert.equal(Buffer.from(recovered.recordBytes).toString('hex'), golden.frozen);
+    assert.deepEqual(Buffer.from(recovered.rawPayload), payload.payload);
+    assert.throws(
+      () => readSavedWork(Buffer.from(readyInstance.absent.wrapped, 'hex')),
+      missingIntent
+    );
   });
 
   test(`Ready send and request retain the source call intent (${instanceIntent})`, async () => {

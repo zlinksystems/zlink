@@ -1,4 +1,5 @@
 'use strict';
+const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const net = require('node:net');
@@ -31,7 +32,7 @@ const {
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ZLinkNodeRawMeshBackend
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
@@ -154,7 +155,7 @@ function fixture(kind, source = 'source') {
       incoming.push({
         sourceRid: 'target',
         routeGeneration: 9n,
-        parts: [meshWire.encodeRouteMeshAdmission(meshWire.M6aServiceWireCommand.admit, target)],
+        parts: [meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, target)],
         close() {}
       });
       assert.equal(await raw.pumpOne(), 'infrastructure');
@@ -653,7 +654,7 @@ test(
         return request(...args);
       });
       owner.setServiceIngress((record) => {
-        if (record.command !== meshWire.M6aServiceWireCommand.nodeRequest) return undefined;
+        if (record.command !== generatedServiceCommand.nodeRequest) return undefined;
         handled++;
         owner.replyService(record, [
           meshWire.encodeReplyHeader(meshWire.decodeNodeRequestHeader(record.parts[0]), 0, 0, payload),

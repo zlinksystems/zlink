@@ -10,6 +10,7 @@ const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
 const deferred = require('./helpers/deferred.cjs');
 const telemetry = require('./helpers/telemetry-log-capture');
+const { admitRawMeshPeer, rawMeshFixture, serviceNodeDescriptor } = require('./fixtures/raw-mesh-binding');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const {
@@ -37,11 +38,10 @@ const {
   encodeMultipartPayload
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const {
-  encodeServiceMetadataFrame
+  createServiceMetadata
 } = require('../../packages/framework/dist/runtime/foundation/service-metadata-codec');
 const { Writer } = require('protobufjs/minimal');
 const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
-const { ServiceWireValidationError } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const {
   ReadyDomain,
   ReceiveKind
@@ -50,10 +50,7 @@ const {
 const {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
-const {
-  ServiceMailbox
-} = require('../../packages/framework/dist/runtime/foundation/service-mailbox');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ZLinkNodeRawMeshBackend
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
@@ -86,7 +83,7 @@ const target = {
   ownerId: 'target-owner',
   storeVersion: 'target-version'
 };
-const metadata = encodeServiceMetadataFrame(new Map([['trace', 'follow']]));
+const metadata = createServiceMetadata(new Map([['trace', 'follow']]));
 const application = {
   packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
   contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
@@ -136,26 +133,24 @@ function followParts(route, hop, followApplication = application) {
 
 function fixture(t, route) {
   const sent = [];
-  const mailbox = new ServiceMailbox();
   const diagnostics = [];
+  const protocolErrors = [];
   const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration({}, () => 1n));
-  let ingress;
-  let accepts;
-  const raw = {
-    mailbox,
-    setServiceIngress(handler, predicate) {
-      ingress = handler;
-      accepts = predicate;
-    },
-    sendApplication(rid, parts, generation) {
-      sent.push({ rid, generation, parts: parts.map((part) => Buffer.from(part)) });
-      return true;
-    },
-    sendService(rid, parts) {
-      sent.push({ rid, parts });
-      return true;
-    }
-  };
+  const { runtime: raw } = rawMeshFixture({
+    descriptor: serviceNodeDescriptor('receive-fixture', {
+      lifecycleGeneration: route.targetNodeGeneration
+    }),
+    applicationJobQueue: queue,
+    onProtocolError: (error) => protocolErrors.push(error)
+  });
+  t.mock.method(raw, 'sendApplication', (rid, parts, generation) => {
+    sent.push({ rid, generation, parts: parts.map((part) => Buffer.from(part)) });
+    return true;
+  });
+  t.mock.method(raw, 'sendService', (rid, parts) => {
+    sent.push({ rid, parts });
+    return true;
+  });
   const runtime = new ServiceStatefulRuntime(raw, route.targetNodeRid, route.targetNodeGeneration);
   const backend = new ZLinkNodeRawMeshBackend(
     'mesh',
@@ -180,36 +175,34 @@ function fixture(t, route) {
     'mesh'
   );
   t.after(() => {
-    mailbox.close();
     runtime.close();
+    raw.close();
   });
   return {
     sent,
     backend,
-    pending: () => mailbox.pendingMessages('application'),
+    pending: () => raw.mailbox.pendingMessages('application'),
     diagnostics,
+    protocolErrors,
     async receive(parts, peer) {
-      let decoded;
-      try {
-        decoded = decodeRouteMeshIngress(parts, false);
-      } catch (error) {
-        assert.ok(error instanceof ServiceWireValidationError);
-        return 'protocolError';
-      }
-      if (!accepts(decoded.command)) return 'protocolError';
+      const now = performance.now();
+      const received = {
+        sourceRid: peer.rid,
+        sourceRoute: Buffer.from(peer.rid),
+        routeGeneration: 1n,
+        parts,
+        close() {}
+      };
+      admitRawMeshPeer(raw, serviceNodeDescriptor(peer.rid, {
+        lifecycleGeneration: peer.generation
+      }), received.routeGeneration, now);
       const owner = ApplicationIngressRecordOwner.create(
         queue,
         await queue.acquire(undefined, 'remote'),
-        { close() {} }
+        received
       );
       try {
-        return await ingress({
-          ...decoded,
-          sourceRoutingId: peer.rid,
-          sourceNodeGeneration: peer.generation,
-          parts,
-          applicationJobOwner: owner
-        });
+        return await raw.processReceived(received, now, owner);
       } finally {
         owner.close();
       }
@@ -799,6 +792,8 @@ test('service ingress rejects invalid Follow hops and reserved commands', async 
     const head = Writer.create().uint32((command << 3) | 2).bytes(Buffer.alloc(0)).finish();
     assert.equal(await current.receive([head, payload], previousPeer), 'protocolError');
   }
+  assert.equal(current.protocolErrors.length, 4);
+  assert.ok(current.protocolErrors.every((error) => !error.request && !error.replied));
   assert.equal(current.pending(), 0);
   assert.equal(current.diagnostics.length, 0);
   assert.equal(current.sent.length, 0);

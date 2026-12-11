@@ -4,6 +4,7 @@ import type { ZLinkLocationOwnerToken } from '../../contracts/Locations';
 import { SHA256_DIGEST_BYTES } from './actor-join-recovery-codec';
 import { crc32c } from './service-relocation-runtime';
 import { SERVICE_WIRE_TEXT8_MAX_BYTES } from './service-wire-binary-primitives';
+import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 const SPOT_AUTHORITY_OBJECT_KIND = 2;
 const USER_SPOT_WIRE_KIND = zlinkSpotKindToWire(ZLinkSpotKind.User);
 const INSTANCE_SPOT_WIRE_KIND = zlinkSpotKindToWire(ZLinkSpotKind.Instance);
@@ -251,7 +252,7 @@ function encodeRewrittenServiceAuthority(
   });
 }
 
-function decodeSpotAuthority(payload: Uint8Array):
+export function decodeSpotAuthority(payload: Uint8Array):
   | (ServiceReadySpotAuthority & {
       readonly state: 'coldActivating' | 'ready' | 'closing' | 'other';
       readonly operationKind: number;
@@ -273,7 +274,7 @@ function decodeSpotAuthority(payload: Uint8Array):
     const operationKind = body.u8();
     const objectKind = body.u8();
     const object = body.takeReader(body.u16());
-    if (objectKind !== SPOT_AUTHORITY_OBJECT_KIND) return undefined;
+    if (operationKind > 3 || objectKind !== SPOT_AUTHORITY_OBJECT_KIND) return undefined;
     const spotKind = object.u8();
     const spot = object.takeReader(object.u16());
     if (!object.done) return undefined;
@@ -284,7 +285,7 @@ function decodeSpotAuthority(payload: Uint8Array):
     let spotId: string;
     if (spotKind === USER_SPOT_WIRE_KIND) {
       kind = 'user_spot';
-      spotId = spot.rid();
+      spotId = spot.text8();
       stableType = spot.text8();
       state = spot.u8();
     } else if (spotKind === INSTANCE_SPOT_WIRE_KIND) {
@@ -292,12 +293,13 @@ function decodeSpotAuthority(payload: Uint8Array):
       state = spot.u8();
       const instance = spot.takeReader(spot.u16());
       stableType = instance.text8();
-      spotId = instance.rid();
+      spotId = instance.text8();
       if (!instance.done) return undefined;
     } else {
       return undefined;
     }
-    if (!spot.done) return undefined;
+    if (!spot.done ||
+      (kind === 'instance_spot' ? state < 1 || state > 4 : state > 3)) return undefined;
     const ownerId = body.text8();
     const ownerLeaseGeneration = body.nonZeroU64();
     const ownerMeshName = body.text8();
@@ -374,7 +376,11 @@ function text8(value: string, name: string): Buffer {
 }
 
 function rid(value: string, name: string): Buffer {
-  return sized8(value, name);
+  const bytes = Buffer.from(encodeRoutingIdStorageHex(value), 'hex');
+  if (bytes.byteLength === 0 || bytes.byteLength > 255) {
+    throw new RangeError(`${name} must contain 1..255 bytes.`);
+  }
+  return concat(Buffer.of(bytes.byteLength), bytes);
 }
 
 function text16(value: string, name: string): Buffer {
@@ -501,7 +507,9 @@ class AuthorityReader {
   }
 
   rid(): string {
-    return this.sized8();
+    const length = this.u8();
+    if (length === 0) throw new Error('Authority RoutingId is empty.');
+    return decodeRoutingId('', this.take(length).toString('hex'));
   }
 
   text16(): string {

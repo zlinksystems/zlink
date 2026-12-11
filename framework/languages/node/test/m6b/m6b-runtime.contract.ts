@@ -1,3 +1,4 @@
+import { admittedRouteMesh } from '../helpers/admitted-route-mesh';
 import { goldenPath } from '../../scripts/wire-paths';
 import { ZLinkHostServiceRelocationRuntime } from '../../packages/framework/src/runtime/host/service-relocation-host-runtime';
 import { inspectRuntime } from '../../packages/framework/src/runtime/internal-observation';
@@ -8,7 +9,7 @@ import {
   type ZLinkRequestResult
 } from '../../packages/framework/src/runtime/messaging/request-result';
 import { decodeRouteMeshIngress, serviceRecordCommand } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
-import { decodeServiceWireRecord, encodeServiceRecord, parseServiceWireMessage, type ServiceWireValue } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
+import { decodeServiceWireRecord, encodeServiceRecord, parseServiceWireMessage, ServiceWireParseError, ServiceWireValidationError, type ServiceWireValue } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -53,8 +54,9 @@ import {
 } from '@zlink-systems/stream-wire';
 import { ZLinkNodeRawBindingPort } from '../../packages/framework/src/runtime/backend/node/node-raw-binding-port';
 import type {
-  RawServiceIngressRecord,
-  RawServiceMeshRuntime
+  RawServiceMeshRuntime,
+  RawServiceIngressHandler,
+  RawServiceIngressRecord
 } from '../../packages/framework/src/runtime/foundation/raw-service-mesh-runtime';
 import { ApplicationIngressRecordOwner } from '../../packages/framework/src/runtime/application-jobs/application-ingress-record-owner';
 import type {
@@ -95,7 +97,7 @@ import {
   type ServiceInstanceRouteFence
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import { encodeApplicationPayload as encodeInternalApplicationPayload, type ServiceApplicationPayload } from '../../packages/framework/src/runtime/foundation/service-wire-m6a-codec';
-import { ServiceWireFrameworkErrorCode } from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
+import { ServiceWireFrameworkErrorCode } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import type { ZLinkDispatchErrorReporter } from '../../packages/framework/src/runtime/channels/dispatch-error-reporter';
 import { crc32c } from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
 import {
@@ -107,8 +109,8 @@ import {
   encodeInstanceActivationRecoveryEnvelope
 } from '../../packages/framework/src/runtime/foundation/service-instance-activation-recovery-codec';
 import {
-  encodeServiceMetadataFrame,
-  serviceMetadataToWire
+  createServiceMetadata,
+  type ServiceMetadataWire
 } from '../../packages/framework/src/runtime/foundation/service-metadata-codec';
 import { ZLinkStatefulAuthorityRouteRuntime } from '../../packages/framework/src/runtime/host/stateful-authority-route-runtime';
 import { ZLinkInstanceActivationAuthority } from '../../packages/framework/src/runtime/host/instance-activation-authority';
@@ -194,26 +196,19 @@ function statefulFixtureParts(parts: readonly Buffer[], headOnly = false): reado
   const fixture = parts.at(-1);
   const payload = fixture === undefined ? undefined : fixturePayloads.get(fixture);
   const { packetName, contentType, payload: bytes } = payload ?? emptyFixturePayload;
-  const metadata = parts.length === 3 ? serviceMetadataToWire(parts[1]) : undefined;
-  const frame = encodeServiceRecord(command, { ...body, payloadDescriptor: { packetName, contentType }, metadata });
+  const frame = encodeServiceRecord(command, { ...body, payloadDescriptor: { packetName, contentType } });
   if (payload === undefined && !headOnly) return [frame, ...parts.slice(1)];
   return [frame, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)];
 }
 
 function invokeStatefulIngress<R extends TestIngressRecord, T>(
-  handler: (record: R) => T,
+  handler: (record: R & Pick<RawServiceIngressRecord, 'wire'>) => T,
   record: R
 ): T {
-  let message: RawServiceIngressRecord;
-  try {
-    const parts = statefulFixtureParts(record.parts);
-    const decoded = decodeRouteMeshIngress(parts, record.requestSequence !== undefined);
-    assert.equal(decoded.command, record.command);
-    message = { ...record, ...decoded, parts };
-  } catch {
-    return 'protocolError' as T;
-  }
-  return handler({ ...record, ...message });
+  const parts = statefulFixtureParts(record.parts);
+  const decoded = decodeRouteMeshIngress(parts, record.requestSequence !== undefined);
+  assert.equal(decoded.command, record.command);
+  return handler({ ...record, ...decoded, parts });
 }
 
 function decodeStatefulHeader(header: Buffer): ReturnType<typeof projectStatefulHeader> {
@@ -1507,7 +1502,7 @@ test('Instance activation recovery envelope matches the cross-language golden by
     operation: { high: 0n, low: 9n },
     replyRouteId: 11n,
     deadlineUnixMs: 1_700_000_000_000n,
-    metadataFrame: encodeServiceMetadataFrame(new Map([['trace', 'abc']])),
+    metadataFrame: createServiceMetadata(new Map([['trace', 'abc']])),
     applicationPayloadFrame: encodeApplicationPayload({
       packetName: 'quest.start',
       contentType: 'application/json',
@@ -1520,7 +1515,7 @@ test('Instance activation recovery envelope matches the cross-language golden by
   };
   assert.equal(encoded.toString('hex'), fixture.canonical[0]!.hex);
   for (const malformed of fixture.reject) {
-    assert.throws(() => decodeInstanceActivationRecoveryEnvelope(Buffer.from(malformed.hex, 'hex')));
+    assert.throws(() => decodeInstanceActivationRecoveryEnvelope(Buffer.from(malformed.hex, 'hex')), /envelope|CRC|magic|format|length/i);
   }
 });
 
@@ -3388,15 +3383,23 @@ test('Instance activation normalizes absent and explicitly empty metadata to abs
       payload,
       BigInt(Date.now() + 1_000),
       undefined,
-      encodeServiceMetadataFrame(new Map())
+      createServiceMetadata(new Map())
     ),
     SubmitResult.NotConnected
   );
+  assert.equal(sent.length, 2);
   for (const { parts } of sent) {
     assert.equal(parts.length, 2);
     const record = decodeRouteMeshIngress(parts, false);
     assert.equal((record.wire.instanceSpot as ServiceWireValue).metadata, undefined);
     assert.deepEqual(record.payload, payload.payload);
+    const presentEmpty = encodeServiceRecord('instanceSpot', {
+      ...(record.wire.instanceSpot as ServiceWireValue), metadata: { items: [] }
+    });
+    assert.throws(
+      () => decodeRouteMeshIngress([presentEmpty, payload.payload], false),
+      (error: Error) => error instanceof ServiceWireValidationError && error.rule === 'metadata-entry-total'
+    );
   }
   runtime.close();
 });
@@ -4518,7 +4521,7 @@ test('stale local Instance projection refuses a newer remote Ready authority', a
 
   const operation = { high: 9n, low: 1n };
   const deadline = BigInt(Date.now() + 10_000);
-  const metadata = encodeServiceMetadataFrame(new Map([['trace', 'remote-ready']]));
+  const metadata = createServiceMetadata(new Map([['trace', 'remote-ready']]));
   const payload = encodeApplicationPayload({
     packetName: 'FirstMessage',
     contentType: 'application/octet-stream',
@@ -4546,9 +4549,8 @@ test('stale local Instance projection refuses a newer remote Ready authority', a
           operation,
           deadline,
           undefined,
-          undefined
+          metadata
         ),
-        metadata,
         payload
       ]
     }),
@@ -4731,7 +4733,7 @@ test('Promise authority resumes the retained activation envelope after Store com
       events.push('reserve');
       assert.deepEqual(
         activation.metadataFrame,
-        encodeServiceMetadataFrame(new Map([['trace', 'activation-1']]))
+        createServiceMetadata(new Map([['trace', 'activation-1']]))
       );
       return {
         kind: 'reserved',
@@ -4772,7 +4774,7 @@ test('Promise authority resumes the retained activation envelope after Store com
   };
   runtime.registerAsyncInstanceActivationAuthority(authority);
 
-  const activationMetadata = encodeServiceMetadataFrame(new Map([['trace', 'activation-1']]));
+  const activationMetadata = createServiceMetadata(new Map([['trace', 'activation-1']]));
   const header = encodeInstanceSpotActivationHeader(
     {
       targetNodeRid: 'target',
@@ -4789,7 +4791,7 @@ test('Promise authority resumes the retained activation envelope after Store com
     { high: 7n, low: 33n },
     BigInt(Date.now() + 10_000),
     undefined,
-    undefined
+    activationMetadata
   );
   assert.equal(
     await ingress({
@@ -4798,7 +4800,6 @@ test('Promise authority resumes the retained activation envelope after Store com
       sourceRoutingId: 'source',
       parts: [
         header,
-        activationMetadata,
         encodeApplicationPayload({
           packetName: 'FirstMessage',
           contentType: 'application/octet-stream',
@@ -4818,7 +4819,7 @@ test('Promise authority resumes the retained activation envelope after Store com
   assert.equal(queued.length, 1);
   const firstRecord = queued[0] as {
     readonly stateful?: {
-      readonly applicationMetadata?: Buffer;
+      readonly applicationMetadata?: ServiceMetadataWire;
       readonly onTerminalCompletion?: () => Promise<void>;
     };
   };
@@ -5343,7 +5344,7 @@ test('boundSessionReplaced command 51 matches its golden and malformed fixtures'
     readFileSync(goldenPath('bound-session-replaced-v2.json'), 'utf8')
   ) as {
     readonly canonical: readonly { readonly framesHex: readonly string[] }[];
-    readonly reject: readonly { readonly framesHex: readonly string[] }[];
+    readonly reject: readonly { readonly framesHex: readonly string[]; readonly layer: string; readonly rule?: string }[];
   };
   const actorAuthority = {
     actor: { nodeRid: 'actor-owner', actorId: 'actor-a', generation: 1n },
@@ -5367,7 +5368,12 @@ test('boundSessionReplaced command 51 matches its golden and malformed fixtures'
     retiredSession
   });
   for (const malformed of fixture.reject) {
-    assert.throws(() => decodeStatefulHeader(Buffer.from(malformed.framesHex[0]!, 'hex')));
+    assert.throws(
+      () => decodeStatefulHeader(Buffer.from(malformed.framesHex[0]!, 'hex')),
+      (error: Error) => malformed.layer === 'parse'
+        ? error instanceof ServiceWireParseError
+        : error instanceof ServiceWireValidationError && error.rule === malformed.rule
+    );
   }
 });
 
@@ -8802,8 +8808,9 @@ test('an unbound actor session fails at the send terminal, not while building th
 });
 
 for (const remote of [false, true]) {
-  test(`bound Session close uses the physical close terminal and exact identity (remote=${remote})`, async () => {
+  test(`bound Session close uses the physical close terminal and exact identity (remote=${remote})`, async (t) => {
     let ingress: ((record: TestIngressRecord) => Promise<unknown>) | undefined;
+    let statefulIngress!: RawServiceIngressHandler;
     let physicalCloses = 0;
     const closeEvents: string[] = [];
     let notifyCloseStarted!: () => void;
@@ -8819,8 +8826,9 @@ for (const remote of [false, true]) {
       observePeerRoute: () => ({ generation: 1n, ready: true }),
       observePeerRouteChanged: () => () => {},
       observePeerConnectionIntentRemoved: () => () => {},
-      setServiceIngress(handler: typeof ingress) {
-        ingress = handler === undefined ? undefined : async (record) => invokeStatefulIngress(handler, record);
+      setServiceIngress(handler: RawServiceIngressHandler) {
+        statefulIngress = handler;
+        ingress = async (record) => invokeStatefulIngress(handler, record);
       },
       mailbox: {
         tryEnqueue(record: {
@@ -8923,21 +8931,27 @@ for (const remote of [false, true]) {
     assert.equal((await terminal).terminalResult, RequestResult.Ok);
     assert.deepEqual(closeEvents, ['physical close started', 'physical close terminal', 'reply']);
     assert.notEqual(runtime.registry.binding(actor), undefined, 'close does not separately unbind');
-    const malformed = await ingress!(
-      withIngressOwner({
-        command: M6bServiceWireCommand.boundSessionClose,
-
-        sourceRoutingId: remote ? 'actor-owner' : 'session-owner',
-        sourceNodeGeneration: 7n,
-        requestSequence: request.correlation,
-        parts: [
-          Buffer.from(encodeBoundSessionCloseFixture(request)),
-          Buffer.from('forbidden')
-        ],
-        reply: () => assert.fail('malformed close must not reach the Session aggregate')
-      })
-    );
-    assert.equal(malformed, 'protocolError');
+    const sourceRid = remote ? 'actor-owner' : 'session-owner';
+    const production = admittedRouteMesh(sourceRid, 7n);
+    t.after(() => production.runtime.close());
+    let invocations = 0;
+    production.runtime.setServiceIngress((record) => {
+      invocations++;
+      return statefulIngress(record);
+    });
+    const replies: Buffer[] = [];
+    assert.equal(await production.receive([
+      Buffer.from(encodeBoundSessionCloseFixture(request)), Buffer.from('forbidden')
+    ], request.correlation, (parts) => {
+      assert.equal(parts.length, 1);
+      assert.ok(Buffer.isBuffer(parts[0]));
+      replies.push(parts[0]);
+    }), 'protocolError');
+    assert.equal(invocations, 0, 'malformed close must not reach the Session aggregate');
+    assert.equal(replies.length, 1);
+    const malformed = decodeStatefulReply(replies[0]!, request.correlation, 'streamUnbind');
+    assert.equal(malformed.terminalResult, RequestResult.ProtocolError);
+    assert.equal(malformed.failureCode, ServiceWireFrameworkErrorCode.requestProtocolError);
     assert.equal(physicalCloses, 1);
 
     const actorState = runtime.actor(actor.actorId)!;

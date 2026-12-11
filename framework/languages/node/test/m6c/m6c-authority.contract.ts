@@ -11,7 +11,7 @@ import { encodeServiceInstanceAuthorityPayload } from '../../packages/framework/
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RequestResult } from '@zlink-systems/zlink';
-import { ServiceWireFrameworkErrorCode } from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
+import { ServiceWireFrameworkErrorCode } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import type {
   ZLinkAggregateId,
   ZLinkAuthorityKey,

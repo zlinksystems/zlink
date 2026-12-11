@@ -34,22 +34,34 @@ for (const [changedVersion, departed] of [
     const actorId = 'hidden-player';
     let authorityReads = 0;
     let cachedVersion = changedVersion ? 'v11' : 'v12';
-    const routeSnapshot = () => ({
-      kind: 'snapshot',
-      storeVersion: { value: cachedVersion },
-      payload: new Uint8Array(),
-      objectGeneration: 7n,
-      authorityOwnerGeneration: cachedVersion === 'v11' ? 11n : 12n,
-      ownerId: 'owner',
-      ownerLeaseGeneration: 1n,
-      allocation: {
-        state: 'active',
-        objectKind: 'actor',
-        stableType: 'player',
-        descriptor: { meshName: 'play', rid: cachedVersion === 'v11' ? 'source' : 'target' },
-        descriptorLifecycleGeneration: 1n
-      }
-    });
+    const routeSnapshot = () => {
+      const rid = cachedVersion === 'v11' ? 'source' : 'target';
+      return {
+        kind: 'snapshot',
+        storeVersion: { value: cachedVersion },
+        payload: encodeActorAuthorityIdentity({
+          actorType: 'player',
+          actor: { actorId, nodeRid: rid, meshName: 'play', objectGeneration: 7n },
+          meshName: 'play',
+          ownerNodeGeneration: 1n,
+          owner: { ownerId: 'owner', leaseGeneration: 1n },
+          spotId: 'room',
+          spotGeneration: 5n,
+          spotKind: framework.ZLinkSpotKind.User
+        }),
+        objectGeneration: 7n,
+        authorityOwnerGeneration: cachedVersion === 'v11' ? 11n : 12n,
+        ownerId: 'owner',
+        ownerLeaseGeneration: 1n,
+        allocation: {
+          state: 'active',
+          objectKind: 'actor',
+          stableType: 'player',
+          descriptor: { meshName: 'play', rid },
+          descriptorLifecycleGeneration: 1n
+        }
+      };
+    };
     const resolver = new framework.ZLinkStoreLocationResolvers({
       stores: {
         authorityStore: {
@@ -365,10 +377,10 @@ for (const [changedVersion, departed] of [
         assert.equal(meshName, 'play');
         assert.equal(sourceRid, 'source');
         assert.deepEqual(command, {
-          command: 'actorLeft',
-          flags: 0,
-          actor: { actorId, objectGeneration: sourceAuthority.objectGeneration },
-          previousMembership: { spot: sourceMembership },
+          actorId,
+          actorObjectGeneration: sourceAuthority.objectGeneration,
+          previousMembershipSpotId: sourceMembership.spotId,
+          previousMembershipSpotObjectGeneration: sourceMembership.objectGeneration,
           currentAuthorityOwnerGeneration: committed.authorityOwnerGeneration
         });
         sourceLeaveSubmissions++;

@@ -1,5 +1,6 @@
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { createHash } from 'node:crypto';
+import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
 import type {
   ZLinkAuthorityKey,
   ZLinkAuthoritySnapshot,
@@ -99,7 +100,7 @@ export class ZLinkStatefulAuthorityRouteRuntime {
     const current = snapshot.routes;
 
     for (const actor of snapshot.actors) {
-      await this.options.recoverActor?.(actor, signal);
+      await this.recoverScannedAuthority(() => this.options.recoverActor?.(actor, signal));
     }
 
     for (const [meshName, node] of this.options.meshNodes) {
@@ -113,7 +114,9 @@ export class ZLinkStatefulAuthorityRouteRuntime {
           routingIdsEqual(status.routingId, pending.targetNodeRid) &&
           status.lifecycleGeneration === pending.targetNodeGeneration
         ) {
-          await this.recoverPendingInstanceActivation(sink, pending, signal);
+          await this.recoverScannedAuthority(() =>
+            this.recoverPendingInstanceActivation(sink, pending, signal)
+          );
         } else {
           const release = this.options.creationStore?.releaseEndedReservation;
           if (release === undefined)
@@ -139,21 +142,40 @@ export class ZLinkStatefulAuthorityRouteRuntime {
         )
           continue;
         if (recovery.replayCursor === recovery.inboxSequence) {
-          await sink.completeRecoveredInstanceActivation(
-            {
-              targetSpotId: route.instanceRoute.targetSpotId,
-              stableType: route.stableType,
-              targetNodeRid: route.instanceRoute.targetNodeRid,
-              targetNodeGeneration: route.instanceRoute.targetNodeGeneration,
-              descriptorVersion: status.descriptorRevision.toString()
-            },
-            route.instanceRoute,
-            null
+          await this.recoverScannedAuthority(() =>
+            sink.completeRecoveredInstanceActivation(
+              {
+                targetSpotId: route.instanceRoute.targetSpotId,
+                stableType: route.stableType,
+                targetNodeRid: route.instanceRoute.targetNodeRid,
+                targetNodeGeneration: route.instanceRoute.targetNodeGeneration,
+                descriptorVersion: status.descriptorRevision.toString()
+              },
+              route.instanceRoute,
+              null
+            )
           );
         } else {
-          await this.recoverInstanceActivation(sink, route, recovery, null, signal);
+          await this.recoverScannedAuthority(() =>
+            this.recoverInstanceActivation(sink, route, recovery, null, signal)
+          );
         }
       }
+    }
+  }
+
+  private async recoverScannedAuthority(
+    operation: () => Promise<unknown> | undefined
+  ): Promise<void> {
+    try {
+      await operation();
+    } catch (error) {
+      if (
+        !(error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost)
+      ) {
+        throw error;
+      }
+      this.options.reportError(error);
     }
   }
 
@@ -261,15 +283,19 @@ export class ZLinkStatefulAuthorityRouteRuntime {
     }
     const result = await relocationStore.read(relocationBlobReference(recovery.reference), signal);
     if (result.kind !== 'found') {
-      throw new Error(`Instance activation recovery payload '${recovery.reference}' is missing.`);
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.DataLost,
+        `Instance activation recovery payload '${recovery.reference}' is missing.`
+      );
     }
-    const payload = Buffer.from(result.bytes);
+    const payload = result.bytes;
     const sha256 = createHash('sha256').update(payload).digest();
     if (
       payload.byteLength !== recovery.encodedSize ||
       !sha256.equals(Buffer.from(recovery.sha256))
     ) {
-      throw new Error(
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.DataLost,
         `Instance activation recovery payload '${recovery.reference}' failed integrity validation.`
       );
     }
@@ -307,21 +333,21 @@ export class ZLinkStatefulAuthorityRouteRuntime {
     const actors: ZLinkAuthoritySnapshot[] = [];
     const relocationCodec = new ServiceRelocationAuthorityPayloadCodec();
     for (const { key, snapshot: scanned } of candidates.values()) {
-      let current: ZLinkAuthorityReadResult = scanned;
-      let decoded = decodeAuthoritySnapshot(scanned, relocationCodec);
-      if (authorityNeedsExactRead(decoded)) {
-        current = await this.options.store.readAuthority(key, signal);
-        if (current.kind !== 'snapshot') continue;
-        if (current.storeVersion.value !== scanned.storeVersion.value) {
-          decoded = decodeAuthoritySnapshot(current, relocationCodec);
+      await this.recoverScannedAuthority(async () => {
+        let current: ZLinkAuthorityReadResult = scanned;
+        let decoded = decodeAuthoritySnapshot(scanned, relocationCodec);
+        if (authorityNeedsExactRead(decoded)) {
+          current = await this.options.store.readAuthority(key, signal);
+          if (current.kind !== 'snapshot') return;
+          if (current.storeVersion.value !== scanned.storeVersion.value) {
+            decoded = decodeAuthoritySnapshot(current, relocationCodec);
+          }
         }
-      }
-      const route = authorityRoute(current, decoded.readySpot);
-      if (route !== undefined) result.set(key.value, route);
-      if (decoded.actor !== undefined) {
-        actors.push(current);
-      }
-      if (decoded.pending !== undefined) pending.push(decoded.pending);
+        const route = authorityRoute(current, decoded.readySpot);
+        if (route !== undefined) result.set(key.value, route);
+        if (decoded.actor !== undefined) actors.push(current);
+        if (decoded.pending !== undefined) pending.push(decoded.pending);
+      });
     }
     return { routes: result, pending, actors };
   }

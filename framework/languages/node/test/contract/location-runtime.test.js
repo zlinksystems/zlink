@@ -122,30 +122,27 @@ test('store record golden fixture: key derivation and value byte vectors decode 
   }
 });
 
-test('inline creation content verifies form and SHA-256 using v2 golden bytes', () => {
-  const fixture = JSON.parse(
-    fs.readFileSync(goldenPath('creation-operation-terminal-v2.json'), 'utf8')
-  );
+test('inline creation content verifies the shared accepted and rejected references', () => {
+  const fixture = require('../fixtures/creation-content-reference-v1.json');
   const codec = require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator');
-  assert.ok(fixture.canonical.length > 0);
-  for (const item of fixture.canonical) {
-    const payload = Buffer.from(item.framesHex[0], 'hex');
-    const encoded = payload.toString('base64url');
-    const reference = `inline-v1:${encoded}`;
-    const sha256 = crypto.createHash('sha256').update(payload).digest();
-    const size = BigInt(payload.byteLength);
-    assert.equal(codec.encodeLocationCreationContent(payload), reference, item.name);
-    assert.deepEqual(codec.decodeLocationCreationContent(reference, sha256, size), payload, item.name);
-    assert.throws(
-      () => codec.decodeLocationCreationContent(`inline-v1:a2ad96cf:${encoded}`, sha256, size),
-      /inline-v1 form/,
-      item.name
-    );
-    assert.throws(
-      () => codec.decodeLocationCreationContent(reference, Buffer.alloc(32, 0x22), size),
-      /SHA-256/,
-      item.name
-    );
+  assert.equal(fixture.accepted.length, 1);
+  assert.equal(fixture.rejected.length, 2);
+  for (const item of fixture.accepted) {
+    const payload = Buffer.from(item.payloadHex, 'hex');
+    assert.equal(codec.encodeLocationCreationContent(payload), item.reference, item.name);
+    assert.deepEqual(codec.decodeLocationCreationContent(
+      item.reference,
+      Buffer.from(item.requestSha256, 'hex'),
+      BigInt(item.requestEncodedSize)
+    ), payload, item.name);
+  }
+  for (const item of fixture.rejected) {
+    const error = item.name === 'checksum-bearing-form' ? /inline-v1 form/ : /SHA-256/;
+    assert.throws(() => codec.decodeLocationCreationContent(
+      item.reference,
+      Buffer.from(item.requestSha256, 'hex'),
+      BigInt(item.requestEncodedSize)
+    ), error, item.name);
   }
 });
 

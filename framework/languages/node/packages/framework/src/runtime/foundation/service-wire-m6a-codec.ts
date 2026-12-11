@@ -6,25 +6,13 @@ import {
   decodeCanonicalServiceWireText
 } from './service-wire-binary-primitives';
 import {
-  SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
-  SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} from './service-wire-constants.generated';
+} from './service-wire-constants';
 
 export const APPLICATION_PAYLOAD_VERSION = 1;
 const APPLICATION_PAYLOAD_LENGTH_FIELD_BYTES = 4;
-const APPLICATION_PAYLOAD_TEXT_LENGTH_FIELD_BYTES = 1;
-export const APPLICATION_PAYLOAD_MINIMUM_FIELD_BYTES =
-  1 +
-  APPLICATION_PAYLOAD_LENGTH_FIELD_BYTES +
-  2 * APPLICATION_PAYLOAD_TEXT_LENGTH_FIELD_BYTES +
-  APPLICATION_PAYLOAD_LENGTH_FIELD_BYTES;
 const MAX_U32 = UINT32_MAX;
-// The framework multipart frame always carries these two schema constants;
-// decoding compares their bytes in place instead of decoding text.
-const MULTIPART_PACKET_NAME_BYTES = Buffer.from(SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME);
-const MULTIPART_CONTENT_TYPE_BYTES = Buffer.from(SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE);
 export const M6A_SERVICE_WIRE_REQUIRED_CAPABILITY = SERVICE_WIRE_REQUIRED_CAPABILITY;
 export const M6aServiceWireCommand = ServiceWireCommand;
 
@@ -254,55 +242,6 @@ export function decodeApplicationPayloadView(frame: Uint8Array): ServiceApplicat
   return { packetName, contentType, payload: applicationPayloadView(reader) };
 }
 
-/**
- * Decodes the framework multipart application frame, whose packet name and
- * content type are the schema's multipart constants, and returns a view of its
- * multipart payload without decoding either text field.
- */
-export function decodeMultipartApplicationPayloadView(
-  frame: Uint8Array
-): ServiceApplicationPayload {
-  const bytes = asBuffer(frame);
-  const offset = multipartApplicationPayloadOffset(bytes);
-  return {
-    packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-    contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
-    payload: bytes.subarray(offset)
-  };
-}
-
-/** Materializes final message parts directly over the retained application frame. */
-export function decodeMultipartApplicationParts<T>(
-  frame: Uint8Array,
-  materialize: (part: Buffer) => T,
-  release?: (part: T) => void
-): T[] {
-  const bytes = asBuffer(frame);
-  return decodeMultipartParts(
-    bytes,
-    materialize,
-    release,
-    multipartApplicationPayloadOffset(bytes)
-  );
-}
-
-function multipartApplicationPayloadOffset(bytes: Buffer): number {
-  let offset = applicationPayloadBodyOffset(bytes);
-  offset = expectText8At(bytes, offset, MULTIPART_PACKET_NAME_BYTES, 'packetName');
-  offset = expectText8At(bytes, offset, MULTIPART_CONTENT_TYPE_BYTES, 'contentType');
-  return applicationPayloadDataOffset(bytes, offset);
-}
-
-function expectText8At(bytes: Buffer, offset: number, expected: Buffer, field: string): number {
-  if (bytes.length <= offset) fail(`Truncated ${field}.length.`);
-  const length = bytes[offset++]!;
-  if (bytes.length - offset < length) fail(`Truncated ${field}.`);
-  if (length !== expected.length || expected.compare(bytes, offset, offset + length) !== 0) {
-    fail(`Unexpected ${field}.`);
-  }
-  return offset + length;
-}
-
 function applicationPayloadBodyOffset(bytes: Buffer): number {
   if (bytes.length === 0) fail('Truncated version.');
   if (bytes[0] !== APPLICATION_PAYLOAD_VERSION) fail('Invalid application payload version.');
@@ -371,21 +310,6 @@ export function decodeMultipartParts<T>(
   }
 }
 
-/**
- * Validates the M6A envelope without retaining a second payload buffer. The
- * stateful activation path uses this before storing a durable request; the
- * application payload itself remains owned by the original frame until the
- * message is admitted to an execution queue.
- */
-export function validateApplicationPayloadFrame(frame: Uint8Array): void {
-  const reader = applicationPayloadReader(frame);
-  reader.text8('packetName');
-  reader.text8('contentType');
-  const payloadLength = reader.u32('payloadLength');
-  reader.skip(payloadLength, 'payload');
-  reader.end();
-}
-
 function asBuffer(value: Uint8Array): Buffer {
   return Buffer.isBuffer(value)
     ? value
@@ -427,10 +351,7 @@ class Reader {
     if (this.remaining !== 0) fail('Trailing bytes are forbidden.');
   }
 
-  skip(length: number, field: string): void {
-    this.require(length, field);
-    this.offset += length;
-  }
+
 
   view(length: number, field: string): Buffer {
     this.require(length, field);

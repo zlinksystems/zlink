@@ -20,7 +20,7 @@ const { decodeRouteMeshIngress } = require(
   '../packages/framework/dist/runtime/foundation/route-mesh-service-wire.js'
 );
 const { ServiceWireCommand } = require(
-  '../packages/framework/dist/runtime/foundation/service-wire-constants.generated.js'
+  '../packages/framework/dist/runtime/foundation/service-wire-constants.js'
 );
 
 const CANONICAL_ACTOR_JOIN_PACKET = 'ZLinkFrameworkActorJoinRequest';

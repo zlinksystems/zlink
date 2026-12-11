@@ -71,15 +71,16 @@ import {
 } from '../../packages/framework/src/runtime/host/service-relocation-host-runtime';
 import { ZLinkHostServiceRelocationRuntime } from '../../packages/framework/src/internal';
 import {
-  decodeServiceRelocationControlRequest,
   decodeServiceRelocationControlResponse,
   encodeServiceRelocationControlRequest,
   encodeServiceRelocationControlResponse
 } from '../../packages/framework/src/runtime/host/service-relocation-control';
 import {
-  decodeSessionRelocationRoute,
+  projectSessionRelocationRoute,
   decodeMaintenanceRelocationControl,
-  decodeSessionRelocationSealed,
+  encodeMaintenanceRelocationFrames,
+  projectMaintenanceRelocationControl,
+  projectSessionRelocationSealed,
   encodeSessionRelocationRoute,
   encodeSessionRelocationSeal,
   type ServiceMaintenanceRelocationControl,
@@ -93,6 +94,7 @@ import {
   type ServiceSessionRelocationSealed
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import { computeBoundaryChecksum } from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
+import { Reader, Writer } from 'protobufjs/minimal';
 import { encodeAuthorityKey } from '../../packages/framework/src/runtime/locations/authority-key-codec';
 import { ZLinkActorTransferRuntime } from '../../packages/framework/src/runtime/host/actor-transfer-runtime';
 import { ZLinkActorSerialExecutor } from '../../packages/framework/src/runtime/actors/actor-mailbox';
@@ -117,7 +119,7 @@ import {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireFrameworkErrorCode
-} from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
+} from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import type { CanonicalActorJoinRecovery } from '../../packages/framework/src/runtime/foundation/actor-join-recovery-codec';
 import { DefaultZLinkSpotManager } from '../../packages/framework/src/internal';
 import { ZLinkActivationAdmission } from '../../packages/framework/src/runtime/activation-admission';
@@ -132,6 +134,14 @@ import {
   ZLinkFrameworkException
 } from '../../packages/framework/src/contracts/Errors/ZLinkFrameworkException';
 import { ZLINK_INTERNAL_RELOCATION_INTEGRITY_FAULT_GATE } from '../../packages/framework/src/runtime/host/relocation-integrity-fault-gate';
+
+const readSessionSealed = (bytes: Uint8Array) => projectSessionRelocationSealed(decodeServiceWireRecord([bytes]).value);
+const readSessionRoute = (bytes: Uint8Array) => projectSessionRelocationRoute(decodeServiceWireRecord([bytes]).value);
+function readRelocationControl(frame: Uint8Array | readonly Uint8Array[]) {
+  const frames = frame instanceof Uint8Array ? [frame] : frame;
+  const { value, payload } = decodeServiceWireRecord(frames);
+  return projectMaintenanceRelocationControl(value, frames[0]!, payload);
+}
 
 const fixtureRequests = new Set<RequestRuntime>();
 function fixtureRequestRuntime(): RequestRuntime {
@@ -572,7 +582,7 @@ test('Session relocation is exact 42-to-43 and command 44 is one-way', async () 
     assert.deepEqual(received, ['seal']);
     assert.equal(sent.length, 1);
     assert.equal(sent[0]!.target, 'source');
-    assert.deepEqual(decodeSessionRelocationSealed(sent[0]!.bytes), sealed);
+    assert.deepEqual(readSessionSealed(sent[0]!.bytes), sealed);
 
     assert.equal(await dispatch('target', encodeSessionRelocationRoute(route)), true);
     assert.deepEqual(received, ['seal', 'route']);
@@ -603,7 +613,7 @@ test('Session relocation is exact 42-to-43 and command 44 is one-way', async () 
     await runtime.sendSessionRelocationRoute('mesh-a', 'target', route);
     assert.equal(sent.length, 2, 'rejected command 44 has exactly one submit');
     assert.equal(sent[1]!.target, 'target');
-    assert.deepEqual(decodeSessionRelocationRoute(sent[1]!.bytes), {
+    assert.deepEqual(readSessionRoute(sent[1]!.bytes), {
       ...route,
       actor: { ...route.actor, nodeRid: '' }
     });
@@ -919,7 +929,7 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
       coordinator,
       senderRole: 'source',
       object,
-      frozenRecord: { canonicalBytes: Buffer.from(label) }
+      frozenRecord: { recordBytes: Buffer.from(label) }
     }) as unknown as ServiceMaintenanceRelocationData;
 
   try {
@@ -939,8 +949,8 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
       ({ name }: { name: string }) => name === 'H.boundaryChecksum'
     );
     const boundaryChecksumCrc32c = boundary.crc32c;
-    assert.equal(computeBoundaryChecksum(retransmitted), boundaryChecksumCrc32c);
-    assert.notEqual(computeBoundaryChecksum([...retransmitted].reverse()), boundaryChecksumCrc32c);
+    assert.equal(computeBoundaryChecksum(retransmitted.map(({ frozenRecord }) => frozenRecord.recordBytes!)), boundaryChecksumCrc32c);
+    assert.notEqual(computeBoundaryChecksum([...retransmitted].reverse().map(({ frozenRecord }) => frozenRecord.recordBytes!)), boundaryChecksumCrc32c);
     const cutover: ServiceMaintenanceRelocationCutover = {
       kind: 'cutover',
       relocation: { high: 0n, low: 1n },
@@ -955,6 +965,34 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
     internals.reconcileBoundaryRelay(stage, cutover, 'stage-retransmit');
 
     assert.deepEqual(stage.boundaryRelay, retransmitted);
+
+    const entry = fixture.canonical.find(({ name }) => name === 'relocationDataPostCaptureIngress')!;
+    const [head, payload] = entry.framesHex.map((hex) => Buffer.from(hex, 'hex'));
+    const headReader = Reader.create(head!);
+    const commandTag = headReader.uint32();
+    const data = headReader.bytes();
+    const original = Buffer.from(boundary.frozenRecordHex[0], 'hex');
+    const originalField = Writer.create().uint32(6 << 3 | 2).bytes(original).finish();
+    assert.deepEqual(Buffer.from(data.subarray(data.length - originalField.length)), Buffer.from(originalField));
+    const extended = Buffer.concat([original, Writer.create().uint32(127 << 3).uint32(1).finish()]);
+    const extendedData = Buffer.concat([
+      data.subarray(0, data.length - originalField.length),
+      Writer.create().uint32(6 << 3 | 2).bytes(extended).finish()
+    ]);
+    const extendedHead = Writer.create().uint32(commandTag).bytes(extendedData).finish();
+    const received = decodeMaintenanceRelocationControl([extendedHead, payload!]);
+    if (received.kind !== 'data') return assert.fail('Expected Data.');
+    assert.deepEqual(received.frozenRecord.wire, retransmitted[0]!.frozenRecord.wire);
+    assert.deepEqual(Buffer.from(received.frozenRecord.recordBytes!), extended);
+    const extendedStage = { boundaryRelay: [received, retransmitted[1]!] };
+    assert.throws(
+      () => internals.reconcileBoundaryRelay(extendedStage, cutover, 'stage-extended'),
+      /boundary confirmation mismatch/
+    );
+    internals.reconcileBoundaryRelay(extendedStage, {
+      ...cutover,
+      boundaryChecksumCrc32c: computeBoundaryChecksum([extended, retransmitted[1]!.frozenRecord.recordBytes!])
+    }, 'stage-extended');
   } finally {
     await runtime.dispose();
   }
@@ -980,7 +1018,7 @@ test('cutover boundary reconciliation throws on an unordered-connection defect t
       coordinator,
       senderRole: 'source',
       object,
-      frozenRecord: { canonicalBytes: Buffer.from(label) }
+      frozenRecord: { recordBytes: Buffer.from(label) }
     }) as unknown as ServiceMaintenanceRelocationData;
 
   try {
@@ -1554,7 +1592,7 @@ function createHostRelocationBatchHarness() {
         }
       ],
       async requestInfrastructureControlFrames(_rid: string, frames: readonly Uint8Array[]) {
-        const prepare = decodeServiceRelocationControlRequest(Buffer.from(frames[0]!));
+        const prepare = readRelocationControl(Buffer.from(frames[0]!));
         assert.equal(prepare?.kind, 'prepare');
         assert.equal(prepare.object.kind, 'userSpot');
         assert.equal(prepare.object.spotId, spotId);
@@ -2575,7 +2613,7 @@ test('canonical ActorJoin payload assembly fails DeadlineExceeded at the source 
       atFirstChunk,
       relocation.then(() => assert.fail('first state chunk was not gated'))
     ]);
-    const prepare = decodeServiceRelocationControlRequest(
+    const prepare = readRelocationControl(
       Buffer.from(harness.prepareFingerprints[0]!, 'base64')
     );
     assert.equal(prepare?.kind, 'prepare');
@@ -3855,7 +3893,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     },
     sendInfrastructureControlFrames(_targetRid: string, frames: readonly Uint8Array[]) {
       const bytes = frames[0]!;
-      const control = decodeServiceRelocationControlRequest(frames);
+      const control = readRelocationControl(frames);
       if (control !== undefined) {
         controlKinds.push(control.kind);
         if (control.kind === 'prepare') {
@@ -3933,7 +3971,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         capture('D1', 2);
       }
       const bytes = frames[0]!;
-      const control = decodeServiceRelocationControlRequest(bytes);
+      const control = readRelocationControl(bytes);
       if (control !== undefined) {
         controlKinds.push(control.kind);
         if (control.kind === 'prepare') {
@@ -4652,7 +4690,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       manifestConflict = false
     ) {
       const original = Buffer.from(prepareFingerprints[0]!, 'base64');
-      const prepare = decodeServiceRelocationControlRequest(
+      const prepare = readRelocationControl(
         original
       ) as ServiceMaintenanceRelocationPrepare;
       const part = Message.from(
@@ -5062,18 +5100,18 @@ async function dispatchRelocationControl(
   sourceNodeRid: string,
   control: ServiceMaintenanceRelocationControl
 ): Promise<void> {
-  const part = Message.from(encodeServiceRelocationControlRequest(control));
+  const parts = encodeMaintenanceRelocationFrames(control).map((frame) => Message.from(frame));
   try {
     assert.equal(
       await deliverControl(runtime, 'mesh-a', {
         kind: ReceiveKind.NodeSend,
         sourceNodeRid,
-        parts: [part]
+        parts
       } as never),
       true
     );
   } finally {
-    part.close();
+    parts.forEach((part) => part.close());
   }
 }
 

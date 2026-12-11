@@ -1,3 +1,4 @@
+const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const assert = require('node:assert/strict');
@@ -12,7 +13,7 @@ const {
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const meshWire = require('./helpers/route-mesh-wire');
 const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
@@ -205,7 +206,7 @@ function descriptorFixture(t) {
         sourceRid: target.nodeRoutingId,
         routeGeneration: 2n,
         parts: [
-          meshWire.encodeRouteMeshAdmission(meshWire.M6aServiceWireCommand.admit,
+          meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit,
             { ...target, lifecycleGeneration: 4n })
         ],
         close() {}
@@ -230,7 +231,7 @@ function descriptorFixture(t) {
       incoming.push({
         sourceRid: target.nodeRoutingId,
         routeGeneration: 1n,
-        parts: [meshWire.encodeRouteMeshAdmission(meshWire.M6aServiceWireCommand.admit, target)],
+        parts: [meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, target)],
         close() {}
       });
       assert.equal(await raw.pumpOne(), 'infrastructure');
@@ -242,7 +243,7 @@ function descriptorFixture(t) {
       incoming.push({
         sourceRid: old.nodeRoutingId,
         routeGeneration: 1n,
-        parts: [meshWire.encodeRouteMeshAdmission(meshWire.M6aServiceWireCommand.admit, old)],
+        parts: [meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, old)],
         close() {}
       });
       assert.equal(await raw.pumpOne(), 'infrastructure');

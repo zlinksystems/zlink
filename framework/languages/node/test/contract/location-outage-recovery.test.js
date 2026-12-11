@@ -8,7 +8,6 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
   publishInitialActorAuthority,
-  isActorAuthorityPayload,
   rewriteActorAuthorityOwner
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
 const {

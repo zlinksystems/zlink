@@ -17,7 +17,7 @@ async function routeChangePeers({
     runtimeRoot + '/host/application-job-queue'
   );
   const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require(
-    runtimeRoot + '/foundation/service-wire-constants.generated'
+    runtimeRoot + '/foundation/service-wire-constants'
   );
   const sockets = new Set();
   const held = [];

@@ -1,3 +1,4 @@
+import { readRelocationStream } from './relocation-stream-fixture';
 import { goldenPath } from '../../scripts/wire-paths';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -5,12 +6,10 @@ import { test } from 'node:test';
 import { Reader } from 'protobufjs/minimal';
 import {
   createServiceRelocationStreamDecoder,
-  decodeServiceRelocationEnvelope,
   encodeServiceRelocationEnvelope
 } from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
-import { encodeRelocationRecord } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import {
-  parseServiceWireMessage, type ServiceWireValue
+  encodeDelimitedServiceWireMessage, parseServiceWireMessage, type ServiceWireValue
 } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 
 const fixture = JSON.parse(readFileSync(goldenPath('relocation-envelope-v2.json'), 'utf8')) as {
@@ -52,13 +51,13 @@ test('relocation projection rejects missing participants and timer references', 
     records.push({ header, payload: stream.subarray(reader.pos, reader.pos + length) });
     reader.pos += length;
   }
-  const encode = (values: typeof records) => Buffer.concat(values.map(({ header, payload }) =>
-    encodeRelocationRecord(header, payload)));
+  const encode = (values: typeof records) => Buffer.concat(values.flatMap(({ header, payload }) =>
+    [encodeDelimitedServiceWireMessage('RelocationRecordHeader', header), payload]));
   const noParticipants = records.filter(({ header }) => header.root !== undefined);
-  assert.throws(() => decodeServiceRelocationEnvelope(encode(noParticipants), 1n), /application-state inventory/);
+  assert.throws(() => readRelocationStream(encode(noParticipants), 1n), /application-state inventory/);
   const missingParticipant = records.filter(({ header }) =>
     (header.applicationState as { participantId?: bigint } | undefined)?.participantId !== 3n);
-  assert.throws(() => decodeServiceRelocationEnvelope(encode(missingParticipant), 1n), /outside its inventory|unknown participant/);
+  assert.throws(() => readRelocationStream(encode(missingParticipant), 1n), /outside its inventory|unknown participant/);
   const noTimer = records.filter(({ header }) => header.timerRegistration === undefined);
-  assert.throws(() => decodeServiceRelocationEnvelope(encode(noTimer), 1n), /unknown timer/);
+  assert.throws(() => readRelocationStream(encode(noTimer), 1n), /unknown timer/);
 });

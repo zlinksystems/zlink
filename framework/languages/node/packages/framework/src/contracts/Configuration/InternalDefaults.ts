@@ -7,7 +7,7 @@ export const DEFAULT_STREAM_NODE_MAX_MESSAGE_SIZE = 64 * 1024;
 
 /** service-wire 스키마가 정한 relocation chunk payload의 바이트 상한입니다. */
 export const RELOCATION_STATE_CHUNK_DATA_MAX_BYTES = BOUNDS.relocationChunkBytes;
-export const ZLINK_MESSAGE_FOLLOW_MAX_HOPS = 8;
+export const ZLINK_MESSAGE_FOLLOW_MAX_HOPS = BOUNDS.messageFollowHopCount;
 
 /** Default MeshNode pending activation limit (spec 03-mesh-node §5.1). */
 export const DEFAULT_ACTIVATION_CONCURRENCY_LIMIT = 128;

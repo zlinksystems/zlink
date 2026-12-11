@@ -9,6 +9,7 @@ const { buildCases, decodeHeader } = require('../helpers/channel-header-wire-cas
 // build with test/helpers/channel-header-wire-cases.js. Never regenerate it from
 // the code under test: a change in any encoded header or frame byte must fail.
 const golden = require('../fixtures/channel-header-wire-golden.json');
+const serviceGolden = require('../fixtures/service-record-v2-protoc.json');
 const dist = path.resolve(__dirname, '../../packages/framework/dist');
 const envelope = require(`${dist}/runtime/channels/channel-envelope`);
 const actual = buildCases(dist);
@@ -32,8 +33,8 @@ test('RouteMesh request and terminal header bytes match the v2 wire format', () 
     correlation,
     payloadDescriptor: { packetName: 'multipart', contentType: 'x' }
   });
-  assert.equal(request.toString('hex'), '8a011a08888e98a8c0e08081011a0e0a096d756c746970617274120178');
-  assert.equal(encodeStatefulReply(correlation, 0, 0).toString('hex'), 'a2011008888e98a8c0e0808101100122024200');
+  assert.equal(request.toString('hex'), serviceGolden.opaqueCorrelationRequest);
+  assert.equal(encodeStatefulReply(correlation, 0, 0).toString('hex'), serviceGolden.opaqueCorrelationReply);
 });
 
 test('direct service multipart writes match every stored channel wire case', () => {

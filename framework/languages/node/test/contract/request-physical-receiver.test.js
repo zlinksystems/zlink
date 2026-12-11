@@ -1,4 +1,4 @@
-const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { parseServiceWireMessage, decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const { sessionBindingControlPorts } = require('./fixtures/session-binding-control');
 const assert = require('node:assert/strict');
@@ -3152,6 +3152,10 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
         ZLinkNodeRawMeshBackend
       } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
       const control = require('../../packages/framework/dist/runtime/host/service-relocation-control');
+      const { projectMaintenanceRelocationControl } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+      const readRelocationControl = (head) => projectMaintenanceRelocationControl(
+        decodeServiceWireRecord([head]).value, head
+      );
       const {
         encodeActorAuthorityIdentity
       } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
@@ -3232,14 +3236,14 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
               );
               assert.equal(remainingMs, 50);
               entry = pending;
-              prepare = control.decodeServiceRelocationControlRequest(Buffer.from(_frames[0]));
+              prepare = readRelocationControl(Buffer.from(_frames[0]));
               submissions++;
               assert.equal(receiver, undefined);
               onSubmitted?.();
               return physical.promise;
             },
             sendService(_target, frames) {
-              const message = control.decodeServiceRelocationControlRequest(Buffer.from(frames[0]));
+              const message = readRelocationControl(Buffer.from(frames[0]));
               if (message.kind === 'state') {
                 events.push('hook');
                 return hook.promise;
@@ -3674,7 +3678,7 @@ for (const destinationMode of [false, true]) {
     } = require('../../packages/framework/dist/runtime/backend/runtime-message');
     const {
       SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-    } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+    } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
     const runtime = new RequestRuntime();
     const controller = new AbortController();
     const entry = runtime.begin(1000, controller.signal);

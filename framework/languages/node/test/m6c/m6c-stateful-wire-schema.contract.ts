@@ -8,6 +8,21 @@ import {
 } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { decodeRouteMeshIngress } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
 
+import {
+  SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
+  SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME
+} from '../../packages/framework/src/runtime/foundation/service-wire-constants';
+import {
+  decodeMultipartParts,
+  encodeMultipartPayload
+} from '../../packages/framework/src/runtime/foundation/service-wire-m6a-codec';
+import {
+  decodeChannelHeaderRecord,
+  ZLinkChannelMessageKind,
+  closeMessages,
+  encodeChannelEnvelopePartsAtDeadline
+} from '../../packages/framework/src/runtime/channels/channel-envelope';
+
 const application = { packetName: 'request', contentType: 'application/json', payload: Buffer.from('{}') };
 const operation = { high: 3n, low: 8n };
 const spot = {
@@ -45,6 +60,43 @@ test('stateful commands 21, 22, 24, and 25 use generated wire bytes', () => {
     assert.deepEqual(record.operation, operation);
     assert.equal(record.messageFollowHopCount, 2);
   }
+});
+
+test('Spot request retains application metadata, operation and Follow hop through v2 framing', () => {
+  const channel = encodeChannelEnvelopePartsAtDeadline(
+    ZLinkChannelMessageKind.Request, 'mesh', 'Request', {}, undefined,
+    undefined, undefined, 'request-id', false, new Map([['trace', 'java']])
+  );
+  let multipart: Buffer;
+  try {
+    multipart = encodeMultipartPayload(channel.map((part) =>
+      typeof part === 'string' || part instanceof Uint8Array ? part : part.data()
+    ));
+  } finally {
+    closeMessages(channel);
+  }
+  const descriptor = {
+    packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+    contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+  };
+  const head = encodeSpotHeader('spotRequest', 'source', spot, 13n, operation, 2, descriptor);
+  const ingress = decodeRouteMeshIngress([head, multipart], true);
+  assert.equal(ingress.payload, multipart);
+  const body = ingress.wire.spotRequest as ServiceWireValue;
+  const request = decodeStatefulHeader(ingress.wire);
+  assert.equal(request.kind, 'spotRequest');
+  if (request.kind !== 'spotRequest') return assert.fail('Expected Spot request.');
+  assert.deepEqual(request.operation, operation);
+  assert.equal(request.messageFollowHopCount, 2);
+  assert.equal(Object.hasOwn(body, 'remainingDeadlineMs'), false);
+  assert.deepEqual(encodeServiceRecord('spotRequest', body), head);
+  const [channelHead, payload] = decodeMultipartParts(
+    serviceApplicationPayload(body, ingress.payload!).payload, (part) => Buffer.from(part)
+  );
+  const metadata = decodeChannelHeaderRecord(channelHead!).metadata;
+  assert.ok(Array.isArray(metadata));
+  assert.deepEqual(metadata.map(({ key, value }) => ({ key, value })), [{ key: 'trace', value: 'java' }]);
+  assert.deepEqual(payload, Buffer.from('{}'));
 });
 
 test('Spot request rejects absent and surplus payload frames', () => {

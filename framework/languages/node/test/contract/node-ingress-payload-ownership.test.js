@@ -33,7 +33,7 @@ const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 function descriptor(nodeRoutingId, channels = []) {
   return {

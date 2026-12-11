@@ -28,23 +28,15 @@ const {
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
 
-const leave = {
-  command: 'actorLeft',
-  flags: 0,
-  actor: { actorId: 'actor', objectGeneration: 7n },
-  previousMembership: { spot: { spotId: 'source-spot', objectGeneration: 11n } },
-  currentAuthorityOwnerGeneration: 3n
-};
-
 const wireLeave = {
-  actorId: leave.actor.actorId,
-  actorObjectGeneration: leave.actor.objectGeneration,
-  previousMembershipSpotId: leave.previousMembership.spot.spotId,
-  previousMembershipSpotObjectGeneration: leave.previousMembership.spot.objectGeneration,
-  currentAuthorityOwnerGeneration: leave.currentAuthorityOwnerGeneration
+  actorId: 'actor',
+  actorObjectGeneration: 7n,
+  previousMembershipSpotId: 'source-spot',
+  previousMembershipSpotObjectGeneration: 11n,
+  currentAuthorityOwnerGeneration: 3n
 };
 
 function record(domain, ...payloads) {
@@ -91,7 +83,7 @@ test('Actor Join submits a bare command 29 and accepts it from the infrastructur
       }
     })
   });
-  await host.submitActorJoinSourceLeave('bench', 'source', leave);
+  await host.submitActorJoinSourceLeave('bench', 'source', wireLeave);
   assert.equal(sent.length, 1);
   const [[lane, rid, frame]] = sent;
   assert.equal(lane, 'infrastructure');
@@ -107,7 +99,7 @@ test('Actor Join submits a bare command 29 and accepts it from the infrastructur
     await host.tryHandleControl('bench', relocationControlIngress(record(ReadyDomain.Infrastructure, frame))),
     true
   );
-  assert.deepEqual(received, [['bench', 'target', 6n, leave]]);
+  assert.deepEqual(received, [['bench', 'target', 6n, wireLeave]]);
 });
 
 test('ActorLeft requires a single authenticated infrastructure frame', () => {
@@ -143,7 +135,7 @@ test(
     const errors = [];
     const events = [];
     host.acceptActorJoinSourceLeave = (...args) => {
-      assert.deepEqual(args, ['bench', 'target', 6n, leave]);
+      assert.deepEqual(args, ['bench', 'target', 6n, wireLeave]);
       events.push('valid');
       return true;
     };
@@ -306,7 +298,7 @@ test('Actor Join fails when previous membership is missing', async () => {
     host.finalizeActorJoinProfiles(
       'bench',
       {
-        offer: { reservation: { prepared: { actor: { expected: { payload: Buffer.alloc(0) } } } } },
+        offer: { reservation: { prepared: { plan: { participants: [] } } } },
         staging: {
           envelope: { aggregateId: 'join', participants: [] },
           hidden: new Map([['actor', { actor: { context: { actorId: 'actor' } } }]])

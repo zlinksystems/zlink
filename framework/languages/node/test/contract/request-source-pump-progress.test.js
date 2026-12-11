@@ -9,7 +9,7 @@ const {
   ZLinkRequestSourceResolver
 } = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
 const statefulWire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const constants = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+const constants = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { encodeMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const { zlink } = require('../../packages/framework/dist/runtime/protocol/generated/service-wire-v1');
 const { encodeServiceRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');

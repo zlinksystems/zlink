@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const golden = require('../fixtures/service-record-v2-protoc.json');
+const { admitRawMeshPeer, rawMeshFixture, serviceNodeDescriptor } = require('./fixtures/raw-mesh-binding');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const { encodeServiceRecord, parseServiceWireMessage, ServiceWireValidationError } =
@@ -32,12 +34,7 @@ test('kind 2 uses the canonical route bytes including Mesh and route deadline', 
     undefined,
     application
   );
-  assert.equal(
-    header.toString('hex'),
-    'ba026d0a2d122b0a067461726765741107000000000000001a04726f6f6d220467616d' +
-    '652a04526f6f6d3202763138c0c4071103000000000000001a06736f757263652803' +
-    '320b09030000000000000010093a0208094a180a0450696e6712106170706c69636174696f6e2f6a736f6e'
-  );
+  assert.equal(header.toString('hex'), golden.endedInstance);
   const { wire: value } = decodeRouteMeshIngress([header, application.payload], true);
   const decoded = wire.decodeStatefulHeader(value);
   assert.equal(decoded.activation, 'missing');
@@ -65,25 +62,12 @@ test('kind 2 malformed canonical route is rejected as protocolError before autho
   const malformed = encodeServiceRecord('instanceSpot', instanceSpot);
   const parts = [malformed, application.payload];
   assert.throws(() => decodeRouteMeshIngress(parts, false), ServiceWireValidationError);
-  let ingress;
-  const runtime = new ServiceStatefulRuntime(
-    {
-      setServiceIngress(handler) {
-        ingress = (parts) => {
-          let decoded;
-          try {
-            decoded = decodeRouteMeshIngress(parts, false);
-          } catch (error) {
-            assert.ok(error instanceof ServiceWireValidationError);
-            return 'protocolError';
-          }
-          return handler({ ...decoded, sourceRoutingId: 'source', parts });
-        };
-      }
-    },
-    'target',
-    7n
-  );
+  const protocolErrors = [];
+  const { records, runtime: raw } = rawMeshFixture({
+    descriptor: serviceNodeDescriptor('target', { lifecycleGeneration: 7n }),
+    onProtocolError: (error) => protocolErrors.push(error)
+  });
+  const runtime = new ServiceStatefulRuntime(raw, 'target', 7n);
   let reads = 0;
   runtime.registerAsyncInstanceActivationAuthority({
     async read() {
@@ -92,9 +76,26 @@ test('kind 2 malformed canonical route is rejected as protocolError before autho
     }
   });
   try {
-    assert.equal(await ingress(parts), 'protocolError');
+    const now = performance.now();
+    const peer = serviceNodeDescriptor('source', { lifecycleGeneration: 3n });
+    admitRawMeshPeer(raw, peer, 1n, now);
+    records.push({
+      sourceRid: peer.nodeRoutingId,
+      sourceRoute: Buffer.from(peer.nodeRoutingId),
+      routeGeneration: 1n,
+      parts,
+      close() {}
+    });
+    assert.equal(await raw.pumpOne(now), 'protocolError');
+    assert.deepEqual(protocolErrors, [{
+      sourceRoutingId: peer.nodeRoutingId,
+      request: false,
+      replied: false,
+      command: wire.M6bServiceWireCommand.instanceSpot
+    }]);
     assert.equal(reads, 0);
   } finally {
     runtime.close();
+    raw.close();
   }
 });

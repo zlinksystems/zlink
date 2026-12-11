@@ -8,12 +8,16 @@ const {
 } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
-const { rawMeshFixture } = require('./fixtures/raw-mesh-binding');
+const { admitRawMeshPeer, rawMeshFixture, serviceNodeDescriptor } = require('./fixtures/raw-mesh-binding');
+const { ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { encodeServiceRecord } =
   require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { ReceiveKind } =
   require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+
+const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const readSessionSealed = (bytes) => wire.projectSessionRelocationSealed(decodeServiceWireRecord([bytes]).value);
 
 async function fixture({ ready = false, target = 'target', absent = false, records = [] } = {}) {
   const registration = framework.createFrameworkRegistration();
@@ -46,7 +50,7 @@ async function fixture({ ready = false, target = 'target', absent = false, recor
   const node = {
     status: () => ({ routingId: 'session-owner', lifecycleGeneration: 4n }),
     sendInfrastructureControl(_target, bytes) {
-      responses.push(wire.decodeSessionRelocationSealed(bytes));
+      responses.push(readSessionSealed(bytes));
       return SubmitResult.Ok;
     },
     peers: () => [{ routingId: 'source', lifecycleGeneration: 2n }],
@@ -181,7 +185,17 @@ test('a fenced command 42 does not request target reconciliation', async () => {
 
 test('RouteMesh reports malformed command 42 and discards it before Session dispatch', async () => {
   const errors = [];
-  const mesh = rawMeshFixture({ onProtocolError: (error) => errors.push(error) });
+  const mesh = rawMeshFixture({
+    descriptor: serviceNodeDescriptor('session-owner'),
+    onProtocolError: (error) => errors.push(error)
+  });
+  let dispatches = 0;
+  mesh.runtime.setServiceIngress(() => {
+    dispatches++;
+    return 'infrastructure';
+  });
+  const now = performance.now();
+  admitRawMeshPeer(mesh.runtime, serviceNodeDescriptor('source'), 1n, now);
   let released = false;
   mesh.records.push({
     parts: [encodeServiceRecord('sessionRelocationSeal', {})],
@@ -191,11 +205,12 @@ test('RouteMesh reports malformed command 42 and discards it before Session disp
     close() { released = true; }
   });
   try {
-    assert.equal(await mesh.runtime.pumpOne(), 'protocolError');
+    assert.equal(await mesh.runtime.pumpOne(now), 'protocolError');
     assert.deepEqual(errors, [
-      { sourceRoutingId: 'source', request: false, replied: false, command: 42 }
+      { sourceRoutingId: 'source', request: false, replied: false, command: ServiceWireCommand.sessionRelocationSeal }
     ]);
     assert.equal(mesh.runtime.mailbox.pendingMessages('infrastructure'), 0);
+    assert.equal(dispatches, 0);
     assert.equal(released, true);
   } finally {
     mesh.runtime.close();

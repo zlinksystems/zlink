@@ -1,5 +1,7 @@
+import { admittedRouteMesh } from '../helpers/admitted-route-mesh';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { ServiceWireCommand } from '../../../../runtime/wire/generated/node/service_wire_constants';
 import { RequestResult } from '@zlink-systems/zlink';
 import type {
   RawServiceIngressRecord,
@@ -9,8 +11,8 @@ import {
   ServiceStatefulRuntime,
   type ServiceStatefulMailboxData
 } from '../../packages/framework/src/runtime/foundation/service-stateful-runtime';
-import { decodeRouteMeshIngress } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
-import { serviceApplicationPayload, type ServiceWireValue } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
+import { decodeRouteMeshIngress, RouteMeshCategoryError } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
+import { serviceApplicationPayload, ServiceWireParseError, type ServiceWireValue } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { ZLinkBufferMessage } from '../../packages/framework/src/runtime/backend/runtime-message';
 import { ZLinkRemoteActorJoinReceiver } from '../../packages/framework/src/runtime/host/remote-actor-join-receiver';
 import { encodeAuthorityKey } from '../../packages/framework/src/runtime/locations/authority-key-codec';
@@ -318,7 +320,7 @@ test('canonical actorJoin never falls back when the admitted peer capability lis
 });
 
 test('command 28 accepts the v2 request and rejects v1, truncated and one-way records', async () => {
-  let ingress: ((record: RawServiceIngressRecord) => Promise<unknown>) | undefined;
+  let ingress: Parameters<RawServiceMeshRuntime['setServiceIngress']>[0] | undefined;
   let enqueued = 0;
   const runtime = new ServiceStatefulRuntime(
     {
@@ -359,22 +361,25 @@ test('command 28 accepts the v2 request and rejects v1, truncated and one-way re
       ownerLeaseGeneration: targetSpot.authorityOwnerGeneration
     }
   );
+  const errors: Array<{ request: boolean; replied: boolean; command?: number }> = [];
+  const production = admittedRouteMesh('node-a', 7n, (error) => errors.push(error));
+  production.runtime.setServiceIngress(ingress!);
+  const legacy = [Buffer.from([0x5a, 0x4d, 1, 28, 0x01])];
+  const truncated = [canonical[0]!.subarray(0, -1)];
   try {
-    assert.equal(
-      await ingress!({
-        ...decodeRouteMeshIngress(canonical, true),
-        sourceRoutingId: 'node-a',
-        requestSequence: 1n,
-        parts: canonical,
-        applicationJobOwner: applicationJobOwner() as never
-      }),
-      'infrastructure'
-    );
-    assert.throws(() => decodeRouteMeshIngress([Buffer.from([0x5a, 0x4d, 1, 28, 0x01])], true));
-    assert.throws(() => decodeRouteMeshIngress([canonical[0]!.subarray(0, -1)], true));
-    assert.throws(() => decodeRouteMeshIngress(canonical, false));
+    assert.equal(await production.receive(canonical, 1n), 'infrastructure');
+    assert.throws(() => decodeRouteMeshIngress(legacy, true), ServiceWireParseError);
+    assert.throws(() => decodeRouteMeshIngress(truncated, true), ServiceWireParseError);
+    assert.throws(() => decodeRouteMeshIngress(canonical, false), RouteMeshCategoryError);
+    assert.equal(await production.receive(legacy, 2n), 'protocolError');
+    assert.equal(await production.receive(truncated, 3n), 'protocolError');
+    assert.equal(await production.receive(canonical), 'protocolError');
+    assert.deepEqual(errors.map(({ request, replied, command }) => [request, replied, command]), [
+      [true, false, undefined], [true, false, undefined], [false, false, ServiceWireCommand.actorJoin]
+    ]);
     assert.equal(enqueued, 1);
   } finally {
+    production.runtime.close();
     runtime.close();
   }
 });

@@ -24,10 +24,7 @@ const {
 } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
-const {
-  encodeApplicationPayload
-} = require('./helpers/route-mesh-wire');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 function createRuntime(bindingPort) {
   const runtime = new RawServiceMeshRuntime({

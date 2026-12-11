@@ -1,21 +1,8 @@
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
-import { Reader, Writer } from 'protobufjs/minimal';
 import { zlink } from '../protocol/generated/service-wire-v1';
-import { serviceMetadataFromWire, serviceMetadataToWire, type ServiceMetadataWire } from './service-metadata-codec';
-import { decodeServiceWireRecord, encodeServiceRecord, encodeServiceWireMessage, parseServiceWireMessage, serviceApplicationPayload, validateServiceWireMessage, type ServiceWireValue } from './service-wire-protobuf';
-import {
-  type ServiceWireDecoderContext
-} from '../protocol/service_wire_codec.generated';
-import {
-  type ActorCreate49 as GeneratedActorCreate49,
-  type ServiceWireCoordinatorFence as GeneratedCoordinatorFence,
-  type ServiceWireRequestSourceFence as GeneratedRequestSourceFence,
-  type ServiceWireRouteFence as GeneratedRouteFence,
-  type ServiceWireTargetFence as GeneratedTargetFence,
-  type UserSpotClose48 as GeneratedUserSpotClose48,
-  type UserSpotCreate47 as GeneratedUserSpotCreate47
-} from '../protocol/service_wire_pilot_codec.generated';
-import { BOUNDS, RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
+import type { ServiceMetadataWire } from './service-metadata-codec';
+import { decodeServiceWireRecord, encodeServiceRecord, serviceWireFieldBytes, serviceApplicationPayload, validateServiceWireMessage, type ServiceWireValue, type RequiredServiceWireFields } from './service-wire-protobuf';
+import { BOUNDS, COMMANDS } from '../protocol/generated/service_wire_validator.generated';
 
 import type {
   ServiceActorRef,
@@ -23,20 +10,31 @@ import type {
   ServiceSpotRef
 } from './service-stateful-registry';
 import {
-  ServiceWireCommand,
-  ServiceWireFlag
-} from './service-wire-constants.generated';
+  fromWireFailureCode,
+  fromWireTerminalResult,
+  serviceWireCase,
+  toWireFailureCode,
+  toWireTerminalResult,
+  ServiceWireCommand
+} from './service-wire-constants';
 import { ServiceWireProtocolError, type ServiceApplicationPayload } from './service-wire-m6a-codec';
 
 
+type GeneratedActorCreate49 = RequiredServiceWireFields<zlink.framework.service.v1.ActorCreate.$Properties>;
+type GeneratedUserSpotCreate47 = RequiredServiceWireFields<zlink.framework.service.v1.UserSpotCreate.$Properties>;
+type GeneratedUserSpotClose48 = RequiredServiceWireFields<zlink.framework.service.v1.UserSpotClose.$Properties>;
+type GeneratedCoordinatorFence = RequiredServiceWireFields<zlink.framework.service.v1.RelocationCoordinatorFence.$Properties>;
+type GeneratedRequestSourceFence = RequiredServiceWireFields<zlink.framework.service.v1.RequestSourceFence.$Properties>;
+type GeneratedTargetFence = RequiredServiceWireFields<zlink.framework.service.v1.RelocationTargetFence.$Properties>;
+type GeneratedRouteFence = RequiredServiceWireFields<zlink.framework.service.v1.ActorRouteFence.$Properties>;
+
 export const M6bServiceWireCommand = ServiceWireCommand;
 
-const [, boundSessionReplacedCommand] = RUNTIME_RULES['replacement-notification-one-way-submit'];
-const [, relocationPrepareCommand] = RUNTIME_RULES['relocation-handoff-integrity'];
-const [, relocationReadyCommand] = RUNTIME_RULES['relocation-target-attempt-integrity'];
-const [, relocationFailedCommand] = RUNTIME_RULES['reply-only-to-matching-relocationPrepare'];
-const [, sessionRelocationSealCommand] = RUNTIME_RULES['bound-session-relocation-barrier-integrity'];
-const [frozenRecordMessage] = RUNTIME_RULES['frozen-record-integrity'];
+const boundSessionReplacedCommand = serviceWireCase(COMMANDS.bound_session_replaced);
+const relocationPrepareCommand = serviceWireCase(COMMANDS.relocation_prepare);
+const relocationReadyCommand = serviceWireCase(COMMANDS.relocation_ready);
+const relocationFailedCommand = serviceWireCase(COMMANDS.relocation_failed);
+const sessionRelocationSealCommand = serviceWireCase(COMMANDS.session_relocation_seal);
 
 export interface ServiceWireOperationId {
   readonly high: bigint;
@@ -191,9 +189,12 @@ export interface ServiceWireFrozenRecord {
       };
   readonly applicationPayload?: NonNullable<ServiceMaintenanceReplyRelay['payload']>;
   readonly instanceSpot?: ServiceReadyInstanceRecord;
-  readonly metadataFrame?: Buffer;
-  readonly canonicalBytes: Buffer;
-  readonly wire?: ServiceWireValue;
+  readonly metadataFrame?: ServiceMetadataWire;
+  readonly wire: ServiceWireValue;
+  /** Exact protobuf FrozenRecord body from the sender. */
+  readonly recordBytes?: Uint8Array;
+  readonly rawPayload?: Uint8Array;
+  readonly attachment?: ServiceWireValue;
 }
 
 export interface ServiceMaintenanceRelocationData extends ServiceWireRelocationBase {
@@ -229,8 +230,6 @@ export type ServiceMaintenanceRelocationControl =
   | ServiceMaintenanceRelocationData
   | ServiceMaintenanceRelocationCutover
   | ServiceMaintenanceRelocationState;
-
-export const M6bServiceWireFlag = ServiceWireFlag;
 
 export interface ServiceSpotRouteFence {
   readonly spot: ServiceSpotRef;
@@ -335,11 +334,11 @@ export function serviceSessionRelocationIdentityKey(
   ]);
 }
 
-function toGeneratedRoutingId(value: string, _field: string): Uint8Array {
+function toGeneratedRoutingId(value: string): Uint8Array {
   return Buffer.from(encodeRoutingIdStorageHex(value), 'hex');
 }
 
-function fromGeneratedRoutingId(value: Uint8Array, _field: string): string {
+function fromGeneratedRoutingId(value: Uint8Array): string {
   const bytes = payloadBuffer(value);
   return decodeRoutingId(bytes.toString('utf8'), bytes.toString('hex'));
 }
@@ -349,7 +348,7 @@ function toGeneratedReservation(
 ): GeneratedUserSpotCreate47['reservation'] {
   return {
     ...value,
-    targetNodeRid: toGeneratedRoutingId(value.targetNodeRid, 'targetNodeRid')
+    targetNodeRid: toGeneratedRoutingId(value.targetNodeRid)
   };
 }
 
@@ -358,7 +357,7 @@ function fromGeneratedReservation(
 ): ServiceUserSpotReservationFence {
   return {
     ...value,
-    targetNodeRid: fromGeneratedRoutingId(value.targetNodeRid, 'targetNodeRid')
+    targetNodeRid: fromGeneratedRoutingId(value.targetNodeRid)
   };
 }
 
@@ -367,7 +366,7 @@ function toGeneratedUserSpotCreate(
 ): GeneratedUserSpotCreate47 {
   return {
     ...value,
-    sourceNodeRid: toGeneratedRoutingId(value.sourceNodeRid, 'sourceNodeRid'),
+    sourceNodeRid: toGeneratedRoutingId(value.sourceNodeRid),
     reservation: toGeneratedReservation(value.reservation)
   };
 }
@@ -378,7 +377,7 @@ function fromGeneratedUserSpotCreate(
   return {
     kind: 'userSpotCreate',
     ...value,
-    sourceNodeRid: fromGeneratedRoutingId(value.sourceNodeRid, 'sourceNodeRid'),
+    sourceNodeRid: fromGeneratedRoutingId(value.sourceNodeRid),
     reservation: fromGeneratedReservation(value.reservation)
   };
 }
@@ -388,11 +387,11 @@ function toGeneratedUserSpotClose(
 ): GeneratedUserSpotClose48 {
   return {
     ...value,
-    sourceNodeRid: toGeneratedRoutingId(value.sourceNodeRid, 'sourceNodeRid'),
+    sourceNodeRid: toGeneratedRoutingId(value.sourceNodeRid),
     target: {
       spotId: value.target.spotId,
-      objectGeneration: value.target.objectGeneration,
-      targetNodeRid: toGeneratedRoutingId(value.target.targetNodeRid, 'targetNodeRid'),
+      spotObjectGeneration: value.target.objectGeneration,
+      targetNodeRid: toGeneratedRoutingId(value.target.targetNodeRid),
       targetNodeGeneration: value.target.targetNodeGeneration,
       expectedAuthorityOwnerGeneration: value.target.authorityOwnerGeneration,
       expectedStoreVersion: value.target.expectedStoreVersion
@@ -405,12 +404,12 @@ function fromGeneratedUserSpotClose(value: GeneratedUserSpotClose48): ServiceUse
     kind: 'userSpotClose',
     correlation: value.correlation,
     operation: value.operation,
-    sourceNodeRid: fromGeneratedRoutingId(value.sourceNodeRid, 'sourceNodeRid'),
+    sourceNodeRid: fromGeneratedRoutingId(value.sourceNodeRid),
     sourceNodeGeneration: value.sourceNodeGeneration,
     target: {
       spotId: value.target.spotId,
-      objectGeneration: value.target.objectGeneration,
-      targetNodeRid: fromGeneratedRoutingId(value.target.targetNodeRid, 'targetNodeRid'),
+      objectGeneration: value.target.spotObjectGeneration,
+      targetNodeRid: fromGeneratedRoutingId(value.target.targetNodeRid),
       targetNodeGeneration: value.target.targetNodeGeneration,
       authorityOwnerGeneration: value.target.expectedAuthorityOwnerGeneration,
       expectedStoreVersion: value.target.expectedStoreVersion
@@ -424,7 +423,7 @@ function toGeneratedActorCreate(
 ): GeneratedActorCreate49 {
   return {
     ...value,
-    sourceNodeRid: toGeneratedRoutingId(value.sourceNodeRid, 'sourceNodeRid'),
+    sourceNodeRid: toGeneratedRoutingId(value.sourceNodeRid),
     reservation: toGeneratedReservation(value.reservation)
   };
 }
@@ -433,7 +432,7 @@ function fromGeneratedActorCreate(value: GeneratedActorCreate49): ServiceActorCr
   return {
     kind: 'actorCreate',
     ...value,
-    sourceNodeRid: fromGeneratedRoutingId(value.sourceNodeRid, 'sourceNodeRid'),
+    sourceNodeRid: fromGeneratedRoutingId(value.sourceNodeRid),
     reservation: fromGeneratedReservation(value.reservation)
   };
 }
@@ -444,7 +443,7 @@ function toGeneratedCoordinatorFence(
   return {
     coordinatorOwnerId: value.ownerId,
     coordinatorLeaseGeneration: value.leaseGeneration,
-    coordinatorNodeRid: toGeneratedRoutingId(value.nodeRid, 'coordinatorNodeRid'),
+    coordinatorNodeRid: toGeneratedRoutingId(value.nodeRid),
     coordinatorNodeGeneration: value.nodeGeneration,
     expectedAuthorityStoreVersion: value.expectedAuthorityStoreVersion
   };
@@ -456,7 +455,7 @@ function fromGeneratedCoordinatorFence(
   return {
     ownerId: value.coordinatorOwnerId,
     leaseGeneration: value.coordinatorLeaseGeneration,
-    nodeRid: fromGeneratedRoutingId(value.coordinatorNodeRid, 'coordinatorNodeRid'),
+    nodeRid: fromGeneratedRoutingId(value.coordinatorNodeRid),
     nodeGeneration: value.coordinatorNodeGeneration,
     expectedAuthorityStoreVersion: value.expectedAuthorityStoreVersion
   };
@@ -464,7 +463,7 @@ function fromGeneratedCoordinatorFence(
 
 function toGeneratedTargetFence(value: ServiceWireRelocationTarget): GeneratedTargetFence {
   return {
-    targetNodeRid: toGeneratedRoutingId(value.nodeRid, 'targetNodeRid'),
+    targetNodeRid: toGeneratedRoutingId(value.nodeRid),
     targetNodeGeneration: value.nodeGeneration,
     targetOwnerId: value.ownerId,
     targetOwnerLeaseGeneration: value.ownerLeaseGeneration
@@ -473,7 +472,7 @@ function toGeneratedTargetFence(value: ServiceWireRelocationTarget): GeneratedTa
 
 function fromGeneratedTargetFence(value: GeneratedTargetFence): ServiceWireRelocationTarget {
   return {
-    nodeRid: fromGeneratedRoutingId(value.targetNodeRid, 'targetNodeRid'),
+    nodeRid: fromGeneratedRoutingId(value.targetNodeRid),
     nodeGeneration: value.targetNodeGeneration,
     ownerId: value.targetOwnerId,
     ownerLeaseGeneration: value.targetOwnerLeaseGeneration
@@ -486,7 +485,7 @@ function toGeneratedRequestSourceFence(
   return {
     sourceOwnerId: value.ownerId,
     sourceOwnerLeaseGeneration: value.leaseGeneration,
-    sourceNodeRid: toGeneratedRoutingId(value.nodeRid, 'sourceNodeRid'),
+    sourceNodeRid: toGeneratedRoutingId(value.nodeRid),
     sourceNodeGeneration: value.nodeGeneration
   };
 }
@@ -497,16 +496,16 @@ function fromGeneratedRequestSourceFence(
   return {
     ownerId: value.sourceOwnerId,
     leaseGeneration: value.sourceOwnerLeaseGeneration,
-    nodeRid: fromGeneratedRoutingId(value.sourceNodeRid, 'sourceNodeRid'),
+    nodeRid: fromGeneratedRoutingId(value.sourceNodeRid),
     nodeGeneration: value.sourceNodeGeneration
   };
 }
 
 function toGeneratedRouteFence(value: ServiceBoundSessionActorAuthority): GeneratedRouteFence {
   return {
-    id: value.actor.actorId,
-    generation: value.actor.generation,
-    targetNodeRid: toGeneratedRoutingId(value.actor.nodeRid, 'targetNodeRid'),
+    actorId: value.actor.actorId,
+    actorObjectGeneration: value.actor.generation,
+    targetNodeRid: toGeneratedRoutingId(value.actor.nodeRid),
     targetNodeGeneration: value.targetNodeGeneration,
     expectedAuthorityOwnerGeneration: value.authorityOwnerGeneration,
     expectedOwnerLeaseGeneration: value.ownerLeaseGeneration
@@ -516,9 +515,9 @@ function toGeneratedRouteFence(value: ServiceBoundSessionActorAuthority): Genera
 function fromGeneratedRouteFence(value: GeneratedRouteFence): ServiceBoundSessionActorAuthority {
   return {
     actor: {
-      actorId: value.id,
-      generation: value.generation,
-      nodeRid: fromGeneratedRoutingId(value.targetNodeRid, 'targetNodeRid')
+      actorId: value.actorId,
+      generation: value.actorObjectGeneration,
+      nodeRid: fromGeneratedRoutingId(value.targetNodeRid)
     },
     targetNodeGeneration: value.targetNodeGeneration,
     authorityOwnerGeneration: value.expectedAuthorityOwnerGeneration,
@@ -528,11 +527,11 @@ function fromGeneratedRouteFence(value: GeneratedRouteFence): ServiceBoundSessio
 
 function toGeneratedSessionOwnerFence(value: ServiceSessionRelocationOwnerFence) {
   return {
-    sessionOwnerNodeRid: toGeneratedRoutingId(value.sessionOwnerNodeRid, 'sessionOwnerNodeRid'),
+    sessionOwnerNodeRid: toGeneratedRoutingId(value.sessionOwnerNodeRid),
     sessionOwnerNodeGeneration: value.sessionOwnerNodeGeneration,
     sessionOwnerId: value.sessionOwnerId,
     sessionOwnerLeaseGeneration: value.sessionOwnerLeaseGeneration,
-    sessionRid: toGeneratedRoutingId(value.sessionRid, 'sessionRid'),
+    sessionRid: toGeneratedRoutingId(value.sessionRid),
     bindingGeneration: value.bindingGeneration
   };
 }
@@ -546,11 +545,11 @@ function fromGeneratedSessionOwnerFence(value: {
   readonly bindingGeneration: bigint;
 }): ServiceSessionRelocationOwnerFence {
   return {
-    sessionOwnerNodeRid: fromGeneratedRoutingId(value.sessionOwnerNodeRid, 'sessionOwnerNodeRid'),
+    sessionOwnerNodeRid: fromGeneratedRoutingId(value.sessionOwnerNodeRid),
     sessionOwnerNodeGeneration: value.sessionOwnerNodeGeneration,
     sessionOwnerId: value.sessionOwnerId,
     sessionOwnerLeaseGeneration: value.sessionOwnerLeaseGeneration,
-    sessionRid: fromGeneratedRoutingId(value.sessionRid, 'sessionRid'),
+    sessionRid: fromGeneratedRoutingId(value.sessionRid),
     bindingGeneration: value.bindingGeneration
   };
 }
@@ -840,15 +839,11 @@ export interface ServiceStatefulReply {
   readonly tail?: ServiceStatefulReplyTail;
 }
 
-export const STATEFUL_MESSAGE_CONTEXT: ServiceWireDecoderContext = {
-  effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: 0xffff_fdf6,
-  effectiveCompleteMessageBytes: 0xffff_ffff
-};
 function generatedSpotFence(target: ServiceSpotRouteFence) {
   return {
     spotId: target.spot.spotId,
     spotObjectGeneration: target.spot.generation,
-    targetNodeRid: toGeneratedRoutingId(target.targetNodeRid, 'targetNodeRid'),
+    targetNodeRid: toGeneratedRoutingId(target.targetNodeRid),
     targetNodeGeneration: target.targetNodeGeneration,
     expectedAuthorityOwnerGeneration: target.authorityOwnerGeneration,
     expectedOwnerLeaseGeneration: target.ownerLeaseGeneration
@@ -858,7 +853,7 @@ function generatedSpotFence(target: ServiceSpotRouteFence) {
 function fromGeneratedSpotFence(target: ReturnType<typeof generatedSpotFence>): ServiceSpotRouteFence {
   return {
     spot: { spotId: target.spotId, generation: target.spotObjectGeneration },
-    targetNodeRid: fromGeneratedRoutingId(target.targetNodeRid, 'targetNodeRid'),
+    targetNodeRid: fromGeneratedRoutingId(target.targetNodeRid),
     targetNodeGeneration: target.targetNodeGeneration,
     authorityOwnerGeneration: target.expectedAuthorityOwnerGeneration,
     ownerLeaseGeneration: target.expectedOwnerLeaseGeneration
@@ -869,7 +864,7 @@ function generatedActorFence(target: ServiceActorRouteFence) {
   return {
     actorId: target.actor.actorId,
     actorObjectGeneration: target.actor.generation,
-    targetNodeRid: toGeneratedRoutingId(target.actor.nodeRid, 'targetNodeRid'),
+    targetNodeRid: toGeneratedRoutingId(target.actor.nodeRid),
     targetNodeGeneration: target.targetNodeGeneration,
     expectedAuthorityOwnerGeneration: target.authorityOwnerGeneration,
     expectedOwnerLeaseGeneration: target.ownerLeaseGeneration
@@ -881,7 +876,7 @@ function fromGeneratedActorFence(target: ReturnType<typeof generatedActorFence>)
     actor: {
       actorId: target.actorId,
       generation: target.actorObjectGeneration,
-      nodeRid: fromGeneratedRoutingId(target.targetNodeRid, 'targetNodeRid')
+      nodeRid: fromGeneratedRoutingId(target.targetNodeRid)
     },
     targetNodeGeneration: target.targetNodeGeneration,
     authorityOwnerGeneration: target.expectedAuthorityOwnerGeneration,
@@ -894,16 +889,16 @@ export function encodeInstanceSpotFollow(
   target: ServiceSpotRouteFence,
   messageFollowHopCount: number,
   payload: ServiceApplicationPayload,
-  metadataFrame?: Uint8Array
+  metadataFrame?: ServiceMetadataWire
 ): readonly Buffer[] {
   return [
     encodeServiceRecord('instanceSpotFollow', {
       sourceNodeGeneration: source.sourceNodeGeneration,
-      sourceNodeRid: toGeneratedRoutingId(source.sourceNodeRid, 'sourceNodeRid'),
+      sourceNodeRid: toGeneratedRoutingId(source.sourceNodeRid),
       sourceSpotId: source.sourceSpotId,
       messageFollowHopCount,
       targetSpot: generatedSpotFence(target),
-      metadata: serviceMetadataToWire(metadataFrame),
+      metadata: metadataFrame,
       payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType }
     }),
     payloadBuffer(payload.payload)
@@ -957,7 +952,7 @@ export function encodeActorHeader(
     boundSessionTail: boundSession === undefined
       ? undefined
       : {
-          sourceSessionRid: toGeneratedRoutingId(boundSession.sessionRid, 'sourceSessionRid'),
+          sourceSessionRid: toGeneratedRoutingId(boundSession.sessionRid),
           sourceBindingGeneration: boundSession.bindingGeneration,
           sourceSessionSequence: boundSession.sequence
         },
@@ -1028,7 +1023,7 @@ export function encodeBoundSessionBindHeader(
   return encodeServiceRecord('boundSessionBind', {
     correlation,
     actor: generatedActorFence(actor),
-    sessionRid: toGeneratedRoutingId(sessionRid, 'sessionRid'),
+    sessionRid: toGeneratedRoutingId(sessionRid),
     binding: binding.state === 'active'
       ? { case_1: { bindingGeneration: binding.generation } }
       : { case_2: { retiredBindingGeneration: binding.retiredGeneration } }
@@ -1038,8 +1033,8 @@ export function encodeBoundSessionBindHeader(
 function generatedRetiredSession(value: ServiceRetiredBoundSessionRouteFence) {
   return {
     ...value,
-    sessionOwnerNodeRid: toGeneratedRoutingId(value.sessionOwnerNodeRid, 'sessionOwnerNodeRid'),
-    sessionRid: toGeneratedRoutingId(value.sessionRid, 'sessionRid')
+    sessionOwnerNodeRid: toGeneratedRoutingId(value.sessionOwnerNodeRid),
+    sessionRid: toGeneratedRoutingId(value.sessionRid)
   };
 }
 
@@ -1048,8 +1043,8 @@ function fromGeneratedRetiredSession(
 ): ServiceRetiredBoundSessionRouteFence {
   return {
     ...value,
-    sessionOwnerNodeRid: fromGeneratedRoutingId(value.sessionOwnerNodeRid, 'sessionOwnerNodeRid'),
-    sessionRid: fromGeneratedRoutingId(value.sessionRid, 'sessionRid')
+    sessionOwnerNodeRid: fromGeneratedRoutingId(value.sessionOwnerNodeRid),
+    sessionRid: fromGeneratedRoutingId(value.sessionRid)
   };
 }
 
@@ -1077,45 +1072,28 @@ export function encodeBoundSessionReplacedHeader(
 }
 
 /** Encodes canonical service-wire command 42. */
-function sessionActorToWire(value: ServiceBoundSessionActorAuthority): ServiceWireValue {
-  const { id, generation, ...fence } = toGeneratedRouteFence(value);
-  return { ...fence, actorId: id, actorObjectGeneration: generation };
-}
-
-function sessionActorFromWire(value: ServiceWireValue): ServiceBoundSessionActorAuthority {
-  return fromGeneratedRouteFence({
-    ...value,
-    id: value.actorId,
-    generation: value.actorObjectGeneration
-  } as GeneratedRouteFence);
-}
-
 export function encodeSessionRelocationSeal(value: ServiceSessionRelocationSeal): Buffer {
   return encodeCheckedRelocationHead(sessionRelocationSealCommand, {
-    targetNodeRid: toGeneratedRoutingId(value.targetNodeRid, 'targetNodeRid'),
+    targetNodeRid: toGeneratedRoutingId(value.targetNodeRid),
     targetNodeGeneration: value.targetNodeGeneration,
     relocation: value.relocation,
     coordinator: toGeneratedCoordinatorFence(value.coordinator),
     senderRole: relocationRoleCodes[value.senderRole],
-    actor: sessionActorToWire(value.actor),
+    actor: toGeneratedRouteFence(value.actor),
     ...toGeneratedSessionOwnerFence(value.session)
   });
-}
-
-export function decodeSessionRelocationSeal(frame: Uint8Array): ServiceSessionRelocationSeal {
-  return projectSessionRelocationSeal(decodeServiceWireRecord([frame]).value);
 }
 
 export function projectSessionRelocationSeal(wire: ServiceWireValue): ServiceSessionRelocationSeal {
   if (wire.command !== sessionRelocationSealCommand) fail('Expected a session relocation seal.');
   const value = wire[sessionRelocationSealCommand] as ServiceWireValue;
   return {
-    targetNodeRid: fromGeneratedRoutingId(value.targetNodeRid as Uint8Array, 'targetNodeRid'),
+    targetNodeRid: fromGeneratedRoutingId(value.targetNodeRid as Uint8Array),
     targetNodeGeneration: value.targetNodeGeneration as bigint,
     relocation: value.relocation as ServiceWireOperationId,
     coordinator: fromGeneratedCoordinatorFence(value.coordinator as GeneratedCoordinatorFence),
-    senderRole: relocationRoles[(value.senderRole as number) - 2] as ServiceSessionRelocationSeal['senderRole'],
-    actor: sessionActorFromWire(value.actor as ServiceWireValue),
+    senderRole: relocationRoles[value.senderRole as number] as ServiceSessionRelocationSeal['senderRole'],
+    actor: fromGeneratedRouteFence(value.actor as GeneratedRouteFence),
     session: fromGeneratedSessionOwnerFence(value as ReturnType<typeof toGeneratedSessionOwnerFence>)
   };
 }
@@ -1124,24 +1102,22 @@ export function encodeSessionRelocationSealed(value: ServiceSessionRelocationSea
   return encodeCheckedRelocationHead('sessionRelocationSealed', {
     relocation: value.relocation,
     coordinator: toGeneratedCoordinatorFence(value.coordinator),
-    actor: sessionActorToWire(value.actor),
+    actor: toGeneratedRouteFence(value.actor),
     ...toGeneratedSessionOwnerFence(value.session),
-    sealResult: value.sealResult === 'sealed' ? 2 : 3
+    sealResult: value.sealResult === 'sealed'
+      ? SessionSealResult.SESSION_SEAL_RESULT_SEALED
+      : SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT
   });
-}
-
-export function decodeSessionRelocationSealed(frame: Uint8Array): ServiceSessionRelocationSealed {
-  return projectSessionRelocationSealed(decodeServiceWireRecord([frame]).value);
 }
 
 export function projectSessionRelocationSealed(wire: ServiceWireValue): ServiceSessionRelocationSealed {
   if (wire.command !== 'sessionRelocationSealed') fail('Expected a session relocation sealed response.');
   const value = wire.sessionRelocationSealed as ServiceWireValue;
   return {
-    sealResult: value.sealResult === 2 ? 'sealed' : 'bindingAbsent',
+    sealResult: value.sealResult === SessionSealResult.SESSION_SEAL_RESULT_SEALED ? 'sealed' : 'bindingAbsent',
     relocation: value.relocation as ServiceWireOperationId,
     coordinator: fromGeneratedCoordinatorFence(value.coordinator as GeneratedCoordinatorFence),
-    actor: sessionActorFromWire(value.actor as ServiceWireValue),
+    actor: fromGeneratedRouteFence(value.actor as GeneratedRouteFence),
     session: fromGeneratedSessionOwnerFence(value as ReturnType<typeof toGeneratedSessionOwnerFence>)
   };
 }
@@ -1156,13 +1132,9 @@ export function encodeSessionRelocationRoute(value: ServiceSessionRelocationRout
     actorObjectGeneration: value.actor.generation,
     ...toGeneratedSessionOwnerFence(value.session),
     route: route.action === 'commit'
-      ? { case_1: { ...route, targetNodeRid: toGeneratedRoutingId(route.targetNodeRid, 'targetNodeRid') } }
+      ? { case_1: { ...route, targetNodeRid: toGeneratedRoutingId(route.targetNodeRid) } }
       : { case_2: { currentAuthorityOwnerGeneration: route.currentAuthorityOwnerGeneration } }
   });
-}
-
-export function decodeSessionRelocationRoute(frame: Uint8Array): ServiceSessionRelocationRoute {
-  return projectSessionRelocationRoute(decodeServiceWireRecord([frame]).value);
 }
 
 export function projectSessionRelocationRoute(wire: ServiceWireValue): ServiceSessionRelocationRoute {
@@ -1175,7 +1147,7 @@ export function projectSessionRelocationRoute(wire: ServiceWireValue): ServiceSe
     actor: { actorId: value.actorId as string, generation: value.actorObjectGeneration as bigint, nodeRid: '' },
     session: fromGeneratedSessionOwnerFence(value as ReturnType<typeof toGeneratedSessionOwnerFence>)
   };
-  const role = relocationRoles[(value.senderRole as number) - 2]!;
+  const role = relocationRoles[value.senderRole as number]!;
   if (route.case_1 === undefined) {
     const abort = route.case_2 as { currentAuthorityOwnerGeneration: bigint };
     return { ...common, senderRole: role as 'source' | 'coordinator', route: { action: 'abort', ...abort } };
@@ -1186,7 +1158,7 @@ export function projectSessionRelocationRoute(wire: ServiceWireValue): ServiceSe
   return {
     ...common,
     senderRole: role as 'target' | 'coordinator',
-    route: { action: 'commit', ...commit, targetNodeRid: fromGeneratedRoutingId(commit.targetNodeRid, 'targetNodeRid') }
+    route: { action: 'commit', ...commit, targetNodeRid: fromGeneratedRoutingId(commit.targetNodeRid) }
   };
 }
 
@@ -1204,19 +1176,19 @@ function instanceOperation(
   operationKind: 'send' | 'request',
   operation: ServiceWireOperationId,
   replyRouteId: bigint | undefined,
-  metadataFrame: Uint8Array | undefined,
+  metadataFrame: ServiceMetadataWire | undefined,
   payload: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'> | undefined
 ): ServiceWireValue {
   return {
     sourceNodeGeneration,
-    sourceNodeRid: toGeneratedRoutingId(sourceNodeRid, 'sourceNodeRid'),
+    sourceNodeRid: toGeneratedRoutingId(sourceNodeRid),
     sourceSpotId,
     operationKind: operationKind === 'send'
       ? InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND
       : InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST,
     operation: operation.high === 0n && operation.low === 0n ? undefined : operation,
     replyRoute: replyRouteId === undefined ? undefined : { replyRouteId },
-    metadata: serviceMetadataToWire(metadataFrame),
+    metadata: metadataFrame,
     payloadDescriptor: payload === undefined
       ? undefined
       : { packetName: payload.packetName, contentType: payload.contentType }
@@ -1231,7 +1203,7 @@ export function encodeInstanceSpotHeader(
   operationKind: 'send' | 'request',
   operation: ServiceWireOperationId,
   replyRouteId?: bigint,
-  metadataFrame?: Uint8Array,
+  metadataFrame?: ServiceMetadataWire,
   instanceIntent = false,
   payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>
 ): Buffer {
@@ -1239,7 +1211,7 @@ export function encodeInstanceSpotHeader(
   return encodeServiceRecord('instanceSpot', {
     route: {
       case_1: {
-        targetNodeRid: toGeneratedRoutingId(targetNodeRid, 'targetNodeRid'),
+        targetNodeRid: toGeneratedRoutingId(targetNodeRid),
         targetNodeGeneration, targetSpotId, authority, instanceIntent
       }
     },
@@ -1259,7 +1231,7 @@ export function encodeInstanceSpotActivationHeader(
   operation: ServiceWireOperationId,
   deadlineUnixMs: bigint,
   replyRouteId?: bigint,
-  metadataFrame?: Uint8Array,
+  metadataFrame?: ServiceMetadataWire,
   payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>
 ): Buffer {
   const { targetNodeRid, descriptorVersion, ...route } = target;
@@ -1267,7 +1239,7 @@ export function encodeInstanceSpotActivationHeader(
     route: {
       case_2: {
         ...route,
-        targetNodeRid: toGeneratedRoutingId(targetNodeRid, 'targetNodeRid'),
+        targetNodeRid: toGeneratedRoutingId(targetNodeRid),
         targetDescriptorVersion: descriptorVersion,
         deadlineUnixMs
       }
@@ -1288,11 +1260,7 @@ export function encodeActorCreateHeader(record: Omit<ServiceActorCreateRecord, '
 }
 
 export function encodeUserSpotCloseHeader(record: Omit<ServiceUserSpotCloseRecord, 'kind'>): Buffer {
-  const { target, ...head } = toGeneratedUserSpotClose(record);
-  const { objectGeneration, ...targetFields } = target;
-  return encodeServiceRecord('userSpotClose', {
-    ...head, target: { ...targetFields, spotObjectGeneration: objectGeneration }
-  });
+  return encodeServiceRecord('userSpotClose', toGeneratedUserSpotClose(record));
 }
 
 function generatedMessageFollowRoute(value: ServiceMessageFollowRoute) {
@@ -1353,7 +1321,7 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
         target: fromGeneratedActorFence(body.targetActor as ReturnType<typeof generatedActorFence>),
         ...(bound === undefined ? {} : {
           boundSession: {
-            sessionRid: fromGeneratedRoutingId(bound.sourceSessionRid, 'sourceSessionRid'),
+            sessionRid: fromGeneratedRoutingId(bound.sourceSessionRid),
             bindingGeneration: bound.sourceBindingGeneration,
             sequence: bound.sourceSessionSequence
           }
@@ -1394,7 +1362,7 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
       return {
         kind, correlation,
         actor: fromGeneratedActorFence(body.actor as ReturnType<typeof generatedActorFence>),
-        sessionRid: fromGeneratedRoutingId(body.sessionRid as Uint8Array, 'sessionRid'),
+        sessionRid: fromGeneratedRoutingId(body.sessionRid as Uint8Array),
         binding: binding.case_1 === undefined
           ? { state: 'tombstone', retiredGeneration: binding.case_2!.retiredBindingGeneration }
           : { state: 'active', generation: binding.case_1.bindingGeneration }
@@ -1430,13 +1398,7 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
       return { ...result, operation: operationId(result.operation) };
     }
     case 'userSpotClose': {
-      const { target, ...head } = body as unknown as Omit<GeneratedUserSpotClose48, 'target'> & {
-        target: Omit<GeneratedUserSpotClose48['target'], 'objectGeneration'> & { spotObjectGeneration: bigint };
-      };
-      const { spotObjectGeneration, ...targetFields } = target;
-      const result = fromGeneratedUserSpotClose({
-        ...head, target: { ...targetFields, objectGeneration: spotObjectGeneration }
-      });
+      const result = fromGeneratedUserSpotClose(body as unknown as GeneratedUserSpotClose48);
       return { ...result, operation: operationId(result.operation) };
     }
     case 'messageFollow': {
@@ -1467,7 +1429,7 @@ function instanceSpotSourceFromWire(body: ServiceWireValue): ServiceInstanceSpot
   const sourceSpotId = body.sourceSpotId as string | undefined;
   return {
     sourceNodeGeneration: body.sourceNodeGeneration as bigint,
-    sourceNodeRid: fromGeneratedRoutingId(body.sourceNodeRid as Uint8Array, 'sourceNodeRid'),
+    sourceNodeRid: fromGeneratedRoutingId(body.sourceNodeRid as Uint8Array),
     ...(sourceSpotId === undefined ? {} : { sourceSpotId })
   };
 }
@@ -1501,7 +1463,7 @@ function instanceSpotFromWire(body: ServiceWireValue): Extract<ServiceStatefulWi
   };
   const target = route.case_1 ?? route.case_2!;
   const destination = {
-    targetNodeRid: fromGeneratedRoutingId(target.targetNodeRid, 'targetNodeRid'),
+    targetNodeRid: fromGeneratedRoutingId(target.targetNodeRid),
     targetNodeGeneration: target.targetNodeGeneration,
     targetSpotId: target.targetSpotId
   };
@@ -1531,8 +1493,8 @@ export function encodeStatefulReply(
 ): Buffer {
   return encodeServiceRecord('reply', {
     correlation,
-    terminalResult: terminalResult + 1,
-    failureCode: failureCode === 0 ? undefined : failureCode + 1,
+    terminalResult: toWireTerminalResult(terminalResult),
+    failureCode: toWireFailureCode(failureCode),
     tail: encodeReplyTail(tail),
     payloadDescriptor: payload === undefined
       ? undefined
@@ -1540,9 +1502,20 @@ export function encodeStatefulReply(
   });
 }
 
-const relocationRoleCodes = { source: 2, target: 3, coordinator: 4 } as const;
-const relocationRoles = ['source', 'target', 'coordinator'] as const;
-const relayStatuses = RUNTIME_RULES['reply-relay-context-integrity'].slice(2) as readonly ServiceMaintenanceReplyRelayAck['status'][];
+const { RelocationRole, ReplyRelayAckStatus, SessionSealResult } = zlink.framework.service.v1;
+const relocationRoleCodes = {
+  source: RelocationRole.RELOCATION_ROLE_SOURCE,
+  target: RelocationRole.RELOCATION_ROLE_TARGET,
+  coordinator: RelocationRole.RELOCATION_ROLE_COORDINATOR
+} as const;
+const relocationRoles = Object.fromEntries(
+  Object.entries(relocationRoleCodes).map(([role, code]) => [code, role])
+) as Record<number, keyof typeof relocationRoleCodes>;
+const relayStatuses = {
+  terminalReceived: ReplyRelayAckStatus.REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED,
+  alreadyTerminal: ReplyRelayAckStatus.REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL
+} as const;
+
 
 export function relocationObjectToWire(value: ServiceWireRelocationObject): ServiceWireValue {
   switch (value.kind) {
@@ -1587,7 +1560,7 @@ export function encodeMaintenanceRelocationFrames(
 ): readonly Uint8Array[] {
   if (value.kind !== 'data') return [encodeMaintenanceRelocationControl(value)];
   const payload = value.frozenRecord.applicationPayload?.bytes;
-  const record = value.frozenRecord.wire ?? decodeFrozenSavedWork(value.frozenRecord.canonicalBytes).record;
+  const record = value.frozenRecord.wire;
   const head = encodeCheckedRelocationHead('relocationData', {
     ...toGeneratedRelocationBase(value),
     object: relocationObjectToWire(value.object),
@@ -1597,8 +1570,9 @@ export function encodeMaintenanceRelocationFrames(
   return payload === undefined ? [head] : [head, payload];
 }
 
-export function encodeMaintenanceRelocationControl(value: ServiceMaintenanceRelocationControl): Buffer {
-  if (value.kind === 'data') return encodeMaintenanceRelocationFrames(value)[0] as Buffer;
+export function encodeMaintenanceRelocationControl(
+  value: Exclude<ServiceMaintenanceRelocationControl, ServiceMaintenanceRelocationData>
+): Buffer {
   const base = {
     ...toGeneratedRelocationBase(value),
     object: relocationObjectToWire(value.object)
@@ -1609,7 +1583,7 @@ export function encodeMaintenanceRelocationControl(value: ServiceMaintenanceRelo
         ...base,
         target: toGeneratedTargetFence(value.target),
         initiatorRole: relocationRoleCodes[value.initiatorRole],
-        sourceNodeRid: toGeneratedRoutingId(value.sourceNodeRid, 'sourceNodeRid'),
+        sourceNodeRid: toGeneratedRoutingId(value.sourceNodeRid),
         sourceNodeGeneration: value.sourceNodeGeneration,
         payloadTotalLength: value.payloadTotalLength,
         payloadChunkCount: value.payloadChunkCount,
@@ -1623,7 +1597,7 @@ export function encodeMaintenanceRelocationControl(value: ServiceMaintenanceRelo
         ...base,
         target: toGeneratedTargetFence(value.target),
         senderRole: relocationRoleCodes[value.senderRole],
-        failureCode: value.kind === 'failed' ? value.failureCode + 1 : undefined
+        failureCode: value.kind === 'failed' ? toWireFailureCode(value.failureCode) : undefined
       });
     case 'cutover':
       return encodeCheckedRelocationHead('relocationCutover', {
@@ -1655,14 +1629,16 @@ function encodeCheckedRelocationHead(
 }
 
 export function decodeMaintenanceRelocationControl(frame: Uint8Array | readonly Uint8Array[]): ServiceMaintenanceRelocationControl {
-  const { value, payload } = decodeServiceWireRecord(frame instanceof Uint8Array ? [frame] : frame);
-  const result = projectMaintenanceRelocationControl(value, payload);
+  const parts = frame instanceof Uint8Array ? [frame] : frame;
+  const { value, payload } = decodeServiceWireRecord(parts);
+  const result = projectMaintenanceRelocationControl(value, parts[0]!, payload);
   if (result === undefined) fail('Unsupported maintenance relocation command.');
   return result;
 }
 
 export function projectMaintenanceRelocationControl(
   wire: ServiceWireValue,
+  head: Uint8Array,
   payload?: Uint8Array
 ): ServiceMaintenanceRelocationControl | undefined {
   const command = wire.command;
@@ -1680,8 +1656,8 @@ export function projectMaintenanceRelocationControl(
       kind: 'prepare',
       ...base,
       target: fromGeneratedTargetFence(value.target as GeneratedTargetFence),
-      initiatorRole: relocationRoles[(value.initiatorRole as number) - 2]!,
-      sourceNodeRid: fromGeneratedRoutingId(value.sourceNodeRid as Uint8Array, 'sourceNodeRid'),
+      initiatorRole: relocationRoles[value.initiatorRole as number]!,
+      sourceNodeRid: fromGeneratedRoutingId(value.sourceNodeRid as Uint8Array),
       sourceNodeGeneration: value.sourceNodeGeneration as bigint,
       payloadTotalLength: value.payloadTotalLength as bigint,
       payloadChunkCount: value.payloadChunkCount as number,
@@ -1690,16 +1666,16 @@ export function projectMaintenanceRelocationControl(
       deadlineUnixMs: value.deadlineUnixMs as bigint
     };
   }
-  const senderRole = relocationRoles[(value.senderRole as number) - 2]!;
+  const senderRole = relocationRoles[value.senderRole as number]!;
   if (command === relocationReadyCommand || command === relocationFailedCommand) {
     const target = fromGeneratedTargetFence(value.target as GeneratedTargetFence);
     return command === relocationReadyCommand
       ? { kind: 'ready', ...base, target, senderRole }
-      : { kind: 'failed', ...base, target, senderRole, failureCode: (value.failureCode as number) - 1 };
+      : { kind: 'failed', ...base, target, senderRole, failureCode: fromWireFailureCode(value.failureCode as number) };
   }
   if (command === 'relocationData') {
     return { kind: 'data', ...base, senderRole,
-      frozenRecord: projectFrozenRecord(value.record as ServiceWireValue, payload) };
+      frozenRecord: projectFrozenRecord(value.record as ServiceWireValue, payload, relocationDataRecordBytes(head)) };
   }
   if (command === 'relocationCutover') {
     return {
@@ -1724,8 +1700,8 @@ export function encodeMaintenanceReplyRelay(value: ServiceMaintenanceReplyRelay)
       participantId: value.participantId,
       sequence: value.sequence
     } },
-    terminalResult: value.terminalResult + 1,
-    failureCode: value.failureCode === 0 ? undefined : value.failureCode + 1,
+    terminalResult: toWireTerminalResult(value.terminalResult),
+    failureCode: toWireFailureCode(value.failureCode),
     payloadDescriptor: payload === undefined ? undefined :
       { packetName: payload.packetName, contentType: payload.contentType }
   }, payload?.bytes);
@@ -1755,8 +1731,8 @@ export function projectMaintenanceReplyRelay(
     replyRouteId: value.replyRouteId as bigint,
     participantId: maintenance.participantId as bigint,
     sequence: maintenance.sequence as bigint,
-    terminalResult: (value.terminalResult as number) - 1,
-    failureCode: value.failureCode === undefined ? 0 : (value.failureCode as number) - 1,
+    terminalResult: fromWireTerminalResult(value.terminalResult as number),
+    failureCode: fromWireFailureCode(value.failureCode as number | undefined),
     ...(descriptor === undefined ? {} : { payload: { ...descriptor, bytes: payload! } })
   };
 }
@@ -1766,12 +1742,8 @@ export function encodeMaintenanceReplyRelayAck(value: ServiceMaintenanceReplyRel
     ...value,
     coordinator: toGeneratedCoordinatorFence(value.coordinator),
     requestSource: toGeneratedRequestSourceFence(value.requestSource),
-    status: relayStatuses.indexOf(value.status) + 2
+    status: relayStatuses[value.status]
   });
-}
-
-export function decodeMaintenanceReplyRelayAck(frame: Uint8Array): ServiceMaintenanceReplyRelayAck {
-  return projectMaintenanceReplyRelayAck(decodeServiceWireRecord([frame]).value);
 }
 
 export function projectMaintenanceReplyRelayAck(wire: ServiceWireValue): ServiceMaintenanceReplyRelayAck {
@@ -1783,7 +1755,7 @@ export function projectMaintenanceReplyRelayAck(wire: ServiceWireValue): Service
     operation: value.operation as ServiceWireOperationId,
     replyRouteId: value.replyRouteId as bigint,
     requestSource: fromGeneratedRequestSourceFence(value.requestSource as GeneratedRequestSourceFence),
-    status: relayStatuses[(value.status as number) - 2]!
+    status: value.status === relayStatuses.terminalReceived ? 'terminalReceived' : 'alreadyTerminal'
   };
 }
 
@@ -1820,8 +1792,8 @@ export function decodeStatefulReply(
   const tail = decodeReplyTail(body.tail as ServiceWireValue, targetNodeRid);
   return {
     correlation: expectedCorrelation,
-    terminalResult: (body.terminalResult as number) - 1,
-    failureCode: body.failureCode === undefined ? 0 : (body.failureCode as number) - 1,
+    terminalResult: fromWireTerminalResult(body.terminalResult as number),
+    failureCode: fromWireFailureCode(body.failureCode as number | undefined),
     ...(tail === undefined ? {} : { tail }),
     ...(payload === undefined ? {} : { payload: serviceApplicationPayload(body, payload) })
   };
@@ -1986,44 +1958,16 @@ function fail(message: string): never {
 
 
 
-export function encodeRelocationRecord(header: ServiceWireValue, payload: Uint8Array): Buffer {
-  const bytes = encodeServiceWireMessage('RelocationRecordHeader', header);
-  const prefix = Writer.create().uint32(bytes.byteLength).finish();
-  return Buffer.concat([prefix, bytes, payload]);
-}
-
-export function encodeFrozenSavedWork(record: ServiceWireValue, payload: Uint8Array): Buffer {
-  return encodeRelocationRecord(
-    { payloadLength: payload.byteLength === 0 ? undefined : BigInt(payload.byteLength), savedWork: { record } },
-    payload
-  );
-}
-
-export function decodeFrozenSavedWork(encoded: Uint8Array): {
-  readonly record: ServiceWireValue;
-  readonly payload: Uint8Array;
-} {
-  const reader = Reader.create(encoded);
-  const headerLength = reader.uint32();
-  if (headerLength > BOUNDS.relocationRecordHeaderBytes || reader.pos + headerLength > reader.len) {
-    fail('Invalid saved-work record header length.');
-  }
-  const header = parseServiceWireMessage(
-    'RelocationRecordHeader', encoded.subarray(reader.pos, reader.pos + headerLength)
-  );
-  const record = (header.savedWork as { record?: ServiceWireValue } | undefined)?.record;
-  const payload = encoded.subarray(reader.pos + headerLength);
-  if (record === undefined || (header.payloadLength ?? 0n) !== BigInt(payload.byteLength)) {
-    fail('Invalid saved-work record framing.');
-  }
-  return { record, payload };
+export function relocationDataRecordBytes(head: Uint8Array): Uint8Array {
+  // RelocationData.record is field 6 in the protobuf schema.
+  return serviceWireFieldBytes('ServiceRecord', head, COMMANDS.relocation_data.id, 6);
 }
 
 export function freezeReadyInstanceSpot(
   source: ServiceWireRequestSourceFence,
   value: ServiceReadyInstanceRecord,
   payload: ServiceApplicationPayload,
-  metadataFrame?: Uint8Array
+  metadataFrame?: ServiceMetadataWire
 ): ServiceWireFrozenRecord {
   const identity = toGeneratedRequestSourceFence(source);
   const { targetNodeRid, targetNodeGeneration, targetSpotId, ...authority } = value.route;
@@ -2032,34 +1976,31 @@ export function freezeReadyInstanceSpot(
     source: value.sourceSpotId === undefined
       ? { case_1: identity }
       : { case_2: { ...identity, sourceSpotId: value.sourceSpotId } },
-    metadata: serviceMetadataToWire(metadataFrame),
+    metadata: metadataFrame,
     operationId: request ? value.operation : undefined,
-    operationKind: request ? 13 : undefined,
+    operationKind: request ? MeshOperationKind.MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST : undefined,
     replyRoute: request ? { case_5: { replyRouteId: value.replyRouteId } } : undefined,
     body: { case_14: {
       route: { case_1: {
-        targetNodeRid: toGeneratedRoutingId(targetNodeRid, 'targetNodeRid'),
+        targetNodeRid: toGeneratedRoutingId(targetNodeRid),
         targetNodeGeneration, targetSpotId, authority, instanceIntent: value.instanceIntent
       } },
       sourceNodeGeneration: value.sourceNodeGeneration,
-      operationKind: request ? 3 : 2,
+      operationKind: request
+        ? InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST
+        : InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND,
       payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType }
     } }
   }, payload.payload);
 }
 
-export function decodeServiceWireFrozenRecord(bytes: Uint8Array): ServiceWireFrozenRecord {
-  const { record, payload } = decodeFrozenSavedWork(bytes);
-  validateServiceWireMessage(frozenRecordMessage, record, {});
-  return projectFrozenRecord(record, payload);
-}
-
-export function encodeServiceWireFrozenRecord(record: ServiceWireFrozenRecord): Buffer {
-  const operation = record.wire?.operationKind;
-  if (record.operationKind !== (operation === undefined ? 0 : (operation as number) - 1)) {
-    fail('Frozen operation kind does not match the retained record.');
-  }
-  return record.canonicalBytes;
+export function projectRelocationSavedWork(
+  record: ServiceWireValue,
+  payload: Uint8Array,
+  recordBytes: Uint8Array | undefined,
+  attachment?: ServiceWireValue
+): ServiceWireFrozenRecord {
+  return projectFrozenRecord(record, payload, recordBytes, attachment);
 }
 
 function firstWireCase(wire: ServiceWireValue): readonly [name: string, value: ServiceWireValue] {
@@ -2068,9 +2009,11 @@ function firstWireCase(wire: ServiceWireValue): readonly [name: string, value: S
   return [name, wire[name] as ServiceWireValue];
 }
 
-export function projectFrozenRecord(
+function projectFrozenRecord(
   wire: ServiceWireValue,
-  payload: Uint8Array | undefined
+  payload: Uint8Array | undefined,
+  recordBytes?: Uint8Array,
+  attachment?: ServiceWireValue
 ): ServiceWireFrozenRecord {
   const [sourceCase, sourceValue] = firstWireCase(wire.source as ServiceWireValue);
   const source = fromGeneratedRequestSourceFence(sourceValue as unknown as GeneratedRequestSourceFence);
@@ -2084,7 +2027,6 @@ export function projectFrozenRecord(
     firstWireCase(replyRoute)[1].replyRouteId as bigint;
   const descriptor = record.payloadDescriptor as { packetName: string; contentType: string } | undefined;
   const metadata = wire.metadata as ServiceMetadataWire | undefined;
-  const metadataFrame = serviceMetadataFromWire(metadata);
   const followHop = metadata?.items.find(({ key }) => key === '__zlink.messageFollowHopCount');
   const operationId = operation ?? { high: 0n, low: 0n };
   const instanceSpot = recordCase === 'case_14' ? instanceSpotFromWire({
@@ -2100,7 +2042,7 @@ export function projectFrozenRecord(
   if (actor !== undefined || spot !== undefined) {
     const fence = actor ?? spot!;
     const authority = {
-      targetNodeRid: fromGeneratedRoutingId(fence.targetNodeRid as Uint8Array, 'targetNodeRid'),
+      targetNodeRid: fromGeneratedRoutingId(fence.targetNodeRid as Uint8Array),
       targetNodeGeneration: fence.targetNodeGeneration as bigint,
       authorityOwnerGeneration: fence.expectedAuthorityOwnerGeneration as bigint,
       ownerLeaseGeneration: fence.expectedOwnerLeaseGeneration as bigint
@@ -2120,12 +2062,12 @@ export function projectFrozenRecord(
       actorId: sourceActorId, generation: sourceValue.sourceActorObjectGeneration as bigint
     } }),
     ...(sourceSessionRid === undefined ? {} : {
-      sourceSessionRid: fromGeneratedRoutingId(sourceSessionRid, 'sourceSessionRid'),
+      sourceSessionRid: fromGeneratedRoutingId(sourceSessionRid),
       sourceBindingGeneration: sourceValue.sourceBindingGeneration as bigint,
       sourceSessionSequence: sourceValue.sourceSessionSequence as bigint
     }),
     hasMetadata: metadata !== undefined,
-    ...(metadataFrame === undefined ? {} : { metadataFrame }),
+    ...(metadata === undefined ? {} : { metadataFrame: metadata }),
     ...(followHop === undefined ? {} : { messageFollowHopCount: Number(followHop.value) }),
     operationId,
     operationKind: wire.operationKind === undefined ? 0 : (wire.operationKind as number) - 1,
@@ -2135,10 +2077,10 @@ export function projectFrozenRecord(
       applicationPayload: { ...descriptor, bytes: payload }
     }),
     ...(instanceSpot?.activation === 'ready' ? { instanceSpot } : {}),
-    get canonicalBytes() {
-      return encodeFrozenSavedWork(wire, payload ?? Buffer.alloc(0));
-    },
-    wire
+    wire,
+    ...(recordBytes === undefined ? {} : { recordBytes }),
+    ...(payload === undefined ? {} : { rawPayload: payload }),
+    ...(attachment === undefined ? {} : { attachment })
   };
 }
 
@@ -2161,13 +2103,13 @@ export function encodeServiceWireFrozenActorApplicationRecord(input: {
   return projectFrozenRecord({
     source: { case_1: toGeneratedRequestSourceFence(input.source) },
     operationId: input.operationId,
-    operationKind: request ? 5 : undefined,
+    operationKind: request ? MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST : undefined,
     replyRoute: request ? { case_4: { replyRouteId: input.replyRouteId } } : undefined,
     body: { [request ? 'case_10' : 'case_9']: {
       targetActor: {
         actorId: target.actorId,
         actorObjectGeneration: target.objectGeneration,
-        targetNodeRid: toGeneratedRoutingId(target.nodeRid, 'targetNodeRid'),
+        targetNodeRid: toGeneratedRoutingId(target.nodeRid),
         targetNodeGeneration: target.nodeGeneration,
         expectedAuthorityOwnerGeneration: target.authorityOwnerGeneration,
         expectedOwnerLeaseGeneration: target.ownerLeaseGeneration

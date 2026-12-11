@@ -7,22 +7,12 @@ const metadataCodec = require('../../packages/framework/dist/runtime/foundation/
 const {
   ZLinkBufferMessage
 } = require('../../packages/framework/dist/runtime/backend/runtime-message');
+const { encodeServiceWireMessage, parseServiceWireMessage, validateServiceWireMessage } =
+  require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { encodeChannelHeader } = require('./helpers/protobuf-channel-header');
 const {
   zlink
 } = require('../../packages/framework/dist/runtime/channels/generated/channel-header-v1');
-
-function frame(entries) {
-  const parts = [Buffer.from([1, entries.length])];
-  for (const { key, value } of entries) {
-    const k = Buffer.from(key);
-    const v = Buffer.from(value);
-    const length = Buffer.alloc(2);
-    length.writeUInt16BE(v.length);
-    parts.push(Buffer.from([k.length]), k, length, v);
-  }
-  return Buffer.concat(parts);
-}
 
 for (const [name, entries, accepted, expectedSize] of [
   [
@@ -42,7 +32,6 @@ for (const [name, entries, accepted, expectedSize] of [
       zlink.framework.channel.v1.ChannelHeader.encode({ metadata: entries }).finish().length,
       expectedSize
     );
-    assert.ok(frame(entries).length <= 1024);
     const metadata = new Map(entries.map(({ key, value }) => [key, value]));
     const operations = [
       () => {
@@ -72,15 +61,21 @@ for (const [name, entries, accepted, expectedSize] of [
             })
           )
         ]),
-      () => metadataCodec.encodeServiceMetadataFrame(metadata),
-      () => metadataCodec.validateServiceMetadataFrame(frame(entries))
+      () => metadataCodec.createServiceMetadata(metadata),
+      () => validateServiceWireMessage(
+        'MetadataFrame',
+        parseServiceWireMessage('MetadataFrame', encodeServiceWireMessage('MetadataFrame', { items: entries })),
+        {}
+      )
     ];
     for (const [index, operation] of operations.entries()) {
       await t.test(
-        ['envelope encode', 'envelope decode', 'frame encode', 'frame decode'][index],
+        ['envelope encode', 'envelope decode', 'service metadata projection', 'protobuf validation'][index],
         () => {
           if (accepted) assert.doesNotThrow(operation);
-          else assert.throws(operation, /1024/);
+          else assert.throws(operation, index === 3
+            ? { name: 'ServiceWireValidationError', rule: 'metadata-entry-total', field: 'items' }
+            : /1024/);
         }
       );
     }

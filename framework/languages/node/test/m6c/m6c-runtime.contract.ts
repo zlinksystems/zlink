@@ -1,3 +1,4 @@
+import { readRelocationStream, readSavedWork, encodeSavedWork } from './relocation-stream-fixture';
 import { goldenPath } from '../../scripts/wire-paths';
 import { encodeServiceUserSpotAuthorityPayload } from '../../packages/framework/src/runtime/foundation/service-authority-payload-codec';
 import assert from 'node:assert/strict';
@@ -14,7 +15,6 @@ import type {
   ZLinkObjectCreationTarget
 } from '../../packages/framework/src/runtime/locations/internal-location-contracts';
 import {
-  decodeServiceRelocationEnvelope,
   encodeServiceRelocationEnvelope,
   type ServiceRelocationEnvelope,
   type ServiceRelocationQueuedMessage,
@@ -42,21 +42,22 @@ import { ZLinkSpotActivation } from '../../packages/framework/src/runtime/spots/
 import { ZLinkSpotSerialTurnExecutor } from '../../packages/framework/src/runtime/spots/spot-serial-turn-executor';
 import {
   decodeMaintenanceReplyRelay,
-  decodeMaintenanceReplyRelayAck,
+  projectMaintenanceReplyRelayAck,
   decodeMaintenanceRelocationControl,
-  decodeSessionRelocationSeal,
-  decodeServiceWireFrozenRecord,
-  encodeFrozenSavedWork,
+  projectSessionRelocationSeal,
   encodeMaintenanceRelocationFrames,
   encodeMaintenanceReplyRelay,
   encodeMaintenanceReplyRelayAck,
-  encodeSessionRelocationSeal,
-  encodeServiceWireFrozenRecord
+  encodeSessionRelocationSeal
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import {
   decodeRoutingId,
   encodeRoutingIdStorageHex
 } from '../../packages/framework/src/runtime/routing-id';
+
+import { decodeServiceWireRecord } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
+const readSessionSeal = (bytes: Uint8Array) => projectSessionRelocationSeal(decodeServiceWireRecord([bytes]).value);
+const readMaintenanceAck = (bytes: Uint8Array) => projectMaintenanceReplyRelayAck(decodeServiceWireRecord([bytes]).value);
 
 test('stateful service wire separates opaque routing IDs from canonical UTF-8 text', () => {
   const fixture = JSON.parse(
@@ -66,9 +67,9 @@ test('stateful service wire separates opaque routing IDs from canonical UTF-8 te
     fixture.canonical.find((entry) => entry.name === 'sessionRelocationSeal')!.framesHex[0]!,
     'hex'
   );
-  const seal = decodeSessionRelocationSeal(sealBytes);
+  const seal = readSessionSeal(sealBytes);
   const opaqueNodeRid = decodeRoutingId('opaque-node', 'ff00fe');
-  const roundTrip = decodeSessionRelocationSeal(
+  const roundTrip = readSessionSeal(
     encodeSessionRelocationSeal({
       ...seal,
       coordinator: {
@@ -89,7 +90,7 @@ test('stateful service wire separates opaque routing IDs from canonical UTF-8 te
   const ownerOffset = malformed.indexOf(Buffer.from(ownerId, 'utf8'));
   assert.ok(ownerOffset > 0);
   malformed[ownerOffset] = 0xff;
-  assert.throws(() => decodeSessionRelocationSeal(malformed), Error);
+  assert.throws(() => readSessionSeal(malformed), Error);
 });
 
 test('ApplicationSignaled relocation consumes one deferred boundary and reports exact completion', async () => {
@@ -253,7 +254,7 @@ function frozenRecord(
   metadata = false
 ): Buffer {
   const route = operationKind === 13 ? 5 : (operationKind ?? 0) - 1;
-  return encodeFrozenSavedWork({
+  return encodeSavedWork({
     source: frozenSources[sourceKind - 1],
     operationKind,
     operationId: operationKind === undefined && recordKind !== 5 && recordKind !== 9 ? undefined : { high: 0n, low: operationLow },
@@ -268,7 +269,7 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
   const channel = { ...payload, channelName: 'channel' };
   const spot = { ...payload, targetSpot: frozenSpotRoute };
   const actor = { ...payload, targetActor: frozenActorRoute };
-  const records = [
+  const writerVectors = [
     frozenRecord(1, 1, undefined, 0n, undefined, payload, true),
     frozenRecord(2, 4, 2, 1n, 12n, payload, true),
     frozenRecord(3, 2, undefined, 0n, undefined, channel, true),
@@ -297,21 +298,31 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
       } }
     }, true)
   ];
+  const { frozenCases } = JSON.parse(
+    readFileSync('test/fixtures/frozen-record-protoc-v2.json', 'utf8')
+  ) as { frozenCases: string[] };
+  const records = frozenCases.map((hex) => Buffer.from(hex, 'hex'));
+  assert.deepEqual(writerVectors, records);
   for (const [index, record] of records.entries()) {
-    const decoded = decodeServiceWireFrozenRecord(record);
+    const decoded = readSavedWork(record);
     assert.equal(decoded.recordKind, index + 1);
-    assert.deepEqual(encodeServiceWireFrozenRecord(decoded), record);
-    assert.throws(() => decodeServiceWireFrozenRecord(record.subarray(0, -1)));
+    assert.deepEqual(encodeSavedWork(decoded.wire, decoded.rawPayload!), record);
+    assert.throws(() => readSavedWork(record.subarray(0, -1)), { name: 'ServiceWireValidationError' });
   }
-  const boundRequest = decodeServiceWireFrozenRecord(records[1]!);
+  const boundRequest = readSavedWork(records[1]!);
   assert.equal(boundRequest.sourceKind, 4);
   assert.deepEqual(boundRequest.sourceActor, { actorId: 'actor-s', generation: 3n });
   assert.equal(boundRequest.sourceSessionRid, 'session-s');
   assert.equal(boundRequest.sourceBindingGeneration, 10n);
   assert.equal(boundRequest.sourceSessionSequence, 11n);
   assert.equal(boundRequest.replyRouteId, 12n);
-  assert.throws(() => encodeServiceWireFrozenRecord({ ...boundRequest, operationKind: 2 }));
-  assert.throws(() => decodeServiceWireFrozenRecord(frozenRecord(2, 4, 2, 0n, 12n, payload, true)));
+  assert.throws(
+    () => readSavedWork(encodeSavedWork({ ...boundRequest.wire, operationKind: 3 }, boundRequest.rawPayload!)),
+    { name: 'ServiceWireValidationError' }
+  );
+  assert.throws(() => readSavedWork(frozenRecord(2, 4, 2, 0n, 12n, payload, true)), {
+    name: 'ServiceWireValidationError'
+  });
   const frames = encodeMaintenanceRelocationFrames({
     kind: 'data',
     relocation: { high: 4n, low: 5n },
@@ -328,7 +339,8 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
   });
   const decoded = decodeMaintenanceRelocationControl(frames);
   if (decoded.kind !== 'data') return assert.fail('Expected RelocationData.');
-  assert.deepEqual(decoded.frozenRecord.canonicalBytes, records[1]);
+  assert.deepEqual(decoded.frozenRecord.recordBytes, boundRequest.recordBytes);
+  assert.deepEqual(decoded.frozenRecord.wire, boundRequest.wire);
   assert.equal(decoded.frozenRecord.applicationPayload?.bytes, frames[1]);
 });
 
@@ -413,7 +425,7 @@ test('canonical command 33 and 46 match the shared reply-relay byte fixture', ()
     status: 'alreadyTerminal' as const
   };
   assert.deepEqual(encodeMaintenanceReplyRelayAck(ack), command46);
-  assert.deepEqual(decodeMaintenanceReplyRelayAck(command46), ack);
+  assert.deepEqual(readMaintenanceAck(command46), ack);
   assert.throws(
     () =>
       encodeMaintenanceReplyRelayAck({
@@ -423,7 +435,7 @@ test('canonical command 33 and 46 match the shared reply-relay byte fixture', ()
     /nonzero-u64/
   );
   assert.throws(() => decodeMaintenanceReplyRelay([command33.subarray(0, -1)]));
-  assert.throws(() => decodeMaintenanceReplyRelayAck(Buffer.concat([command46, Buffer.of(0)])));
+  assert.throws(() => readMaintenanceAck(Buffer.concat([command46, Buffer.of(0)])));
 });
 
 test('active reply relay decoder rejects the v2 malformed vectors', () => {
@@ -626,7 +638,7 @@ test('deadline after publication forces bounded terminal shutdown and observers 
 test('relocation envelope preserves queued work and logical timers deterministically', () => {
   const envelope = relocationEnvelope();
   const encoded = encodeServiceRelocationEnvelope(envelope, 7n);
-  const decoded = decodeServiceRelocationEnvelope(encoded, envelope.aggregateGeneration);
+  const decoded = readRelocationStream(encoded, envelope.aggregateGeneration);
   assert.deepEqual(
     decoded.participants.map(({ participantId }) => participantId),
     [1n, 2n]
@@ -664,13 +676,13 @@ test('relocation envelope preserves queued work and logical timers deterministic
     0x7b,
     'standalone Actor must not use the legacy JSON envelope'
   );
-  const standaloneDecoded = decodeServiceRelocationEnvelope(standaloneEncoded, 1n);
+  const standaloneDecoded = readRelocationStream(standaloneEncoded, 1n);
   assert.deepEqual(standaloneDecoded.participants[0]?.participantId, 1n);
   assert.deepEqual(standaloneDecoded.participants[0]?.rootObjectKind, 'actor');
   assert.deepEqual(standaloneDecoded.participants[0]?.rootSpotId, 'a');
   assert.deepEqual(standaloneDecoded.participants[0]?.queuedMessages, standalone.queuedMessages);
 
-  const zeroVersionDecoded = decodeServiceRelocationEnvelope(
+  const zeroVersionDecoded = readRelocationStream(
     encodeServiceRelocationEnvelope(
       {
         aggregateId: '33333333-3333-4333-8333-333333333333',
@@ -696,11 +708,11 @@ test('relocation envelope rejects malformed root and trailing stream bytes', () 
   // The root message must occupy the first stream record.
   malformedRoot[1] = 0;
   assert.throws(
-    () => decodeServiceRelocationEnvelope(malformedRoot, 1n),
+    () => readRelocationStream(malformedRoot, 1n),
     /relocation-stream|relocation-record|relocationRecordHeader/
   );
   assert.throws(
-    () => decodeServiceRelocationEnvelope(Buffer.concat([encoded, Buffer.of(0)]), 1n),
+    () => readRelocationStream(Buffer.concat([encoded, Buffer.of(0)]), 1n),
     /relocation-record-header/
   );
 });
@@ -772,7 +784,7 @@ test('relocation inventory preserves 10,100 participants without a Spot member c
     }))
   };
 
-  const decoded = decodeServiceRelocationEnvelope(
+  const decoded = readRelocationStream(
     encodeServiceRelocationEnvelope(envelope, 1n),
     envelope.aggregateGeneration
   );
@@ -1357,9 +1369,9 @@ function relocationEnvelope(): ServiceRelocationEnvelope {
         queuedMessages: [
           {
             sequence: 1n,
-            payload: frozenRecord(9, 1, undefined, 1n, undefined, {
+            payload: readSavedWork(frozenRecord(9, 1, undefined, 1n, undefined, {
               targetActor: frozenActorRoute, payloadDescriptor: frozenPayloadDescriptor
-            }, true)
+            }, true))
           }
         ],
         timers: []

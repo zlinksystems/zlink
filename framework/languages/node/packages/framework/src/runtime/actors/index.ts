@@ -91,7 +91,6 @@ export {
 export {
   decodeActorAuthorityIdentity,
   encodeActorAuthorityIdentity,
-  isActorAuthorityPayload,
   rewriteActorAuthorityRoute,
   rewriteActorAuthorityOwner,
   publishInitialActorAuthority,

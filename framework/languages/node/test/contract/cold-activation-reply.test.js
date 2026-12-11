@@ -23,7 +23,7 @@ const {
 const { decodeRouteMeshIngress, serviceRecordCommand } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const {
-  encodeServiceMetadataFrame
+  createServiceMetadata
 } = require('../../packages/framework/dist/runtime/foundation/service-metadata-codec');
 const TEST_APPLICATION_JOB_CAPACITY = 1n;
 const TEST_NATIVE_REQUEST_SEQUENCE = 1n;
@@ -266,7 +266,7 @@ for (const recovery of [false, true]) {
     test(`cold ${recovery ? 'recovered activation survives caller disconnect' : 'request uses the Core reply capability'} (terminal=${terminal})`, async (t) => {
       const p = pair();
       t.after(() => p.close());
-      const metadataFrame = encodeServiceMetadataFrame(new Map([['test', 'first']]));
+      const metadataFrame = createServiceMetadata(new Map([['test', 'first']]));
       const pending = p.source.runtime.requestToMissingInstanceSpot(
         p.placement,
         p.payload,

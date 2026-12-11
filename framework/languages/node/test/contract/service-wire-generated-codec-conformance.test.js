@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { test } = require('node:test');
 const { Writer } = require('protobufjs/minimal');
@@ -23,6 +24,27 @@ const {
 const { zlink: { framework: { service: { v1: protobuf } } } } =
   require('../../packages/framework/dist/runtime/protocol/generated/service-wire-v1');
 const { goldenPath } = require('../../scripts/wire-paths');
+const {
+  ServiceRelocationAuthorityPayloadCodec
+} = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
+const {
+  decodeAuthorityPayloadV1DurableFormat,
+  decodeAuthorityRelocationState,
+  encodeAuthorityPayloadV1DurableFormat,
+  encodeAuthorityRelocationState,
+  enumWireRelocationPhase
+} = require('../../packages/framework/dist/runtime/protocol/service_wire_codec.generated');
+const {
+  decodeAuthorityAggregate,
+  encodeAuthorityAggregate
+} = require('../../packages/framework/dist/runtime/locations/authority-relocation-record');
+const {
+  ZLinkAggregateInventoryStore
+} = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');
+const {
+  ZLinkInMemoryProviderLocationStore
+} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts');
 
 function pointer(document, value) {
   return value
@@ -41,6 +63,57 @@ const relocationAttachmentParsers = {
       ? 0 : serviceWireEncodedSize('JoinRelocationSavedWorkMetadata', message.metadata);
     return { message, metadataEncodedBytes };
   }
+};
+
+// Shared vectors name fields by schema type. Pin the full generated TypeScript
+// validation path for each vector, including the ServiceRecord oneof.
+const validatorFields = {
+  zeroOperationId: 'actorCreate.operation',
+  actorJoinAcceptedNotAdvertised: 'reply.tail.case_2.join.case_1.receiveChunkLimitBytes',
+  actorJoinAcceptedZeroMembershipEpoch: 'reply.tail.case_2.join.case_1.membershipEpoch',
+  actorJoinInvalidJoinResultDiscriminant: 'reply.tail.case_2.join.selectedCase',
+  actorJoinAcceptedReceiveChunkLimitExceedsBound: 'reply.tail.case_2.join.case_1.receiveChunkLimitBytes',
+  descriptorWithoutPayloadFrame: 'actorJoin.payloadDescriptor',
+  payloadFrameWithoutDescriptor: 'actorJoin.payloadDescriptor',
+  'malformed-fence': 'actorJoin.actor.actorObjectGeneration',
+  'zero-correlation': 'boundSessionClose.correlation',
+  'zero-binding-generation': 'boundSessionClose.session.retiredBindingGeneration',
+  zeroSessionOwnerNodeGeneration: 'boundSessionReplaced.retiredSession.sessionOwnerNodeGeneration',
+  zeroRetiredBindingGeneration: 'boundSessionReplaced.retiredSession.retiredBindingGeneration',
+  zeroExpectedBindingGeneration: 'boundSessionSend.expectedBindingGeneration',
+  'boundary-integer-reject': 'applicationVersion',
+  'opaque-node-generation-zero': 'targetNodeGeneration',
+  'bounded-object-generation-overflow': 'actorObjectGeneration',
+  'tlv-encode-capability-missing': 'protocolCapabilities',
+  'tlv-encode-field-range': 'placementWeight',
+  'boundary-field-reject': 'actorSend.sourceActor.actorId',
+  'field-absent-with-internal-generation': 'actorSend.sourceActor.actorId',
+  'boundary-payload-reject': 'nodeSend.payloadDescriptor',
+  'boundary-negotiated-bound-reject': 'nodeSend.payloadBytes',
+  'client-server-negotiated-payload-bound': 'nodeSend.payloadBytes',
+  'boundary-runtime-predicate-reject': 'reply.failureCode',
+  'terminal-predicate': 'reply.failureCode',
+  'terminal-taxonomy-boundary-failure': 'failureCode',
+  'nul-text': 'items[0]',
+  'metadata-nonadjacent-duplicate-key': 'items[2]',
+  'client-server-negotiated-context-negative': 'nodeSend.payloadBytes',
+  relocationStateZeroTargetAttemptGeneration: 'relocationState.targetAttemptGeneration',
+  relocationDataDescriptorWithoutFrame: 'relocationData.record.body',
+  relocationDataFrameWithoutDescriptor: 'relocationData.record.body',
+  relocationPrepareWithFrame: 'relocationPrepare.frameCount',
+  maintenanceReplyRelayMissingFailureCode: 'replyRelay.failureCode',
+  unknownCommand: 'command',
+  zeroProbeId: 'livenessProbe.probeId',
+  reservedPublicOnlyFirst: 'reply.failureCode',
+  reservedPublicOnlyLast: 'reply.failureCode',
+  unknownAfterRelocationDataLost: 'reply.failureCode',
+  metadataFrameWithoutEntries: 'nodeSend.metadata.items',
+  missingSealResult: 'sessionRelocationSealed.sealResult',
+  unknownSealResult: 'sessionRelocationSealed.sealResult',
+  spotSendMissingMessageFollowHopCount: 'spotSend.messageFollowHopCount',
+  actorRequestMessageFollowHopCountOverLimit: 'actorRequest.messageFollowHopCount',
+  zeroTargetNodeGeneration: 'userSpotClose.target.targetNodeGeneration',
+  zeroCorrelation: 'userSpotCreate.correlation'
 };
 
 function checkV2Protobuf(entry) {
@@ -92,11 +165,13 @@ function checkV2Protobuf(entry) {
     assert.throws(decode, (error) => {
       assert.ok(error instanceof ServiceWireValidationError);
       assert.equal(error.rule, entry.rule);
+      assert.ok(Object.hasOwn(validatorFields, entry.name), entry.name);
+      const expected = validatorFields[entry.name];
       if (entry.field !== undefined) {
-        // Golden fields use schema names; the TS validator reports a DTO path.
-        const field = entry.field.split('.').at(-1).replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
-        assert.equal(error.field.split('.').at(-1), field);
+        const leaf = entry.field.split('.').at(-1).replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+        assert.equal(expected.split('.').at(-1), leaf, entry.name);
       }
+      assert.equal(error.field, expected, entry.field);
       return true;
     });
   } else {
@@ -192,11 +267,97 @@ const canonicalRegressions = JSON.parse(
   fs.readFileSync(goldenPath('canonical-wire-regressions-v1.json'), 'utf8')
 );
 
-for (const name of fs.readdirSync(goldenPath('')).filter((name) => name.endsWith('-v2.json')).sort()) {
+function checkStoredRelocationState({ phase, payloadHex }) {
+  const payload = Buffer.from(payloadHex, 'hex');
+  const relocation = decodeAuthorityRelocationState(payload, {});
+  assert.equal(relocation.hasRelocation, 'true');
+  assert.equal(relocation.phase, phase);
+  assert.equal(relocation.relocationChecksumCrc32c, canonicalRegressions.B.expected.relocationChecksumCrc32c);
+  assert.deepEqual(Buffer.from(encodeAuthorityRelocationState(relocation, {})), payload);
+
+  const base = Buffer.from(require(goldenPath('durable-authority-v1.json')).encodedHex, 'hex');
+  const authority = decodeAuthorityPayloadV1DurableFormat(base, {});
+  const wrapped = encodeAuthorityPayloadV1DurableFormat({
+    ...authority, relocationState: relocation
+  }, {});
+  assert.notEqual(Buffer.from(wrapped).indexOf(payload), -1);
+  const codec = new ServiceRelocationAuthorityPayloadCodec();
+  const stored = codec.read(wrapped);
+  assert.equal(stored.phase, enumWireRelocationPhase(phase));
+  assert.equal(stored.checksumCrc32c, canonicalRegressions.B.expected.relocationChecksumCrc32c);
+  assert.deepEqual(codec.clear(wrapped, stored.reference), base);
+}
+
+async function checkAggregateInventory({ input, expected }) {
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const inventory = new ZLinkAggregateInventoryStore(provider);
+  const aggregateId = '01234567-89ab-cdef-0123-456789abcdef';
+  const digest = await inventory.store({
+    aggregateId: { value: aggregateId },
+    aggregateGeneration: 1n,
+    participants: [{
+      authorityKey: { value: input.authorityKey },
+      expectedStoreVersion: { value: input.expectedStoreVersion },
+      ownerTransition: input.ownerTransition,
+      authorityPayload: Buffer.from(input.authorityPayloadHex, 'hex'),
+      membershipMutation: Buffer.from(input.membershipMutationHex, 'hex')
+    }]
+  });
+  assert.equal(digest, expected.digestSha256);
+  assert.equal(digest, expected.sourceInventorySha256);
+  assert.equal(
+    createHash('sha256').update(Buffer.from(expected.rootDigestInputJcsHex, 'hex')).digest('hex'),
+    digest
+  );
+  const prefix = `zlink:v11:aggregate-inventory:${aggregateId}:1:`;
+  const scan = await provider.scan({ prefix, limit: 256 });
+  assert.equal(scan.kind, 'page');
+  const stored = scan.value.items;
+  const root = stored.find((item) => item.key.value === `${prefix}root`);
+  assert.ok(root);
+  assert.equal(Buffer.from(root.value.bytes).toString('hex'), expected.rootJcsHex);
+  const pages = stored.filter((item) => item.key.value.startsWith(`${prefix}page:`));
+  assert.equal(pages.length, 1);
+  assert.equal(Buffer.from(pages[0].value.bytes).toString('hex'), expected.pageJcsHex);
+  assert.equal(createHash('sha256').update(pages[0].value.bytes).digest('hex'), expected.pageSha256);
+}
+
+const generatedFixtures = {
+  'actor-create-v2.json': [1, 3],
+  'actor-join-reply-v2.json': [4, 6],
+  'actor-join-request-v2.json': [3, 3],
+  'bound-session-close-v2.json': [1, 4],
+  'bound-session-replaced-v2.json': [1, 4],
+  'bound-session-send-v2.json': [3, 3],
+  'canonical-wire-regressions-v2.json': [5, 2],
+  'creation-operation-terminal-v2.json': [2, 1],
+  'instance-activation-recovery-v2.json': [1, 6],
+  'protobuf-operation-boundaries-v2.json': [12, 19],
+  'relocation-control-v2.json': [10, 6],
+  'relocation-data-chunk-v2.json': [1, 6],
+  'relocation-envelope-v2.json': [1, 6],
+  'relocation-manifest-v2.json': [1, 6],
+  'reply-relay-v2.json': [2, 1],
+  'service-decoder-fixtures-v2.json': [3, 8],
+  'session-relocation-barrier-v2.json': [5, 3],
+  'stateful-message-v2.json': [7, 2],
+  'user-spot-close-v2.json': [1, 2],
+  'user-spot-create-v2.json': [1, 3],
+  'zljr-v2.json': [2, 0]
+};
+
+assert.deepEqual(
+  fs.readdirSync(goldenPath('')).filter((name) => name.endsWith('-v2.json')).sort(),
+  [...Object.keys(generatedFixtures), 'authority-aggregate-relocation-v2.json',
+    'protobuf-validator-boundaries-v2.json'].sort()
+);
+for (const [name, [canonicalCount, rejectCount]] of Object.entries(generatedFixtures)) {
   const fixture = JSON.parse(fs.readFileSync(goldenPath(name), 'utf8'));
-  if (fixture.generator !== 'gen/golden-v2/generate.mjs') continue;
+  assert.equal(fixture.generator, 'gen/golden-v2/generate.mjs', name);
+  assert.equal(fixture.canonical.length, canonicalCount, name);
+  assert.equal((fixture.reject ?? []).length, rejectCount, name);
   for (const entry of [...fixture.canonical, ...(fixture.reject ?? [])]) {
-    test(`${name}: ${entry.name}`, () => {
+    test(`${name}: ${entry.name}`, async () => {
       if (entry.framesHex !== undefined) checkV2Protobuf(entry);
       else if (entry.hex !== undefined) checkV2Durable(entry);
       else if (entry.streamHex !== undefined) checkV2RelocationStream(entry);
@@ -206,9 +367,11 @@ for (const name of fs.readdirSync(goldenPath('')).filter((name) => name.endsWith
           assert.equal(protobuf[entry.enum][row.protoName], row.number);
         }
       } else if (entry.value !== undefined && fixture.format === 'canonical-wire-regressions-v2') {
-        // These cases are copied unchanged and exercised by the v1 authority/storage contracts.
         const source = entry.legacy.replace(/\[(\d+)\]/g, '.$1').replaceAll('.', '/');
         assert.deepEqual(entry.value, pointer(canonicalRegressions, '/' + source));
+        if (entry.name.startsWith('B.records.')) checkStoredRelocationState(entry.value);
+        else if (entry.name === 'E.aggregateStorage') await checkAggregateInventory(entry.value);
+        else assert.fail(`Unknown retained storage fixture ${entry.name}.`);
       } else {
         assert.fail('Unrecognized service wire v2 fixture.');
       }
@@ -216,11 +379,44 @@ for (const name of fs.readdirSync(goldenPath('')).filter((name) => name.endsWith
   }
 }
 
+const aggregateFixture = require(goldenPath('authority-aggregate-relocation-v2.json'));
+const aggregateRejections = {
+  'prepared-null-target': /target does not match its phase/,
+  'preparing-with-target': /target does not match its phase/,
+  'partial-marker': /marker must be complete or absent/,
+  'empty-aggregate': /marker must be complete or absent/,
+  'number-generation': /integer must be a decimal uint64 string/,
+  'unknown-phase': /identity or phase is invalid/,
+  'uppercase-uuid': /identity or phase is invalid/,
+  'bad-inventory-sha': /identity or phase is invalid/,
+  'target-missing-attempt': /integer must be a decimal uint64 string/
+};
+assert.equal(aggregateFixture.cases.length, 19);
+for (const { name, expect, aggregate } of aggregateFixture.cases) {
+  test(`authority-aggregate-relocation-v2.json: ${name}`, () => {
+    const decode = () => decodeAuthorityAggregate(aggregate);
+    if (expect === 'accept') {
+      const { marker, relocation } = decode();
+      assert.deepEqual(encodeAuthorityAggregate(marker, relocation), aggregate);
+    } else if (name === 'relocation-with-completion-field') {
+      assert.throws(decode, {
+        kind: ZLinkFrameworkErrorKind.DataLost,
+        message: /relocation contains unknown fields/
+      });
+    } else {
+      assert.ok(Object.hasOwn(aggregateRejections, name), name);
+      assert.throws(decode, { name: TypeError.name, message: aggregateRejections[name] });
+    }
+  });
+}
+
 const { zlink: { framework: { channel: { v1: { ChannelHeader } } } } } =
   require('../../packages/framework/dist/runtime/channels/generated/channel-header-v1');
 const validatorBoundaries = JSON.parse(
   fs.readFileSync(goldenPath('protobuf-validator-boundaries-v2.json'), 'utf8')
 );
+assert.equal(validatorBoundaries.metadata.length, 6);
+assert.equal(validatorBoundaries.wireUtf8.length, 4);
 for (const [index, vector] of validatorBoundaries.metadata.entries()) {
   test(`protobuf-validator-boundaries-v2.json: metadata ${index}`, () => {
     const entry = { key: vector.key, value: vector.unit.repeat(vector.repeat) };

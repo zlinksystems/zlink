@@ -9,7 +9,7 @@ const {
 const {
   ReadyDomain
 } = require('../../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
-const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require('../../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require('../../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   encodeServiceRecord
 } = require('../../../packages/framework/dist/runtime/foundation/service-wire-protobuf');

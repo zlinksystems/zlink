@@ -1,3 +1,4 @@
+import type { ServiceMetadataWire } from './service-metadata-codec';
 import type { PendingOperation } from './operation-registry';
 import type { RoutingId } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
@@ -249,7 +250,7 @@ export interface ReceiveRecord {
   readonly operationKind: number;
   readonly channelName: string | null;
   readonly topic: string | null;
-  readonly applicationMetadata: Buffer | null;
+  readonly applicationMetadata: ServiceMetadataWire | null;
   readonly packetName?: string;
   readonly contentType?: string;
   readonly kindData: ReceiveKindData | null;
@@ -426,7 +427,7 @@ export interface ServiceSpot {
       flags?: number;
       timeoutMs?: number;
       readonly requestOperation?: PendingOperation<unknown>;
-      applicationMetadata?: Buffer;
+      applicationMetadata?: ServiceMetadataWire;
       onAdmitted?: () => void;
     }
   ): MeshOperationId;
@@ -450,7 +451,7 @@ export interface ServiceSpot {
       flags?: number;
       timeoutMs?: number;
       readonly requestOperation?: PendingOperation<unknown>;
-      applicationMetadata?: Buffer;
+      applicationMetadata?: ServiceMetadataWire;
       routeFence?: ServiceDirectSpotRouteFence;
       onAdmitted?: () => void;
       entrySpot?: boolean;
