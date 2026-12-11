@@ -67,6 +67,7 @@ struct command_t
             void *subject;
             void *data;
             uint32_t status;
+            uint16_t max_datagram_wire_size;
             unsigned char event;
         } quic_callback;
 

@@ -54,9 +54,11 @@ class quic_listener_t final : public own_t, public io_object_t
 
     bool reserve_slot ();
     void post (callback_event event_, void *subject_ = nullptr,
-               QUIC_STATUS status_ = QUIC_STATUS_SUCCESS, void *data_ = nullptr);
+               QUIC_STATUS status_ = QUIC_STATUS_SUCCESS, void *data_ = nullptr,
+               uint16_t max_datagram_wire_size_ = 0);
     void process_quic_callback (unsigned char event_, void *subject_,
-                                void *data_, uint32_t status_) override;
+                                void *data_, uint32_t status_,
+                                uint16_t max_datagram_wire_size_) override;
     void admit (connection_t &connection_);
     void finish (connection_t &connection_);
     void handshake_failed (const endpoint_uri_pair_t &endpoint_, QUIC_STATUS status_);
