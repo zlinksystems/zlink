@@ -5583,8 +5583,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         boolean localSessionOwner = routingId.equals(sessionOwner);
         if (!localSessionOwner && !sessionOwnerRouteReady(sessionOwner, sessionOwnerGeneration)) {
             return CompletableFuture.failedFuture(
-                    new ZlinkSubmitException(
-                            channel < 0 ? SubmitResult.NOT_CONNECTED : SubmitResult.NOT_SUPPORTED));
+                    new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
         }
         var header =
                 new ZLinkBoundSessionPushCodec.Header(

@@ -10,9 +10,13 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
@@ -43,12 +47,28 @@ final class ZLinkRemoteBoundSessionCommandTest {
     }
 
     @Test
-    void unreliableRelayWithNoReadySessionOwnerRouteRejectsBeforeSubmission() {
+    void unreliableRelayWithNoReadySessionOwnerRouteIsUnavailableLikeReliable() {
         try (var route = new ZLinkNativeSessionRouteFixture()) {
-            var failure = assertThrows(ExecutionException.class, () -> route.firstPush(255));
+            var reliable = assertThrows(ExecutionException.class, () -> route.firstPush(-1));
             assertEquals(
-                    SubmitResult.NOT_SUPPORTED,
-                    assertInstanceOf(ZlinkSubmitException.class, failure.getCause()).getResult());
+                    SubmitResult.NOT_CONNECTED,
+                    assertInstanceOf(ZlinkSubmitException.class, reliable.getCause()).getResult());
+            var unreliable = assertThrows(ExecutionException.class, () -> route.firstPush(255));
+            var submit = assertInstanceOf(ZlinkSubmitException.class, unreliable.getCause());
+            assertEquals(SubmitResult.NOT_CONNECTED, submit.getResult());
+
+            var publicFailure =
+                    assertThrows(
+                            ExecutionException.class,
+                            () ->
+                                    ZLinkOneWayCalls.adaptBoundSession(
+                                                    CompletableFuture.failedFuture(submit), 255)
+                                            .toCompletableFuture()
+                                            .get());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, publicFailure.getCause())
+                            .kind());
         }
     }
 
