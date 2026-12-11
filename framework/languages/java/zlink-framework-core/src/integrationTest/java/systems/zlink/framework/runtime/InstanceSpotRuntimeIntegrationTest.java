@@ -40,6 +40,8 @@ import systems.zlink.framework.spots.ZLinkSpotClosingContext;
 import systems.zlink.framework.spots.ZLinkSpotPacketHandler;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -1190,8 +1192,8 @@ final class InstanceSpotRuntimeIntegrationTest {
                             java.util.Optional.empty(),
                             java.util.Optional.of(spotId),
                             java.util.Optional.of(1L),
-                            new byte[0],
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
+                            null,
                             parts,
                             replyParts -> {
                                 try {
@@ -1216,7 +1218,6 @@ final class InstanceSpotRuntimeIntegrationTest {
                 received.retainActivationMessage(
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                                0,
                                 route,
                                 true,
                                 route.targetNodeGeneration(),

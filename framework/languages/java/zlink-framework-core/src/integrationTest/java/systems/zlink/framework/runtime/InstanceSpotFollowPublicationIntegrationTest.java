@@ -36,6 +36,8 @@ import systems.zlink.framework.runtime.messaging.ZLinkPacketNames;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.ZLinkSpotPacketHandler;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -123,7 +125,7 @@ final class InstanceSpotFollowPublicationIntegrationTest extends InstanceSpotHos
                                         live,
                                         SPOT_TYPE,
                                         null,
-                                        new byte[0],
+                                        MetadataFrame.getDefaultInstance(),
                                         List.of(envelope, body),
                                         DEADLINE,
                                         null);
@@ -424,7 +426,7 @@ final class InstanceSpotFollowPublicationIntegrationTest extends InstanceSpotHos
                 var body = Message.from("{}")) {
             await(
                     callerNode.submitInstanceSpotSend(
-                            route, SPOT_TYPE, null, new byte[0], List.of(envelope, body)));
+                            route, SPOT_TYPE, null, MetadataFrame.getDefaultInstance(), List.of(envelope, body)));
         }
     }
 
