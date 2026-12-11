@@ -133,6 +133,13 @@ zlink_monitor_event_t read_event (uint64_t event_)
     return event;
 }
 
+void start_quic_client (uint16_t port_)
+{
+    TEST_ASSERT_TRUE (QUIC_SUCCEEDED (api->ConnectionStart (
+      connection, configuration, QUIC_ADDRESS_FAMILY_INET, "127.0.0.1", port_)));
+    connection_started = true;
+}
+
 zlink_routing_id_t start (uint64_t send_hwm_ = 0, uint64_t receive_hwm_ = 0,
                          bool open_stream_ = true)
 {
@@ -145,9 +152,7 @@ zlink_routing_id_t start (uint64_t send_hwm_ = 0, uint64_t receive_hwm_ = 0,
     char endpoint[MAX_SOCKET_STRING];
     test_bind (server, "udp://127.0.0.1:*", endpoint, sizeof endpoint);
     const auto port = static_cast<uint16_t> (atoi (strrchr (endpoint, ':') + 1));
-    TEST_ASSERT_TRUE (QUIC_SUCCEEDED (api->ConnectionStart (
-      connection, configuration, QUIC_ADDRESS_FAMILY_INET, "127.0.0.1", port)));
-    connection_started = true;
+    start_quic_client (port);
     read_event (ZLINK_EVENT_ACCEPTED);
     const auto rid = read_event (ZLINK_EVENT_CONNECTION_READY).routing_id;
     if (open_stream_)
@@ -249,7 +254,7 @@ void setUp ()
       registration, on_connection, nullptr, &connection));
 }
 
-void tearDown ()
+void close_quic_fixture (void (*close_server_handles_) () = nullptr)
 {
     if (connection_started && !stopped) {
         api->ConnectionShutdown (connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
@@ -261,6 +266,8 @@ void tearDown ()
         api->StreamClose (stream);
     if (connection)
         api->ConnectionClose (connection);
+    if (close_server_handles_)
+        close_server_handles_ ();
     if (configuration)
         api->ConfigurationClose (configuration);
     if (registration)

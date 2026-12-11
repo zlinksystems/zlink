@@ -294,6 +294,11 @@ void test_peer_stream_limits ()
 }
 }
 
+void tearDown ()
+{
+    close_quic_fixture ();
+}
+
 int main ()
 {
     setup_test_environment ();
