@@ -1,0 +1,440 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+
+#include "testutil.hpp"
+#include "testutil_unity.hpp"
+
+#include <msquic.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+namespace
+{
+using clock_type = std::chrono::steady_clock;
+constexpr int wait_ms = 3000;
+constexpr size_t frame_size = 65536;
+constexpr uint32_t client_window = 4096;
+using bytes_t = std::vector<uint8_t>;
+
+void *context;
+void *server;
+void *monitor;
+const QUIC_API_TABLE *api;
+HQUIC registration;
+HQUIC configuration;
+HQUIC connection;
+HQUIC stream;
+HQUIC additional_stream;
+tls_test_files_t certificates;
+std::atomic<unsigned> sent;
+std::atomic<size_t> received;
+std::atomic<uint64_t> pending_receive;
+std::atomic<bool> pause_receive;
+std::atomic<QUIC_STATUS> start_status;
+bytes_t incoming;
+bytes_t outgoing;
+
+template <typename Predicate>
+void wait_until (Predicate ready_, const char *description_)
+{
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+    while (!ready_ ()) {
+        if (clock_type::now () >= deadline)
+            TEST_FAIL_MESSAGE (description_);
+        std::this_thread::yield ();
+    }
+}
+
+QUIC_STATUS QUIC_API on_connection (HQUIC, void *, QUIC_CONNECTION_EVENT *)
+{
+    return QUIC_STATUS_SUCCESS;
+}
+
+QUIC_STATUS QUIC_API on_stream (HQUIC, void *, QUIC_STREAM_EVENT *event_)
+{
+    switch (event_->Type) {
+        case QUIC_STREAM_EVENT_START_COMPLETE:
+            start_status = event_->START_COMPLETE.Status;
+            break;
+        case QUIC_STREAM_EVENT_SEND_COMPLETE:
+            if (!event_->SEND_COMPLETE.Canceled)
+                ++sent;
+            break;
+        case QUIC_STREAM_EVENT_RECEIVE: {
+            const auto &receive = event_->RECEIVE;
+            for (uint32_t i = 0; i < receive.BufferCount; ++i) {
+                const auto &buffer = receive.Buffers[i];
+                incoming.insert (incoming.end (), buffer.Buffer,
+                                 buffer.Buffer + buffer.Length);
+            }
+            received.store (incoming.size ());
+            if (pause_receive.load ()) {
+                pending_receive.store (receive.TotalBufferLength);
+                return QUIC_STATUS_PENDING;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    return QUIC_STATUS_SUCCESS;
+}
+
+void open_stream (HQUIC &stream_, QUIC_STREAM_OPEN_FLAGS open_flags_,
+                  QUIC_STATUS expected_status_ = QUIC_STATUS_SUCCESS)
+{
+    start_status = QUIC_STATUS_PENDING;
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS,
+      api->StreamOpen (connection, open_flags_, on_stream, nullptr, &stream_));
+    TEST_ASSERT_TRUE (QUIC_SUCCEEDED (api->StreamStart (
+      stream_, QUIC_STREAM_START_FLAG_IMMEDIATE | QUIC_STREAM_START_FLAG_FAIL_BLOCKED)));
+    wait_until ([] { return start_status != QUIC_STATUS_PENDING; },
+                "Expected QUIC START_COMPLETE");
+    TEST_ASSERT_EQUAL_UINT (expected_status_, start_status.load ());
+}
+
+zlink_monitor_event_t read_event (uint64_t event_)
+{
+    zlink_monitor_event_t event = {};
+    wait_until ([&] {
+        const auto result = zlink_socket_monitor_recv (
+          monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
+        if (result == ZLINK_RECV_NO_DATA)
+            return false;
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, result);
+        return true;
+    }, "Expected STREAM monitor event");
+    TEST_ASSERT_EQUAL_UINT (event_, event.event);
+    return event;
+}
+
+zlink_routing_id_t start (uint64_t send_hwm_ = 0, uint64_t receive_hwm_ = 0)
+{
+    if (send_hwm_)
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+          server, ZLINK_OPT_SNDHWM, &send_hwm_, sizeof send_hwm_));
+    if (receive_hwm_)
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+          server, ZLINK_OPT_RCVHWM, &receive_hwm_, sizeof receive_hwm_));
+    char endpoint[MAX_SOCKET_STRING];
+    test_bind (server, "udp://127.0.0.1:*", endpoint, sizeof endpoint);
+    const auto port = static_cast<uint16_t> (atoi (strrchr (endpoint, ':') + 1));
+    TEST_ASSERT_TRUE (QUIC_SUCCEEDED (api->ConnectionStart (
+      connection, configuration, QUIC_ADDRESS_FAMILY_INET, "127.0.0.1", port)));
+    read_event (ZLINK_EVENT_ACCEPTED);
+    const auto rid = read_event (ZLINK_EVENT_CONNECTION_READY).routing_id;
+    open_stream (stream, QUIC_STREAM_OPEN_FLAG_NONE);
+    return rid;
+}
+
+bytes_t packet (uint16_t header_size_, uint32_t body_size_, uint8_t seed_)
+{
+    bytes_t wire (6 + static_cast<size_t> (header_size_) + body_size_);
+    wire[0] = static_cast<uint8_t> (header_size_ >> 8);
+    wire[1] = static_cast<uint8_t> (header_size_);
+    wire[2] = static_cast<uint8_t> (body_size_ >> 24);
+    wire[3] = static_cast<uint8_t> (body_size_ >> 16);
+    wire[4] = static_cast<uint8_t> (body_size_ >> 8);
+    wire[5] = static_cast<uint8_t> (body_size_);
+    for (size_t i = 6; i < wire.size (); ++i)
+        wire[i] = static_cast<uint8_t> (seed_ + i);
+    return wire;
+}
+
+void send_from_client (size_t offset_, size_t size_)
+{
+    // The descriptor and bytes stay alive through SEND_COMPLETE or StreamClose.
+    static QUIC_BUFFER buffers[3];
+    const unsigned index = sent.load ();
+    TEST_ASSERT_TRUE (index < 3);
+    buffers[index] = {static_cast<uint32_t> (size_), outgoing.data () + offset_};
+    TEST_ASSERT_TRUE (QUIC_SUCCEEDED (api->StreamSend (
+      stream, &buffers[index], 1, QUIC_SEND_FLAG_NONE, nullptr)));
+}
+
+zlink_submit_result_t send_from_server (const zlink_routing_id_t &rid_,
+                                        const bytes_t &wire_,
+                                        zlink_completion_id_t *id_ = nullptr)
+{
+    zlink_msg_t message;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&message, wire_.size ()));
+    memcpy (zlink_msg_data (&message), wire_.data (), wire_.size ());
+    const auto result = zlink_send_rid (
+      server, &rid_, &message, 1, ZLINK_SEND_FLAGS_DONTWAIT, nullptr, id_);
+    const int error = zlink_errno ();
+    TEST_ASSERT_EQUAL_UINT64 (0, zlink_msg_size (&message));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&message));
+    if (result == ZLINK_SUBMIT_BACKPRESSURED)
+        TEST_ASSERT_EQUAL_INT (EAGAIN, error);
+    return result;
+}
+
+void receive_packet (const zlink_routing_id_t &rid_, const bytes_t &wire_,
+                     size_t header_size_)
+{
+    zlink_msg_t header, body;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&header));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&body));
+    const zlink_routing_id_t *source = nullptr;
+    const auto result =
+      zlink_stream_recv_packet (server, &source, &header, &body, ZLINK_RECV_FLAGS_NONE);
+    TEST_ASSERT_EQUAL_MESSAGE (ZLINK_RECV_OK, result, "Expected reliable PACKET");
+    TEST_ASSERT_NOT_NULL (source);
+    TEST_ASSERT_EQUAL_UINT (rid_.size, source->size);
+    TEST_ASSERT_EQUAL_MEMORY (rid_.data, source->data, rid_.size);
+    const size_t body_size = wire_.size () - 6 - header_size_;
+    TEST_ASSERT_EQUAL_UINT64 (header_size_, zlink_msg_size (&header));
+    TEST_ASSERT_EQUAL_UINT64 (body_size, zlink_msg_size (&body));
+    if (header_size_)
+        TEST_ASSERT_EQUAL_MEMORY (wire_.data () + 6, zlink_msg_data (&header), header_size_);
+    if (body_size)
+        TEST_ASSERT_EQUAL_MEMORY (wire_.data () + 6 + header_size_,
+                                  zlink_msg_data (&body), body_size);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&header));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&body));
+}
+
+void expect_no_packet ()
+{
+    zlink_msg_t header, body;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&header));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&body));
+    const zlink_routing_id_t *source = nullptr;
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA, zlink_stream_recv_packet (
+      server, &source, &header, &body, ZLINK_RECV_FLAGS_DONTWAIT));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&header));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&body));
+}
+
+void test_bidi_packet_echo ()
+{
+    const auto rid = start ();
+    const bytes_t frames[] = {
+      packet (0, 0, 0), packet (0, 1, 3),
+      packet (1, frame_size - 8, 9), packet (2, frame_size - 8, 17),
+      packet (65535, 1, 23), packet (1, 65536, 29)};
+    const size_t headers[] = {0, 0, 1, 2, 65535, 1};
+    for (const auto &wire : frames)
+        outgoing.insert (outgoing.end (), wire.begin (), wire.end ());
+
+    // ACK each prefix before sending the rest so the receiver sees a split
+    // length field. Send both short frames and the start of a third together.
+    send_from_client (0, 3);
+    wait_until ([] { return sent == 1; }, "Expected ACK for the partial prefix");
+    expect_no_packet ();
+    const size_t split = frames[0].size () + frames[1].size () + 32;
+    send_from_client (3, split - 3);
+    wait_until ([] { return sent == 2; }, "Expected ACK for the partial payload");
+    for (size_t i = 0; i < 2; ++i)
+        receive_packet (rid, frames[i], headers[i]);
+    expect_no_packet ();
+    send_from_client (split, outgoing.size () - split);
+    for (size_t i = 2; i < sizeof headers / sizeof headers[0]; ++i)
+        receive_packet (rid, frames[i], headers[i]);
+    for (const auto &wire : frames)
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_from_server (rid, wire));
+    wait_until ([] { return received >= outgoing.size (); }, "Expected PACKET echo bytes");
+    TEST_ASSERT_EQUAL_UINT64 (outgoing.size (), received.load ());
+    TEST_ASSERT_EQUAL_MEMORY (outgoing.data (), incoming.data (), outgoing.size ());
+    expect_no_packet ();
+}
+
+void test_receive_pause_and_resume ()
+{
+    const auto rid = start (0, frame_size + sizeof (zlink_msg_t));
+    constexpr unsigned count = 8;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto wire = packet (1, frame_size - 7, static_cast<uint8_t> (i));
+        outgoing.insert (outgoing.end (), wire.begin (), wire.end ());
+    }
+    send_from_client (0, outgoing.size ());
+    wait_until ([] {
+        QUIC_STREAM_STATISTICS stats = {};
+        uint32_t size = sizeof stats;
+        TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->GetParam (
+          stream, QUIC_PARAM_STREAM_STATISTICS, &size, &stats));
+        return stats.StreamBlockedByFlowControlUs || stats.ConnBlockedByFlowControlUs;
+    }, "Expected QUIC flow control while the server receive queue is full");
+    TEST_ASSERT_EQUAL_UINT (0, sent.load ());
+    for (unsigned i = 0; i < count; ++i)
+        receive_packet (rid, packet (1, frame_size - 7, static_cast<uint8_t> (i)), 1);
+    wait_until ([] { return sent == 1; }, "Expected ACK after draining the server receive queue");
+    expect_no_packet ();
+}
+
+void wait_for_blocked_send (const zlink_routing_id_t &rid_, const bytes_t &wire_,
+                            zlink_completion_id_t *id_)
+{
+    pause_receive = true;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_from_server (rid_, wire_));
+    wait_until ([] { return pending_receive > 0; },
+                "Expected server delivery to the paused QUIC receiver");
+    TEST_ASSERT_TRUE (pending_receive < wire_.size ());
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, send_from_server (rid_, wire_, id_));
+    TEST_ASSERT_NOT_EQUAL (0, *id_);
+}
+
+void test_send_backpressure_and_writable ()
+{
+    const auto rid = start (frame_size + sizeof (zlink_msg_t));
+    const auto wire = packet (0, frame_size - 6, 33);
+    zlink_completion_id_t id = 0;
+    wait_for_blocked_send (rid, wire, &id);
+    zlink_completion_t completion = {};
+    completion.struct_size = sizeof completion;
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA,
+      zlink_completion_recv (server, &completion, ZLINK_RECV_FLAGS_DONTWAIT));
+
+    pause_receive = false;
+    api->StreamReceiveComplete (stream, pending_receive.load ());
+    wait_until ([&] {
+        const auto result = zlink_completion_recv (
+          server, &completion, ZLINK_RECV_FLAGS_DONTWAIT);
+        if (result == ZLINK_RECV_NO_DATA)
+            return false;
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, result);
+        return true;
+    }, "Expected RID-scoped WRITABLE");
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion.kind);
+    TEST_ASSERT_EQUAL_UINT64 (id, completion.completion_id);
+    TEST_ASSERT_EQUAL_UINT (rid.size, completion.peer_rid.size);
+    TEST_ASSERT_EQUAL_MEMORY (rid.data, completion.peer_rid.data, rid.size);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, completion.send_result);
+    zlink_completion_close (&completion);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_from_server (rid, wire));
+    wait_until ([&] { return received >= 2 * wire.size (); }, "Expected both server packets");
+    TEST_ASSERT_EQUAL_UINT64 (2 * wire.size (), received.load ());
+    TEST_ASSERT_EQUAL_MEMORY (wire.data (), incoming.data (), wire.size ());
+    TEST_ASSERT_EQUAL_MEMORY (wire.data (), incoming.data () + wire.size (), wire.size ());
+    completion = {};
+    completion.struct_size = sizeof completion;
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA,
+      zlink_completion_recv (server, &completion, ZLINK_RECV_FLAGS_DONTWAIT));
+}
+
+void test_peer_close_with_blocked_send ()
+{
+    const auto rid = start (frame_size + sizeof (zlink_msg_t));
+    const auto wire = packet (0, frame_size - 6, 55);
+    zlink_completion_id_t id = 0;
+    wait_for_blocked_send (rid, wire, &id);
+    api->ConnectionShutdown (connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+    const auto disconnected = read_event (ZLINK_EVENT_DISCONNECTED);
+    TEST_ASSERT_EQUAL_UINT (rid.size, disconnected.routing_id.size);
+    TEST_ASSERT_EQUAL_MEMORY (rid.data, disconnected.routing_id.data, rid.size);
+    TEST_ASSERT_EQUAL_UINT64 (0, read_event (ZLINK_EVENT_CONNECTION_READY).value);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, send_from_server (rid, wire));
+    zlink_monitor_event_t event = {};
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA, zlink_socket_monitor_recv (
+      monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT));
+}
+
+void test_peer_stream_limits ()
+{
+    start ();
+    open_stream (additional_stream, QUIC_STREAM_OPEN_FLAG_NONE,
+                 QUIC_STATUS_STREAM_LIMIT_REACHED);
+    api->StreamClose (additional_stream);
+    additional_stream = nullptr;
+    open_stream (additional_stream, QUIC_STREAM_OPEN_FLAG_UNIDIRECTIONAL,
+                 QUIC_STATUS_STREAM_LIMIT_REACHED);
+}
+}
+
+void setUp ()
+{
+    sent = 0;
+    received = 0;
+    pending_receive = 0;
+    pause_receive = false;
+    context = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (context);
+    server = zlink_socket (context, ZLINK_SOCKET_STREAM);
+    TEST_ASSERT_NOT_NULL (server);
+    const auto mode = ZLINK_STREAM_RECV_MODE_PACKET;
+    const int linger = 0;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_stream_option (
+      server, ZLINK_STREAM_OPT_RECV_MODE, &mode, sizeof mode));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      server, ZLINK_OPT_LINGER, &linger, sizeof linger));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      server, ZLINK_OPT_RCVTIMEO, &wait_ms, sizeof wait_ms));
+    certificates = make_tls_test_files ();
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      server, ZLINK_OPT_TLS_CERT, certificates.server_cert.data (),
+      certificates.server_cert.size ()));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      server, ZLINK_OPT_TLS_KEY, certificates.server_key.data (),
+      certificates.server_key.size ()));
+    zlink_socket_monitor_open_options_t monitor_options = {};
+    monitor_options.events =
+      ZLINK_EVENT_ACCEPTED | ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED;
+    monitor = zlink_socket_monitor_open (server, &monitor_options);
+    TEST_ASSERT_NOT_NULL (monitor);
+
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, MsQuicOpen2 (&api));
+    const QUIC_REGISTRATION_CONFIG config = {
+      "zlink-quic-packet-test", QUIC_EXECUTION_PROFILE_LOW_LATENCY};
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->RegistrationOpen (&config, &registration));
+    QUIC_SETTINGS settings = {};
+    settings.IsSet.DatagramReceiveEnabled = TRUE;
+    settings.DatagramReceiveEnabled = TRUE;
+    settings.IsSet.SendBufferingEnabled = TRUE;
+    settings.SendBufferingEnabled = FALSE;
+    settings.IsSet.StreamRecvWindowDefault = TRUE;
+    settings.StreamRecvWindowDefault = client_window;
+    uint8_t alpn[] = "zlink-stream/1";
+    const QUIC_BUFFER protocol = {sizeof alpn - 1, alpn};
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->ConfigurationOpen (
+      registration, &protocol, 1, &settings, sizeof settings, nullptr, &configuration));
+    QUIC_CREDENTIAL_CONFIG credentials = {};
+    credentials.Flags = QUIC_CREDENTIAL_FLAG_CLIENT | QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION;
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->ConfigurationLoadCredential (
+      configuration, &credentials));
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->ConnectionOpen (
+      registration, on_connection, nullptr, &connection));
+}
+
+void tearDown ()
+{
+    if (additional_stream)
+        api->StreamClose (additional_stream);
+    if (stream)
+        api->StreamClose (stream);
+    if (connection)
+        api->ConnectionClose (connection);
+    if (configuration)
+        api->ConfigurationClose (configuration);
+    if (registration)
+        api->RegistrationClose (registration);
+    if (api)
+        MsQuicClose (api);
+    additional_stream = stream = connection = configuration = registration = nullptr;
+    api = nullptr;
+    incoming.clear ();
+    outgoing.clear ();
+    if (monitor)
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (&monitor));
+    if (server)
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (server));
+    if (context)
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (context));
+    server = context = nullptr;
+    cleanup_tls_test_files (certificates);
+}
+
+int main ()
+{
+    setup_test_environment ();
+    UNITY_BEGIN ();
+    RUN_TEST (test_bidi_packet_echo);
+    RUN_TEST (test_receive_pause_and_resume);
+    RUN_TEST (test_send_backpressure_and_writable);
+    RUN_TEST (test_peer_close_with_blocked_send);
+    RUN_TEST (test_peer_stream_limits);
+    return UNITY_END ();
+}

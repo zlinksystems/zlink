@@ -1369,15 +1369,17 @@ if(WITH_UDP)
 endif()
 
 if(ZLINK_WITH_QUIC_SERVER)
-  add_executable(test_stream_quic_lifetime integration/test_stream_quic_lifetime.cpp)
-  target_include_directories(test_stream_quic_lifetime SYSTEM PRIVATE
-    "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
-  set_source_files_properties("${ZLINK_MSQUIC_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
-  target_sources(test_stream_quic_lifetime PRIVATE "${ZLINK_MSQUIC_OBJECT}")
-  add_dependencies(test_stream_quic_lifetime zlink-msquic-embedded)
-  target_link_libraries(test_stream_quic_lifetime PRIVATE testutil-common libzlink ${ZLINK_MSQUIC_PLATFORM_LIBRARIES})
-  add_test(NAME test_stream_quic_lifetime COMMAND test_stream_quic_lifetime)
-  set_tests_properties(test_stream_quic_lifetime PROPERTIES TIMEOUT 45)
+  foreach(quic_test test_stream_quic_lifetime test_stream_quic_packet)
+    add_executable(${quic_test} integration/${quic_test}.cpp)
+    target_include_directories(${quic_test} SYSTEM PRIVATE
+      "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
+    set_source_files_properties("${ZLINK_MSQUIC_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+    target_sources(${quic_test} PRIVATE "${ZLINK_MSQUIC_OBJECT}")
+    add_dependencies(${quic_test} zlink-msquic-embedded)
+    target_link_libraries(${quic_test} PRIVATE testutil-common libzlink ${ZLINK_MSQUIC_PLATFORM_LIBRARIES})
+    add_test(NAME ${quic_test} COMMAND ${quic_test})
+    set_tests_properties(${quic_test} PROPERTIES TIMEOUT 45)
+  endforeach()
 endif()
 
 # Applied last so that every deadline set above is scaled.
