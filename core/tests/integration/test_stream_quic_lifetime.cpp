@@ -485,8 +485,9 @@ void test_connection_limit_reclaims_resources ()
         auto &overflow = clients[1];
         start_client_connection (overflow, configuration, port);
         wait_until ([&] { return overflow.stopped.load () || overflow.connected.load (); });
+        // 08-stream.ko.md:148-149 fixes only that the extra connection does
+        // not complete and emits no Core event, not the transport status.
         TEST_ASSERT_FALSE (overflow.connected);
-        TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_CONNECTION_REFUSED, overflow.transport_error);
         expect_quiet ();
         reset_client (overflow);
 
@@ -505,6 +506,9 @@ void test_connection_limit_reclaims_resources ()
             reset_client (client);
         }
         wait_until ([] { return active_client_connections () == 0; });
+        // MsQuic closes datapath sockets on its own thread after the
+        // connection counters drop, so wait for the descriptors themselves.
+        wait_until ([&] { return fd_count () == idle_fds; });
         const size_t closed_fds = fd_count ();
         const auto closed_rss = rss_kib ();
         printf ("QUIC limit=%d wave=%d RSS_KiB idle=%lu open=%lu closed=%lu "
