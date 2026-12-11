@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocolTest.opaqueJournal;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -662,7 +663,8 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
             assertSame(LiveSpot.last.get(), runtime.spotFor(SPOT_ID));
             var envelope =
                     ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                            prepared.stageRequest().payload().envelope(),
+                            ZLinkRelocationStreamFixture.decode(
+                                    prepared.stageRequest().relocationPayload()),
                             TARGET_RID,
                             (kind, stableType) -> LiveSpot.class,
                             prepared.stageRequest());
