@@ -3,15 +3,28 @@
 function(zlink_add_msquic)
   # Use separate cache keys so Core TLS still performs its normal OpenSSL lookup.
   set(ZLINK_QUIC_OPENSSL_ROOT "" CACHE PATH "OpenSSL 3.5+ installation for msquic")
-  if(ZLINK_QUIC_OPENSSL_ROOT)
-    set(openssl_search PATHS "${ZLINK_QUIC_OPENSSL_ROOT}" NO_DEFAULT_PATH)
+  # Results found under another root are stale: search again when it changes.
+  if(NOT "${ZLINK_QUIC_OPENSSL_ROOT}" STREQUAL "${ZLINK_QUIC_OPENSSL_SEARCHED_ROOT}")
+    unset(ZLINK_QUIC_OPENSSL_INCLUDE CACHE)
+    unset(ZLINK_QUIC_OPENSSL_SSL CACHE)
+    unset(ZLINK_QUIC_OPENSSL_CRYPTO CACHE)
   endif()
-  find_path(ZLINK_QUIC_OPENSSL_INCLUDE openssl/opensslv.h
-    PATH_SUFFIXES include ${openssl_search})
-  find_file(ZLINK_QUIC_OPENSSL_SSL libssl.a
-    PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}" ${openssl_search})
-  find_file(ZLINK_QUIC_OPENSSL_CRYPTO libcrypto.a
-    PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}" ${openssl_search})
+  set(ZLINK_QUIC_OPENSSL_SEARCHED_ROOT "${ZLINK_QUIC_OPENSSL_ROOT}" CACHE INTERNAL "")
+  if(ZLINK_QUIC_OPENSSL_ROOT)
+    set(openssl_prefix "${ZLINK_QUIC_OPENSSL_ROOT}")
+    find_path(ZLINK_QUIC_OPENSSL_INCLUDE openssl/opensslv.h
+      PATHS "${openssl_prefix}" PATH_SUFFIXES include NO_DEFAULT_PATH)
+  else()
+    find_path(ZLINK_QUIC_OPENSSL_INCLUDE openssl/opensslv.h PATH_SUFFIXES include)
+    # The archives must come from the installation that owns the header.
+    get_filename_component(openssl_prefix "${ZLINK_QUIC_OPENSSL_INCLUDE}" DIRECTORY)
+  endif()
+  if(openssl_prefix)
+    find_file(ZLINK_QUIC_OPENSSL_SSL libssl.a PATHS "${openssl_prefix}"
+      PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}" NO_DEFAULT_PATH)
+    find_file(ZLINK_QUIC_OPENSSL_CRYPTO libcrypto.a PATHS "${openssl_prefix}"
+      PATH_SUFFIXES lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}" NO_DEFAULT_PATH)
+  endif()
   if(NOT ZLINK_QUIC_OPENSSL_INCLUDE OR NOT ZLINK_QUIC_OPENSSL_SSL OR NOT ZLINK_QUIC_OPENSSL_CRYPTO)
     message(FATAL_ERROR "Set ZLINK_QUIC_OPENSSL_ROOT to an OpenSSL 3.5+ installation with PIC static archives.")
   endif()
