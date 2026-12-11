@@ -14,6 +14,8 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.Envelope;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 
 import java.util.ArrayList;
@@ -72,6 +74,10 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
      * admission until the Actor is published (target commit) or discarded (MeshNode §5.1).
      */
     CompletionStage<Staged> stage(Request request, byte[] root) {
+        return stage(request, ZLinkServiceRelocationEnvelopeCodec.decode(root));
+    }
+
+    CompletionStage<Staged> stage(Request request, Envelope root) {
         Objects.requireNonNull(request, "request");
         var decoded =
                 ZLinkCanonicalActorRelocationEnvelope.decode(
@@ -121,6 +127,13 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
     DurableBacklog closeDurableBacklog(
             Staged staged,
             byte[] finalRoot,
+            ZLinkUserSpotAggregateStagingOwner.JournalReplayer replayer) {
+        return closeDurableBacklog(staged, ZLinkServiceRelocationEnvelopeCodec.decode(finalRoot), replayer);
+    }
+
+    DurableBacklog closeDurableBacklog(
+            Staged staged,
+            Envelope finalRoot,
             ZLinkUserSpotAggregateStagingOwner.JournalReplayer replayer) {
         requireActive(staged);
         Objects.requireNonNull(replayer, "replayer");
@@ -502,6 +515,10 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
     }
 
     DirectJoinReplay closeDirectJoinIngress(Staged staged, byte[] finalRoot) {
+        return closeDirectJoinIngress(staged, ZLinkServiceRelocationEnvelopeCodec.decode(finalRoot));
+    }
+
+    DirectJoinReplay closeDirectJoinIngress(Staged staged, Envelope finalRoot) {
         requireActive(staged);
         var decoded =
                 ZLinkCanonicalActorRelocationEnvelope.decode(

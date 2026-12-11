@@ -25,6 +25,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -515,11 +516,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                 List<ZLinkSpotRetireControl.ParticipantFence>
                                                         inventory = participantFences(exact);
                                                 var bindings =
-                                                        new java.util.ArrayList<
-                                                                systems.zlink.framework.runtime
-                                                                        .protocol
-                                                                        .ServiceWirePilotCodec
-                                                                        .RelocationSessionBinding>();
+                                                        new ArrayList<ServiceWireV1.RelocationSessionBinding>();
                                                 for (int index = 0;
                                                         index < inventory.size();
                                                         index++) {

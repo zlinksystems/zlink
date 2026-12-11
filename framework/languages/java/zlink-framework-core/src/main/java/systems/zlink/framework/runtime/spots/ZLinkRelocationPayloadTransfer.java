@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamReader;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -194,104 +196,75 @@ final class ZLinkRelocationPayloadTransfer {
     }
 
     /**
-     * Target-side ordinal assembly for one exact relocation identity (spec 28 §4.3). Every accepted
-     * chunk is copied immediately; the assembled payload is verified against the PREPARE manifest
-     * and a mismatch is an explicit, non-retriable failure — never a partial restore.
+     * Validates command 52 chunks in transport order (spec 28 §4.3). The decoder
+     * projects records as they arrive and publishes them together after the final
+     * length and CRC checks. Exact wire bytes stay in owned, segmented chunks.
      */
     static final class Assembler {
         private final ZLinkCanonicalRelocationProtocol.Manifest manifest;
-        private final byte[][] chunks;
-        private int receivedChunks;
-        private long receivedBytes;
-        private final CompletableFuture<byte[]> assembled = new CompletableFuture<>();
+        private final CompletableFuture<StreamPayload> assembled = new CompletableFuture<>();
+        private StreamReader reader;
 
         Assembler(ZLinkCanonicalRelocationProtocol.Manifest manifest) {
             this.manifest = Objects.requireNonNull(manifest, "manifest");
-            this.chunks = new byte[manifest.chunkCount()][];
-            if (manifest.chunkCount() == 0) {
-                completeEmpty();
-            }
+            reader = new StreamReader(manifest.totalLength(), manifest.checksumCrc32c());
+            if (manifest.chunkCount() == 0) finish();
         }
 
-        /** The assembled and checksum-verified payload. */
-        CompletionStage<byte[]> assembled() {
+        CompletionStage<StreamPayload> assembled() {
             return assembled;
         }
 
         /**
-         * Accepts one state chunk. An identical duplicate is idempotent; a conflicting duplicate or
-         * out-of-range ordinal is an explicit failure of the whole assembly.
+         * Accepts one state chunk. Identical duplicates are idempotent.
+         * An ordinal gap or a conflicting duplicate fails the assembly.
          */
         synchronized void accept(long chunkOrdinal, byte[] chunkData) {
             Objects.requireNonNull(chunkData, "chunkData");
-            if (assembled.isCompletedExceptionally()) {
+            if (assembled.isDone()) return;
+            if (chunkOrdinal < 0 || chunkOrdinal >= manifest.chunkCount()) {
+                fail(new IllegalStateException("relocation state chunk ordinal is outside the manifest"));
                 return;
             }
-            if (chunkOrdinal < 0 || chunkOrdinal >= chunks.length) {
-                fail("relocation state chunk ordinal is outside the manifest");
-                return;
-            }
-            int ordinal = (int) chunkOrdinal;
-            byte[] existing = chunks[ordinal];
-            if (existing != null) {
-                if (!Arrays.equals(existing, chunkData)) {
-                    fail("relocation state chunk conflicts with" + " an already staged chunk");
+            if (chunkOrdinal < reader.chunkCount()) {
+                if (!reader.matchesChunk((int) chunkOrdinal, chunkData)) {
+                    fail(new IllegalStateException("relocation state chunk conflicts with an already staged chunk"));
                 }
                 return;
             }
-            //  Copy immediately so the transport buffer and its Core lease
-            //  can be released right after this call returns (spec 28 §4.3).
-            chunks[ordinal] = chunkData.clone();
-            receivedChunks++;
-            receivedBytes += chunkData.length;
-            if (receivedChunks == chunks.length) {
-                verifyAndComplete();
+            if (chunkOrdinal != reader.chunkCount()) {
+                fail(new IllegalStateException("relocation state chunk ordinal is out of order"));
+                return;
             }
+            try {
+                reader.push(chunkData);
+            } catch (IllegalArgumentException invalid) {
+                fail(new IllegalStateException(invalid.getMessage(), invalid));
+                return;
+            }
+            if (reader.chunkCount() == manifest.chunkCount()) finish();
         }
 
-        /**
-         * Discards partially staged chunks so a retransmitted batch replaces the whole section
-         * (spec 28 §4.4). A completed assembly is kept.
-         */
+        /** Discards partially staged chunks before a replacement batch (spec 28 §4.4). */
         synchronized void discardPartial() {
-            if (assembled.isDone()) {
-                return;
-            }
-            Arrays.fill(chunks, null);
-            receivedChunks = 0;
-            receivedBytes = 0;
+            if (assembled.isDone()) return;
+            reader = new StreamReader(manifest.totalLength(), manifest.checksumCrc32c());
         }
 
-        private void completeEmpty() {
-            if (manifest.totalLength() != 0 || manifest.checksumCrc32c() != crc32c(new byte[0])) {
-                fail("relocation manifest of an empty payload is invalid");
-                return;
+        private void finish() {
+            try {
+                StreamPayload payload = reader.finish();
+                reader = null;
+                assembled.complete(payload);
+            } catch (IllegalArgumentException invalid) {
+                fail(new IllegalStateException(invalid.getMessage(), invalid));
             }
-            assembled.complete(new byte[0]);
         }
 
-        private void verifyAndComplete() {
-            if (receivedBytes != manifest.totalLength()) {
-                fail("assembled relocation payload length differs" + " from the manifest");
-                return;
-            }
-            byte[] payload = new byte[(int) receivedBytes];
-            int offset = 0;
-            for (byte[] chunk : chunks) {
-                System.arraycopy(chunk, 0, payload, offset, chunk.length);
-                offset += chunk.length;
-            }
-            if (crc32c(payload) != manifest.checksumCrc32c()) {
-                //  A CRC-32C mismatch over TCP signals a defect, not a
-                //  transient loss — no retry, no partial restore.
-                fail("assembled relocation payload checksum differs" + " from the manifest");
-                return;
-            }
-            assembled.complete(payload);
-        }
-
-        private void fail(String message) {
-            assembled.completeExceptionally(new IllegalStateException(message));
+        private void fail(IllegalStateException cause) {
+            if (assembled.isDone()) return;
+            reader = null;
+            assembled.completeExceptionally(cause);
         }
     }
 

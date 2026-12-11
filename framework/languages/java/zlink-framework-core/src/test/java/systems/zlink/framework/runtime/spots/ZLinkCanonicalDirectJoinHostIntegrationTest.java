@@ -2104,7 +2104,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
     }
 
     private static byte[] rewriteSessionBinding(ZLinkServiceRelocationEnvelopeCodec.Envelope value,
-            systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec.RelocationSessionBinding binding)
+            zlink.framework.service.v1.ServiceWireV1.RelocationSessionBinding binding)
             throws java.io.IOException {
         var input = com.google.protobuf.CodedInputStream.newInstance(value.canonicalBytes());
         var bytes = new java.io.ByteArrayOutputStream();
@@ -2112,9 +2112,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         while (!input.isAtEnd()) {
             var header = zlink.framework.service.v1.ServiceWireV1.RelocationRecordHeader.parseFrom(input.readByteArray());
             byte[] payload = input.readRawBytes((int) header.getPayloadLength());
-            if (header.hasSessionBinding() && header.getSessionBinding().getParticipantId() == binding.participantId()) {
+            if (header.hasSessionBinding() && header.getSessionBinding().getParticipantId() == binding.getParticipantId()) {
                 header = header.toBuilder().setSessionBinding(
-                        header.getSessionBinding().toBuilder().setBindingGeneration(binding.bindingGeneration())).build();
+                        header.getSessionBinding().toBuilder().setBindingGeneration(binding.getBindingGeneration())).build();
             }
             output.writeMessageNoTag(header);
             output.writeRawBytes(payload);
@@ -2349,16 +2349,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     ZLinkServiceRelocationEnvelopeCodec.decode(original.relocationPayload())
                             .sessionBindings()
                             .getFirst();
-            var changedBinding =
-                    new systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec
-                            .RelocationSessionBinding(
-                            binding.participantId(),
-                            binding.sessionOwnerNodeRid(),
-                            binding.sessionOwnerNodeGeneration(),
-                            binding.sessionOwnerId(),
-                            binding.sessionOwnerLeaseGeneration(),
-                            binding.sessionRid(),
-                            binding.bindingGeneration() + 1);
+            var changedBinding = binding.toBuilder()
+                    .setBindingGeneration(binding.getBindingGeneration() + 1).build();
             var originalEnvelope = ZLinkServiceRelocationEnvelopeCodec.decode(original.relocationPayload());
             byte[] changedPayload = org.junit.jupiter.api.Assertions.assertDoesNotThrow(
                     () -> rewriteSessionBinding(originalEnvelope, changedBinding));

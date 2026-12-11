@@ -5,6 +5,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -29,7 +30,6 @@ import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
-import java.util.zip.CRC32C;
 
 /**
  * Publishes all participant routes of one direct-transfer relocation through one bounded Location
@@ -1625,12 +1625,28 @@ public final class ZLinkAggregateRelocationCoordinator {
             long aggregateGeneration,
             long targetAttemptGeneration,
             List<Participant> participants,
-            byte[] root,
+            StreamPayload rootPayload,
             ZLinkMeshNodeDescriptorKey targetDescriptor,
             long targetDescriptorLifecycleGeneration,
             ZLinkPlacementCapacityBundle capacityBundle,
             ZLinkLocationOwnerToken targetOwner,
             String coordinatorExpectedStoreVersion) {
+        public Request(
+                UUID aggregateId,
+                long aggregateGeneration,
+                long targetAttemptGeneration,
+                List<Participant> participants,
+                byte[] root,
+                ZLinkMeshNodeDescriptorKey targetDescriptor,
+                long targetDescriptorLifecycleGeneration,
+                ZLinkPlacementCapacityBundle capacityBundle,
+                ZLinkLocationOwnerToken targetOwner,
+                String coordinatorExpectedStoreVersion) {
+            this(aggregateId, aggregateGeneration, targetAttemptGeneration, participants,
+                    StreamPayload.encoded(root), targetDescriptor, targetDescriptorLifecycleGeneration,
+                    capacityBundle, targetOwner, coordinatorExpectedStoreVersion);
+        }
+
         public Request {
             Objects.requireNonNull(aggregateId, "aggregateId");
             if (aggregateId.equals(new UUID(0, 0))
@@ -1651,8 +1667,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                     throw new IllegalArgumentException("participant authority keys must be unique");
                 }
             }
-            root = Objects.requireNonNull(root, "root").clone();
-            if (root.length == 0) {
+            if (Objects.requireNonNull(rootPayload, "rootPayload").size() == 0) {
                 throw new IllegalArgumentException("root must not be empty");
             }
             Objects.requireNonNull(targetDescriptor, "targetDescriptor");
@@ -1673,9 +1688,8 @@ public final class ZLinkAggregateRelocationCoordinator {
                             participants, Participant::authorityKey));
         }
 
-        @Override
         public byte[] root() {
-            return root.clone();
+            return rootPayload.bytes();
         }
 
         /** Framework-issued identity for the immutable canonical root. */
@@ -1684,9 +1698,7 @@ public final class ZLinkAggregateRelocationCoordinator {
         }
 
         public long relocationChecksumCrc32c() {
-            CRC32C checksum = new CRC32C();
-            checksum.update(root, 0, root.length);
-            return checksum.getValue();
+            return rootPayload.checksumCrc32c();
         }
     }
 

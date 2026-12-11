@@ -42,6 +42,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
@@ -1487,7 +1488,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         });
     }
 
-    private CompletionStage<byte[]> awaitTargetAssembly(
+    private CompletionStage<StreamPayload> awaitTargetAssembly(
             TargetAttempt attempt, CompletableFuture<Void> securedRoutes) {
         var assembly = attempt.assembler().assembled().toCompletableFuture();
         securedRoutes.whenComplete(
@@ -1792,8 +1793,7 @@ final class ZLinkCanonicalRelocationStateMachine
             //  connected to a running assembly (spec 28 §4.3).
             return CompletableFuture.completedFuture(null);
         }
-        //  The assembler copies the chunk before this turn returns, so the
-        //  transport buffer never outlives the call (spec 28 §4.3).
+        // The assembler validates this chunk before the transport releases it (spec 28 §4.3).
         attempt.assembler().accept(state.chunkOrdinal(), state.chunkData());
         return CompletableFuture.completedFuture(null);
     }
@@ -2512,7 +2512,7 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private CompletionStage<TargetRestore> reconstruct(
-            ZLinkCanonicalRelocationProtocol.Prepare prepare, byte[] payload) {
+            ZLinkCanonicalRelocationProtocol.Prepare prepare, StreamPayload payload) {
         Objects.requireNonNull(payload, "payload");
         // The wire object names the source representative. Binding the sealed inventory
         // verifies that identity against its canonical participants.
@@ -2563,7 +2563,7 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private CompletionStage<TargetRestore> restoreActor(
             ZLinkCanonicalRelocationProtocol.Prepare prepare,
-            byte[] payload,
+            StreamPayload payload,
             ZLinkAuthorityEntry primary) {
         return targetProfile(prepare, payload, List.of(primary))
                 .thenApply(
@@ -2597,7 +2597,7 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private CompletionStage<ZLinkSpotRetireControl.TargetProfile> targetProfile(
             ZLinkCanonicalRelocationProtocol.Prepare prepare,
-            byte[] payload,
+            StreamPayload payload,
             List<ZLinkAuthorityEntry> entries) {
         var profile = stageRequest(prepare, payload, entries);
         return target.applyTargetProfile(profile, () -> awaitShellPublication(profile));
@@ -2644,7 +2644,7 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private ZLinkAggregateRelocationCoordinator.Request authorityRequest(
             ZLinkCanonicalRelocationProtocol.Prepare prepare,
-            byte[] root,
+            StreamPayload root,
             List<ZLinkAggregateRelocationCoordinator.SealedParticipant> entries,
             ZLinkSpotRetireControl.TargetProfile profile) {
         ZLinkSpotRetireControl.StageRequest request = profile.request();
@@ -2713,9 +2713,9 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private ZLinkSpotRetireControl.TargetProfile stageRequest(
             ZLinkCanonicalRelocationProtocol.Prepare prepare,
-            byte[] rootBytes,
+            StreamPayload payload,
             List<ZLinkAuthorityEntry> entries) {
-        var envelope = ZLinkServiceRelocationEnvelopeCodec.decode(rootBytes);
+        var envelope = payload.envelope();
         if (envelope.relocationHigh() != prepare.id().getMostSignificantBits()
                 || envelope.relocationLow() != prepare.id().getLeastSignificantBits()
                 || envelope.object().kind() != prepare.object().kind()
@@ -2841,20 +2841,20 @@ final class ZLinkCanonicalRelocationStateMachine
                         stableType,
                         prepare.object().kind() == ZLinkPlacementObjectKind.INSTANCE_SPOT.value(),
                         restorePrimary,
-                        rootBytes,
+                        payload,
                         participants,
                         envelope.sessionBindings().stream()
                                 .map(
                                         binding -> {
-                                            if (binding.participantId() <= 0
-                                                    || binding.participantId()
+                                            if (binding.getParticipantId() <= 0
+                                                    || binding.getParticipantId()
                                                             > participants.size())
                                                 throw new IllegalArgumentException(
                                                         "Session binding participant is outside inventory");
                                             var participant =
                                                     participants.get(
                                                             Math.toIntExact(
-                                                                    binding.participantId() - 1));
+                                                                    binding.getParticipantId() - 1));
                                             if (participant.objectKind()
                                                     != ZLinkPlacementObjectKind.ACTOR.value())
                                                 throw new IllegalArgumentException(
@@ -2865,12 +2865,12 @@ final class ZLinkCanonicalRelocationStateMachine
                                                     participant.sourceAuthorityOwnerGeneration(),
                                                     prepare.coordinator()
                                                             .expectedAuthorityStoreVersion(),
-                                                    RoutingId.from(binding.sessionOwnerNodeRid()),
-                                                    binding.sessionOwnerNodeGeneration(),
-                                                    binding.sessionOwnerId(),
-                                                    binding.sessionOwnerLeaseGeneration(),
-                                                    RoutingId.from(binding.sessionRid()),
-                                                    binding.bindingGeneration());
+                                                    RoutingId.from(binding.getSessionOwnerNodeRid().toByteArray()),
+                                                    binding.getSessionOwnerNodeGeneration(),
+                                                    binding.getSessionOwnerId(),
+                                                    binding.getSessionOwnerLeaseGeneration(),
+                                                    RoutingId.from(binding.getSessionRid().toByteArray()),
+                                                    binding.getBindingGeneration());
                                         })
                                 .toList());
         return new ZLinkSpotRetireControl.TargetProfile(

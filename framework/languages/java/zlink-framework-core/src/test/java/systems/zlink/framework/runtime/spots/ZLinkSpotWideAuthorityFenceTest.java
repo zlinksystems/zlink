@@ -42,12 +42,12 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import java.nio.charset.StandardCharsets;
@@ -202,33 +202,17 @@ final class ZLinkSpotWideAuthorityFenceTest {
                                 return CompletableFuture.completedFuture(null);
                             }
                         });
-        byte[] root =
-                systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.encode(
-                        new ServiceWirePilotCodec.RelocationEnvelopeV1(
-                                id.getMostSignificantBits(),
-                                id.getLeastSignificantBits(),
-                                new ServiceWirePilotCodec.RelocationUserSpotIdentity(
-                                        "room", OBJECT_GENERATION, OWNER_GENERATION),
-                                1,
-                                List.of(
-                                        new ServiceWirePilotCodec.RelocationApplicationState(
-                                                1, false, new byte[0]),
-                                        new ServiceWirePilotCodec.RelocationApplicationState(
-                                                2, false, new byte[0])),
-                                List.of(),
-                                List.of(),
-                                List.of(),
-                                List.of()));
+        var object = new ZLinkCanonicalRelocationProtocol.ObjectFence(
+                ZLinkPlacementObjectKind.USER_SPOT.value(), "room", "", OBJECT_GENERATION, OWNER_GENERATION);
+        var writer = new ZLinkServiceRelocationEnvelopeCodec.Writer(
+                ZLinkCanonicalRelocationProtocol.generatedId(id),
+                ZLinkCanonicalRelocationProtocol.generatedObject(object), 1);
+        writer.writeApplicationState(1, false, new byte[0]);
+        writer.writeApplicationState(2, false, new byte[0]);
+        byte[] root = writer.finish();
         var coordinator =
                 new ZLinkCanonicalRelocationProtocol.Coordinator(
                         owner, lease, SOURCE, NODE_GENERATION, baseline);
-        var object =
-                new ZLinkCanonicalRelocationProtocol.ObjectFence(
-                        ZLinkPlacementObjectKind.USER_SPOT.value(),
-                        "room",
-                        "",
-                        OBJECT_GENERATION,
-                        OWNER_GENERATION);
         var prepare =
                 new ZLinkCanonicalRelocationProtocol.Prepare(
                         id,

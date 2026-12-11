@@ -1,10 +1,13 @@
 package systems.zlink.framework.runtime.spots;
 
+import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator.TargetIngressAuthority;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
+import zlink.framework.service.v1.ServiceWireV1;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -369,7 +372,7 @@ final class ZLinkSpotRetireControl {
             String stableType,
             boolean instanceSpot,
             boolean restoreSpotSnapshot,
-            byte[] relocationPayload,
+            StreamPayload payload,
             List<ParticipantFence> participants,
             List<SessionRouteFence> sessionRoutes,
             //  Source-side planning input only, never re-derived on the target:
@@ -378,6 +381,46 @@ final class ZLinkSpotRetireControl {
             //  advertised (bounds this relocation's chunk size in addition to
             //  the node-local budget's effective chunk size).
             long advertisedReceiveChunkLimitBytes) {
+        StageRequest(
+                Fence fence,
+                RoutingId sourceNodeRid,
+                long sourceNodeGeneration,
+                String sourceOwnerId,
+                long sourceOwnerLeaseGeneration,
+                RoutingId targetNodeRid,
+                long targetNodeGeneration,
+                String targetOwnerId,
+                long targetOwnerLeaseGeneration,
+                String meshName,
+                String spotId,
+                String stableType,
+                boolean instanceSpot,
+                boolean restoreSpotSnapshot,
+                byte[] relocationPayload,
+                List<ParticipantFence> participants,
+                List<SessionRouteFence> sessionRoutes,
+                long advertisedReceiveChunkLimitBytes) {
+            this(
+                    fence,
+                    sourceNodeRid,
+                    sourceNodeGeneration,
+                    sourceOwnerId,
+                    sourceOwnerLeaseGeneration,
+                    targetNodeRid,
+                    targetNodeGeneration,
+                    targetOwnerId,
+                    targetOwnerLeaseGeneration,
+                    meshName,
+                    spotId,
+                    stableType,
+                    instanceSpot,
+                    restoreSpotSnapshot,
+                    StreamPayload.encoded(relocationPayload),
+                    participants,
+                    sessionRoutes,
+                    advertisedReceiveChunkLimitBytes);
+        }
+
         StageRequest(
                 Fence fence,
                 RoutingId sourceNodeRid,
@@ -411,7 +454,46 @@ final class ZLinkSpotRetireControl {
                     stableType,
                     instanceSpot,
                     restoreSpotSnapshot,
-                    relocationPayload,
+                    StreamPayload.encoded(relocationPayload),
+                    participants,
+                    sessionRoutes,
+                    0L);
+        }
+
+        StageRequest(
+                Fence fence,
+                RoutingId sourceNodeRid,
+                long sourceNodeGeneration,
+                String sourceOwnerId,
+                long sourceOwnerLeaseGeneration,
+                RoutingId targetNodeRid,
+                long targetNodeGeneration,
+                String targetOwnerId,
+                long targetOwnerLeaseGeneration,
+                String meshName,
+                String spotId,
+                String stableType,
+                boolean instanceSpot,
+                boolean restoreSpotSnapshot,
+                StreamPayload payload,
+                List<ParticipantFence> participants,
+                List<SessionRouteFence> sessionRoutes) {
+            this(
+                    fence,
+                    sourceNodeRid,
+                    sourceNodeGeneration,
+                    sourceOwnerId,
+                    sourceOwnerLeaseGeneration,
+                    targetNodeRid,
+                    targetNodeGeneration,
+                    targetOwnerId,
+                    targetOwnerLeaseGeneration,
+                    meshName,
+                    spotId,
+                    stableType,
+                    instanceSpot,
+                    restoreSpotSnapshot,
+                    payload,
                     participants,
                     sessionRoutes,
                     0L);
@@ -463,13 +545,12 @@ final class ZLinkSpotRetireControl {
             requireText(meshName, "meshName");
             requireText(spotId, "spotId");
             requireText(stableType, "stableType");
-            relocationPayload =
-                    Objects.requireNonNull(relocationPayload, "relocationPayload").clone();
+            Objects.requireNonNull(payload, "payload");
             if (advertisedReceiveChunkLimitBytes < 0) {
                 throw new IllegalArgumentException(
                         "advertised receive chunk limit must not be negative");
             }
-            if (relocationPayload.length == 0) {
+            if (payload.size() == 0) {
                 throw new IllegalArgumentException("relocation stage payload is required");
             }
             participants = List.copyOf(Objects.requireNonNull(participants, "participants"));
@@ -517,65 +598,16 @@ final class ZLinkSpotRetireControl {
         }
 
         int relocationPayloadSize() {
-            return relocationPayload.length;
+            return payload.size();
         }
 
-        @Override
         public byte[] relocationPayload() {
-            return relocationPayload.clone();
-        }
-
-        @Override
-        public boolean equals(Object other) {
-            return other instanceof StageRequest that
-                    && fence.equals(that.fence)
-                    && sourceNodeRid.equals(that.sourceNodeRid)
-                    && sourceNodeGeneration == that.sourceNodeGeneration
-                    && sourceOwnerId.equals(that.sourceOwnerId)
-                    && sourceOwnerLeaseGeneration == that.sourceOwnerLeaseGeneration
-                    && targetNodeRid.equals(that.targetNodeRid)
-                    && targetNodeGeneration == that.targetNodeGeneration
-                    && targetOwnerId.equals(that.targetOwnerId)
-                    && targetOwnerLeaseGeneration == that.targetOwnerLeaseGeneration
-                    && meshName.equals(that.meshName)
-                    && spotId.equals(that.spotId)
-                    && stableType.equals(that.stableType)
-                    && instanceSpot == that.instanceSpot
-                    && restoreSpotSnapshot == that.restoreSpotSnapshot
-                    && Arrays.equals(relocationPayload, that.relocationPayload)
-                    && participants.equals(that.participants)
-                    && sessionRoutes.equals(that.sessionRoutes)
-                    && advertisedReceiveChunkLimitBytes == that.advertisedReceiveChunkLimitBytes;
-        }
-
-        @Override
-        public int hashCode() {
-            return Objects.hash(
-                    fence,
-                    sourceNodeRid,
-                    sourceNodeGeneration,
-                    sourceOwnerId,
-                    sourceOwnerLeaseGeneration,
-                    targetNodeRid,
-                    targetNodeGeneration,
-                    targetOwnerId,
-                    targetOwnerLeaseGeneration,
-                    meshName,
-                    spotId,
-                    stableType,
-                    instanceSpot,
-                    restoreSpotSnapshot,
-                    Arrays.hashCode(relocationPayload),
-                    participants,
-                    sessionRoutes,
-                    advertisedReceiveChunkLimitBytes);
+            return payload.bytes();
         }
 
         /** CRC-32C of the whole encoded handoff payload (spec 28 §4.2). */
         long relocationPayloadChecksumCrc32c() {
-            java.util.zip.CRC32C checksum = new java.util.zip.CRC32C();
-            checksum.update(relocationPayload, 0, relocationPayload.length);
-            return checksum.getValue();
+            return payload.checksumCrc32c();
         }
     }
 
@@ -590,17 +622,16 @@ final class ZLinkSpotRetireControl {
             long sessionOwnerLeaseGeneration,
             RoutingId sessionRid,
             long bindingGeneration) {
-        systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec.RelocationSessionBinding
-                binding(long participantId) {
-            return new systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec
-                    .RelocationSessionBinding(
-                    participantId,
-                    sessionOwnerNodeRid.toBytes(),
-                    sessionOwnerNodeGeneration,
-                    sessionOwnerId,
-                    sessionOwnerLeaseGeneration,
-                    sessionRid.toBytes(),
-                    bindingGeneration);
+        ServiceWireV1.RelocationSessionBinding binding(long participantId) {
+            return ServiceWireV1.RelocationSessionBinding.newBuilder()
+                    .setParticipantId(participantId)
+                    .setSessionOwnerNodeRid(ByteString.copyFrom(sessionOwnerNodeRid.toBytes()))
+                    .setSessionOwnerNodeGeneration(sessionOwnerNodeGeneration)
+                    .setSessionOwnerId(sessionOwnerId)
+                    .setSessionOwnerLeaseGeneration(sessionOwnerLeaseGeneration)
+                    .setSessionRid(ByteString.copyFrom(sessionRid.toBytes()))
+                    .setBindingGeneration(bindingGeneration)
+                    .build();
         }
 
         SessionRouteFence {
