@@ -3,6 +3,8 @@ package systems.zlink.framework.runtime.internal.service;
 import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.ByteBuffer;
@@ -81,6 +83,15 @@ public final class ZLinkServiceRelocationWireCodec {
     }
 
     public StoredReply decodeStoredReply(byte[] encoded) {
+        try {
+            return decodeReplyRelayFrames(storedReplyFrames(encoded));
+        } catch (IllegalArgumentException malformed) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DATA_LOST, "Stored relocation reply is unreadable.", malformed);
+        }
+    }
+
+    private static List<byte[]> storedReplyFrames(byte[] encoded) {
         var bytes = ByteBuffer.wrap(encoded);
         if (bytes.remaining() < Integer.BYTES) throw invalid("stored command 33 part count");
         int count = bytes.getInt();
@@ -96,7 +107,7 @@ public final class ZLinkServiceRelocationWireCodec {
             frames.add(frame);
         }
         if (bytes.hasRemaining()) throw invalid("stored command 33 trailing bytes");
-        return decodeReplyRelayFrames(frames);
+        return frames;
     }
 
     public byte[] encodeReplyRelayAck(ReplyRelayAck value) {
