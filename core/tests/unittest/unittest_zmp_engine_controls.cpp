@@ -395,6 +395,7 @@ void test_raw_wire_peer_weight_waits_for_exact_pair_readiness ()
           std::vector<unsigned char> (valid, valid + sizeof (valid))));
         zlink::pipe_t *pipe = application_pipe (application, false);
         uint32_t cached_weight = 0;
+        application.wait_applied ([&] { return pipe->peer_weight (&cached_weight); });
         TEST_ASSERT_TRUE (pipe->peer_weight (&cached_weight));
         TEST_ASSERT_EQUAL_UINT32 (41, cached_weight);
         zlink::router_t *owner = static_cast<zlink::router_t *> (application.core);
@@ -405,11 +406,17 @@ void test_raw_wire_peer_weight_waits_for_exact_pair_readiness ()
         completion.handshake (test_zmp_wire::socket_router, "raw-weight-gated-router", 2, 1);
         assert_ready_reply (completion);
         application.pump ();
+        application.wait_applied ([&] {
+            return application.core->test_pair_is_ready (
+                     application.session->transport_pair_id (),
+                     application.session->transport_pair_generation ())
+                   && owner->test_peer_weight (pipe) == 41;
+        });
         TEST_ASSERT_EQUAL_PTR (pipe, application_pipe (application, true));
         TEST_ASSERT_EQUAL_UINT32 (41, owner->test_peer_weight (pipe));
         //  Applying the cached value at readiness is the actual change
         //  (ROUTER §5 rule 3, D-137): exactly one event, then nothing more.
-        TEST_ASSERT_TRUE (monitor.next (&record));
+        TEST_ASSERT_TRUE (application.wait_applied ([&] { return monitor.next (&record); }));
         TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_PEER_WEIGHT_CHANGED, record.event);
         TEST_ASSERT_EQUAL_UINT64 (41, record.values[0]);
         TEST_ASSERT_FALSE (monitor.next (&record));

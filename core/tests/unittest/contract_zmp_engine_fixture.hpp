@@ -362,7 +362,9 @@ struct contract_zmp_engine_t
     {
         if (alive)
             session->stop ();
-        pump ();
+        //  The stop and termination commands are applied by the socket's
+        //  command executor, so observe their completion before judging.
+        wait_applied ([&] { return !alive; });
         TEST_ASSERT_FALSE (alive);
         close (descriptor);
     }
@@ -374,6 +376,18 @@ struct contract_zmp_engine_t
             work = io.get_io_context ().poll ();
             work += contract_socket_pair_t::pump_owner (core);
         } while (work != 0);
+    }
+    //  Commands for an accepted pair are applied by the socket command
+    //  executor, not inside the call that queued them.  Pump the engine and
+    //  poll the caller's accessor until the expected state is observed.
+    //  Same progress budget as unittest_monitor_queue_accounting.cpp:44.
+    static constexpr int applied_timeout_ms = 3000;
+    template <typename Predicate> bool wait_applied (Predicate applied_)
+    {
+        return zlink_test_wait_until (applied_timeout_ms, [&] {
+            pump ();
+            return applied_ ();
+        });
     }
     void feed (const std::vector<unsigned char> &bytes_)
     {
