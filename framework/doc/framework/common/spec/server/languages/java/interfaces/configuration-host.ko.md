@@ -21,6 +21,10 @@ Framework service wire에서 받은 값은 이미 canonical content-type이어�
 Framework JSON serializer를 사용한다. Runtime instance의 구체적인 subclass는 declared type을
 대신하지 않는다.
 
+내장 Protobuf codec이 사용자가 생성한 protobuf-java message class를 그대로 인식하도록, Framework core artifact는
+`com.google.protobuf:protobuf-java` 4.30.x를 api 의존으로 노출한다. 사용자 project는 이 버전과 호환되는
+protobuf-java로 message를 생성한다. Framework 내부 service wire가 쓰는 protobuf는 shade되어 이 의존과 섞이지 않는다.
+
 Registry는 startup 뒤 바뀌지 않는다. 송신 선택 결과는 declared type 1,024개까지 저장하며, 이
 한도에 도달해도 기존 entry를 제거하지 않는다. 그 뒤 처음 보는 type은 송신할 때마다 등록
 목록을 다시 평가하고 결과를 저장하지 않는다.
