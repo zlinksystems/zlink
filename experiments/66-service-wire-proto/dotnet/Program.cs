@@ -71,10 +71,19 @@ foreach (var row in File.ReadLines(args[0]))
         void ProtobufOperations()
         {
             Loop(label + " protobuf encode", () => EncodeProto(protobufValue));
+            var frame = protobufFrames[0];
+            var replacement = command == "relocationPrepare"
+                ? Environment.GetEnvironmentVariable("WIRE_RELOCATION_DECODE") : null;
+            var prefix = fields[1] + ":";
+            if (replacement?.StartsWith(prefix, StringComparison.Ordinal) == true)
+            {
+                frame = Convert.FromHexString(replacement.AsSpan(prefix.Length));
+                DecodeProto(frame);
+            }
             if (decodeMode == "parse")
-                Loop(label + " protobuf decode", () => parser.ParseFrom(protobufFrames[0].AsSpan(header.Length)));
+                Loop(label + " protobuf decode", () => parser.ParseFrom(frame.AsSpan(header.Length)));
             else
-                Loop(label + " protobuf decode", () => DecodeProto(protobufFrames[0]));
+                Loop(label + " protobuf decode", () => DecodeProto(frame));
         }
         if (protobufFirst) { ProtobufOperations(); LegacyOperations(); }
         else { LegacyOperations(); ProtobufOperations(); }

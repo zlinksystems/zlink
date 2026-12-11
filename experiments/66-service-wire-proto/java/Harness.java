@@ -96,7 +96,10 @@ public final class Harness {
         Runnable protobufOperations = () -> {
             try {
                 loop(label + " protobuf encode", measure, iterations, () -> encodeProto(header, protobufValue));
-                byte[] frame = protobufFrames.get(0);
+                byte[] frame = relocationDecodeFrame(label, protobufFrames.get(0));
+                if (frame != protobufFrames.get(0)) {
+                    decodeProto(parser, header, frame);
+                }
                 if (reuseMode.equals("1")) {
                     MessageLite.Builder builder = protobufValue.newBuilderForType();
                     loop(label + " protobuf decode", measure, iterations, () -> {
@@ -116,6 +119,17 @@ public final class Harness {
         };
         if (protobufFirst) { protobufOperations.run(); legacyOperations.run(); }
         else { legacyOperations.run(); protobufOperations.run(); }
+    }
+
+    private static byte[] relocationDecodeFrame(String label, byte[] original) {
+        String command = "relocationPrepare ";
+        String replacement = label.startsWith(command) ? System.getenv("WIRE_RELOCATION_DECODE") : null;
+        if (replacement == null) {
+            return original;
+        }
+        String prefix = label.substring(command.length()) + ":";
+        return replacement.startsWith(prefix)
+            ? HexFormat.of().parseHex(replacement.substring(prefix.length())) : original;
     }
 
     private static byte[] encodeProto(byte[] header, MessageLite value) throws IOException {

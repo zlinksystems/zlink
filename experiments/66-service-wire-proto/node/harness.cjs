@@ -78,7 +78,16 @@ for (const [command, id, encodeLegacy, decodeLegacy, type] of commands) {
     const legacyFrames = encodeLegacy(legacyValue, context);
     const protoFrames = [encodeProto(protobufValue), ...legacyFrames.slice(1)];
     const protoFrame = protoFrames[0];
-    const reader = reuseMode === '1' ? protobuf.Reader.create(protoFrame.subarray(5)) : null;
+    const replacement = command === 'relocationPrepare' && process.env.WIRE_RELOCATION_DECODE;
+    const prefix = set + ':';
+    let decodeFrame = protoFrame;
+    if (verifyFixtures && replacement && replacement.startsWith(prefix)) {
+      const hex = replacement.slice(prefix.length);
+      assert(/^(?:[0-9a-f]{2})+$/i.test(hex), 'WIRE_RELOCATION_DECODE requires a hex command frame');
+      decodeFrame = Buffer.from(hex, 'hex');
+      decodeProto(decodeFrame);
+    }
+    const reader = reuseMode === '1' ? protobuf.Reader.create(decodeFrame.subarray(5)) : null;
     const decodeVariant = reader
       ? (decodeMode === 'parse'
         ? () => { reader.pos = 0; return type.decode(reader); }
@@ -110,7 +119,7 @@ for (const [command, id, encodeLegacy, decodeLegacy, type] of commands) {
     if (verifyFixtures) {
       const legacyRun = () => benchmark(`${command} ${set} legacy`, value => encodeLegacy(value, context),
         frames => decodeLegacy(frames, context), legacyValue, legacyFrames);
-      const protobufRun = () => benchmark(`${command} ${set} protobuf`, encodeProto, decodeVariant, protobufValue, protoFrame);
+      const protobufRun = () => benchmark(`${command} ${set} protobuf`, encodeProto, decodeVariant, protobufValue, decodeFrame);
       if (protobufFirst) { protobufRun(); legacyRun(); }
       else { legacyRun(); protobufRun(); }
       console.log(command, set, legacyFrames.reduce((sum, frame) => sum + frame.length, 0), protoFrames.reduce((sum, frame) => sum + frame.length, 0));

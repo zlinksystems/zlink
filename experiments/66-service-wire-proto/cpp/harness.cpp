@@ -130,7 +130,18 @@ void check(const std::string& label, std::uint8_t id, const Frames& legacy,
     };
     const auto protobuf_operations = [&] {
         loop(label + " protobuf encode", measure, iterations, [&] { return encode_proto(protobuf_value); });
-        const auto& frame = protobuf_frames.front();
+        const char* input = label.starts_with("relocationPrepare ")
+            ? std::getenv("WIRE_RELOCATION_DECODE") : nullptr;
+        Bytes alternate;
+        if (input) {
+            const std::string_view replacement(input);
+            const std::string prefix = label.substr(std::string_view("relocationPrepare ").size()) + ":";
+            if (replacement.starts_with(prefix)) {
+                alternate = from_hex(replacement.substr(prefix.size()));
+                decode_proto(alternate);
+            }
+        }
+        const auto& frame = alternate.empty() ? protobuf_frames.front() : alternate;
         const bool raw = parse_only();
         const bool reuse = env_switch("WIRE_REUSE");
         const bool use_arena = env_switch("WIRE_ARENA");
