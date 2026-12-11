@@ -141,9 +141,7 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
           auto record = mesh::service_mailbox_record_t::from_parts (
             "bound-session:" + std::string (source_actor.actor_id ().value ()),
             mesh::service_mailbox_domain_t::application,
-            zlink::framework::detail::backend::materialize_binding_parts (
-              {protocol::encode_bound_session_send (send),
-               protocol::encode_application_payload (application)}),
+            zlink::framework::test::stateful_route_frames (send, application),
             actor_node.to_bytes (), std::nullopt, actor_owner_generation);
           if (!session_owner->transport ().mailbox ().try_enqueue (std::move (record))) {
               co_return result_t<void>::failure (framework_error_kind_t::unavailable,

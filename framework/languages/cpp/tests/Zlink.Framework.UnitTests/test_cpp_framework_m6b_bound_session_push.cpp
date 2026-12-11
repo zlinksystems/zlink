@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/stateful_ingress_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/m6b_cases.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
@@ -138,10 +139,8 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
       {0, 0, 0, 1, 0, 0, 0, 2, 0x7b, 0x7d}};
     auto queued = mesh::service_mailbox_record_t::from_parts (
       "bound-session:" + target.key, mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {protocol::encode_bound_session_send (send),
-         protocol::encode_application_payload (application)}),
-      source_node.to_bytes (), std::nullopt, 19);
+      zlink::framework::test::stateful_route_frames (send, application), source_node.to_bytes (),
+      std::nullopt, 19);
     auto permit = jobs->try_reserve_supply ();
     assert (permit);
     queued.application_permit.emplace (std::move (*permit));
@@ -226,9 +225,7 @@ void verify_bound_session_push_admission_uses_only_session_owned_fields ()
         assert (session_owner->transport ().mailbox ().try_enqueue (
           mesh::service_mailbox_record_t::from_parts (
             "bound-session:" + actor.key, mesh::service_mailbox_domain_t::application,
-            zlink::framework::detail::backend::materialize_binding_parts (
-              {protocol::encode_bound_session_send (send),
-               protocol::encode_application_payload (application)}),
+            zlink::framework::test::stateful_route_frames (send, application),
             actor_node.to_bytes (), std::nullopt, 13)));
         (void) session_owner->dispatch_ready (noop_dispatch).result ();
     };

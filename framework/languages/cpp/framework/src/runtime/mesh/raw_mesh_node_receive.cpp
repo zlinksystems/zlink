@@ -468,11 +468,10 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
         {
             const ::zlink::framework::service::v1::MetadataFrame *metadata = nullptr;
             const std::string *channel = nullptr;
-            const ::zlink::framework::service::v1::PayloadDescriptor *payload = nullptr;
             std::optional<std::pair<std::uint64_t, std::uint64_t>> operation;
             std::optional<service_bound_session_source_t> bound_session;
             auto owner = service_mailbox_t::application_owner (host::owner_kind_t::node);
-            std::optional<decltype (service_application_route_t::route)> route;
+            std::optional<service_application_route_t> route;
             using service_record_t = ::zlink::framework::service::v1::ServiceRecord;
             switch (control.command_case ()) {
                 case ::zlink::framework::service::v1::ServiceRecord::kNodeSend:
@@ -489,7 +488,8 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                     break;
                 case service_record_t::kSpotSend:
                 case service_record_t::kSpotRequest: {
-                    auto spot = protocol::read_route_mesh_spot (control);
+                    route.emplace (service_application_route_t::read (control));
+                    const auto &spot = std::get<protocol::spot_message_header_t> (route->route);
                     const auto local = _topology.local_descriptor ();
                     if (spot.target.target_node_routing_id != local.node_routing_id
                         || spot.target.target_node_generation != local.lifecycle_generation)
@@ -497,14 +497,12 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                     owner = service_mailbox_t::application_owner (host::owner_kind_t::spot,
                                                                    spot.target.spot_id);
                     operation.emplace (spot.operation.high, spot.operation.low);
-                    payload = control.has_spot_request () ? &control.spot_request ().payload_descriptor ()
-                                                          : &control.spot_send ().payload_descriptor ();
-                    route.emplace (std::move (spot));
                     break;
                 }
                 case service_record_t::kActorSend:
                 case service_record_t::kActorRequest: {
-                    auto actor = protocol::read_route_mesh_actor (control);
+                    route.emplace (service_application_route_t::read (control));
+                    const auto &actor = std::get<protocol::actor_message_header_t> (route->route);
                     const auto local = _topology.local_descriptor ();
                     if (actor.target.target_node_routing_id != local.node_routing_id
                         || actor.target.target_node_generation != local.lifecycle_generation)
@@ -518,14 +516,8 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                           session.session_routing_id, session.binding_generation,
                           session.session_sequence});
                     }
-                    if (control.has_actor_request ()) {
-                        payload = &control.actor_request ().payload_descriptor ();
-                        metadata = &control.actor_request ().metadata ();
-                    } else {
-                        payload = &control.actor_send ().payload_descriptor ();
-                        metadata = &control.actor_send ().metadata ();
-                    }
-                    route.emplace (std::move (actor));
+                    metadata = control.has_actor_request () ? &control.actor_request ().metadata ()
+                                                            : &control.actor_send ().metadata ();
                     break;
                 }
                 case ::zlink::framework::service::v1::ServiceRecord::kLogicalMulticast: {
@@ -553,9 +545,8 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                   detail::mesh_metadata_codec_t::encode (entries));
             }
             if (route)
-                received->application_route = std::make_shared<const service_application_route_t> (
-                  service_application_route_t{std::move (*route), payload->packet_name (),
-                                              payload->content_type ()});
+                received->application_route =
+                  std::make_shared<const service_application_route_t> (std::move (*route));
             received->classify (header);
             auto mailbox_record = route_received (
               std::move (owner), service_mailbox_domain_t::application, reply_correlation,
