@@ -1009,7 +1009,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 ZLinkDispatchMessageKind.Control,
                 ZLinkDispatchErrorReason.Shutdown,
                 ZLinkDispatchErrorAction.Drop,
-                "runtime-drain",
+                null,
                 Exception: new InvalidOperationException(message)
             )
         );

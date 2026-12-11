@@ -22,9 +22,14 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             runtime.TraceUnfinishedDrain("owner snapshot pending");
 
-            var drop = Assert.Single(flow.Events, item => item.Action == "drop");
-            Assert.Equal("runtime-drain", drop.PacketName);
-            Assert.Equal("shutdown", drop.Reason);
+            // A drain has no typed handler, so no packet name is recorded
+            // (03-message-flow-tracing.en.md:196).
+            var drop = Assert.Single(
+                flow.Events,
+                item => item.Action == "drop" && item.Reason == "shutdown"
+            );
+            Assert.Null(drop.PacketName);
+            Assert.Contains("owner snapshot pending", drop.ErrorMessage);
         }
         finally
         {
