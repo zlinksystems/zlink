@@ -99,16 +99,17 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                                                         .IDENTITY_MISMATCH_REJECT_REASON)),
                                 new systems.zlink.contracts.messaging.Received()));
                 assertEquals(1, node.readyPeerCount());
-                // A malformed selected-route REJECT also leaves admission intact.
-                byte[] malformed =
+                // A truncated selected-route REJECT leaves admission intact.
+                byte[] valid =
                         wire.encodeReject(ZLinkServiceM6AWireCodec.IDENTITY_MISMATCH_REJECT_REASON);
-                peerPort.send(
-                                peer,
-                                localRid,
-                                List.of(java.util.Arrays.copyOf(malformed, malformed.length - 1)))
+                byte[] malformed = java.util.Arrays.copyOf(valid, valid.length - 1);
+                org.junit.jupiter.api.Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () -> ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(malformed)));
+                peerPort.send(peer, localRid, List.of(malformed))
                         .toCompletableFuture()
                         .get(2, java.util.concurrent.TimeUnit.SECONDS);
-                dispatchNext(node, port, router, ServiceWireConstants.COMMAND_REJECT);
+                dispatchNext(node, port, router);
                 assertEquals(1, node.readyPeerCount());
             }
             // A prior expected-route mismatch can leave this local rejection observation.
