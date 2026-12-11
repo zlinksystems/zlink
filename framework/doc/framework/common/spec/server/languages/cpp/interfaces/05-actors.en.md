@@ -346,7 +346,10 @@ public:
 
 class relay_request_call_t {
 public:
-    message_t submit();   // blocking; InvalidOperation in a runtime execution context (F2-a)
+ relay_request_call_t &timeout(std::chrono::milliseconds timeout);
+ request_task_t<message_t> async();
+ message_t submit();   // blocking; InvalidOperation in a runtime execution context (F2-a)
+ task_t<message_t> yield();
 };
 
 class session_actor_manager_t {

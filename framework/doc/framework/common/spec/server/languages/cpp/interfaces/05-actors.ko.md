@@ -308,7 +308,10 @@ public:
 
 class relay_request_call_t {
 public:
-    message_t submit();   // 동기 blocking; runtime 실행 문맥에서 InvalidOperation (F2-a)
+ relay_request_call_t &timeout(std::chrono::milliseconds timeout);
+ request_task_t<message_t> async();
+ message_t submit();   // 동기 blocking; runtime 실행 문맥에서 InvalidOperation (F2-a)
+ task_t<message_t> yield();
 };
 
 class session_actor_manager_t {
