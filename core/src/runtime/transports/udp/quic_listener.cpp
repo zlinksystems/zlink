@@ -430,8 +430,13 @@ void quic_listener_t::admit (connection_t &connection_)
     // This listener and the passive session share the I/O thread. Attach
     // before the next callback command can tear down the connection.
     session->process_attach (&connection_);
-    if (session->_socket_pipe && session->_socket_pipe->retain_lifetime_ref ())
-        connection_.route = session->_socket_pipe;
+    // The synchronous attach on this thread creates the socket pipe, and no
+    // other thread can retire it yet. Without the route the connection would
+    // emit ACCEPTED with no matching DISCONNECTED.
+    pipe_t *const route = session->_socket_pipe;
+    const bool retained = route && route->retain_lifetime_ref ();
+    zlink_assert (retained);
+    connection_.route = route;
 }
 
 void quic_listener_t::finish (connection_t &connection_)
