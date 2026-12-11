@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { RoutingId } = require('@zlink-systems/zlink');
 const internal = require('../../packages/framework/dist/internal');
+const { ReceiveKind } = internal;
+const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -1671,4 +1673,31 @@ test('a Spot claim resolved during a deadline latch is checked before dequeue', 
   assert.equal(await s.runtime.renewOwnerLeaseOnce(), true);
   await accepted;
   assert.equal(calls, 1);
+});
+
+test('a discarded Store outage does not block a new Instance Spot request', async (t) => {
+  const { runtime, execution, clock } = await fixture(t, false, 'instance_spot');
+  const admission = new ZLinkRuntimeAdmissionGate(() => runtime.ownerAdmissionOpen);
+  admission.setExecutionRuntime(() => runtime);
+  admission.register('play');
+
+  runtime.discardExecution(execution);
+  const outage = {
+    discarded: false,
+    cutoffMs: clock.now() + 1,
+    retained: new Map([[new WeakRef(execution), { phase: 'recovering' }]]),
+    retainedByOwner: new WeakMap()
+  };
+
+  runtime.storeOutage = outage;
+  assert.equal(admission.accepts('play', ReceiveKind.SpotRequest), false);
+  outage.discarded = true;
+
+  assert.equal(runtime.ownerLeaseUsable, true);
+  assert.equal(runtime.ownerAdmissionOpen, true);
+  assert.equal(runtime.executionDecision(execution), 'lost');
+  admission.claim('play', 'Instance Spot ingress', ReceiveKind.InstanceSpotActivation).close();
+  admission.claim('play', 'Spot route dispatch', ReceiveKind.SpotRequest).close();
+  assert.equal(runtime.executionDecision(execution), 'lost');
+  assert.equal(admission.pending('play'), 0);
 });
