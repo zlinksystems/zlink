@@ -178,7 +178,9 @@ zlink::pipe_t *zlink::stream_t::find_route (const route_shard_t &shard_,
 {
     const route_shard_t::routes_t::const_iterator it =
       shard_.snapshot->find (routing_id_);
-    return it == shard_.snapshot->end () ? NULL : it->second.get ();
+    if (it == shard_.snapshot->end () || it->second->stream_route_closed ())
+        return NULL;
+    return it->second.get ();
 }
 
 bool zlink::stream_t::publish_route_locked (uint32_t routing_id_,
@@ -265,6 +267,7 @@ void zlink::stream_t::xpipe_terminated (pipe_t *pipe_)
     const uint32_t server_routing_id = pipe_->get_server_socket_routing_id ();
 
     pipe_->close_stream_route ();
+    pipe_->stream_packet_state ().reset ();
     //  The engine may still be tearing down on its io thread; no later
     //  submit may queue a slot for this connection.
     if (pipe_->unreliable_outbox)
@@ -1186,7 +1189,7 @@ int zlink::stream_t::send_unreliable (
     }
     const uint32_t rid = get_uint32 (target_->data);
     pipe_t *const route = find_route (route_shard_for (rid), rid);
-    if (!route || route->stream_route_closed () || !route->is_lifecycle_active ()) {
+    if (!route || !route->is_lifecycle_active ()) {
         errno = ENOTCONN;
         return -1;
     }
@@ -1221,11 +1224,19 @@ int zlink::stream_t::xsetsockopt (int option_, const void *optval_, size_t optva
         break;
     }
     if (option_ == ZLINK_INTERNAL_OPT_STREAM_NOTIFY
-        || option_ == ZLINK_INTERNAL_OPT_STREAM_RECV_MODE) {
+        || option_ == ZLINK_INTERNAL_OPT_STREAM_RECV_MODE
+#ifdef ZLINK_WITH_QUIC_SERVER
+        || option_ == ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_CONNECTIONS
+#endif
+    ) {
         if (socket_has_endpoint_history ()) {
             errno = EBUSY;
             return -1;
         }
+#ifdef ZLINK_WITH_QUIC_SERVER
+        if (option_ == ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_CONNECTIONS)
+            return options.setsockopt (option_, optval_, optvallen_);
+#endif
 
         if (option_ == ZLINK_INTERNAL_OPT_STREAM_NOTIFY) {
             if (!optval_ || optvallen_ != sizeof (int)) {

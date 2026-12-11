@@ -153,7 +153,30 @@ void test_udp_keys_are_write_only ()
       stream, ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY, NULL, 0));
     test_context_socket_close_zero_linger (stream);
 }
-#else
+#endif
+
+#ifndef ZLINK_WITH_QUIC_SERVER
+void test_udp_max_connections_unavailable ()
+{
+    void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
+    int max_connections = 10000;
+    size_t size = sizeof max_connections;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_NOT_SUPPORTED,
+      zlink_set_stream_option (stream, ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS,
+                               &max_connections, sizeof max_connections));
+    TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_NOT_SUPPORTED,
+      zlink_get_stream_option (stream, ZLINK_STREAM_OPT_UDP_MAX_CONNECTIONS,
+                               &max_connections, &size));
+    TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
+    test_context_socket_close_zero_linger (stream);
+}
+
+#endif
+
+#ifndef ZLINK_HAVE_UDP
 const zlink_stream_option_t udp_options[] = {
   ZLINK_STREAM_OPT_UDP_PRIVATE_KEY,
   ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY,
@@ -162,6 +185,7 @@ const zlink_stream_option_t udp_options[] = {
   ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS,
 };
 
+#ifndef ZLINK_WITH_QUIC_SERVER
 void test_disabled_udp_bind ()
 {
     void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
@@ -169,6 +193,8 @@ void test_disabled_udp_bind ()
     TEST_ASSERT_EQUAL_INT (EPROTONOSUPPORT, zlink_errno ());
     test_context_socket_close_zero_linger (stream);
 }
+
+#endif
 
 //  #6860: without UDP the call still serves tcp/tls/ws/wss/ipc STREAM routes,
 //  so an absent or NULL route reports NOT_CONNECTED as it does with UDP.
@@ -184,6 +210,10 @@ void test_disabled_udp_option_set ()
 {
     void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
     for (auto option : udp_options) {
+#ifdef ZLINK_WITH_QUIC_SERVER
+        if (option == ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY)
+            continue; // Readable in a QUIC build (08-stream.ko.md:182).
+#endif
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_NOT_SUPPORTED,
                                zlink_set_stream_option (stream, option, key, sizeof key));
         TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
@@ -191,10 +221,28 @@ void test_disabled_udp_option_set ()
     test_context_socket_close_zero_linger (stream);
 }
 
+#ifdef ZLINK_WITH_QUIC_SERVER
+//  08-stream.ko.md:182: a QUIC server build reports the public maximum, 890.
+void test_quic_max_unreliable_body ()
+{
+    void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
+    uint32_t max_body = 0;
+    size_t size = sizeof max_body;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_get_stream_option (
+      stream, ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY, &max_body, &size));
+    TEST_ASSERT_EQUAL_UINT32 (890, max_body);
+    test_context_socket_close_zero_linger (stream);
+}
+#endif
+
 void test_disabled_udp_option_get ()
 {
     void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
     for (auto option : udp_options) {
+#ifdef ZLINK_WITH_QUIC_SERVER
+        if (option == ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY)
+            continue;
+#endif
         uint8_t output[sizeof key] = {};
         size_t size = sizeof output;
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_NOT_SUPPORTED,
@@ -213,16 +261,24 @@ int main ()
     RUN_TEST (test_wrong_socket_type);
     RUN_TEST (test_closed_stream);
     RUN_TEST (test_udp_message_info_size);
+#ifndef ZLINK_WITH_QUIC_SERVER
+    RUN_TEST (test_udp_max_connections_unavailable);
+#endif
 #ifdef ZLINK_HAVE_UDP
     RUN_TEST (test_missing_routing_id);
     RUN_TEST (test_terminated_context);
     RUN_TEST (test_raw_and_incomplete_udp_bind);
     RUN_TEST (test_udp_keys_are_write_only);
 #else
+#ifndef ZLINK_WITH_QUIC_SERVER
     RUN_TEST (test_disabled_udp_bind);
+#endif
     RUN_TEST (test_disabled_udp_send);
     RUN_TEST (test_disabled_udp_option_set);
     RUN_TEST (test_disabled_udp_option_get);
+#ifdef ZLINK_WITH_QUIC_SERVER
+    RUN_TEST (test_quic_max_unreliable_body);
+#endif
 #endif
     return UNITY_END ();
 }

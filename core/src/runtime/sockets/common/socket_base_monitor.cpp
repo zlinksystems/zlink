@@ -8,6 +8,8 @@
 #include "core/send_internal.hpp"
 #include "core/scoped_msg.hpp"
 #include "core/control_runtime.hpp"
+#include "core/pipe.hpp"
+#include "protocol/wire.hpp"
 #include "sockets/common/socket_base.hpp"
 #include "utils/debug_log.hpp"
 #include "zlink.h"
@@ -430,6 +432,19 @@ void zlink::socket_base_t::event_accepted (const endpoint_uri_pair_t &endpoint_u
 {
     event_scalar (endpoint_uri_pair_, ZLINK_EVENT_ACCEPTED, static_cast<uint64_t> (fd_));
 }
+
+#ifdef ZLINK_WITH_QUIC_SERVER
+void zlink::socket_base_t::process_quic_disconnected (pipe_t *pipe_, uint64_t reason_)
+{
+    const uint32_t rid = pipe_->get_server_socket_routing_id ();
+    if (rid != 0) {
+        unsigned char bytes[sizeof rid];
+        put_uint32 (bytes, rid);
+        event_disconnected (pipe_->get_endpoint_pair (), reason_, bytes, sizeof bytes);
+    }
+    pipe_->release_lifetime_ref ();
+}
+#endif
 
 void zlink::socket_base_t::event_accept_failed (const endpoint_uri_pair_t &endpoint_uri_pair_,
                                                 int err_)

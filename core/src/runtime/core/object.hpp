@@ -145,6 +145,11 @@ class object_t
     virtual void process_reap (zlink::socket_base_t *socket_);
     virtual void process_reaped ();
     virtual void process_conn_failed ();
+#ifdef ZLINK_WITH_QUIC_SERVER
+    virtual void process_quic_callback (unsigned char event_, void *subject_,
+                                        uint32_t status_);
+    virtual void process_quic_disconnected (pipe_t *pipe_, uint64_t reason_);
+#endif
     virtual void process_transport_pair_owner_request (
       zlink::session_base_t *session_, int peer_socket_type_,
       uint64_t connection_id_, uint64_t pair_id_, uint64_t generation_,

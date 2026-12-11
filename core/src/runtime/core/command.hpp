@@ -52,11 +52,29 @@ struct command_t
         reaped,
         inproc_connected,
         conn_failed,
+#ifdef ZLINK_WITH_QUIC_SERVER
+        quic_callback,
+        quic_disconnected,
+#endif
         done
     } type;
 
     union args_t
     {
+#ifdef ZLINK_WITH_QUIC_SERVER
+        struct
+        {
+            void *subject;
+            uint32_t status;
+            unsigned char event;
+        } quic_callback;
+
+        struct
+        {
+            pipe_t *pipe;
+            uint64_t reason;
+        } quic_disconnected;
+#endif
         // Completes when the listener has released its bound OS endpoint.
         struct
         {

@@ -216,6 +216,21 @@ void zlink::object_t::process_command (const command_t &cmd_)
             process_conn_failed ();
             break;
 
+#ifdef ZLINK_WITH_QUIC_SERVER
+        case command_t::quic_callback:
+            process_quic_callback (cmd_.args.quic_callback.event,
+                                   cmd_.args.quic_callback.subject,
+                                   cmd_.args.quic_callback.status);
+            process_seqnum ();
+            break;
+
+        case command_t::quic_disconnected:
+            process_quic_disconnected (cmd_.args.quic_disconnected.pipe,
+                                       cmd_.args.quic_disconnected.reason);
+            process_seqnum ();
+            break;
+#endif
+
         case command_t::done:
         default:
             fprintf (stderr, "[object-cmd] unexpected command type=%d this=%p tid=%u dest=%p\n",
@@ -649,6 +664,18 @@ void zlink::object_t::process_term_ack ()
 {
     zlink_assert (false);
 }
+
+#ifdef ZLINK_WITH_QUIC_SERVER
+void zlink::object_t::process_quic_callback (unsigned char, void *, uint32_t)
+{
+    zlink_assert (false);
+}
+
+void zlink::object_t::process_quic_disconnected (pipe_t *, uint64_t)
+{
+    zlink_assert (false);
+}
+#endif
 
 void zlink::object_t::process_release_endpoint ()
 {

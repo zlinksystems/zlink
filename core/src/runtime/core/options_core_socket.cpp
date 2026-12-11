@@ -5,6 +5,9 @@
 #include "transports/udp/udp_stream_peer.hpp"
 #include "issuer/secure_zero.h"
 #endif
+#if defined ZLINK_HAVE_UDP || defined ZLINK_WITH_QUIC_SERVER
+#include "sockets/stream/unreliable_channel_queue.hpp"
+#endif
 
 #include <limits.h>
 
@@ -173,6 +176,14 @@ int zlink::options_setsockopt_core_socket (
                 && !memchr (optval_, '\0', optvallen_)) {
                 self_->stream_udp.public_address.assign (
                   static_cast<const char *> (optval_), optvallen_);
+                return 0;
+            }
+            break;
+#endif
+#ifdef ZLINK_WITH_QUIC_SERVER
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_CONNECTIONS:
+            if (is_int_ && value_ > 0) {
+                self_->stream_udp_max_connections = value_;
                 return 0;
             }
             break;
@@ -349,11 +360,19 @@ int zlink::options_getsockopt_core_socket (
                 return 0;
             }
             break;
-#ifdef ZLINK_HAVE_UDP
+#if defined ZLINK_HAVE_UDP || defined ZLINK_WITH_QUIC_SERVER
         case ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_UNRELIABLE_BODY:
             if (optval_ && *optvallen_ == sizeof (uint32_t)) {
-                const uint32_t value = udp_stream_peer_t::max_unreliable_body;
+                const uint32_t value = unreliable::MaxUnreliableBodyBytes;
                 memcpy (optval_, &value, sizeof value);
+                return 0;
+            }
+            break;
+#endif
+#ifdef ZLINK_WITH_QUIC_SERVER
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_CONNECTIONS:
+            if (is_int_) {
+                *value_ = self_->stream_udp_max_connections;
                 return 0;
             }
             break;

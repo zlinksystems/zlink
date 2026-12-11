@@ -11,6 +11,7 @@
 #include <mutex>
 #include <utility>
 
+#include "platform.hpp"
 #include "utils/atomic_ptr.hpp"
 #include "stddef.h"
 #include "utils/stdint.hpp"
@@ -281,6 +282,9 @@ struct options_t
     //  Public STREAM receive family selection. Phase 3 freezes this value at
     //  the first successful bind/connect and wires PACKET decoding.
     int stream_recv_mode;
+#ifdef ZLINK_WITH_QUIC_SERVER
+    int stream_udp_max_connections;
+#endif
 
     struct stream_udp_options_t
     {
