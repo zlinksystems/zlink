@@ -362,6 +362,7 @@ class mesh_node_runtime_t
       mesh_node_descriptor_t target,
       zlink::message_t request,
       std::chrono::milliseconds timeout,
+      bool completion_requested,
       std::optional<zlink::routing_id_t> bound_session_node_rid = {},
       std::optional<zlink::routing_id_t> bound_session_rid = {});
     task_t<result_t<void>>

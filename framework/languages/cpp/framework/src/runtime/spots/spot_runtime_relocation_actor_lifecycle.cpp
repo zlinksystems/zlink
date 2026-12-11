@@ -608,7 +608,7 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
               actor_context._mesh_name));
             context->_actor_ref = actor_context._actor_ref;
             auto joined = co_await actor_context_t::join_entry_spot_erased (
-              std::move (context), zlink::message_t{}, actor_join_call_t::default_timeout);
+              std::move (context), zlink::message_t{}, actor_join_call_t::default_timeout, false);
             if (joined.result_code != detail::actor_join_reply_t::accepted) {
                 co_return result_t<actor_ref_t>::failure (framework_error_kind_t::rejected,
                                                           "remote entry spot join was rejected");

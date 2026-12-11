@@ -1257,7 +1257,7 @@ actor_join_call_t actor_context_t::join_entry_spot_payload (const zlink::message
         [context, request] (std::chrono::milliseconds timeout) mutable -> task_t<void> {
             auto completed = std::make_shared<task_completion_source_t<void>> ();
             auto result = completed->task ();
-            auto joining = join_entry_spot_erased (context, request, timeout);
+            auto joining = join_entry_spot_erased (context, request, timeout, true);
             detail::observe_task_completion (
               joining, [completed] (const result_t<detail::actor_join_reply_t> &joined) mutable {
                   if (!joined) {
@@ -1277,7 +1277,8 @@ actor_join_call_t actor_context_t::join_entry_spot_payload (const zlink::message
 task_t<detail::actor_join_reply_t>
 actor_context_t::join_entry_spot_erased (std::shared_ptr<actor_context_t> context,
                                          zlink::message_t request,
-                                         std::chrono::milliseconds timeout)
+                                         std::chrono::milliseconds timeout,
+                                         bool completion_requested)
 {
     detail::actor_gateway_state_t::join_entry_spot_dispatcher_t dispatcher;
     context->_state->sync ([&] {
@@ -1298,7 +1299,8 @@ actor_context_t::join_entry_spot_erased (std::shared_ptr<actor_context_t> contex
             }
         }
     });
-    auto joined = co_await dispatcher (*context->_actor_ref, request, timeout);
+    auto joined = co_await dispatcher (*context->_actor_ref, request, timeout,
+                                       completion_requested);
     co_return co_await complete_actor_join (context->_state, context->_actor_ref,
                                             std::move (joined));
 }
