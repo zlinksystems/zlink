@@ -76,5 +76,37 @@ int main ()
     invalid = valid;
     invalid["allocation"]["descriptor"]["routingIdHex"] = "6E6f6465";
     rejected &= reject (invalid, "non-canonical routing ID hex");
+    for (const auto *kind : {"userSpot", "instanceSpot"}) {
+        const auto instance = std::string_view (kind) == "instanceSpot";
+        for (const bool reserved : {false, true}) {
+            const auto description = std::string (kind) + (reserved ? " reserved" : " active");
+            auto spot_row = valid;
+            spot_row["allocation"]["objectKind"] = kind;
+            spot_row["allocation"]["capacity"]["spotType"]["objectKind"] = kind;
+            if (reserved) {
+                spot_row["allocation"]["state"] = "reserved";
+                spot_row["pendingCreation"] = {
+                  {"reservationId", "r"},
+                  {"requestContentReference", "inline-v1:AQ"},
+                  {"requestSha256", std::string (64, '0')},
+                  {"requestEncodedSize", 1}};
+            }
+            auto spot_payload = instance
+              ? encode_instance_spot_authority_payload (
+                  {reserved ? instance_spot_authority_state_t::cold_activating
+                            : instance_spot_authority_state_t::ready,
+                   "room", "spot", "owner", 2, "mesh", node_rid_t::from_string ("node"), 3})
+              : encode_user_spot_authority_payload (
+                  {reserved ? user_spot_authority_state_t::creating
+                            : user_spot_authority_state_t::ready,
+                   "room", "spot", "owner", 2, "mesh", node_rid_t::from_string ("node"), 3});
+            spot_row["payload"] = base64_encode (spot_payload);
+            if (read (spot_row).payload != spot_payload)
+                return 2;
+            spot_payload.back () ^= std::byte{1};
+            spot_row["payload"] = base64_encode (spot_payload);
+            rejected &= reject (spot_row, description + " ZLAU checksum");
+        }
+    }
     return rejected ? 0 : 1;
 }

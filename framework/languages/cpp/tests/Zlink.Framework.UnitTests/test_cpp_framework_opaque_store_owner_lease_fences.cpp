@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/spot_authority_fixture.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "../support/location_reclaim_clock.hpp"
@@ -413,11 +414,15 @@ TEST (CppFrameworkOpaqueLocationStore, ExpiredOwnerLeaseReclaimsReservedAuthorit
             ? placement_capacity_bundle_t{.actor_slots = 1}
             : placement_capacity_bundle_t{
                 .spot_slots = 1, .spot_type = spot_type_capacity_delta_t{kind, stable_type, 1}};
+        if (kind != placement_object_kind_t::actor)
+            request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
         const auto original = source.reserve (request).result ().value ();
         ASSERT_NE (std::get_if<object_reserved_t> (&original), nullptr);
 
         request.target = {"expired-mesh", node_rid_t::from_string ("expired-target-node"), 1,
                           target_owner->token};
+        if (kind != placement_object_kind_t::actor)
+            request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
         const auto reserved = replacement.reserve (request).result ().value ();
         const auto *reclaimed = std::get_if<object_reserved_t> (&reserved);
         ASSERT_NE (reclaimed, nullptr);

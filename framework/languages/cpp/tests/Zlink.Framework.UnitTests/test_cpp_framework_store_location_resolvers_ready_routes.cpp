@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/spot_authority_fixture.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/host_readiness.hpp"
@@ -584,7 +585,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsB
     request.key = {fw::placement_object_kind_t::user_spot, "spot-raw"};
     request.intent.stable_type = "room";
     request.target = {"mesh-raw", fw::node_rid_t::from_string ("node-raw"), 1, claimed->token};
-    request.creating_payload = {std::byte{0}};
+    request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
     request.capacity_bundle.spot_slots = 1;
     request.capacity_bundle.spot_type =
       fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::user_spot, "room", 1};
@@ -593,7 +594,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsB
     ASSERT_NE (reservation, nullptr);
     ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (
       repository
-        .commit ({request.key, reservation->fence, user_spot_authority_payload ("spot-raw", 1)})
+        .commit ({request.key, reservation->fence, zlink::framework::test::spot_authority_fixture (request, false)})
         .result ()
         .value ()));
 
@@ -620,13 +621,14 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsB
       fw::location_write_status_t::stored);
     auto unrelated_request = request;
     unrelated_request.key.global_id = "spot-noise";
+    unrelated_request.creating_payload = zlink::framework::test::spot_authority_fixture (unrelated_request, true);
     const auto unrelated_reserved = repository.reserve (unrelated_request).result ().value ();
     const auto *unrelated_reservation = std::get_if<fw::object_reserved_t> (&unrelated_reserved);
     ASSERT_NE (unrelated_reservation, nullptr);
     ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (
       repository
         .commit ({unrelated_request.key, unrelated_reservation->fence,
-                  user_spot_authority_payload ("spot-noise", 1)})
+                  zlink::framework::test::spot_authority_fixture (unrelated_request, false)})
         .result ()
         .value ()));
 

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/spot_authority_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/location_reclaim_clock.hpp"
 #include "../support/manual_deadlines.hpp"
@@ -474,6 +475,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
         reserve.intent.stable_type = "gated-player";
         reserve.target = {old.mesh_name, fw::node_rid_t::from_string (old.rid.to_string ()),
                           old.lifecycle_generation, owner};
+        reserve.creating_payload = zlink::framework::test::spot_authority_fixture (reserve, true);
         reserve.capacity_bundle = {
           0, 1,
           fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::instance_spot, "gated-player",
