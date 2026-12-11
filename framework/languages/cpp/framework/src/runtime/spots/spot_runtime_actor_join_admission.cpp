@@ -123,8 +123,8 @@ result_t<std::string> actor_type_from_authority (runtime::live_location_reader_t
               "remote Actor Join Authority row does not exactly match its route fence");
         }
         const auto projection =
-          runtime::decode_actor_authority_payload (snapshot->payload, snapshot->object_generation);
-        if (!projection || projection->actor.actor_id ().value () != actor_id) {
+          runtime::decode_actor_authority_payload (snapshot->payload, snapshot->object_generation, actor_id);
+        if (!projection) {
             return result_t<std::string>::failure (
               framework_error_kind_t::protocol_error,
               "remote Actor Join Actor Authority row is incomplete");

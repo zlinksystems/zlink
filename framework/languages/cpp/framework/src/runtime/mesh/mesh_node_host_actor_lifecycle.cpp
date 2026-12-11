@@ -54,10 +54,11 @@ task_t<std::optional<actor_ref_t>> mesh_node_host_service_t::find_actor (actor_i
     const auto current =
       co_await _location_store->read_authority (actor_authority_key (actor_id.value ()));
     const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
-    if (!snapshot || snapshot->allocation.state != placement_allocation_state_t::active)
+    if (!snapshot || snapshot->allocation.state != placement_allocation_state_t::active
+        || snapshot->allocation.object_kind != placement_object_kind_t::actor)
         co_return result_t<std::optional<actor_ref_t>>::success (std::nullopt);
-    const auto projection =
-      decode_actor_authority_payload (snapshot->payload, snapshot->object_generation);
+    const auto projection = decode_actor_authority_payload (
+      snapshot->payload, snapshot->object_generation, actor_id.value ());
     if (!projection || projection->state != actor_authority_state_t::ready)
         co_return result_t<std::optional<actor_ref_t>>::success (std::nullopt);
     co_return result_t<std::optional<actor_ref_t>>::success (
@@ -75,10 +76,9 @@ task_t<std::optional<spot_ref_t>> mesh_node_host_service_t::find_actor_spot (act
     const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
     if (snapshot && snapshot->allocation.object_kind == placement_object_kind_t::actor
         && snapshot->allocation.state == placement_allocation_state_t::active) {
-        const auto projection =
-          decode_actor_authority_payload (snapshot->payload, snapshot->object_generation);
-        if (projection && projection->state == actor_authority_state_t::ready
-            && projection->actor.actor_id ().value () == actor_id.value ())
+        const auto projection = decode_actor_authority_payload (
+          snapshot->payload, snapshot->object_generation, actor_id.value ());
+        if (projection && projection->state == actor_authority_state_t::ready)
             co_return result_t<std::optional<spot_ref_t>>::success (spot_ref_t{
               projection->spot_id, projection->spot_generation,
               snapshot->allocation.target.mesh_name, snapshot->allocation.target.node_rid});
@@ -120,19 +120,19 @@ task_t<void> mesh_node_host_service_t::update_actor_destroy_authority (
         || owner->lease_generation != snapshot->owner.lease_generation)
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Actor destroy authority belongs to another owner");
-    auto payload = decode_direct_actor_authority_payload (snapshot->payload);
+    auto payload = read_actor_authority_payload (snapshot->payload, actor.actor_id ().value ());
     const auto expected =
       closing ? actor_authority_state_t::ready : actor_authority_state_t::closing;
-    if (!payload || payload->state != expected || payload->has_relocation_state
+    if (payload.state != expected || payload.has_relocation_state
         || snapshot->aggregate
         || snapshot->allocation.state != placement_allocation_state_t::active)
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Actor authority cannot advance destroy");
 
     if (closing) {
-        payload->state = actor_authority_state_t::closing;
+        payload.state = actor_authority_state_t::closing;
         const auto changed = co_await _location_store->compare_exchange_authority (
-          key, snapshot->store_version, authority_put_t{encode_actor_authority_payload (*payload)});
+          key, snapshot->store_version, authority_put_t{encode_actor_authority_payload (payload)});
         if (!std::holds_alternative<authority_stored_t> (changed))
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Actor authority changed before Closing");
@@ -186,13 +186,14 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
               framework_error_kind_t::invalid_operation,
               "ActorRef does not match the current actor incarnation");
         }
-        const auto payload = decode_direct_actor_authority_payload (snapshot->payload);
-        if (snapshot->allocation.state != placement_allocation_state_t::active || !payload
-            || payload->has_relocation_state || snapshot->aggregate) {
+        const auto payload =
+          read_actor_authority_payload (snapshot->payload, actor.actor_id ().value ());
+        if (snapshot->allocation.state != placement_allocation_state_t::active
+            || payload.has_relocation_state || snapshot->aggregate) {
             co_return result_t<bool>::failure (framework_error_kind_t::unavailable,
                                                "Actor creation or transfer is in progress");
         }
-        if (payload->state == actor_authority_state_t::closing) {
+        if (payload.state == actor_authority_state_t::closing) {
             const auto released =
               co_await _location_store->release_ended_reservation (key, snapshot->store_version);
             if (released)
@@ -244,9 +245,8 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
             // owner lease ended, with the same CAS the owner-side reclaim uses.
             if (current->object_generation == actor.object_generation ()) {
                 const auto observed_payload =
-                  decode_direct_actor_authority_payload (current->payload);
-                if (observed_payload
-                    && observed_payload->state == actor_authority_state_t::closing) {
+                  read_actor_authority_payload (current->payload, actor.actor_id ().value ());
+                if (observed_payload.state == actor_authority_state_t::closing) {
                     const auto released = co_await _location_store->release_ended_reservation (
                       key, current->store_version, cancellation);
                     if (released)

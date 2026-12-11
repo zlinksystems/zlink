@@ -16,11 +16,23 @@
 #include <nlohmann/json.hpp>
 
 #include <charconv>
+#include <iostream>
 #include <limits>
 #include <span>
+#include <syncstream>
 
 namespace zlink::framework::runtime
 {
+void unreadable_actor_authority (std::string_view actor_id)
+{
+    const auto key = actor_authority_key (actor_id);
+    const auto diagnostic = "Unreadable authority record kind=actor id="
+                            + nlohmann::json (actor_id).dump ()
+                            + " store_key=" + key.value;
+    std::osyncstream (std::clog) << diagnostic << '\n';
+    throw framework_exception_t (framework_error_kind_t::data_lost, diagnostic);
+}
+
 class provider_location_repository_t::store_format_t
 {
   public:
@@ -1929,8 +1941,8 @@ store_location_resolvers_t::project_actor_address (std::string actor_id,
     }
     const auto &snapshot = authority->snapshot;
     const auto projection =
-      decode_actor_authority_payload (snapshot.payload, snapshot.object_generation);
-    if (!projection || projection->actor.actor_id ().value () != actor_id)
+      decode_actor_authority_payload (snapshot.payload, snapshot.object_generation, actor_id);
+    if (!projection)
         co_return std::optional<resolved_actor_address_t>{};
     auto address = spot_address_t{
       snapshot.allocation.target.mesh_name,

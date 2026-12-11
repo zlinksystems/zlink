@@ -29,6 +29,7 @@
 #include <exception>
 #include <functional>
 #include <initializer_list>
+#include <iostream>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -40,6 +41,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <syncstream>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -1806,7 +1808,7 @@ provider_location_repository_t::resolve_authority_async (const store_key_t &key,
                                                          store_read_result_t &read)
 {
     while (const auto *row = std::get_if<store_found_t> (&read)) {
-        if (auto authority = co_await project_authority_async (*row))
+        if (auto authority = co_await project_authority_async (key, *row))
             co_return authority;
         // A cleanup can retire the aggregate between reading a participant and
         // its dependent records. The unchanged participant is the corruption case.
@@ -1819,10 +1821,10 @@ provider_location_repository_t::resolve_authority_async (const store_key_t &key,
 }
 
 task_t<std::optional<provider_location_repository_t::resolved_authority_t>>
-provider_location_repository_t::project_authority_async (const store_found_t &row)
+provider_location_repository_t::project_authority_async (const store_key_t &authority_key,
+                                                         const store_found_t &row)
 {
-    const auto record = parse_canonical_record (row.value.bytes, location_record_fields::authority);
-    auto snapshot = decode_authority (record, row.value.version.value, row.value.store_now);
+    auto [record, snapshot] = decode_authority_row (authority_key, row);
     if (!snapshot.aggregate
         || !snapshot.aggregate->encoded.contains (location_record_fields::aggregateId))
         co_return resolved_authority_t{std::move (snapshot), {}};
@@ -2911,13 +2913,40 @@ provider_location_repository_t::decode_authority (const json_t &value,
               : nullptr};
 }
 
-authority_snapshot_t
-provider_location_repository_t::decode_authority (const std::vector<std::byte> &bytes,
-                                                  const store_version_t &provider_version,
-                                                  std::chrono::system_clock::time_point store_now)
+std::pair<provider_location_repository_t::json_t, authority_snapshot_t>
+provider_location_repository_t::decode_authority_row (const store_key_t &key,
+                                                      const store_found_t &row)
 {
-    return decode_authority (parse_canonical_record (bytes, location_record_fields::authority),
-                             provider_version.value, store_now);
+    const auto report_data_loss = [&] (const char *reason) {
+        const auto authority = authority_from_store_key (key);
+        const auto identity =
+          authority ? authority_key_codec_detail::decode_authority_key (authority->value)
+                    : std::nullopt;
+        std::osyncstream (std::clog)
+          << "Unreadable authority record kind="
+          << (identity ? authority_kind_name (identity->kind) : "unknown")
+          << " id=" << (identity ? identity->object_id : "unknown") << " store_key_hex="
+          << zlink::framework::detail::encode_hex (std::as_bytes (std::span (key.value)))
+          << " reason=" << reason << '\n';
+        return framework_exception_t (framework_error_kind_t::data_lost, reason);
+    };
+    try {
+        auto record = parse_canonical_record (row.value.bytes, location_record_fields::authority);
+        auto snapshot = decode_authority (record, row.value.version.value, row.value.store_now);
+        return {std::move (record), std::move (snapshot)};
+    }
+    catch (const framework_exception_t &error) {
+        throw report_data_loss (error.what ());
+    }
+    catch (const nlohmann::json::exception &error) {
+        throw report_data_loss (error.what ());
+    }
+    catch (const std::invalid_argument &error) {
+        throw report_data_loss (error.what ());
+    }
+    catch (const std::out_of_range &error) {
+        throw report_data_loss (error.what ());
+    }
 }
 
 // checklist C-4d's matches_reservation(): identifies a reservation by
