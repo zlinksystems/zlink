@@ -266,14 +266,16 @@ static_assert (!has_callback_async<zlink::framework::request_call_t<int>, int>);
 static_assert (has_submit<zlink::framework::send_call_t>);
 static_assert (!has_callback_async<zlink::framework::send_call_t, void>);
 static_assert (!has_yield<zlink::framework::send_call_t>);
-static_assert (!has_submit<zlink::framework::relay_request_call_t>);
+// languages/cpp/interfaces/05-actors.ko.md relay_request_call_t: message_t submit() (#118).
+static_assert (has_submit<zlink::framework::relay_request_call_t>);
 static_assert (has_async<zlink::framework::relay_request_call_t>);
 static_assert (
   !has_callback_async<zlink::framework::relay_request_call_t, zlink::framework::message_t>);
 static_assert (has_yield<zlink::framework::relay_request_call_t>);
 static_assert (has_submit<zlink::framework::stream_write_call_t>);
 static_assert (!has_callback_async<zlink::framework::stream_write_call_t, void>);
-static_assert (!has_submit<zlink::framework::route_send_call_t>);
+// 03-channel-messaging.ko.md route_send_call_t: void submit() (#118).
+static_assert (has_submit<zlink::framework::route_send_call_t>);
 static_assert (!has_callback_async<zlink::framework::route_send_call_t, void>);
 // languages/cpp/interfaces/03-channel-messaging.ko.md §4 (route_client_t, route_send_call_t and
 // spot_*_call_t declarations): the calls expose metadata/option setters and terminals only, and
@@ -310,14 +312,16 @@ static_assert (has_typed_submit<zlink::framework::channel_request_call_t, std::u
 static_assert (has_typed_async<zlink::framework::channel_request_call_t, std::uint64_t>);
 static_assert (!has_callback_async<zlink::framework::channel_request_call_t, std::uint64_t>);
 static_assert (has_typed_yield<zlink::framework::channel_request_call_t, std::uint64_t>);
-static_assert (!has_submit<zlink::framework::actor_send_call_t>);
+// 05-actors.ko.md actor_send_call_t: void submit() (#118).
+static_assert (has_submit<zlink::framework::actor_send_call_t>);
 static_assert (!has_callback_async<zlink::framework::actor_send_call_t, void>);
 static_assert (
   std::is_same_v<decltype (std::declval<zlink::framework::actor_send_call_t &> ().async ()),
                  zlink::framework::task_t<void>>);
 static_assert (!has_submit<zlink::framework::actor_request_call_t>);
+// 05-actors.ko.md actor_request_call_t: template <typename TReply> TReply submit() (#118).
 static_assert (
-  !has_typed_submit<zlink::framework::actor_request_call_t, zlink::framework::message_t>);
+  has_typed_submit<zlink::framework::actor_request_call_t, zlink::framework::message_t>);
 static_assert (
   has_typed_async<zlink::framework::actor_request_call_t, zlink::framework::message_t>);
 static_assert (
