@@ -158,11 +158,15 @@ test('Actor Join recovery round-trips request and reply above 1 MiB', () => {
   assert.deepEqual(restored?.reply, reply);
 });
 
-test('Case 15 rejects an all-zero operation without completion', () => {
+test('Case 15 rejects an all-zero or absent operation without completion', () => {
   const input = {
     ...goldenRecoveryRequest(), operationId: { high: 0n, low: 0n }, completionRequested: false
   };
   assert.throws(() => encodeCanonicalActorJoinRecoverySavedWork(input));
+  const { operationId: _missing, ...missingOperation } = input;
+  assert.throws(() => encodeCanonicalActorJoinRecoverySavedWork(
+    missingOperation as CanonicalActorJoinRecoveryRequest
+  ));
 });
 
 test('Case 15 encodes an operation with no completion in the v2 golden', () => {
