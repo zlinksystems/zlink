@@ -217,6 +217,10 @@ record 하나는 다음 순서의 bytes다.
   content type은 `application/x-zlink-actor-routed-join-recovery-v2`다. metadata는 serialized protobuf byte 수로 `joinRelocationMetadataBytes`(262,144 byte = 256 KiB)
   이하다. relocation content type은 `application/vnd.zlink.actor-relocation.recreate`와 `application/vnd.zlink.actor-relocation.snapshot` 둘 중 하나다.
   언어 코드는 이 값을 다시 적지 않고 생성 상수를 쓴다.
+- **join relocation saved work(case 15)의 `operation`은 늘 있고, 완료 callback 요청은 `completion`의 presence 하나가 나타낸다.** routed join은
+  terminal-once operation이므로 source는 deferred completion이 없어도 operation ID를 발급한다([OperationId](../00-foundation/02-glossary.ko.md)).
+  `completion`(빈 `JoinCompletionRequested`)이 있으면 target은 recovery 뒤 `onJoinCompleted` callback을 실행하고, 없으면 실행하지 않는다
+  (예: Spot leave 뒤 내부 Entry 재입장). target은 callback 여부를 operation ID 유무로 추론하지 않는다(2026-12-11 PM 결정, #66).
 - **한도는 이 절 하나가 소유한다.** participant 하나의 application state(capture 결과)는 64 MiB 이하, relocation envelope(stream bytes 전체)는 256 MiB 이하다. 네 언어가 같은 값을 쓴다.
   source는 capture에서 거부하고 relocation 결과는 `Blocked/StateIncompatible`이다([Host relocation 흐름 §13](../05-location-relocation/05-host-relocation-flow.ko.md#13-relocate-완료와-실패)).
   target은 header나 선언된 전체 길이를 읽는 즉시 `ProtocolError`로 거부하며 source의 결과는 `Blocked/RelocationFailed`다.
