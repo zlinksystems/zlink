@@ -140,10 +140,7 @@ void check_instance_shapes ()
              "nonempty Instance Spot metadata changed");
     reject (record, 1, std::nullopt, "payload-descriptor-frame");
     record.mutable_instance_spot ()->mutable_metadata ()->clear_items ();
-    protocol::validate_service_record (record, 2, 2);
-    const auto normalized = protocol::read_instance_spot_service_record (record);
-    require (!normalized.metadata && !normalized.activation.has_metadata,
-             "received zero-entry Instance Spot metadata must become absent");
+    reject (record, 2, 2, "metadata-entry-total");
 }
 } // namespace
 
