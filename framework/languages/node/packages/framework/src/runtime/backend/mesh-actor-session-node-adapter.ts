@@ -9,15 +9,16 @@ export function meshActorSessionNodeAdapter(
 ): ZLinkBackendActorSessionNode {
   return {
     sendActorBoundSession(actor, expectedBindingGeneration, parts, flags, unreliableChannel) {
-      return node
-        .sendActorBoundSession(
-          actor,
-          expectedBindingGeneration,
-          parts as never,
-          flags,
-          unreliableChannel
-        )
-        .then((result) => classifySubmitResult(result, 'Actor bound-session send'));
+      const submission = node.sendActorBoundSession(
+        actor,
+        expectedBindingGeneration,
+        parts as never,
+        flags,
+        unreliableChannel
+      );
+      return Promise.resolve(submission).then((result) =>
+        classifySubmitResult(result, 'Actor bound-session send')
+      );
     },
     async closeActorBoundSession(actor, expectedBindingGeneration, timeoutMs, signal) {
       if (completions === undefined) {
