@@ -54,18 +54,18 @@ public sealed partial class RelocationRuntimeTests
         Assert.Throws<InvalidDataException>(() =>
             stage.ValidateBoundary(cutover with { BoundaryRecordCount = 2 })
         );
-        var changed = CreateMinimalCanonicalFrozenRecord("q");
+        var changed = new ZLinkServiceWireCodec.FrozenRecord(CreateMinimalCanonicalFrozenRecord("q"));
         Assert.Throws<InvalidDataException>(() =>
             stage.ValidateBoundary(
                 cutover with
                 {
                     BoundaryChecksumCrc32c = ZLinkRelocationBoundaryBatch.ComputeChecksum([
-                        changed,
+                        changed.Encoded,
                     ]),
                 }
             )
         );
-        Assert.Equal(frozenRecord, Assert.Single(stage.SnapshotHeldRecords()).Payload.ToArray());
+        Assert.Equal(data.FrozenRecord.Encoded.ToArray(), Assert.Single(stage.SnapshotHeldRecords()).Payload.ToArray());
     }
 
     [Theory]
