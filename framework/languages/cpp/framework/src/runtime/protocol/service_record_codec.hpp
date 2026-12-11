@@ -24,12 +24,6 @@ void validate_service_record (const service::v1::ServiceRecord &record, std::siz
 zlink::message_t encode_service_record_frame (const service::v1::ServiceRecord &record,
                                                std::optional<std::size_t> payload_bytes);
 
-zlink::message_t encode_route_mesh_spot (const spot_message_header_t &route,
-                                         const application_payload_t &application,
-                                         std::size_t payload_bytes);
-zlink::message_t encode_route_mesh_actor (const actor_message_header_t &route,
-                                          const application_payload_t &application,
-                                          std::size_t payload_bytes);
 spot_message_header_t read_route_mesh_spot (const service::v1::ServiceRecord &record);
 actor_message_header_t read_route_mesh_actor (const service::v1::ServiceRecord &record);
 
@@ -46,9 +40,6 @@ std::pair<actor_join_reply_tail_t, std::optional<application_payload_t>>
 decode_actor_join_service_reply (std::uint64_t correlation,
                                  std::vector<zlink::message_t> frames);
 
-zlink::message_t encode_bound_session_service_send (
-  const bound_session_send_t &send, const application_payload_t &application,
-  std::size_t payload_bytes);
 bound_session_send_t read_bound_session_send (const service::v1::BoundSessionSend &record);
 bound_session_replaced_t read_bound_session_replaced (const service::v1::BoundSessionReplaced &record);
 

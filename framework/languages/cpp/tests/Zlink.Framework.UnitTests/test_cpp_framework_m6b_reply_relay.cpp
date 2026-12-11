@@ -234,11 +234,9 @@ void verify_relocated_source_reply_failure_keeps_terminal_record ()
     const auto unreachable_source = bytes ("unreachable-source");
     assert (target.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
       "actor:relocated-reply-actor", mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {protocol::encode_actor_message_header (protocol::command::actorRequest, std::nullopt,
-                                                actor_fence, operation, 99),
-         protocol::encode_application_payload (
-           {"ActorPacket", "application/json", bytes ("request")})}),
+      zlink::framework::test::stateful_route_frames (
+        protocol::actor_message_header_t{operation, 0, 99, {}, actor_fence},
+        {"ActorPacket", "application/json", bytes ("request")}),
       unreachable_source, 99, 1, std::make_pair (operation.high, operation.low))));
     assert (
       zlink::framework::test::ingest_stateful_mailbox_record (objects, target, dispatch, actor)

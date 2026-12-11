@@ -377,7 +377,7 @@ TEST (NativeIntake, LocalSourceRejectionSettlesOnlyOwnedOriginal)
     auto host = fixture.host;
     auto actor = host->create_actor (actor_type, actor_id);
     auto wire = fixture.actor_record (1);
-    auto parts = rt::protocol::decode_application_parts (std::move (wire.body_parts ().back ()));
+    auto parts = rt::protocol::decode_service_multipart (std::move (wire.body_parts ().back ()));
     rt::host::pending_operation_t operation;
     ASSERT_EQ (
       actor.request_to (actor.ref (), parts, operation, zlink::send_flags_t::none, wait_budget)

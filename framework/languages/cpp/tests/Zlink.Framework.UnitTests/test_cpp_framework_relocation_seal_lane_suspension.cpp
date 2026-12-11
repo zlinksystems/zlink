@@ -150,10 +150,9 @@ TEST (FrameworkRelocationSealContract, raw_dispatch_waits_for_state_lane_outside
             const protocol::actor_route_fence_t route{object.key, 1, {1}, 1, 1, 3};
             auto record = mesh::service_mailbox_record_t::from_parts (
               {}, mesh::service_mailbox_domain_t::application,
-              detail::backend::materialize_binding_parts (
-                {protocol::encode_actor_message_header (protocol::command::actorSend, std::nullopt,
-                                                        route, {1, 1}),
-                 protocol::encode_application_payload ({"Probe", "application/json", {'{', '}'}})}),
+              zlink::framework::test::stateful_route_frames (
+                protocol::actor_message_header_t{{1, 1}, 0, std::nullopt, {}, route},
+                {"Probe", "application/json", {'{', '}'}}),
               {2}, std::nullopt, 1);
             slot = zlink::framework::test::publish_stateful_claim (host->transport (), object,
                                                                    std::move (record));
