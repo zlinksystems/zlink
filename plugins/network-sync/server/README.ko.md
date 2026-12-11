@@ -5,12 +5,12 @@
 
 ## 사용
 
-- 매치 Spot은 `NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>`를 상속하고 `OnActorJoinAsync`, `Step(in NetworkSyncStep)`, `Capture()`를 재정의합니다(`Capture()` 대신 `INetworkSyncInterest<TState>`를 구현해도 됩니다). `Options`를 재정의해 `NetworkSyncOptions`(틱·스냅샷 속도, `InputHold`, 늦은 행동·되감기 실패 정책, 코덱)를 정합니다. Framework 생명주기 이름(`Configure`, `OnInitializeAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync`)은 protected virtual이며 기반 클래스의 처리 뒤에 불립니다. SpotWide 실행 방식과 재배치 끄기로 등록합니다.
-- `Options.Codec`은 대소문자를 구분하지 않고 `application/json`(기본값), `application/x-protobuf`, `application/x-msgpack`을 받습니다. 입력, 행동, 상태, 델타에는 생성된 Protobuf 메시지 타입이나 MessagePack으로 직렬화할 수 있는 타입을 사용합니다. client도 같은 코덱으로 설정합니다. 매치 패킷은 [Network Sync wire 규약](../protocol/README.ko.md)을 따릅니다.
-- **Session dispatch는 반드시 `NetworkSyncSession.TryRelayAsync`를 거쳐야 합니다.** 입력 바이트 한도는 typed Spot handler가 원본 바이트를 받지 못하므로 Session 입구에서 원본 payload 길이로만 검사합니다. 이 호출 없이 Actor로 넘긴 입력은 크기 검사를 건너뜁니다.
-- 수신자마다 진행 중인 send admission 하나와 아직 보내지 않은 최신 스냅샷 하나만 보관합니다. 틱은 admission을 기다리지 않으므로 느린 client가 Spot을 막지 않습니다.
-- 시뮬레이션(`Step`·`Capture`)이 예외를 던지면 timer를 멈추고 Spot을 닫습니다.
-- Spot이 `INetworkSyncDeltaEncoder<TState, TDelta>`를 구현하면 client가 `last_snapshot_tick`으로 확인한 스냅샷을 기준으로 델타를 보냅니다. 첫 스냅샷, 기준이 없거나 모르는 경우, 새 epoch, 전체 상태보다 작지 않은 델타는 전체 상태로 보냅니다.
+- Spot은 SpotWide 실행 방식으로 등록하고 재배치를 끈다. 호스트 설정에서 `options.Codecs.Use(new NetworkSyncWireCodec())`를 한 번 호출한다.
+- `NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>`를 상속하고 `OnActorJoinAsync`, `Step(in NetworkSyncStep)`, `CaptureObjects(writer)`를 구현한다. 스냅샷 기회마다 존재하는 모든 객체를 `writer.Put(id, value)`로 넣는다. 다음 기회에 빠진 ID는 삭제한다. 캡처한 값은 불변 값으로 취급한다.
+- 수신자별 가시성과 배율을 정하려면 `INetworkSyncInterest<TObject>.Select`를 구현한다. `Options`로 틱 속도, 스냅샷 속도, 조각 예산, 입력 유지, 행동 정책 및 게임 값의 코덱을 지정한다. 코덱은 JSON, Protobuf, MessagePack을 지원한다.
+- session 패킷은 `NetworkSyncSession.TryRelayAsync`로 전달한다. 이 메서드는 typed Actor dispatch 전에 원본 입력의 크기를 검사한다.
+- 객체 선택기는 새로 보이는 객체와 누적 우선순위에 따라 수신자별 조각 예산을 쓴다. 초기 상태와 삭제는 신뢰 Send로 보낸다. 비신뢰 조각의 크기는 Core의 거부 결과에 따라 줄인다.
+- 시뮬레이션, 캡처 또는 관심 영역 선택에서 예외가 발생하면 틱 처리를 멈추고 Spot을 닫는다.
 
 ### 행동 보기 시각 되감기
 
@@ -36,7 +36,7 @@ public override void Step(in NetworkSyncStep<Input, Action> step)
 
 ## Metrics
 
-서버 plugin은 plugin 어셈블리 버전을 사용하는 `zlink.network_sync` Meter를 소유합니다. `zlink.network_sync.actions.late_dropped` counter는 단위 `{action}`이며, target tick보다 늦게 도착해 `LateActionPolicy.Drop`으로 버린 일회성 행동 수를 셉니다. tag는 없습니다. `MeterListener` 또는 OpenTelemetry `AddMeter("zlink.network_sync")`로 구독할 수 있습니다.
+서버 plugin은 plugin 어셈블리 버전을 사용하는 `zlink.network_sync` Meter를 소유합니다. `zlink.network_sync.actions.late_dropped` counter는 단위 `{action}`이며, target tick보다 늦게 도착해 `LateActionPolicy.Drop`으로 버린 일회성 행동 수를 셉니다. `zlink.network_sync.objects.too_large` counter는 Core가 단일 객체의 비신뢰 조각 크기를 거부해 신뢰 Send로 돌린 객체 수를 셉니다. 두 counter에는 tag가 없습니다. `MeterListener` 또는 OpenTelemetry `AddMeter("zlink.network_sync")`로 구독할 수 있습니다.
 
 ## 검증
 

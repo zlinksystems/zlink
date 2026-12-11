@@ -72,6 +72,11 @@ class TemplateBindingTests(unittest.TestCase):
         lines = [f'ZLINK_TEMPLATE_FRAMEWORK_VERSION={framework}']
         if binding:
             lines.append(f'ZLINK_TEMPLATE_BINDING_VERSION={binding}')
+        if language == 'dotnet':
+            lines.extend((
+                'ZLINK_TEMPLATE_NETWORK_SYNC_VERSION=0.36.0',
+                'ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION=1.30.1',
+            ))
         write(self.root / f'framework/languages/{language}/templates/TEMPLATE_VERSIONS', '\n'.join(lines) + '\n')
 
     def run_main(self):

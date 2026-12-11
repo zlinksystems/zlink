@@ -1476,11 +1476,10 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         TimeProvider clock
     ) =>
         _lane.RunAsync<TimeSpan?>(() =>
-            _ownerToken != owner || _ownerAdmissionDeadline is not { } deadline
-                ? null
-                : ReferenceEquals(clock, _time)
-                    ? clock.GetElapsedTime(0, deadline.LeaseOperationStartedAt) + deadline.Lifetime
-                    : clock.GetElapsedTime(0) + Remaining(deadline)
+            _ownerToken != owner || _ownerAdmissionDeadline is not { } deadline ? null
+            : ReferenceEquals(clock, _time)
+                ? clock.GetElapsedTime(0, deadline.LeaseOperationStartedAt) + deadline.Lifetime
+            : clock.GetElapsedTime(0) + Remaining(deadline)
         );
 
     private TimeSpan? OwnerAdmissionRemaining() =>

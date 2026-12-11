@@ -212,7 +212,7 @@ sequenceDiagram
     Note over Src,Tgt: Submit and completion §5 defines request resubmission
 ```
 
-- **`send` provides one async submit.** The one-way completion boundary and terminator kinds are
+- **`send` terminates with the async submit and the synchronous blocking terminator.** The one-way completion boundary and terminator kinds are
   defined by [Submit and completion §4](../01-execution/01-submit-and-completion.en.md#4-one-way-submit--the-admission-boundary).
 - **If the queue is temporarily full, a send waits until capacity recovers.** There is no time
   limit and no caller cancellation; wait termination is defined by
@@ -220,12 +220,10 @@ sequenceDiagram
   through the standard logger/telemetry provider configured by the application
   and through monitoring. The framework provides no dedicated runtime error
   sink.
-- **Global Spot/Actor send also uses the same async terminator.** The source
+- **Global Spot/Actor send also uses the same terminators (the async submit and the synchronous blocking terminator).** The source
   resolves the current Ready authority. The completion boundary is defined by
   [Submit and completion §4](../01-execution/01-submit-and-completion.en.md#4-one-way-submit--the-admission-boundary). A cache hit also keeps the same public meaning, so it
-  neither provides a synchronous submit depending on cache state, nor requires
-  the caller to supply an owner node and generation. The completion boundary is defined by
-  [Submit and completion §4](../01-execution/01-submit-and-completion.en.md#4-one-way-submit--the-admission-boundary).
+  has no other terminator or immediate-completion path depending on cache state, and doesn't require the caller to supply an owner node and generation.
 - **A message call doesn't create a Missing object's creation intent by
   default.** Only when Instance intent is specified on a Spot-specific fluent
   call, and no Instance Spot is running, is a new Spot created and prepared to
@@ -319,8 +317,9 @@ and matching are defined by
 [Channel messaging §7](../02-channel-transport/02-channel-messaging.en.md#7-the-boundary-with-classic-fanout-reserved-liveness-beacon-topic). The publisher doesn't store an event before connection or during a
 disconnection, and doesn't replay it after reconnecting.
 
-- **The publisher call provides only a single async terminator that waits for
-  local admission up to the publisher socket's send timeout.** Even with 0
+- **The publisher call waits for local admission up to the publisher socket's send timeout.** Like other
+  one-way calls, its terminators are the async terminator and the synchronous blocking terminator
+  ([Submit and completion §4](../01-execution/01-submit-and-completion.en.md#4-one-way-submit--the-admission-boundary)). Even with 0
   subscribers, it completes normally with no return value once the local
   publisher queue accepts the event. This completion doesn't mean subscriber
   receipt or handler completion.

@@ -317,9 +317,8 @@ class socket_base_t : public own_t,
                                     uint64_t connection_id_ = 0);
     int get_events_internal (int events_,
                              uint32_t *out_,
-                             bool consume_primary_signaler_ = true,
-                             bool transport_output_ = false,
-                             bool drain_primary_signaler_ = false);
+                             bool primary_poller_drain_ = false,
+                             bool transport_output_ = false);
     void set_all_pipes_nodelay ();
     int bind (const char *endpoint_uri_);
     int connect (const char *endpoint_uri_);
@@ -438,6 +437,8 @@ class socket_base_t : public own_t,
       uint64_t transport_pair_generation_) const;
     int test_process_commands_only ();
     uint32_t test_command_waiter_count ();
+    //  Publishes receive progress that enqueues no mailbox command.
+    void test_publish_receive_progress ();
     //  Reads the pipe's send-blocker causes without evaluating - and therefore
     //  without mutating - any of them.
     bool test_application_pipe_flow_probe (
@@ -897,8 +898,9 @@ class socket_base_t : public own_t,
 
     //  The default implementation assumes that send is not supported.
     virtual bool xhas_out ();
-    // Exact readiness used only by the DONTWAIT SEND fallback. Unrouted
-    // sockets pass NULL; ROUTER and STREAM override this for one logical RID.
+    // Exact readiness of one logical target, used by the DONTWAIT SEND fallback
+    // and by backpressure recovery of a raw reply. Unrouted sockets pass NULL;
+    // ROUTER and STREAM override this for one logical RID.
     virtual bool xsend_writable_target_ready (
       const zlink_routing_id_t *target_rid_or_null_);
     // Whether the logical target can ever become writable. A ROUTER/STREAM
@@ -1080,7 +1082,11 @@ class socket_base_t : public own_t,
     bool copy_last_recv_source_rid (zlink_routing_id_t *out_) const;
     const zlink_routing_id_t *last_recv_source_rid_view () const;
     socket_base_t *detach_monitor_socket (bool send_monitor_stopped_event_ = true);
-    void arm_send_recovery_after_backpressure ();
+    // Every submit that ends BACKPRESSURED arms recovery here. A ROUTER reply
+    // passes its source RID so readiness follows that RID's write credit;
+    // NULL checks the whole socket.
+    void arm_send_recovery_after_backpressure (
+      const zlink_routing_id_t *route_rid_or_null_ = NULL);
 
   protected:
     // The caller owns socket receive state through the lifecycle turn.
@@ -1123,7 +1129,7 @@ class socket_base_t : public own_t,
 
     int get_events_for_poller (int events_, uint32_t *out_,
                                bool transport_output_,
-                               bool consume_primary_signaler_);
+                               bool primary_poller_drain_);
     void notify_send_writable_completion ();
     void publish_send_writable_target (
       const zlink_routing_id_t *target_rid_or_null_,
@@ -1319,7 +1325,8 @@ class socket_base_t : public own_t,
                           bool force_if_command_pending_ = false,
                           const uint64_t *observed_command_wait_epoch_ = NULL,
                           bool primary_poller_drain_ = false,
-                          bool defer_to_async_executor_ = false);
+                          bool defer_to_async_executor_ = false,
+                          const uint64_t *observed_receive_epoch_ = NULL);
     enum submit_command_progress_mode_t
     {
         submit_command_progress_failed = -1,
@@ -1341,6 +1348,7 @@ class socket_base_t : public own_t,
     void finish_close_reap ();
     void materialize_pending_inprocs_before_reap ();
     void process_async_mailbox ();
+    int wait_blocking_receive (uint64_t observed_epoch_, int timeout_ms_);
     int wait_receive_progress (uint64_t observed_epoch_, int timeout_ms_);
     //  Stage 1 (plan 7.1): poll readiness consults this once per socket per
     //  zlink_poll(), so keep it inlineable instead of a cross-TU call.

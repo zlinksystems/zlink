@@ -71,12 +71,13 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
-import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
@@ -113,6 +114,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -715,97 +717,223 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @Test
-    void heartbeatContractConcurrentCreationConnectsBeforeFirstPacket() throws Exception {
+    void concurrentSessionAdmissionSharesOneSession() throws Exception {
+        assertConcurrentSessionAdmission(false);
+    }
+
+    @Test
+    void packetCanOwnConcurrentSessionAdmission() throws Exception {
+        assertConcurrentSessionAdmission(true);
+    }
+
+    private void assertConcurrentSessionAdmission(boolean packetFirst) throws Exception {
         FakeStream stream = new FakeStream();
-        CompletableFuture<Void> readyConstructing = new CompletableFuture<>();
-        CompletableFuture<Void> dataConstructing = new CompletableFuture<>();
-        CompletableFuture<Void> published = new CompletableFuture<>();
-        CompletableFuture<Void> releaseReady = new CompletableFuture<>();
-        AtomicReference<Thread> readyThread = new AtomicReference<>();
-        var lane =
-                new systems.zlink.framework.runtime.internal.execution.ZLinkStateLane(
-                        command -> {
-                            command.run();
-                            if (Thread.currentThread() == readyThread.get()
-                                    && TestSession.createdCount.get() == 2) {
-                                // Hold the creator after publication has released the state lane.
-                                releaseReady.join();
-                            }
-                        });
-        var sessions =
-                new java.util.HashMap<RoutingId, ZLinkStreamRuntime.SessionState>() {
+        var runtime = startDeterministic(stream, new AtomicLong());
+        TestSession.recordCreationCallbacks = true;
+        raceSessionAdmission(runtime, stream, packetFirst, () -> {});
+        var session = TestSession.created.getFirst();
+        assertSame(session, TestSession.connected.get(5, TimeUnit.SECONDS));
+        assertEquals(List.of("connected", "packet"), session.creationCallbacks);
+        assertEquals(List.of("initial"), session.packetNames);
+        assertEquals(1, runtime.sessionContextCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void concurrentSessionAdmissionSharesCreationFailure(boolean packetFirst) throws Exception {
+        var failure = new IllegalStateException("factory failure while admission is pending");
+        record Write(ZLinkStreamHeader header, byte[] body) {}
+        var writes = new CopyOnWriteArrayList<Write>();
+        FakeStream stream =
+                new FakeStream() {
                     @Override
-                    public ZLinkStreamRuntime.SessionState putIfAbsent(
-                            RoutingId key, ZLinkStreamRuntime.SessionState state) {
-                        ZLinkStreamRuntime.SessionState current = super.putIfAbsent(key, state);
-                        if (current == null && Thread.currentThread() == readyThread.get()) {
-                            published.complete(null);
-                            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                            int queuedTurns;
-                            do {
-                                queuedTurns = ZLinkStateLaneTestAccess.queuedTurnCount(lane);
-                                if (queuedTurns > 0) break;
-                                Thread.onSpinWait();
-                            } while (System.nanoTime() < deadline);
-                            assertTrue(
-                                    queuedTurns > 0,
-                                    "data registration must queue behind the published Session");
-                        }
-                        return current;
+                    public CompletionStage<Void> sendAsync(
+                            RoutingId routingId, ZLinkStreamHeader header, List<Message> parts) {
+                        writes.add(new Write(header, parts.getFirst().toByteArray()));
+                        return super.sendAsync(routingId, header, parts);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> replyAsync(
+                            RoutingId routingId, ZLinkStreamHeader header, List<Message> parts) {
+                        writes.add(new Write(header, parts.getFirst().toByteArray()));
+                        return super.replyAsync(routingId, header, parts);
                     }
                 };
-        ZLinkStreamRuntime runtime =
-                startDeterministic(
-                        stream,
-                        new java.util.concurrent.atomic.AtomicLong(),
-                        ignored -> {},
-                        lane,
-                        new java.util.HashMap<>(Map.of("stream", sessions)));
+        var runtime = startDeterministic(stream, new AtomicLong());
+        var logger = Logger.getLogger(ZLinkStreamRuntime.class.getName());
+        var failures = new CopyOnWriteArrayList<Throwable>();
+        var logs =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        if (record.getLevel() == Level.SEVERE
+                                && record.getMessage()
+                                        .startsWith("STREAM session creation failed")) {
+                            failures.add(record.getThrown());
+                        }
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        logger.addHandler(logs);
+        try {
+            raceSessionAdmission(
+                    runtime,
+                    stream,
+                    packetFirst,
+                    () -> {
+                        throw failure;
+                    },
+                    () -> {});
+            assertEquals(PEER_A, stream.disconnectedPeer.get(5, TimeUnit.SECONDS));
+            assertEquals(1, stream.disconnectCalls.get());
+            ZLinkTelemetryTestFence.awaitIdle();
+            assertEquals(List.of(failure), failures);
+            assertEquals(packetFirst ? 2 : 1, writes.size());
+            if (packetFirst) {
+                var reply = writes.getFirst();
+                assertEquals(ZLinkStreamMessageKind.ERROR, reply.header().kind());
+                assertEquals(Optional.of(17L), reply.header().requestSequence());
+                assertEquals(
+                        ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
+                        ZLinkStreamErrorPayload.decode(reply.body()).frameworkKind());
+            }
+            var close = writes.getLast();
+            assertEquals(ZLinkStreamMessageKind.CONTROL, close.header().kind());
+            assertEquals(ZLinkSessionClosingControl.NAME, close.header().packetName());
+            assertEquals(ZLinkSessionClosingControl.TRANSPORT_ERROR, close.body()[1]);
+            assertFalse(TestSession.connected.isDone());
+            assertTrue(TestSession.created.isEmpty());
+            assertEquals(0, runtime.sessionContextCount());
+        } finally {
+            logger.removeHandler(logs);
+        }
+    }
+
+    @Test
+    void disconnectDuringConcurrentSessionAdmissionDiscardsTheResult() throws Exception {
+        FakeStream stream = new FakeStream();
+        var runtime = startDeterministic(stream, new AtomicLong());
+        raceSessionAdmission(
+                runtime,
+                stream,
+                false,
+                () ->
+                        stream.errorHandler.handle(
+                                PEER_A, MonitorEventType.DISCONNECTED, 0, "closed"));
+        assertUnpublishedSession(runtime);
+    }
+
+    @Test
+    void drainDuringConcurrentSessionAdmissionDiscardsTheResult() throws Exception {
+        FakeStream stream = new FakeStream();
+        var runtime = startDeterministic(stream, new AtomicLong());
+        raceSessionAdmission(runtime, stream, false, runtime::beginDrain);
+        assertUnpublishedSession(runtime);
+    }
+
+    private static void assertUnpublishedSession(ZLinkStreamRuntime runtime) {
+        assertFalse(TestSession.connected.isDone());
+        assertEquals(1, TestSession.created.size());
+        assertTrue(TestSession.created.getFirst().packetNames.isEmpty());
+        assertEquals(0, runtime.sessionContextCount());
+    }
+
+    private void raceSessionAdmission(
+            ZLinkStreamRuntime runtime, FakeStream stream, boolean packetFirst, Runnable overlap)
+            throws Exception {
+        raceSessionAdmission(runtime, stream, packetFirst, () -> {}, overlap);
+    }
+
+    private void raceSessionAdmission(
+            ZLinkStreamRuntime runtime,
+            FakeStream stream,
+            boolean packetFirst,
+            Runnable finishFactory,
+            Runnable overlap)
+            throws Exception {
+        var factoryEntered = new CountDownLatch(1);
+        var releaseFactory = new CountDownLatch(1);
+        var factoryCalls = new AtomicInteger();
         TestSession.constructionHook =
                 () -> {
-                    if (Thread.currentThread() == readyThread.get()) {
-                        readyConstructing.complete(null);
-                        dataConstructing.join();
-                    } else {
-                        dataConstructing.complete(null);
-                        published.join();
+                    if (factoryCalls.incrementAndGet() == 1) {
+                        factoryEntered.countDown();
+                        try {
+                            assertTrue(releaseFactory.await(5, TimeUnit.SECONDS));
+                        } catch (InterruptedException failure) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(failure);
+                        }
                     }
+                    finishFactory.run();
                 };
-        TestSession.recordCreationCallbacks = true;
-        CompletableFuture<Void> ready =
-                CompletableFuture.runAsync(
+        var ready =
+                new FutureTask<Void>(
+                        () ->
+                                stream.errorHandler.handle(
+                                        PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready"),
+                        null);
+        var packet =
+                new FutureTask<Void>(
                         () -> {
-                            readyThread.set(Thread.currentThread());
-                            stream.errorHandler.handle(
-                                    PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+                            var header =
+                                    new ZLinkStreamHeader(
+                                            ZLinkStreamMessageKind.REQUEST,
+                                            ZLinkStreamCodec.JSON,
+                                            EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                                            Optional.of(17L),
+                                            "initial",
+                                            Map.of());
+                            try (var payload =
+                                    Message.from("{}".getBytes(StandardCharsets.UTF_8))) {
+                                runtime.dispatchToSession(
+                                                lastRegistration.streamNodes().getFirst(),
+                                                PEER_A,
+                                                header,
+                                                payload)
+                                        .toCompletableFuture()
+                                        .get(5, TimeUnit.SECONDS);
+                            }
+                            return null;
                         });
-        CompletableFuture<Void> data = null;
+        var first = packetFirst ? packet : ready;
+        var second = packetFirst ? ready : packet;
+        Thread.startVirtualThread(first);
+        Thread waiter = null;
         try {
-            readyConstructing.get(5, TimeUnit.SECONDS);
-            data =
-                    CompletableFuture.runAsync(
-                            () -> {
-                                try {
-                                    dispatchDeterministic(runtime, "initial", false);
-                                } catch (Exception failure) {
-                                    throw new CompletionException(failure);
-                                }
-                            });
-            published.get(5, TimeUnit.SECONDS);
-            data.get(5, TimeUnit.SECONDS);
-            TestSession session = TestSession.created.getFirst();
-            assertEquals(List.of("connected", "packet"), session.creationCallbacks);
-            assertEquals(List.of("initial"), session.packetNames);
-            assertEquals(2, TestSession.createdCount.get());
+            assertTrue(factoryEntered.await(5, TimeUnit.SECONDS));
+            waiter = Thread.startVirtualThread(second);
+            Thread ingress = waiter;
+            // Observe the second path reaching the factory on the old implementation or
+            // waiting for the first path's result on the fixed implementation.
+            awaitCondition(
+                    () -> factoryCalls.get() > 1 || waitsForSessionCreation(ingress),
+                    "the second path did not reach session creation");
+            overlap.run();
         } finally {
-            releaseReady.complete(null);
-            dataConstructing.complete(null);
-            published.complete(null);
-            ready.get(5, TimeUnit.SECONDS);
-            if (data != null) {
-                data.get(5, TimeUnit.SECONDS);
-            }
+            releaseFactory.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            if (waiter != null) second.get(5, TimeUnit.SECONDS);
         }
+        assertEquals(1, factoryCalls.get(), "factory calls for the same connection");
+    }
+
+    private static boolean waitsForSessionCreation(Thread ingress) {
+        if (ingress.getState() != Thread.State.WAITING) return false;
+        var stack = Arrays.asList(ingress.getStackTrace());
+        return stack.stream()
+                        .anyMatch(frame -> frame.getMethodName().equals("getOrCreateSessionState"))
+                && stack.stream()
+                        .noneMatch(
+                                frame ->
+                                        frame.getClassName()
+                                                .equals(ZLinkStateLane.class.getName()));
     }
 
     @Test
@@ -2932,6 +3060,261 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {1, 10, 100})
+    void boundPushDoesNotEnumerateActiveSessionOwners(int sessionCount) throws Exception {
+        var visits = new AtomicInteger();
+        var sessions =
+                new HashMap<RoutingId, ZLinkStreamRuntime.SessionState>() {
+                    @Override
+                    public java.util.Collection<ZLinkStreamRuntime.SessionState> values() {
+                        var values = super.values();
+                        return new java.util.AbstractCollection<>() {
+                            @Override
+                            public java.util.Iterator<ZLinkStreamRuntime.SessionState> iterator() {
+                                var iterator = values.iterator();
+                                return new java.util.Iterator<>() {
+                                    @Override
+                                    public boolean hasNext() {
+                                        return iterator.hasNext();
+                                    }
+
+                                    @Override
+                                    public ZLinkStreamRuntime.SessionState next() {
+                                        visits.incrementAndGet();
+                                        return iterator.next();
+                                    }
+                                };
+                            }
+
+                            @Override
+                            public int size() {
+                                return values.size();
+                            }
+                        };
+                    }
+                };
+        var delivered = new ArrayList<RoutingId>();
+        var stream =
+                new FakeStream() {
+                    @Override
+                    public CompletionStage<Void> sendBoundSessionPushAsync(
+                            RoutingId peer, int actorSlot, List<Message> parts) {
+                        delivered.add(peer);
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        var fixture =
+                startReplacement(
+                        stream,
+                        new ZLinkStateLane(),
+                        () -> true,
+                        ZLinkStreamRuntime::newReplyRetryExecutor,
+                        generation -> generation == 5,
+                        System::nanoTime,
+                        new HashMap<>(Map.of("stream", sessions)));
+        runtimes.add(fixture.runtime());
+        var first = awaitSession();
+        assertTrue(first.dispatchLatch.await(5, TimeUnit.SECONDS));
+        var actor =
+                fixture.actors()
+                        .getOrCreateLocalActor(REPLACEMENT_ACTOR, ZLinkActor.class)
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        var ref = fixture.actors().currentRef(actor);
+        first.context()
+                .actors()
+                .bind(new ActorRef(ref.actorId(), ref.generation(), MESH, ref.nodeRid()))
+                .toCompletableFuture()
+                .join();
+        for (int index = 1; index < sessionCount; index++) {
+            stream.errorHandler.handle(
+                    RoutingId.from("bound-push-peer-" + index),
+                    MonitorEventType.CONNECTION_READY,
+                    0,
+                    "ready");
+        }
+        assertEquals(sessionCount, sessions.size());
+        visits.set(0);
+
+        var source = RoutingId.from("actor-node");
+        var command =
+                new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                new ZLinkBackendActorRef(source, REPLACEMENT_ACTOR, 7), 2, 3, 4),
+                        1);
+        try (var part = Message.from("push")) {
+            var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
+            assertTrue(
+                    fixture.runtime()
+                            .handleBoundSessionSend(source, 2, command, payload)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+        }
+        assertEquals(List.of(PEER_A), delivered);
+        assertEquals(0, visits.get(), "command 36 should not visit the Session registry");
+    }
+
+    @Test
+    void boundPushFollowsCurrentBindingAcrossRebindRelocationAndRetirement() throws Exception {
+        var delivered = new ArrayList<RoutingId>();
+        var stream =
+                new FakeStream() {
+                    @Override
+                    public CompletionStage<Void> sendBoundSessionPushAsync(
+                            RoutingId peer, int actorSlot, List<Message> parts) {
+                        delivered.add(peer);
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        var fixture = startReplacement(stream);
+        var runtime = fixture.runtime();
+        runtimes.add(runtime);
+        var first = awaitSession();
+        assertTrue(first.dispatchLatch.await(5, TimeUnit.SECONDS));
+        var actor = bindLocalActor(fixture, first, REPLACEMENT_ACTOR);
+
+        stream.errorHandler.handle(PEER_B, MonitorEventType.CONNECTION_READY, 0, "ready");
+        awaitCondition(() -> TestSession.created.size() == 2);
+        var second = TestSession.created.getLast();
+        bindLocalActor(fixture, second, REPLACEMENT_ACTOR);
+
+        var staleSeal =
+                sessionSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(6, 1), actor, PEER_A, 1);
+        assertFalse(deliverBoundPush(runtime, staleSeal.actor(), 1));
+        assertThrows(CompletionException.class, () -> sealResult(runtime, actor, staleSeal));
+        assertTrue(deliverBoundPush(runtime, staleSeal.actor(), 2));
+
+        var seal =
+                sessionSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(6, 2), actor, PEER_B, 2);
+        assertEquals(
+                ServiceWirePilotCodec.SessionSealResult.SEALED, sealResult(runtime, actor, seal));
+        var route =
+                new ZLinkServiceM6BWireCodec.SessionRelocationRoute(
+                        seal.relocation(),
+                        seal.coordinator(),
+                        ZLinkServiceM6BWireCodec.RelocationRole.TARGET,
+                        new ZLinkServiceM6BWireCodec.ActorIdentity(
+                                actor.actorId(), actor.generation()),
+                        seal.session(),
+                        ZLinkServiceM6BWireCodec.SessionRelocationRouteAction.COMMIT,
+                        seal.actor().authorityOwnerGeneration(),
+                        seal.actor().authorityOwnerGeneration() + 1,
+                        seal.targetNodeRid(),
+                        seal.targetNodeGeneration(),
+                        12);
+        runtime.handleSessionRelocationRoute(
+                        route.targetNodeRid(),
+                        new ZLinkServiceM6BWireCodec().encodeSessionRelocationRoute(route))
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+        var movedRef =
+                new ZLinkBackendActorRef(seal.targetNodeRid(), actor.actorId(), actor.generation());
+        assertEquals(
+                movedRef.nodeRid(),
+                second.context().actors().find(actor.actorId()).orElseThrow().ref().nodeRid());
+        assertTrue(
+                deliverBoundPush(
+                        runtime,
+                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                movedRef,
+                                seal.targetNodeGeneration(),
+                                route.currentAuthorityOwnerGeneration(),
+                                12),
+                        2));
+        assertFalse(deliverBoundPush(runtime, seal.actor(), 1));
+
+        second.context()
+                .actors()
+                .find(actor.actorId())
+                .orElseThrow()
+                .notifyDisconnected()
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+        assertFalse(deliverBoundPush(runtime, seal.actor(), 2));
+        assertFalse(deliverBoundPush(runtime, seal.actor(), 1));
+        var absentSeal =
+                sessionSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(6, 3), actor, PEER_B, 2);
+        assertEquals(
+                ServiceWirePilotCodec.SessionSealResult.BINDING_ABSENT,
+                sealResult(runtime, actor, absentSeal));
+
+        var disconnectActor = bindLocalActor(fixture, second, "disconnected-push");
+        var disconnectSeal =
+                sessionSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(6, 4),
+                        disconnectActor,
+                        PEER_B,
+                        3);
+        assertTrue(deliverBoundPush(runtime, disconnectSeal.actor(), 3));
+        stream.errorHandler.handle(PEER_B, MonitorEventType.DISCONNECTED, 0, "closed");
+        assertFalse(deliverBoundPush(runtime, disconnectSeal.actor(), 3));
+        assertEquals(
+                ServiceWirePilotCodec.SessionSealResult.BINDING_ABSENT,
+                sealResult(runtime, disconnectActor, disconnectSeal));
+        assertEquals(List.of(PEER_B, PEER_B, PEER_B), delivered);
+    }
+
+    @Test
+    void boundPushDoesNotHoldStreamStateWhilePhysicalAdmissionIsPending() throws Exception {
+        var submitted = new CompletableFuture<RoutingId>();
+        var physicalAdmission = new CompletableFuture<Void>();
+        var stream =
+                new FakeStream() {
+                    @Override
+                    public CompletionStage<Void> sendBoundSessionPushAsync(
+                            RoutingId peer, int actorSlot, List<Message> parts) {
+                        submitted.complete(peer);
+                        return physicalAdmission;
+                    }
+                };
+        var fixture = startReplacement(stream);
+        var runtime = fixture.runtime();
+        runtimes.add(runtime);
+        var first = awaitSession();
+        assertTrue(first.dispatchLatch.await(5, TimeUnit.SECONDS));
+        var actor = bindLocalActor(fixture, first, REPLACEMENT_ACTOR);
+        var fence = new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, 3, 7, 11);
+        var command = new ZLinkServiceM6BWireCodec.BoundSessionSend(fence, 1);
+
+        try (var part = Message.from("push")) {
+            var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
+            var pending =
+                    runtime.handleBoundSessionSend(actor.nodeRid(), 3, command, payload)
+                            .toCompletableFuture();
+            assertEquals(PEER_A, submitted.get(5, TimeUnit.SECONDS));
+            assertFalse(pending.isDone());
+
+            stream.errorHandler.handle(PEER_A, MonitorEventType.DISCONNECTED, 0, "closed");
+            assertFalse(deliverBoundPush(runtime, fence, 1));
+            physicalAdmission.complete(null);
+            assertTrue(pending.get(5, TimeUnit.SECONDS));
+        } finally {
+            physicalAdmission.complete(null);
+        }
+    }
+
+    private static boolean deliverBoundPush(
+            ZLinkStreamRuntime runtime,
+            ZLinkServiceM6BWireCodec.ActorRouteFence actor,
+            long generation)
+            throws Exception {
+        try (var part = Message.from("push")) {
+            var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
+            return runtime.handleBoundSessionSend(
+                            actor.actor().nodeRid(),
+                            actor.targetNodeGeneration(),
+                            new ZLinkServiceM6BWireCodec.BoundSessionSend(actor, generation),
+                            payload)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+        }
+    }
+
     @Test
     void replacedSessionRejectsStaleCloseAndPreservesTheReplacementConnection() throws Exception {
         TestSession.replacementMode = ReplacementMode.PENDING;
@@ -3950,6 +4333,24 @@ final class ZLinkStreamRuntimeIngressTest {
             Supplier<ScheduledExecutorService> replyRetryExecutorFactory,
             java.util.function.LongPredicate acceptedLease,
             java.util.function.LongSupplier nanoTime) {
+        return startReplacement(
+                stream,
+                stateLane,
+                ownerAvailable,
+                replyRetryExecutorFactory,
+                acceptedLease,
+                nanoTime,
+                new HashMap<>());
+    }
+
+    private static ReplacementFixture startReplacement(
+            FakeStream stream,
+            ZLinkStateLane stateLane,
+            java.util.function.BooleanSupplier ownerAvailable,
+            Supplier<ScheduledExecutorService> replyRetryExecutorFactory,
+            java.util.function.LongPredicate acceptedLease,
+            java.util.function.LongSupplier nanoTime,
+            Map<String, Map<RoutingId, ZLinkStreamRuntime.SessionState>> sessions) {
         stream.enqueue(PEER_A, frame("initial", "{}"));
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.setSessionReplacementCallbackTimeout(Duration.ofMillis(100));
@@ -4043,6 +4444,7 @@ final class ZLinkStreamRuntimeIngressTest {
                                                             return thread;
                                                         }),
                                 stateLane,
+                                sessions,
                                 replyRetryExecutorFactory)
                         .start();
         return new ReplacementFixture(runtime, actors, requestedPeer, requestedGeneration);

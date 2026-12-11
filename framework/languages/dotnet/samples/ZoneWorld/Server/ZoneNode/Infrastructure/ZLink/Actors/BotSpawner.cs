@@ -66,6 +66,8 @@ internal sealed class ZoneNodeBootstrap(
             // would never trigger a new placement decision.
             foreach (var zoneId in ZoneTopology.Zones)
             {
+                if (settings.TestZoneClaim is { Length: > 0 } testZone && zoneId != testZone)
+                    continue;
                 await EnsureZoneAsync(zoneId, cancellationToken);
                 if (!census.ZoneIds.SequenceEqual(claimed))
                     break;

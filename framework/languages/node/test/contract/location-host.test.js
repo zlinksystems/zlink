@@ -1161,7 +1161,9 @@ test('a Serving Fixed RID host republishes its descriptor after its own lease ge
 for (const storage of ['provider', 'in-memory']) {
   test(`a Fixed RID publication conflict moves the losing host to Error (${storage})`, async t => {
     let storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
-    const clock = fixedRidHostClock(t);
+    let monotonicMs = performance.now();
+    t.mock.method(performance, 'now', () => monotonicMs);
+    const clock = { advance(milliseconds) { monotonicMs += milliseconds; } };
     const provider =
       storage === 'provider'
         ? new framework.ZLinkInMemoryProviderLocationStore(() => new Date(storeNow))

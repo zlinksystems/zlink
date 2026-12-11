@@ -44,7 +44,13 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
     uint64_t begin_command_wait_observation ();
     void end_command_wait_observation ();
     int wait_for_command_signal (
-      int timeout_, const uint64_t *observed_epoch_ = NULL);
+      int timeout_,
+      const uint64_t *observed_epoch_ = NULL,
+      const std::atomic<uint64_t> *receive_epoch_ = NULL,
+      uint64_t observed_receive_epoch_ = 0);
+    //  Wakes a registered command waiter after the receive progress epoch
+    //  advanced without a mailbox command. Lock-free when nobody sleeps.
+    void wake_command_waiters_for_receive_progress ();
     //  Returns true once for a command batch that woke an inactive receiver.
     //  Callers use this only as a fast-path hint; recv() remains authoritative.
     bool take_command_pending_hint ();
@@ -133,7 +139,9 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
     //  otherwise signal-free active-receiver edge.
     condition_variable_t _command_wait_cv;
     uint64_t _command_wait_epoch;
-    uint32_t _command_waiters;
+    //  Atomic so a receive-progress publisher can skip the mutex while no
+    //  command waiter is registered. Written only under _sync.
+    std::atomic<uint32_t> _command_waiters;
     uint32_t _command_wait_observers;
     bool _command_wait_signal_pending;
 

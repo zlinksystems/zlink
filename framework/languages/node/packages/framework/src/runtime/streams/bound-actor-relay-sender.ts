@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import type { ZLinkMessage, ZLinkMessageSerializer, ZLinkSessionActor } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
@@ -374,7 +375,7 @@ export class ZLinkBoundActorRelaySender {
           }
           if (detached === false) return;
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), timeoutMs);
+          const timer = scheduleDeadline(() => controller.abort(), timeoutMs);
           try {
             relocationDebug(
               'relay.remoteDisconnect.start',
@@ -420,7 +421,7 @@ export class ZLinkBoundActorRelaySender {
                 );
             }
           } finally {
-            clearTimeout(timer);
+            timer.cancel();
           }
         })
       );

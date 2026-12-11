@@ -567,7 +567,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         CancellationToken stopDeadline = default,
         (
             ZLinkActorSessionRegistry.SourceMembershipNotice Notice,
-            Func<ValueTask<Task<ZLinkActorSessionRegistry.SourceMembershipReceipt?>?>> ObserveReceipt,
+            Func<
+                ValueTask<Task<ZLinkActorSessionRegistry.SourceMembershipReceipt?>?>
+            > ObserveReceipt,
             Func<ValueTask<TimeSpan?>> OwnerAdmissionDeadline,
             TimeProvider Clock
         )? sourceMembership = null
@@ -591,7 +593,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             //  attempt are no longer cancelled, and the source lease bounds
             //  them (location runtime §6.1).
             var settleNow =
-                cancellationToken.IsCancellationRequested || clock.GetElapsedTime(0) >= restoreDeadline;
+                cancellationToken.IsCancellationRequested
+                || clock.GetElapsedTime(0) >= restoreDeadline;
             var token = settleNow ? stopDeadline : cancellationToken;
             ZLinkAuthorityReadResult? read = null;
             if (missingObservedAt is null)
@@ -614,7 +617,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     // Re-enter the existing settlement loop with its deadline reached.
                     continue;
                 }
-                catch (Exception error) when (ZLinkLocationStoreFailure.IsIndeterminate(error, token))
+                catch (Exception error)
+                    when (ZLinkLocationStoreFailure.IsIndeterminate(error, token))
                 {
                     // Indeterminate: keep every copy and read again.
                 }
@@ -714,9 +718,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     return new(ZLinkSourceSettlement.SourceLeaseExpired, null);
 
                 var leaseDeadline = await membership.OwnerAdmissionDeadline().ConfigureAwait(false);
-                var evidenceDeadline = leaseDeadline is { } lease && lease < restoreDeadline
-                    ? lease
-                    : restoreDeadline;
+                var evidenceDeadline =
+                    leaseDeadline is { } lease && lease < restoreDeadline ? lease : restoreDeadline;
                 var now = clock.GetElapsedTime(0);
                 // Sample the registry on its lane after sampling time, so an
                 // already-received notice cannot lose to the deadline check.

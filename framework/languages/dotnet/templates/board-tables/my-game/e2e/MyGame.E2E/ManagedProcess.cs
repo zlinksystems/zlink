@@ -133,15 +133,17 @@ internal sealed class ManagedProcess : IAsyncDisposable
 
     public Task CommandAsync(string command) => process.StandardInput.WriteLineAsync(command);
 
-    public ValueTask StopAsync() => outcome.CleanupAsync(StopCoreAsync);
+    public ValueTask StopAsync(CancellationToken ct = default) =>
+        outcome.CleanupAsync(() => StopCoreAsync(ct));
 
-    private async ValueTask StopCoreAsync()
+    private async ValueTask StopCoreAsync(CancellationToken ct)
     {
         if (stopped)
             return;
         if (!process.HasExited)
         {
-            using var deadline = new CancellationTokenSource(ShutdownDeadline);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(ShutdownDeadline);
             try
             {
                 await CommandAsync(NodeProtocol.Shutdown);

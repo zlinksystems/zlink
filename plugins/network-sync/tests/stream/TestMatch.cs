@@ -69,7 +69,7 @@ public class TestMatch(IZLinkSpotContext context, MatchSettings settings, ILogge
         }
     }
 
-    public override int Capture() => _actions;
+    public override void CaptureObjects(NetworkSyncObjectWriter<int> writer) => writer.Put(new(0), _actions);
 
     public sealed class BarrierHandler : IZLinkSpotActorSendHandler<TestMatch, TestPlayer, SpotBarrier>
     {
