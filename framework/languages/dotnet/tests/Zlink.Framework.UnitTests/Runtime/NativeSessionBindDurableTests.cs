@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Systems.Zlink.Framework.Runtime.Protocol;
@@ -841,24 +842,22 @@ public sealed partial class StatefulServiceRuntimeTests
     )
     {
         var request = CanonicalBindRequest(node.RoutingId, 7);
-        var encoded = ServiceWireCodec.EncodeBoundSessionBind38(
-            request,
-            ServiceWireCodec.DecodeContext.Empty
-        );
-        using var head = Message.From(encoded[0]);
+        var encoded = ZLinkServiceWireCodec.EncodeBoundSessionBind(request);
+        using var head = Message.From(encoded);
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 1, out var wire, out _));
         var handled = node.ProcessInfrastructureControl(
             source,
             23UL,
             sourceGeneration,
             replyToken,
             new[] { head },
-            encoded[0],
+            encoded,
             () =>
             {
                 beforeBind?.Invoke();
                 return reply;
             },
-            null!
+            null!, wire
         );
         Assert.True(handled);
     }
@@ -896,16 +895,14 @@ public sealed partial class StatefulServiceRuntimeTests
             return this;
         }
 
-        public void Submit() =>
-            Completed.TrySetResult(
-                ServiceWireCodec.DecodeReply20(
-                    _parts.Select(part => part.ToArray()).ToArray(),
-                    ServiceWireCodec.DecodeContext.Empty with
-                    {
-                        OriginalOperationKind = ServiceWireCodec.MeshOperationKind.StreamBind,
-                    }
-                )
-            );
+        public void Submit()
+        {
+            Assert.True(ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
+                Assert.Single(_parts).AsReadOnlySpan(), Pb.MeshOperationKind.StreamBind, out var reply
+            ));
+            Completed.TrySetResult(reply);
+        }
+
     }
 
     [Fact]

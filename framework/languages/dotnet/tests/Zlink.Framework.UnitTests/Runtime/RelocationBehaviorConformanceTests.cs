@@ -871,10 +871,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             )
         );
         using var head = Message.From(
-            ServiceWireCodec.EncodeBoundSessionBind38(
-                request,
-                ServiceWireCodec.DecodeContext.Empty
-            )[0]
+            ZLinkServiceWireCodec.EncodeBoundSessionBind(request)
         );
         var pending = peer.Request().Message(head).Timeout(TimeSpan.FromSeconds(2)).Async().Reply;
         await PumpAsync(pending, drainHello: true);
@@ -882,15 +879,15 @@ public sealed partial class RelocationBehaviorConformanceTests
         try
         {
             Assert.True(
-                ZLinkServiceWireCodec.TryDecodeReply(
+                ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
                     Assert.Single(reply).AsReadOnlyMemory().Span,
-                    out var terminal,
-                    out _
+                    Zlink.Framework.Runtime.Protocol.ServiceWireV1.MeshOperationKind.StreamBind,
+                    out var terminal
                 )
             );
             Assert.Equal(
                 (int)(staleActor ? RequestResult.InternalError : RequestResult.Ok),
-                terminal.TerminalResult
+                (int)terminal.TerminalResult
             );
             Assert.Equal(!staleActor, actorState.TryGetBoundSession(out var binding));
             if (!staleActor)

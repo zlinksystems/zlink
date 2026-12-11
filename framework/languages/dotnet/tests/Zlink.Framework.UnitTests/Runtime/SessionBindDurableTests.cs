@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -95,17 +97,10 @@ public sealed partial class EntrySpotActorDispatchTests
             attempts++;
             Assert.Equal(1, attempts);
             Assert.True(timeout > TimeSpan.Zero);
-            var frames =
-                Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.EncodeBoundSessionBind38(
-                    request,
-                    Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.DecodeContext.Empty
-                );
-            Assert.Equal(38, frames[0][3]);
-            var decoded =
-                Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.DecodeBoundSessionBind38(
-                    frames,
-                    Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.DecodeContext.Empty
-                );
+            var frame = ZLinkServiceWireCodec.EncodeBoundSessionBind(request);
+            Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(frame, 1, out var wire, out _));
+            Assert.Equal(Pb.ServiceRecord.CommandOneofCase.BoundSessionBind, wire.CommandCase);
+            var decoded = ZLinkServiceWireCodec.ProjectBoundSessionBind(wire.BoundSessionBind);
             Assert.Equal("actor-a", decoded.Actor.Actor.ActorId.Value);
             return rejected
                 ? ValueTask.FromException<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?>(

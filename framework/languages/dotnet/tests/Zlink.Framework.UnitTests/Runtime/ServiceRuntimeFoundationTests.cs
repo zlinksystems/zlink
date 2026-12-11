@@ -112,12 +112,10 @@ public sealed class ServiceRuntimeFoundationTests
 
         var encoded = ZLinkServiceWireCodec.EncodeMessageFollow(record);
 
-        Assert.Equal((byte)50, encoded[3]);
-        Assert.Equal((byte)1, encoded[5]);
-        Assert.Equal(
-            (uint)(encoded.Length - 10),
-            BinaryPrimitives.ReadUInt32BigEndian(encoded.AsSpan(6))
-        );
+        var parsed = Pb.ServiceRecord.Parser.ParseFrom(encoded);
+        Assert.Equal(Pb.ServiceRecord.CommandOneofCase.MessageFollow, parsed.CommandCase);
+        Assert.Equal(1U, parsed.MessageFollow.Route.HopCount);
+        Assert.Equal(encoded, parsed.ToByteArray());
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeMessageFollow(encoded, out var decoded, out var error)
         );
@@ -150,22 +148,15 @@ public sealed class ServiceRuntimeFoundationTests
             )
         );
 
-        var wrongVersion = encoded.ToArray();
-        wrongVersion[5] = 2;
-        Assert.False(
-            ZLinkServiceWireCodec.TryDecodeMessageFollow(
-                wrongVersion,
-                out _,
-                out var wrongVersionError
-            )
-        );
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.UnsupportedVersion, wrongVersionError);
+        var missingHop = Pb.ServiceRecord.Parser.ParseFrom(encoded);
+        missingHop.MessageFollow.Route.ClearHopCount();
+        Assert.False(ZLinkServiceWireCodec.TryDecodeMessageFollow(missingHop.ToByteArray(),
+            out _, out var fieldError));
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, fieldError);
 
         var trailing = encoded.Concat(new byte[] { 0 }).ToArray();
-        Assert.False(
-            ZLinkServiceWireCodec.TryDecodeMessageFollow(trailing, out _, out var trailingError)
-        );
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, trailingError);
+        Assert.False(ZLinkServiceWireCodec.TryDecodeMessageFollow(trailing, out _, out var trailingError));
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailingError);
 
         var volumeRecord = new ZLinkServiceWireCodec.MessageFollowRecord(
             route,
@@ -209,130 +200,10 @@ public sealed class ServiceRuntimeFoundationTests
             )
         );
 
-        var expected = new byte[]
-        {
-            90,
-            77,
-            1,
-            51,
-            0,
-            7,
-            97,
-            99,
-            116,
-            111,
-            114,
-            45,
-            97,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            1,
-            11,
-            97,
-            99,
-            116,
-            111,
-            114,
-            45,
-            111,
-            119,
-            110,
-            101,
-            114,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            2,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            3,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            4,
-            13,
-            115,
-            101,
-            115,
-            115,
-            105,
-            111,
-            110,
-            45,
-            111,
-            119,
-            110,
-            101,
-            114,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            5,
-            15,
-            115,
-            101,
-            115,
-            115,
-            105,
-            111,
-            110,
-            45,
-            114,
-            117,
-            110,
-            116,
-            105,
-            109,
-            101,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            6,
-            9,
-            115,
-            101,
-            115,
-            115,
-            105,
-            111,
-            110,
-            45,
-            97,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            7,
-        };
+        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/bound-session-replaced-v2.json");
+        using var fixture = JsonDocument.Parse(File.ReadAllText(path));
+        var expected = Convert.FromHexString(fixture.RootElement.GetProperty("canonical")[0]
+            .GetProperty("framesHex")[0].GetString()!);
 
         var encoded = ZLinkServiceWireCodec.EncodeBoundSessionReplaced(record);
         Assert.Equal(expected, encoded);
@@ -354,7 +225,7 @@ public sealed class ServiceRuntimeFoundationTests
                 out var trailingError
             )
         );
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.TrailingByte, trailingError);
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailingError);
     }
 
     [Fact]
