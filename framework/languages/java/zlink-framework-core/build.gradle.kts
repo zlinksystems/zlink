@@ -75,6 +75,7 @@ val zlinkWireDir = rootProject.extra["zlinkWireDir"] as File
 sourceSets {
     val main by getting {
         java.srcDir(File(zlinkWireDir, "generated/jvm"))
+        java.exclude("ServiceWireCodec.java", "ServiceWirePilotCodec.java")
         java.srcDir(File(zlinkWireDir, "generated/validators/java"))
         resources.srcDir(prepareUdpIssuerResources)
         proto {

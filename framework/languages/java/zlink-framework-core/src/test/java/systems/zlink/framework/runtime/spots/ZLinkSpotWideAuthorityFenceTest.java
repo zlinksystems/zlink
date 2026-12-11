@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -184,7 +185,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
                             @Override
                             public ZLinkTargetRelocationReplies prepareCompletions(
                                     ZLinkSpotRetireControl.StageRequest request,
-                                    List<byte[]> verifiedBatch,
+                                    List<WireRecord> verifiedBatch,
                                     java.util.function.Consumer<Runnable> resubmit) {
                                 throw new AssertionError("PREPARE alone cannot reserve replies");
                             }

@@ -10,6 +10,8 @@ import systems.zlink.framework.runtime.internal.binding.spot.ActorTransferPrepar
 import systems.zlink.framework.runtime.internal.binding.spot.ActorTransferToken;
 import systems.zlink.framework.runtime.internal.binding.spot.PrepareActorTransferResult;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
@@ -418,7 +420,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
             List<Message> parts,
             SendFlags flags);
 
-    default byte[] encodeLocalSessionActorAccepted(
+    default WireRecord encodeLocalSessionActorAccepted(
             ZLinkBackendActorRef actor,
             RoutingId sourceNodeRid,
             RoutingId sourceSessionRid,
@@ -428,7 +430,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
             String packetName,
             Map<String, String> metadata,
             byte[] payload) {
-        return new byte[0];
+        return null;
     }
 
     /**
@@ -626,7 +628,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                 RoutingId sourceNodeRid,
                 long sourceNodeGeneration,
                 ZLinkServiceM6BWireCodec.ActorMessage header,
-                byte[] acceptedJournalRecord,
+                WireRecord acceptedJournalRecord,
                 List<Message> parts,
                 String contentType,
                 Consumer<List<Message>> reply,
@@ -638,7 +640,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
         default boolean handleReadyInstanceSpot(
                 ZLinkInternalMeshNode.PeerAuthorityFence source,
                 ZLinkServiceM6BWireCodec.InstanceRouteFence route,
-                Supplier<byte[]> acceptedJournalRecord,
+                Supplier<WireRecord> acceptedJournalRecord,
                 Consumer<List<Message>> reply,
                 Consumer<Throwable> failure,
                 Runnable release,
@@ -651,7 +653,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                         sourceAuthority,
                 ZLinkServiceM6BWireCodec.InstanceSpotFollow follow,
                 byte[] metadata,
-                byte[] payload,
+                ZLinkServiceM6AWireCodec.ApplicationPayload payload,
                 Consumer<Throwable> failure) {
             return false;
         }
@@ -660,7 +662,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                 ZLinkInternalMeshNode.PeerAuthorityFence source,
                 ZLinkServiceM6BWireCodec.SpotMessage header,
                 byte[] metadata,
-                Supplier<byte[]> acceptedJournalRecord,
+                Supplier<WireRecord> acceptedJournalRecord,
                 int acceptedJournalRecordSizeHint,
                 List<Message> parts,
                 String contentType,
@@ -671,7 +673,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                 ZLinkInternalMeshNode.PeerAuthorityFence source,
                 ZLinkServiceM6BWireCodec.SpotMessage header,
                 byte[] metadata,
-                Supplier<byte[]> acceptedJournalRecord,
+                Supplier<WireRecord> acceptedJournalRecord,
                 int acceptedJournalRecordSizeHint,
                 List<Message> parts,
                 String contentType,
@@ -695,7 +697,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
         boolean handleActor(
                 ZLinkInternalMeshNode.PeerAuthorityFence source,
                 ZLinkServiceM6BWireCodec.ActorMessage header,
-                Supplier<byte[]> acceptedJournalRecord,
+                Supplier<WireRecord> acceptedJournalRecord,
                 List<Message> parts,
                 String contentType,
                 Consumer<List<Message>> reply,
@@ -704,7 +706,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
         default boolean handleActor(
                 ZLinkInternalMeshNode.PeerAuthorityFence source,
                 ZLinkServiceM6BWireCodec.ActorMessage header,
-                Supplier<byte[]> acceptedJournalRecord,
+                Supplier<WireRecord> acceptedJournalRecord,
                 List<Message> parts,
                 String contentType,
                 Consumer<List<Message>> reply,

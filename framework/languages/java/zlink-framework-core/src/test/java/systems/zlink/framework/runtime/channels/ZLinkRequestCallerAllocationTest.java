@@ -25,7 +25,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapt
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkOwnedMessageSerializer;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkMultipartPayloadTestAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceSendHeaderAllocationTest;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.testsupport.ChildJvm;
@@ -318,7 +318,7 @@ public final class ZLinkRequestCallerAllocationTest {
         CompletionStage<ZLinkBackendReceived> request(List<Message> parts) {
             mockRequests++;
             borrowedBody = parts.getLast();
-            retained = ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(parts);
+            retained = ZLinkMultipartPayloadTestAccess.encodeMultipartPayload(parts);
             bindingReply =
                     terminal == Terminal.TIMEOUT
                             ? CompletableFuture.failedFuture(
@@ -341,7 +341,7 @@ public final class ZLinkRequestCallerAllocationTest {
                     Optional.empty(),
                     Optional.empty(),
                     new byte[0],
-                    new byte[0],
+                    null,
                     List.of(Message.from(replyBody)),
                     null,
                     () -> replyReleases++,

@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -97,7 +98,7 @@ final class ZLinkRelocationSettlementFixture {
         final java.util.concurrent.BlockingQueue<Runnable> management =
                 new java.util.concurrent.LinkedBlockingQueue<>();
         final AtomicBoolean dropCutover = new AtomicBoolean();
-        final AtomicReference<java.util.function.Predicate<byte[]>> dropData =
+        final AtomicReference<java.util.function.Predicate<WireRecord>> dropData =
                 new AtomicReference<>(record -> false);
         final List<List<byte[]>> data = new CopyOnWriteArrayList<>();
         final AtomicReference<byte[]> cutover = new AtomicReference<>();
@@ -469,8 +470,8 @@ final class ZLinkRelocationSettlementFixture {
             return runtime;
         }
 
-        void relay(byte[]... records) {
-            for (byte[] record : records) {
+        void relay(WireRecord... records) {
+            for (WireRecord record : records) {
                 source.relay(targetRid, request.fence(), record, Duration.ofSeconds(2))
                         .toCompletableFuture()
                         .handle((ignored, failure) -> null)
@@ -478,7 +479,7 @@ final class ZLinkRelocationSettlementFixture {
             }
         }
 
-        void stageAndRelay(byte[]... records) {
+        void stageAndRelay(WireRecord... records) {
             stage();
             relay(records);
         }
@@ -610,9 +611,9 @@ final class ZLinkRelocationSettlementFixture {
                                                             == ServiceWireConstants
                                                                     .COMMAND_RELOCATION_DATA) {
                                                 data.add(frames);
-                                                byte[] record =
+                                                WireRecord record =
                                                         ZLinkCanonicalRelocationProtocolTest.decodeData(frames)
-                                                                .frozenRecord();
+                                                                .frozen();
                                                 if (dropData.get().test(record)) {
                                                     if (silentlyDrop.get())
                                                         yield CompletableFuture.completedFuture(
@@ -690,9 +691,9 @@ final class ZLinkRelocationSettlementFixture {
         final CompletableFuture<Void> abortedEvent = new CompletableFuture<>();
         final CompletableFuture<Void> publishedEvent = new CompletableFuture<>();
         CompletableFuture<Void> relayCompletion = CompletableFuture.completedFuture(null);
-        private final List<byte[]> relayed = new CopyOnWriteArrayList<>();
+        private final List<WireRecord> relayed = new CopyOnWriteArrayList<>();
 
-        List<byte[]> relayed() {
+        List<WireRecord> relayed() {
             return new ArrayList<>(relayed);
         }
 
@@ -704,15 +705,15 @@ final class ZLinkRelocationSettlementFixture {
 
         @Override
         public CompletionStage<Void> stageRelayedRecord(
-                ZLinkSpotRetireControl.StageRequest request, byte[] frozenRecord) {
-            relayed.add(frozenRecord.clone());
+                ZLinkSpotRetireControl.StageRequest request, WireRecord frozenRecord) {
+            relayed.add(frozenRecord);
             return relayCompletion;
         }
 
         @Override
         public ZLinkTargetRelocationReplies prepareCompletions(
                 ZLinkSpotRetireControl.StageRequest request,
-                List<byte[]> verifiedBatch,
+                List<WireRecord> verifiedBatch,
                 java.util.function.Consumer<Runnable> resubmit) {
             return ZLinkSpotRuntimeTestAccess.noAcceptedRelocationRequests(request, resubmit);
         }

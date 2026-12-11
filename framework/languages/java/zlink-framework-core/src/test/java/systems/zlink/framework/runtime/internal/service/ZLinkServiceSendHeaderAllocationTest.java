@@ -41,7 +41,7 @@ public final class ZLinkServiceSendHeaderAllocationTest {
         }
         for (int i = 0; i < 200; i++) {
             observed = ZLinkRouteMeshApplicationWire.node(null, null).toByteArray();
-            observed = ZLinkRouteMeshApplicationWire.channel("orders", null).toByteArray();
+            observed = ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null).toByteArray();
         }
         long control =
                 buffers(
@@ -59,7 +59,7 @@ public final class ZLinkServiceSendHeaderAllocationTest {
                 buffers(
                         () -> {
                             for (int i = 0; i < SENDS; i++)
-                                observed = ZLinkRouteMeshApplicationWire.channel("orders", null).toByteArray();
+                                observed = ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null).toByteArray();
                         });
         System.out.printf(
                 "sends=%d controlBuffers=%d nodeBuffers=%d channelBuffers=%d%n",
@@ -180,7 +180,7 @@ public final class ZLinkServiceSendHeaderAllocationTest {
             observed =
                     path.equals("node")
                             ? ZLinkRouteMeshApplicationWire.node(null, null).toByteArray()
-                            : ZLinkRouteMeshApplicationWire.channel("orders", null).toByteArray();
+                            : ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null).toByteArray();
         return new long[] {
             System.nanoTime() - time,
             bean.getCurrentThreadAllocatedBytes() - bytes,

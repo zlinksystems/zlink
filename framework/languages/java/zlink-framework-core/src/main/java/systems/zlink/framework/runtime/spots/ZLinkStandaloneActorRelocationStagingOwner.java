@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -188,7 +189,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     boolean acceptIngress(
             Staged staged,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
         return acceptIngress(staged, () -> acceptedJournalRecord, reply, failure, null);
@@ -196,7 +197,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     boolean acceptIngress(
             Staged staged,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
             CompletableFuture<Boolean> confirmation) {
@@ -235,7 +236,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                 });
     }
 
-    CompletionStage<Void> stageRelayedRecord(Staged staged, byte[] frozenRecord) {
+    CompletionStage<Void> stageRelayedRecord(Staged staged, WireRecord frozenRecord) {
         requireActive(staged);
         IllegalStateException closed =
                 inStateLane(
@@ -654,7 +655,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
             var left = initial.journal().get(index);
             var right = decoded.journal().get(index);
             if (left.sequence() != right.sequence()
-                    || !Arrays.equals(left.payload(), right.payload())) {
+                    || !Objects.equals(left.payload(), right.payload())) {
                 throw new IllegalArgumentException(
                         "authority-selected Actor journal changed its prefix");
             }
@@ -965,17 +966,12 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
     }
 
     private record PendingIngress(
-            byte[] record,
+            WireRecord record,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
             CompletableFuture<Boolean> confirmation) {
         private PendingIngress {
-            record = Objects.requireNonNull(record, "record").clone();
-        }
-
-        @Override
-        public byte[] record() {
-            return record.clone();
+            Objects.requireNonNull(record, "record");
         }
     }
 

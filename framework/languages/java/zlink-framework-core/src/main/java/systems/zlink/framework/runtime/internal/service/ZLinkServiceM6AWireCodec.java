@@ -28,11 +28,6 @@ public final class ZLinkServiceM6AWireCodec {
     public static final String BINARY_CONTENT_TYPE = "application/octet-stream";
     private static final int MAX_ENDPOINT_BYTES = 4096;
     private static final int APPLICATION_PREFIX_BYTES = 1 + Integer.BYTES;
-    private static final byte[] FRAMEWORK_MULTIPART_PROFILE_FIELDS =
-            applicationProfileFields(
-                    ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME,
-                    ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE);
-
     private static final WireStatuses<RequestTerminalResult> TERMINALS =
             new WireStatuses<>(Map.ofEntries(
                     Map.entry(RequestResult.OK.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_OK),
@@ -142,21 +137,37 @@ public final class ZLinkServiceM6AWireCodec {
         return FAILURES.read(value);
     }
 
-    private volatile java.util.Map<String, byte[]> channelNames = java.util.Map.of();
+    private volatile java.util.Map<String, ByteString> channelNames = java.util.Map.of();
 
     /** Prepares only the encoded names; topology remains the sole selection authority. */
     public void prepareChannelNames(java.util.Collection<String> names) {
         var previous = channelNames;
-        var prepared = new java.util.HashMap<String, byte[]>();
+        var prepared = new java.util.HashMap<String, ByteString>();
         for (String name : names) {
-            byte[] bytes = name == null ? null : previous.get(name);
-            prepared.put(name, bytes == null ? Writer.text8Bytes(name, "channelName") : bytes);
+            ByteString bytes = name == null ? null : previous.get(name);
+            prepared.put(name, bytes == null ? checkedChannelName(name) : bytes);
         }
         channelNames = java.util.Map.copyOf(prepared);
     }
 
     public boolean hasPreparedChannelName(String name) {
         return name != null && channelNames.containsKey(name);
+    }
+
+    public ByteString channelNameBytes(String name) {
+        ByteString prepared = name == null ? null : channelNames.get(name);
+        return prepared == null ? checkedChannelName(name) : prepared;
+    }
+
+    private static ByteString checkedChannelName(String name) {
+        if (name == null || name.isBlank() || name.indexOf('\0') >= 0) {
+            throw protocol("invalid channel name");
+        }
+        ByteString bytes = ByteString.copyFromUtf8(name);
+        if (bytes.size() > ServiceWireValidator.BOUNDS.shortTextBytes) {
+            throw protocol("channel name exceeds the generated size bound");
+        }
+        return bytes;
     }
 
     public byte[] encodeAdmission(int command, ZLinkServiceNodeDescriptor descriptor) {
@@ -307,6 +318,44 @@ public final class ZLinkServiceM6AWireCodec {
             return frozen;
         } catch (IOException invalid) {
             throw protocol("invalid relocation data: " + invalid.getMessage());
+        }
+    }
+
+    /** Owns the serialized DATA head shared by boundary accounting and retransmission. */
+    public static final class CanonicalRelocationPacket {
+        private final ServiceWireV1.ServiceRecord record;
+        private final byte[] payload;
+        private final byte[] dataHead;
+        private final ByteString frozenField;
+
+        public CanonicalRelocationPacket(ServiceWireV1.ServiceRecord record, byte[] payload) {
+            this.record = Objects.requireNonNull(record, "record");
+            this.payload = payload;
+            dataHead = record.hasRelocationData() ? encode() : null;
+            frozenField = dataHead == null
+                    ? ByteString.EMPTY : relocationFrozenField(ByteBuffer.wrap(dataHead));
+        }
+
+        public ServiceWireV1.ServiceRecord record() {
+            return record;
+        }
+
+        public byte[] payload() {
+            return payload;
+        }
+
+        public ByteString frozenField() {
+            return frozenField;
+        }
+
+        public List<byte[]> frames() {
+            var head = dataHead == null ? encode() : dataHead;
+            return payload == null ? List.of(head) : List.of(head, payload);
+        }
+
+        private byte[] encode() {
+            validateRecord(record, payload == null ? 1 : 2, payload == null ? -1 : payload.length);
+            return record.toByteArray();
         }
     }
 
@@ -502,41 +551,6 @@ public final class ZLinkServiceM6AWireCodec {
                 multipart.flip());
     }
 
-    /** Writes the complete application frame without an intermediate payload. */
-    public static byte[] encodeFrameworkMultipartFrame(List<Message> parts) {
-        int multipartSize = multipartSize(parts);
-        ByteBuffer frame = ByteBuffer.allocate(frameworkMultipartFrameSize(multipartSize));
-        writeFrameworkMultipartFrame(frame, parts, multipartSize);
-        return frame.array();
-    }
-
-    /** Allocates and writes the complete application frame in native storage. */
-    public static Message encodeFrameworkMultipartMessage(List<Message> parts) {
-        int multipartSize = multipartSize(parts);
-        Message frame = Message.allocate(frameworkMultipartFrameSize(multipartSize));
-        boolean encoded = false;
-        try {
-            writeFrameworkMultipartFrame(
-                    frame.mutableDataBuffer().order(ByteOrder.BIG_ENDIAN), parts, multipartSize);
-            encoded = true;
-            return frame;
-        } finally {
-            if (!encoded) {
-                frame.close();
-            }
-        }
-    }
-
-    private static int frameworkMultipartFrameSize(int multipartSize) {
-        return applicationFrameSize(FRAMEWORK_MULTIPART_PROFILE_FIELDS, multipartSize);
-    }
-
-    private static void writeFrameworkMultipartFrame(
-            ByteBuffer target, List<Message> parts, int multipartSize) {
-        writeApplicationFrameHeader(target, FRAMEWORK_MULTIPART_PROFILE_FIELDS, multipartSize);
-        writeMultipart(target, parts);
-    }
-
     private static int applicationFrameSize(byte[] profileFields, int payloadLength) {
         if (payloadLength < 0) {
             throw protocol("application payload length is invalid");
@@ -608,58 +622,6 @@ public final class ZLinkServiceM6AWireCodec {
                         Reader.view(payload.payloadForCodec()),
                         null)
                 .detachAll();
-    }
-
-    /** Borrows the frame for decoding; returned parts own their binding storage. */
-    public static List<Message> decodeFrameworkMultipartFrame(ByteBuffer frame) {
-        return decodeFrameworkMultipartFrameView(frame).detachAll();
-    }
-
-    /**
-     * Borrows one received frame and validates the multipart profile without copying its inner
-     * parts. The caller must keep the frame owner alive until the returned view is closed.
-     */
-    public static ZLinkFrameworkMultipartView decodeFrameworkMultipartFrameView(ByteBuffer frame) {
-        return decodeFrameworkMultipartFrameView(frame, null);
-    }
-
-    /**
-     * Takes ownership of one received frame, which the returned view closes; the parts are read
-     * from it in place. A malformed frame is closed before the protocol failure is thrown.
-     */
-    public static ZLinkFrameworkMultipartView decodeFrameworkMultipartFrameView(Message frame) {
-        try {
-            return decodeFrameworkMultipartFrameView(frame.dataBuffer(), frame);
-        } catch (RuntimeException | Error failure) {
-            frame.close();
-            throw failure;
-        }
-    }
-
-    private static ZLinkFrameworkMultipartView decodeFrameworkMultipartFrameView(
-            ByteBuffer frame, Message owner) {
-        ByteBuffer reader = Reader.view(frame);
-        if (Reader.u8(reader, "version") != 1) {
-            throw protocol("invalid application payload version");
-        }
-        if (Reader.u32(reader, "bodyLength") != reader.remaining()) {
-            throw protocol("application payload body length mismatch");
-        }
-        String packetName;
-        String contentType;
-        // The generated profile's two text8 fields are fixed bytes; compare them in place and
-        // decode text only for any other profile, which the view check then rejects.
-        if (Reader.skipIfEquals(reader, FRAMEWORK_MULTIPART_PROFILE_FIELDS)) {
-            packetName = ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME;
-            contentType = ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE;
-        } else {
-            packetName = Reader.text8(reader, "packetName");
-            contentType = Reader.text8(reader, "contentType");
-        }
-        if (Reader.intU32(reader, "payloadLength") != reader.remaining()) {
-            throw protocol("application payload length mismatch");
-        }
-        return decodeMultipartView(packetName, contentType, reader, owner);
     }
 
     private static ZLinkFrameworkMultipartView decodeMultipartView(
@@ -968,21 +930,6 @@ public final class ZLinkServiceM6AWireCodec {
                 throw protocol(field + " has invalid length");
             }
             return decodeText(bytes(input, length, field), field);
-        }
-
-        /** Consumes {@code expected} when the next bytes equal it; otherwise reads nothing. */
-        static boolean skipIfEquals(ByteBuffer input, byte[] expected) {
-            int start = input.position();
-            if (input.remaining() < expected.length) {
-                return false;
-            }
-            for (int index = 0; index < expected.length; index++) {
-                if (input.get(start + index) != expected[index]) {
-                    return false;
-                }
-            }
-            input.position(start + expected.length);
-            return true;
         }
 
         static byte[] bytes(ByteBuffer input, int length, String field) {

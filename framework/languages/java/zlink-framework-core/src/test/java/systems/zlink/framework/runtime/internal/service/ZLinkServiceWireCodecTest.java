@@ -57,6 +57,19 @@ final class ZLinkServiceWireCodecTest {
     }
 
     @Test
+    void decodedV2RoutingIdDoesNotAliasReceiveStorage() throws Exception {
+        var fixture = new ObjectMapper().readTree(Files.readString(
+                ZLinkWireFiles.golden("bound-session-close-v2.json")));
+        var raw = HexFormat.of().parseHex(
+                fixture.required("canonical").get(0).required("framesHex").get(0).asText());
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(raw));
+        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+        java.util.Arrays.fill(raw, (byte) 0);
+        assertArrayEquals(HexFormat.of().parseHex("00ff01"),
+                record.getBoundSessionClose().getSession().getSessionOwnerNodeRid().toByteArray());
+    }
+
+    @Test
     void legacyMagicAndFlagsFailProtobufParsing() {
         byte[] legacy = {0x5a, 0x4d, 1, 1, 0x10};
         assertThrows(ZLinkServiceWireException.class,

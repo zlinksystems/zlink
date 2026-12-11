@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -341,9 +342,9 @@ final class ZLinkTargetRelocationRepliesTest {
         var firstPutEntered = new CompletableFuture<Void>();
         var releaseFirstPut = new CompletableFuture<Void>();
         var resubmissions = new AtomicInteger();
-        List<byte[]> verified = List.of();
+        List<WireRecord> verified = List.of();
         if (requests == 2) {
-            byte[] concurrentRequest =
+            WireRecord concurrentRequest =
                     ZLinkAcceptedJournalTestRecords.spot(
                             "source", spotId, 43, "packet-3", Map.of(), new byte[] {3}, 3);
             endpoint.stageRelayedRecord(request, concurrentRequest).toCompletableFuture().join();

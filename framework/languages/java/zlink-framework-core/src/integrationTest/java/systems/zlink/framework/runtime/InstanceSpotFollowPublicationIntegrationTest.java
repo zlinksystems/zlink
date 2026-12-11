@@ -367,8 +367,7 @@ final class InstanceSpotFollowPublicationIntegrationTest extends InstanceSpotHos
                         live.authorityOwnerGeneration() + 1,
                         live.leaseGeneration());
         var follow =
-                new InstanceSpotFollow(
-                        0, cached.targetNodeGeneration(), SOURCE, null, 0, cached.spotFence());
+                new InstanceSpotFollow( cached.targetNodeGeneration(), SOURCE, null, 0, cached.spotFence());
         try (var envelope = probeHeader(flow, FollowProbe.class);
                 var body = Message.from("{}")) {
             await(

@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -30,14 +31,9 @@ final class ZLinkActorJoinPrewarmRegistry {
     }
 
     record ParkedMessage(
-            byte[] record, Consumer<List<Message>> reply, Consumer<Throwable> failure) {
+            WireRecord record, Consumer<List<Message>> reply, Consumer<Throwable> failure) {
         ParkedMessage {
-            record = Objects.requireNonNull(record, "record").clone();
-        }
-
-        @Override
-        public byte[] record() {
-            return record.clone();
+            Objects.requireNonNull(record, "record");
         }
     }
 

@@ -46,7 +46,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                         record.spotId(),
                         record.requestSequence(),
                         record.applicationMetadata(),
-                        new byte[0],
+                        null,
                         parts,
                         values -> {
                             try {
@@ -648,7 +648,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         }
         CompletionStage<Optional<LocalActorReply>> dispatched =
                 packet.handoffArrivalIndex() == null
-                        ? packet.acceptedJournalRecord().length == 0
+                        ? packet.acceptedJournalRecord() == null
                                 ? host.dispatchLocalSessionActor(
                                         packet.actorRef(),
                                         packet.header(),

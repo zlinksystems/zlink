@@ -3,8 +3,11 @@ package systems.zlink.framework.runtime.actors;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.google.protobuf.ByteString;
 
 import org.junit.jupiter.api.Test;
 
@@ -13,6 +16,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import zlink.framework.service.v1.ServiceWireV1;
@@ -98,6 +102,7 @@ final class ZLinkActorSpotRoutePacketsTest {
                 try {
                     assertEquals(0, decoded.replyRoute().sourceSessionRid().size());
                     assertEquals(41L, decoded.replyRoute().requestId());
+                    assertNull(decoded.acceptedJournalRecord());
                 } finally {
                     decoded.close();
                 }
@@ -111,7 +116,22 @@ final class ZLinkActorSpotRoutePacketsTest {
     void handoffActorPacketRoundTripsCanonicalAcceptedJournal() {
         ZLinkBackendActorRef actor =
                 new ZLinkBackendActorRef(RoutingId.from("target"), "actor-1", 9);
-        byte[] journal = new byte[] {4, 3, 2, 1};
+        var source = ServiceWireV1.FrozenSourceIdentity.Case1.newBuilder()
+                .setSourceNodeRid(ByteString.copyFromUtf8("source"))
+                .setSourceNodeGeneration(1).setSourceOwnerId("owner").setSourceOwnerLeaseGeneration(1);
+        var route = ServiceWireV1.ActorRouteFence.newBuilder()
+                .setActorId(actor.actorId()).setActorObjectGeneration(actor.generation())
+                .setTargetNodeRid(ByteString.copyFromUtf8("target")).setTargetNodeGeneration(1)
+                .setExpectedAuthorityOwnerGeneration(1).setExpectedOwnerLeaseGeneration(1);
+        var send = ServiceWireV1.FrozenRecordBody.Case9.newBuilder().setTargetActor(route)
+                .setPayloadDescriptor(ServiceWireV1.PayloadDescriptor.newBuilder()
+                        .setPacketName("DeferredSend").setContentType("application/octet-stream"));
+        var frozen = ServiceWireV1.FrozenRecord.newBuilder()
+                .setSource(ServiceWireV1.FrozenSourceIdentity.newBuilder().setCase1(source))
+                .setOperationId(ServiceWireV1.OperationId.newBuilder().setHigh(0).setLow(1))
+                .setBody(ServiceWireV1.FrozenRecordBody.newBuilder().setCase9(send))
+                .build();
+        byte[] journal = {4, 3, 2, 1};
         try (Message payload = Message.from("payload")) {
             List<Message> parts =
                     ZLinkActorSpotRoutePackets.createActorPacketParts(
@@ -120,13 +140,15 @@ final class ZLinkActorSpotRoutePacketsTest {
                             payload,
                             null,
                             17L,
-                            journal);
+                            new WireRecord(frozen, journal));
             try {
                 ZLinkActorSpotRoutePackets.ActorPacket decoded =
                         ZLinkActorSpotRoutePackets.decodeActorPacket(parts);
                 try {
                     assertEquals(17L, decoded.handoffArrivalIndex());
-                    assertArrayEquals(journal, decoded.acceptedJournalRecord());
+                    assertEquals("payload", decoded.payload().toUtf8String());
+                    assertEquals(frozen, decoded.acceptedJournalRecord().header());
+                    assertArrayEquals(journal, decoded.acceptedJournalRecord().payload());
                 } finally {
                     decoded.close();
                 }

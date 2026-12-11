@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -389,7 +390,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                     @Override
                                     public ZLinkTargetRelocationReplies prepareCompletions(
                                             ZLinkSpotRetireControl.StageRequest stage,
-                                            List<byte[]> verifiedBatch,
+                                            List<WireRecord> verifiedBatch,
                                             Consumer<Runnable> resubmit) {
                                         return endpoint.prepareCompletions(
                                                 stage, verifiedBatch, resubmit);
@@ -789,7 +790,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
             public CompletionStage<Void> relay(
                     RoutingId targetNodeRid,
                     ZLinkSpotRetireControl.Fence fence,
-                    byte[] frozenRecord,
+                    WireRecord frozenRecord,
                     Duration timeout) {
                 return CompletableFuture.completedFuture(null);
             }
@@ -851,7 +852,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                 List<systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn>
                         dispatches,
                 String laneId,
-                java.util.function.Supplier<byte[]> record,
+                java.util.function.Supplier<WireRecord> record,
                 long recordSizeHint,
                 java.util.function.Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission) {

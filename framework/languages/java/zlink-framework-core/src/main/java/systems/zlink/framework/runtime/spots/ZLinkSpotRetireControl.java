@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
@@ -316,14 +317,14 @@ final class ZLinkSpotRetireControl {
         }
 
         ZLinkTargetRelocationReplies prepareCompletions(
-                StageRequest request, List<byte[]> verifiedBatch, Consumer<Runnable> resubmit);
+                StageRequest request, List<WireRecord> verifiedBatch, Consumer<Runnable> resubmit);
 
         CompletionStage<Void> publish(
                 StageRequest request, ZLinkTargetRelocationReplies completions);
 
         /** Stages one command 31 frozen application record in arrival order. */
         default CompletionStage<Void> stageRelayedRecord(
-                StageRequest request, byte[] frozenRecord) {
+                StageRequest request, WireRecord frozenRecord) {
             return CompletableFuture.failedFuture(
                     new IllegalStateException("relocation data staging is unavailable"));
         }

@@ -206,13 +206,13 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
     private static ServiceWireV1.ServiceRecord spot(Long correlation, long high, long low, int hop,
             ZLinkServiceM6BWireCodec.SpotRouteFence route) {
         return ZLinkRouteMeshApplicationWire.spot(new ZLinkServiceM6BWireCodec.SpotMessage(
-                correlation != null, 0, correlation, high, low, hop, "source", route));
+                correlation != null, correlation, high, low, hop, "source", route));
     }
 
     private static ServiceWireV1.ServiceRecord actor(Long correlation, long high, long low, int hop,
             ZLinkServiceM6BWireCodec.ActorRouteFence route, ZLinkServiceM6BWireCodec.BoundSessionTail tail) {
         return ZLinkRouteMeshApplicationWire.actor(new ZLinkServiceM6BWireCodec.ActorMessage(
-                correlation != null, 0, correlation, high, low, hop, null, route, tail), null);
+                correlation != null, correlation, high, low, hop, null, route, tail), null);
     }
 
     private static ZLinkServiceM6BWireCodec.ActorRouteFence route() {

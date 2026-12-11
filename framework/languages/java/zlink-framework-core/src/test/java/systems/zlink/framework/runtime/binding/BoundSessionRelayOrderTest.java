@@ -270,7 +270,6 @@ final class BoundSessionRelayOrderTest {
         void send(long sequence, long generation) {
             var header = new ZLinkServiceM6BWireCodec.ActorMessage(
                     false,
-                    ServiceWireConstants.FLAG_BOUND_SESSION | ServiceWireConstants.FLAG_SOURCE_SPOT_ID,
                     null, 1, sequence, 0, null, route,
                     new ZLinkServiceM6BWireCodec.BoundSessionTail(session, generation, sequence));
             List<Message> frames;

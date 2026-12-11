@@ -46,7 +46,7 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
                                 "target-spot", 1, peerRid, peer.lifecycleGeneration(), 1, 1);
                 var stale =
                         new ZLinkServiceM6BWireCodec.SpotMessage(
-                                false, 0, null, "source-spot", target);
+                                false, null, "source-spot", target);
                 var parts = List.of(part);
                 assertFalse(
                         source.forwardRelocationSpot(

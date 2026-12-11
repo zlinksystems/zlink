@@ -645,7 +645,7 @@ final class ZLinkProviderCreationTerminalTest {
                     new ZLinkMeshNodeDescriptor(
                             "game",
                             RoutingId.from("target"),
-                            Long.MIN_VALUE,
+                            objectKind == ZLinkPlacementObjectKind.ACTOR ? Long.MIN_VALUE : 8,
                             1,
                             "tcp://127.0.0.1:7100",
                             Map.of(),

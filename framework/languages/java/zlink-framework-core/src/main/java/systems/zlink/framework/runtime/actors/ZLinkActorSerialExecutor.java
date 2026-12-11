@@ -4,6 +4,7 @@ import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.util.List;
 import java.util.Optional;
@@ -52,18 +53,18 @@ public final class ZLinkActorSerialExecutor {
     }
 
     public CompletionStage<Void> executeActor(
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> admission) {
-        return acceptedJournalRecord == null || acceptedJournalRecord.length == 0
+        return acceptedJournalRecord == null
                 ? executeActor(operation, admission)
                 : queue.enqueueRelocatable(
                         acceptedJournalRecord, operation, relocationRelease, admission);
     }
 
     public CompletionStage<Void> executeActorLazyRecord(
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,

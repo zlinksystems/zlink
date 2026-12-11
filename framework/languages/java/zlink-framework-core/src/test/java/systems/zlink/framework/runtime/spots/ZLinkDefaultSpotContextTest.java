@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1014,7 +1015,8 @@ final class ZLinkDefaultSpotContextTest {
             CompletableFuture<Void> activeStarted = new CompletableFuture<>();
             AtomicReference<ZLinkSerialExecutionQueue.ActiveTurnSealHandle> handle =
                     new AtomicReference<>();
-            byte[] acceptedRecord = new byte[] {7, 8, 9};
+            byte[] acceptedBytes = {7, 8, 9};
+            WireRecord acceptedRecord = ZLinkCanonicalRelocationProtocolTest.opaqueJournal(acceptedBytes);
 
             CompletionStage<Void> active =
                     context.enqueueActorDispatch(
@@ -1036,7 +1038,7 @@ final class ZLinkDefaultSpotContextTest {
                     context.enqueueActorDispatch(
                             "actor-a",
                             () -> acceptedRecord,
-                            acceptedRecord.length,
+                            acceptedRecord.size(),
                             () -> CompletableFuture.completedFuture(null),
                             () -> {},
                             null,
@@ -1050,7 +1052,7 @@ final class ZLinkDefaultSpotContextTest {
                             .join()
                             .orElseThrow();
             assertEquals(1, seal.captured().size());
-            assertArrayEquals(acceptedRecord, seal.captured().getFirst().payload());
+            assertArrayEquals(acceptedBytes, seal.captured().getFirst().payload().payload());
 
             assertTrue(queue.abortRelocation(seal).toCompletableFuture().join());
             activeRelease.complete(null);
@@ -1317,7 +1319,7 @@ final class ZLinkDefaultSpotContextTest {
         CompletionStage<Void> enqueueActorDispatch(
                 ZLinkActorDispatchTarget target,
                 String actorId,
-                Supplier<byte[]> acceptedJournalRecord,
+                Supplier<WireRecord> acceptedJournalRecord,
                 long acceptedJournalRecordSizeHint,
                 Supplier<CompletionStage<Void>> operation,
                 Runnable relocationRelease,

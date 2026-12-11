@@ -444,7 +444,6 @@ final class ZLinkTargetEarlyAdmissionTest {
                             source,
                             new ActorMessage(
                                     true,
-                                    0,
                                     (long) value,
                                     null,
                                     new ActorRouteFence(
@@ -472,7 +471,6 @@ final class ZLinkTargetEarlyAdmissionTest {
                             new PeerAuthorityFence(PEER, 21, "peer-owner", 31),
                             new SpotMessage(
                                     true,
-                                    0,
                                     (long) value,
                                     "source-spot",
                                     new SpotRouteFence(SPOT, 3, TARGET, 17, generation, 23)),

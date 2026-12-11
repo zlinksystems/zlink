@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
@@ -164,7 +165,7 @@ public final class ZLinkSpotRuntimeTestAccess {
             @Override
             public ZLinkTargetRelocationReplies prepareCompletions(
                     ZLinkSpotRetireControl.StageRequest request,
-                    List<byte[]> verifiedBatch,
+                    List<WireRecord> verifiedBatch,
                     Consumer<Runnable> resubmit) {
                 throw unexpectedTargetCall();
             }

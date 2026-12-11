@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -148,7 +149,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             .applicationVersion());
             assertEquals(1, prepared.stageRequest().fence().aggregateGeneration());
 
-            byte[] acceptedRecord =
+            WireRecord acceptedRecord =
                     ZLinkAcceptedJournalTestRecords.actor(
                             "actor-a", 51, "accepted-reply", Map.of(), new byte[] {7});
             var replyRoutes = runtime.relocationReplyRoutes;
@@ -188,8 +189,10 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                     (proxy, method, args) -> {
                                         if (method.getName().equals("relay")) {
                                             relays.incrementAndGet();
-                                            if (java.util.Arrays.equals(
-                                                    (byte[]) args[2], acceptedRecord)) {
+                                            WireRecord relayed = (WireRecord) args[2];
+                                            if (acceptedRecord.header().equals(relayed.header())
+                                                    && java.util.Arrays.equals(
+                                                            acceptedRecord.payload(), relayed.payload())) {
                                                 acceptedRelays.incrementAndGet();
                                             }
                                             return CompletableFuture.completedFuture(null);
@@ -481,7 +484,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
             List<CompletableFuture<Void>> accepted = new java.util.ArrayList<>();
             AtomicInteger released = new AtomicInteger();
             for (int index = 0; index < 1025; index++) {
-                byte[] suffixRecord =
+                WireRecord suffixRecord =
                         ZLinkAcceptedJournalTestRecords.actor(
                                 "actor-b",
                                 0,
@@ -500,7 +503,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                         null)
                                 .toCompletableFuture());
             }
-            byte[] lateRecord =
+            WireRecord lateRecord =
                     ZLinkAcceptedJournalTestRecords.actor(
                             "actor-b", 0, "post-freeze-late", Map.of(), new byte[] {10});
             AtomicBoolean lateReleased = new AtomicBoolean();
@@ -526,7 +529,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                     .get();
             assertTrue(prepared.pendingDrainWork().isEmpty());
 
-            byte[] stagedTargetRecord =
+            WireRecord stagedTargetRecord =
                     ZLinkAcceptedJournalTestRecords.actor(
                             "actor-b", 41, "target-staged", Map.of(), new byte[] {11});
             AtomicInteger targetIngressFailures = new AtomicInteger();
@@ -540,7 +543,6 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                                     source.leaseGeneration()),
                             new ZLinkServiceM6BWireCodec.ActorMessage(
                                     true,
-                                    0,
                                     41L,
                                     211,
                                     223,
@@ -704,7 +706,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             PreparedSpot spot,
                             List<QueuedTurn> dispatches,
                             String lane,
-                            java.util.function.Supplier<byte[]> record,
+                            java.util.function.Supplier<WireRecord> record,
                             long recordSizeHint,
                             java.util.function.Supplier<CompletionStage<Void>> turn,
                             CompletableFuture<Void> admission) {

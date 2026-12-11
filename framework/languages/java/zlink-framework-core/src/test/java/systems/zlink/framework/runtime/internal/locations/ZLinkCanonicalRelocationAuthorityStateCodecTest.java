@@ -207,6 +207,39 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
     }
 
     @Test
+    void canonicalCaptureRecordsPreservePhaseChecksumAndBytes() throws IOException {
+        var fixture = new ObjectMapper().readTree(Files.readString(
+                ZLinkWireFiles.golden("canonical-wire-regressions-v1.json"))).required("B");
+        var records = fixture.required("records");
+        assertEquals(2, records.size());
+        long checksum = fixture.required("expected").required("relocationChecksumCrc32c").asLong();
+        for (int index = 0; index < records.size(); index++) {
+            byte[] payload = HexFormat.of().parseHex(records.get(index).required("payloadHex").asText());
+            var fields = ByteBuffer.wrap(payload);
+            assertEquals(1, fields.get());
+            assertEquals(payload.length - 1 - Integer.BYTES, fields.getInt());
+            fields.position(fields.position() + 4 * Long.BYTES);
+            int referenceLength = Short.toUnsignedInt(fields.getShort());
+            fields.position(fields.position() + referenceLength);
+            assertEquals(checksum, Integer.toUnsignedLong(fields.getInt()));
+            assertEquals(index + 1, fields.get(payload.length - Long.BYTES - 2));
+
+            var expected = new ZLinkCanonicalRelocationAuthorityStateCodec.State(
+                    1, 2, 2, 0, "root/1", checksum, RoutingId.from("s"), 3, "o", 4,
+                    RoutingId.from(new byte[0]), 0, "", 0, "c", 7, RoutingId.from("q"), 8, "",
+                    index + 1, 9, 0);
+            assertArrayEquals(payload, ZLinkLegacyRelocationAuthorityFixture.encodeState(expected));
+            if (index == 0) {
+                // The fixture carries a root generation even though Prepare has not published an aggregate.
+                assertThrows(IllegalArgumentException.class,
+                        () -> ZLinkCanonicalRelocationAuthorityStateCodec.decodeState(payload, null));
+            } else {
+                assertEquals(expected, ZLinkCanonicalRelocationAuthorityStateCodec.decodeState(payload, null));
+            }
+        }
+    }
+
+    @Test
     void nulInAuthorityTextIsRejectedBeforeProjection() {
         var request =
                 request(

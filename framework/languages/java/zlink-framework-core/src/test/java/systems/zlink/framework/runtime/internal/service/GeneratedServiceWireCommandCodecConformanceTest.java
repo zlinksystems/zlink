@@ -40,8 +40,6 @@ import java.util.stream.Stream;
 
 final class GeneratedServiceWireCommandCodecConformanceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ServiceWireCodec.DecoderContext CONTEXT =
-            new ServiceWireCodec.DecoderContext(null, null, null, 0xffff_ffffL, 4_294_966_774L);
 
     @TestFactory
     Stream<DynamicTest> protobufV2Golden() throws IOException {
@@ -345,148 +343,161 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
     }
 
     @Test
-    void canonicalWireRegressionsPreserveVersionPhasesAndBoundaryChecksum() throws Exception {
-        var golden = fixture("canonical-wire-regressions-v1.json");
-        var target = golden.path("A");
-        byte[] bytes = HexFormat.of().parseHex(target.path("hex").asText());
-        var decoded =
-                (ServiceWireCodec.RelocationPrepareCommand)
-                        ServiceWireCodec.decodeCommand(List.of(bytes), CONTEXT);
-        assertEquals(8L, decoded.applicationVersion().value());
-        assertArrayEquals(bytes, ServiceWireCodec.encodeCommand(decoded, CONTEXT));
+    void canonicalWireRegressionsPreserveApplicationVersionOpaqueStorageAndBoundaryChecksum()
+            throws Exception {
+        var legacy = fixture("canonical-wire-regressions-v1.json");
+        var canonical = fixture("canonical-wire-regressions-v2.json").required("canonical");
 
-        var records = golden.path("B").path("records");
-        assertEquals(2, records.size());
-        for (int index = 0; index < records.size(); index++) {
-            byte[] payload =
-                    HexFormat.of().parseHex(records.get(index).path("payloadHex").asText());
-            var state =
-                    (ServiceWireCodec.AuthorityRelocationStateTrue)
-                            ServiceWireCodec.decodeAuthorityRelocationState(payload, CONTEXT);
-            assertEquals(
-                    index == 0
-                            ? ServiceWireCodec.RelocationPhase.PREPARING
-                            : ServiceWireCodec.RelocationPhase.CAPTURED,
-                    state.phase());
-            assertEquals(
-                    golden.path("B").path("expected").path("relocationChecksumCrc32c").asLong(),
-                    Integer.toUnsignedLong(state.relocationChecksumCrc32c().value()));
-            assertArrayEquals(
-                    payload, ServiceWireCodec.encodeAuthorityRelocationState(state, CONTEXT));
+        var prepare = canonical.get(0);
+        assertEquals("A.relocationPrepareApplicationVersion8", prepare.required("name").asText());
+        byte[] bytes = HexFormat.of().parseHex(prepare.required("framesHex").get(0).asText());
+        var record = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(bytes));
+        assertEquals(ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_PREPARE, record.getCommandCase());
+        assertEquals(8L, record.getRelocationPrepare().getApplicationVersion());
+        assertArrayEquals(bytes, ZLinkServiceM6AWireCodec.encodeRecord(record));
+
+        var storage = legacy.required("B");
+        var storageRecords = storage.required("records");
+        assertEquals(2, storageRecords.size());
+        for (int index = 0; index < storageRecords.size(); index++) {
+            var stored = canonical.get(index + 1).required("value");
+            var original = storageRecords.get(index);
+            assertEquals(index == 0 ? "preparing" : "captured", stored.required("phase").asText());
+            assertArrayEquals(hex(original, "payloadHex"), hex(stored, "payloadHex"));
         }
+        var captureCrc = new java.util.zip.CRC32C();
+        captureCrc.update(hex(storage, "captureChecksumInputHex"));
+        assertEquals(storage.required("expected").required("relocationChecksumCrc32c").asLong(),
+                captureCrc.getValue());
 
-        var boundary = golden.path("H");
+        var boundary = canonical.get(4);
+        assertEquals("H.boundaryChecksum", boundary.required("name").asText());
         var input = new ByteArrayOutputStream();
-        for (var record : boundary.path("frozenRecordHex"))
-            input.writeBytes(HexFormat.of().parseHex(record.asText()));
+        var records = boundary.required("frozenRecordHex");
+        for (var frozen : records) input.writeBytes(HexFormat.of().parseHex(frozen.asText()));
         byte[] frozen = input.toByteArray();
-        assertEquals(boundary.path("checksumInputHex").asText(), HexFormat.of().formatHex(frozen));
-        assertEquals(
-                boundary.path("expected").path("boundaryRecordCount").asInt(),
-                boundary.path("frozenRecordHex").size());
+        assertArrayEquals(hex(boundary, "inputHex"), frozen);
+        assertEquals(2, records.size());
+        assertEquals(boundary.required("boundaryRecordCount").asInt(), records.size());
         var crc = new java.util.zip.CRC32C();
         crc.update(frozen);
-        assertEquals(
-                boundary.path("expected").path("boundaryChecksumCrc32c").asLong(), crc.getValue());
+        assertEquals(boundary.required("expectedCrc32c").asLong(), crc.getValue());
     }
 
     @Test
     void statefulMessagesUseSharedSchemaBytes() throws Exception {
-        var shared = fixture("stateful-message-v1.json");
-        assertEquals(8, shared.path("valid").size());
-        assertEquals(4, shared.path("invalid").size());
-        for (var vector : shared.path("valid")) {
-            List<byte[]> frames = new ArrayList<>();
-            for (var frame : vector.path("framesHex"))
-                frames.add(HexFormat.of().parseHex(frame.asText()));
-            var decoded = ServiceWireCodec.decodeCommand(frames, CONTEXT);
-            assertEquals(vector.path("commandId").asInt(), decoded.id());
-            assertFramesEqual(frames, ServiceWireCodec.encodeCommandFrames(decoded, CONTEXT));
+        var shared = fixture("stateful-message-v2.json");
+        var canonical = shared.required("canonical");
+        var rejected = shared.required("reject");
+        assertEquals(7, canonical.size());
+        assertEquals(2, rejected.size());
+        assertEquals(6, shared.required("dropped").size());
+        var commands = List.of(
+                ServiceWireV1.ServiceRecord.CommandCase.SPOT_SEND,
+                ServiceWireV1.ServiceRecord.CommandCase.SPOT_REQUEST,
+                ServiceWireV1.ServiceRecord.CommandCase.ACTOR_SEND,
+                ServiceWireV1.ServiceRecord.CommandCase.ACTOR_SEND,
+                ServiceWireV1.ServiceRecord.CommandCase.ACTOR_REQUEST,
+                ServiceWireV1.ServiceRecord.CommandCase.ACTOR_REQUEST,
+                ServiceWireV1.ServiceRecord.CommandCase.INSTANCE_SPOT_FOLLOW);
+        for (int index = 0; index < canonical.size(); index++) {
+            var frames = fixtureFrames(canonical.get(index));
+            assertEquals(2, frames.size());
+            var record = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(frames.get(0)));
+            assertEquals(commands.get(index), record.getCommandCase());
+            assertFramesEqual(frames, ZLinkRouteMeshApplicationWire.bytes(record, frames.get(1)));
         }
-        for (var vector : shared.path("invalid")) {
-            List<byte[]> frames = new ArrayList<>();
-            for (var frame : vector.path("framesHex"))
-                frames.add(HexFormat.of().parseHex(frame.asText()));
-            assertThrows(
-                    IOException.class,
-                    () -> ServiceWireCodec.decodeCommand(frames, CONTEXT),
-                    vector.path("name").asText());
+        for (var vector : rejected) {
+            var frames = fixtureFrames(vector);
+            var record = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(frames.get(0)));
+            var failure = assertThrows(ZLinkServiceWireException.class,
+                    () -> ZLinkServiceM6AWireCodec.validateRecord(record, frames.size(), frames.get(1).length),
+                    vector.required("name").asText());
+            assertTrue(failure.getMessage().contains(vector.required("rule").asText()));
         }
     }
 
     @Test
     void boundSessionCloseUsesSharedCrossLanguageBytes() throws Exception {
-        var shared = fixture("bound-session-close-v1.json");
-        var bytes = hex(shared.path("canonical"));
-        var decoded = ServiceWireCodec.decodeCommand(List.of(bytes), CONTEXT);
-        assertEquals(54, decoded.id());
-        assertArrayEquals(bytes, ServiceWireCodec.encodeCommand(decoded, CONTEXT));
+        var shared = fixture("bound-session-close-v2.json");
+        var canonical = shared.required("canonical");
+        var rejected = shared.required("reject");
+        assertEquals(1, canonical.size());
+        assertEquals(4, rejected.size());
+        var frames = fixtureFrames(canonical.get(0));
+        assertEquals(1, frames.size());
+        byte[] bytes = frames.getFirst();
+        var record = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(bytes));
+        assertEquals(ServiceWireV1.ServiceRecord.CommandCase.BOUND_SESSION_CLOSE, record.getCommandCase());
+
         var adapter = new ZLinkServiceM6BWireCodec();
         var reply = ZLinkServiceM6AWireCodec.encodeGenericReply(1, 0, 0);
-        var canonical = fixture("bound-session-close-v2.json").path("canonical").get(0);
-        byte[] v2 = HexFormat.of().parseHex(canonical.path("framesHex").get(0).asText());
         assertEquals(1, adapter.decodeBoundSessionCloseReply(reply).correlation());
-        assertThrows(
-                ZLinkServiceWireException.class,
+        assertThrows(ZLinkServiceWireException.class,
                 () -> adapter.decodeBoundSessionCloseReply(Arrays.copyOf(reply, reply.length + 1)));
-        assertEquals("player", adapter.decodeBoundSessionClose(v2).actorId());
-        assertArrayEquals(
-                v2, adapter.encodeBoundSessionClose(adapter.decodeBoundSessionClose(v2)));
-        for (var malformed : shared.path("malformed"))
-            assertThrows(
-                    IOException.class,
-                    () -> ServiceWireCodec.decodeCommand(List.of(hex(malformed)), CONTEXT));
-        assertThrows(
-                IOException.class,
-                () -> ServiceWireCodec.decodeCommand(List.of(bytes, new byte[0]), CONTEXT));
+        assertEquals("player", adapter.decodeBoundSessionClose(bytes).actorId());
+        assertArrayEquals(bytes, adapter.encodeBoundSessionClose(adapter.decodeBoundSessionClose(bytes)));
+        for (var malformed : rejected) {
+            assertThrows(ZLinkServiceWireException.class,
+                    () -> adapter.decodeBoundSessionClose(fixtureFrames(malformed).getFirst()),
+                    malformed.required("name").asText());
+        }
+        assertThrows(ZLinkServiceWireException.class,
+                () -> ZLinkServiceM6AWireCodec.validateRecord(record, 2, 0));
     }
 
     @Test
-    void weightEncoderAcceptsBothBoundsAndRejectsValuesOutsideTheContract() throws Exception {
+    void weightValidatorAcceptsBothBoundsAndRejectsValuesOutsideTheContract() throws Exception {
         for (int weight : new int[] {0, 10_000}) {
-            var entry =
-                    new ServiceWireCodec.ChannelEntry(
-                            new ServiceWireCodec.Text8("channel"),
-                            new ServiceWireCodec.U32(weight));
-            assertEquals(
-                    entry,
-                    ServiceWireCodec.decodeChannelEntry(
-                            ServiceWireCodec.encodeChannelEntry(entry, CONTEXT), CONTEXT));
+            var entry = ServiceWireV1.ChannelEntry.newBuilder()
+                    .setChannelName("channel").setWeight(weight).build();
+            assertNull(ServiceWireValidator.validate(entry));
+            var parsedEntry = ServiceWireV1.ChannelEntry.parseFrom(entry.toByteArray());
+            assertTrue(parsedEntry.hasWeight());
+            assertEquals(weight, parsedEntry.getWeight());
+            assertArrayEquals(entry.toByteArray(), parsedEntry.toByteArray());
+
             var server = weightedServer(weight);
-            byte[] encoded = ServiceWireCodec.encodeClientServerAdmission(server, CONTEXT);
-            assertArrayEquals(
-                    encoded,
-                    ServiceWireCodec.encodeClientServerAdmission(
-                            ServiceWireCodec.decodeClientServerAdmission(encoded, CONTEXT),
-                            CONTEXT));
+            assertNull(ServiceWireValidator.validate(server));
+            var parsedServer = ServiceWireV1.ClientServerAdmission.parseFrom(server.toByteArray());
+            assertTrue(parsedServer.getCase2().hasWeight());
+            assertEquals(weight, parsedServer.getCase2().getWeight());
+            assertArrayEquals(server.toByteArray(), parsedServer.toByteArray());
         }
         for (int weight : new int[] {-1, 10_001}) {
-            var entry =
-                    new ServiceWireCodec.ChannelEntry(
-                            new ServiceWireCodec.Text8("channel"),
-                            new ServiceWireCodec.U32(weight));
-            var server = weightedServer(weight);
-            assertThrows(
-                    IOException.class, () -> ServiceWireCodec.encodeChannelEntry(entry, CONTEXT));
-            assertThrows(
-                    IOException.class,
-                    () -> ServiceWireCodec.encodeClientServerAdmission(server, CONTEXT));
+            var entry = ServiceWireV1.ChannelEntry.newBuilder()
+                    .setChannelName("channel").setWeight(weight).build();
+            var invalidEntry = ServiceWireValidator.validate(entry);
+            var invalidServer = ServiceWireValidator.validate(weightedServer(weight));
+            assertNotNull(invalidEntry);
+            assertEquals("weight", invalidEntry.rule());
+            assertNotNull(invalidServer);
+            assertEquals("weight", invalidServer.rule());
         }
     }
 
-    private static ServiceWireCodec.ClientServerAdmissionServer weightedServer(int weight) {
-        return new ServiceWireCodec.ClientServerAdmissionServer(
-                ServiceWireCodec.ClientServerRole.SERVER,
-                new ServiceWireCodec.Text8("channel"),
-                ServiceWireCodec.ClientServerDirection.CLIENT_TO_SERVER,
-                new ServiceWireCodec.Rid(new byte[] {1}),
-                new ServiceWireCodec.NonzeroU64(1),
-                new ServiceWireCodec.NonzeroU64(1),
-                new ServiceWireCodec.U32(weight),
-                ServiceWireCodec.RuntimeState.SERVING,
-                new ServiceWireCodec.Text8("identity"),
-                new ServiceWireCodec.NonzeroU32(1),
-                new ServiceWireCodec.Endpoint("tcp://127.0.0.1:1234"));
+    private static ServiceWireV1.ClientServerAdmission weightedServer(int weight) {
+        return ServiceWireV1.ClientServerAdmission.newBuilder()
+                .setCase2(ServiceWireV1.ClientServerAdmission.Case2.newBuilder()
+                        .setChannelName("channel")
+                        .setDirection(ServiceWireV1.ClientServerDirection.CLIENT_SERVER_DIRECTION_CLIENT_TO_SERVER)
+                        .setServerRid(com.google.protobuf.ByteString.copyFrom(new byte[] {1}))
+                        .setLifecycleGeneration(1)
+                        .setDescriptorRevision(1)
+                        .setWeight(weight)
+                        .setRuntimeState(ServiceWireV1.RuntimeState.RUNTIME_STATE_SERVING)
+                        .setSecurityIdentity("identity")
+                        .setNormalizedEffectiveMaxMessageBytes(1)
+                        .setAdvertisedEndpoint("tcp://127.0.0.1:1234"))
+                .build();
+    }
+
+    private static List<byte[]> fixtureFrames(JsonNode vector) {
+        List<byte[]> frames = new ArrayList<>();
+        for (var frame : vector.required("framesHex")) {
+            frames.add(HexFormat.of().parseHex(frame.asText()));
+        }
+        return frames;
     }
 
     @Test
@@ -648,10 +659,6 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             result.add(HexFormat.of().parseHex(entry.path("framesHex").get(0).asText()));
         }
         return result;
-    }
-
-    private static byte[] hex(JsonNode entry) {
-        return HexFormat.of().parseHex(entry.path("hex").asText());
     }
 
     private static JsonNode fixture(String file) throws Exception {

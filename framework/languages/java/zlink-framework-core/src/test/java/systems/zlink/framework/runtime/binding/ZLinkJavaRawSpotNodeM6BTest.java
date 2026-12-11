@@ -51,6 +51,7 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueu
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
@@ -242,7 +243,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                     });
             var message =
                     new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                            0,
                             new ZLinkServiceM6BWireCodec.InstanceRouteFence(
                                     RoutingId.from("owner"),
                                     1,
@@ -652,7 +652,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var staleSpot =
                     new ZLinkServiceM6BWireCodec.SpotMessage(
                             false,
-                            0,
                             null,
                             sourceRid.toString(),
                             new ZLinkServiceM6BWireCodec.SpotRouteFence(
@@ -674,7 +673,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var staleActor =
                     new ZLinkServiceM6BWireCodec.ActorMessage(
                             false,
-                            0,
                             null,
                             null,
                             new ZLinkServiceM6BWireCodec.ActorRouteFence(
@@ -748,7 +746,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                         ZLinkInternalMeshNode.PeerAuthorityFence peer,
                                         ZLinkServiceM6BWireCodec.SpotMessage header,
                                         byte[] metadata,
-                                        java.util.function.Supplier<byte[]> acceptedRecord,
+                                        java.util.function.Supplier<WireRecord> acceptedRecord,
                                         int acceptedRecordSizeHint,
                                         List<Message> parts,
                                         String contentType,
@@ -757,7 +755,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     try {
                                         assertEquals(sourceRid, peer.sourceNodeRid());
                                         assertEquals(targetSpotRoute, header.target());
-                                        assertTrue(acceptedRecord.get().length > 0);
+                                        assertTrue(acceptedRecord.get().size() > 0);
                                         targetSpotFifo.add(parts.getLast().toUtf8String());
                                         if (targetSpotFifo.size() == 2) {
                                             receivedSpots.complete(null);
@@ -775,7 +773,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 public boolean handleActor(
                                         ZLinkInternalMeshNode.PeerAuthorityFence peer,
                                         ZLinkServiceM6BWireCodec.ActorMessage header,
-                                        java.util.function.Supplier<byte[]> acceptedRecord,
+                                        java.util.function.Supplier<WireRecord> acceptedRecord,
                                         List<Message> parts,
                                         String contentType,
                                         java.util.function.Consumer<List<Message>> reply,
@@ -786,7 +784,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                 source.lifecycleGeneration(),
                                                 peer.sourceNodeGeneration());
                                         assertEquals(targetRoute, header.target());
-                                        assertTrue(acceptedRecord.get().length > 0);
+                                        assertTrue(acceptedRecord.get().size() > 0);
                                         targetFifo.add(parts.getLast().toUtf8String());
                                         if (header.request()) {
                                             assertTrue(
@@ -874,7 +872,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             for (int index = 0; index < 2; index++) {
                 var header =
                         new ZLinkServiceM6BWireCodec.SpotMessage(
-                                false, 0, null, 201, index + 1, 0, "caller-spot", sourceSpotRoute);
+                                false, null, 201, index + 1, 0, "caller-spot", sourceSpotRoute);
                 List<Message> parts =
                         List.of(
                                 Message.from(
@@ -890,7 +888,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                         callerRid, 9, "caller-owner", 7),
                                 header,
                                 new byte[0],
-                                () -> new byte[0],
+                                () -> null,
                                 0,
                                 parts,
                                 null,
@@ -955,7 +953,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                         ZLinkInternalMeshNode.PeerAuthorityFence peer,
                                         ZLinkServiceM6BWireCodec.SpotMessage header,
                                         byte[] metadata,
-                                        java.util.function.Supplier<byte[]> acceptedRecord,
+                                        java.util.function.Supplier<WireRecord> acceptedRecord,
                                         int acceptedRecordSizeHint,
                                         List<Message> parts,
                                         String contentType,
@@ -969,7 +967,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 public boolean handleActor(
                                         ZLinkInternalMeshNode.PeerAuthorityFence peer,
                                         ZLinkServiceM6BWireCodec.ActorMessage header,
-                                        java.util.function.Supplier<byte[]> acceptedRecord,
+                                        java.util.function.Supplier<WireRecord> acceptedRecord,
                                         List<Message> parts,
                                         String contentType,
                                         java.util.function.Consumer<List<Message>> reply,
@@ -1017,7 +1015,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                     });
 
             var wireHeader =
-                    new ZLinkServiceM6BWireCodec.ActorMessage(false, 0, null, null, sourceRoute);
+                    new ZLinkServiceM6BWireCodec.ActorMessage(false, null, null, sourceRoute);
             List<Message> parts =
                     List.of(
                             Message.from(
@@ -1033,7 +1031,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             new ZLinkInternalMeshNode.PeerAuthorityFence(
                                     callerRid, 9, "caller-owner", 7),
                             wireHeader,
-                            () -> new byte[] {1},
+                            () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {1}),
                             parts,
                             null,
                             null,
@@ -1128,7 +1126,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     ZLinkInternalMeshNode.PeerAuthorityFence source,
                                     ZLinkServiceM6BWireCodec.SpotMessage header,
                                     byte[] metadata,
-                                    java.util.function.Supplier<byte[]> acceptedRecord,
+                                    java.util.function.Supplier<WireRecord> acceptedRecord,
                                     int acceptedRecordSizeHint,
                                     List<Message> parts,
                                     String contentType,
@@ -1141,7 +1139,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             public boolean handleActor(
                                     ZLinkInternalMeshNode.PeerAuthorityFence source,
                                     ZLinkServiceM6BWireCodec.ActorMessage header,
-                                    java.util.function.Supplier<byte[]> acceptedRecord,
+                                    java.util.function.Supplier<WireRecord> acceptedRecord,
                                     List<Message> parts,
                                     String contentType,
                                     java.util.function.Consumer<List<Message>> reply,
@@ -1172,13 +1170,9 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     dispatched.complete(null);
                                     if (count == 2) dispatchedTwice.complete(null);
                                 });
-                int boundFlags =
-                        systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                .FLAG_BOUND_SESSION;
                 var header =
                         new ZLinkServiceM6BWireCodec.ActorMessage(
                                 false,
-                                boundFlags,
                                 null,
                                 null,
                                 route,
@@ -1191,7 +1185,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 new ZLinkInternalMeshNode.PeerAuthorityFence(
                                         sourceRid, 11, "source-owner", 12),
                                 header,
-                                () -> new byte[] {1},
+                                () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {1}),
                                 List.of(first),
                                 null,
                                 ignored -> replies.incrementAndGet(),
@@ -1208,7 +1202,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     new ZLinkInternalMeshNode.PeerAuthorityFence(
                                             sourceRid, 11, "source-owner", 12),
                                     header,
-                                    () -> new byte[] {2},
+                                    () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {2}),
                                     List.of(duplicate),
                                     null,
                                     "stale-send",
@@ -1220,7 +1214,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 var staleRequest =
                         new ZLinkServiceM6BWireCodec.ActorMessage(
                                 true,
-                                boundFlags,
                                 88L,
                                 null,
                                 route,
@@ -1231,7 +1224,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     new ZLinkInternalMeshNode.PeerAuthorityFence(
                                             sourceRid, 11, "source-owner", 12),
                                     staleRequest,
-                                    () -> new byte[] {3},
+                                    () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {3}),
                                     List.of(duplicateRequest),
                                     null,
                                     "stale-request",
@@ -1247,7 +1240,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                     var reverseHeader =
                             new ZLinkServiceM6BWireCodec.ActorMessage(
                                     false,
-                                    boundFlags,
                                     null,
                                     null,
                                     route,
@@ -1258,7 +1250,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     new ZLinkInternalMeshNode.PeerAuthorityFence(
                                             sourceRid, 11, "source-owner", 12),
                                     reverseHeader,
-                                    () -> new byte[] {4},
+                                    () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {4}),
                                     List.of(reverse),
                                     null,
                                     "reverse-send",
@@ -1270,7 +1262,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                     var increasingHeader =
                             new ZLinkServiceM6BWireCodec.ActorMessage(
                                     false,
-                                    boundFlags,
                                     null,
                                     null,
                                     route,
@@ -1281,7 +1272,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     new ZLinkInternalMeshNode.PeerAuthorityFence(
                                             sourceRid, 11, "source-owner", 12),
                                     increasingHeader,
-                                    () -> new byte[] {5},
+                                    () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {5}),
                                     List.of(increasing),
                                     null,
                                     "increasing-send",
@@ -1372,7 +1363,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var route =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, node.lifecycleGeneration(), 11, 3);
-            var header = new ZLinkServiceM6BWireCodec.ActorMessage(true, 0, 91L, null, route);
+            var header = new ZLinkServiceM6BWireCodec.ActorMessage(true, 91L, null, route);
             AtomicInteger failures = new AtomicInteger();
             AtomicInteger replies = new AtomicInteger();
             CompletableFuture<Throwable> terminal = new CompletableFuture<>();
@@ -1382,7 +1373,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             new ZLinkInternalMeshNode.PeerAuthorityFence(
                                     callerRid, 7, "caller-owner", 5),
                             header,
-                            () -> new byte[] {1},
+                            () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {1}),
                             remoteParts,
                             null,
                             replyParts -> {
@@ -1457,7 +1448,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var stale =
                     new ZLinkServiceM6BWireCodec.ActorMessage(
                             false,
-                            0,
                             null,
                             null,
                             new ZLinkServiceM6BWireCodec.ActorRouteFence(
@@ -1503,7 +1493,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             sourceRid,
                             9,
                             stale,
-                            new byte[0],
+                            (WireRecord) null,
                             parts,
                             "application/json",
                             null,
@@ -1564,7 +1554,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var wrongLease =
                     new ZLinkServiceM6BWireCodec.ActorMessage(
                             false,
-                            0,
                             null,
                             null,
                             new ZLinkServiceM6BWireCodec.ActorRouteFence(
@@ -1582,7 +1571,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 callerRid,
                                 7,
                                 wrongLease,
-                                new byte[0],
+                                (WireRecord) null,
                                 List.of(packet, payload),
                                 "application/json",
                                 null,
@@ -1595,7 +1584,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var currentLease =
                     new ZLinkServiceM6BWireCodec.ActorMessage(
                             false,
-                            0,
                             null,
                             null,
                             new ZLinkServiceM6BWireCodec.ActorRouteFence(
@@ -1611,7 +1599,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 callerRid,
                                 7,
                                 currentLease,
-                                new byte[0],
+                                (WireRecord) null,
                                 List.of(packet, payload),
                                 "application/json",
                                 null,
@@ -2169,7 +2157,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 source,
                                 new ZLinkServiceM6BWireCodec.ActorMessage(
                                         false,
-                                        0,
                                         null,
                                         null,
                                         new ZLinkServiceM6BWireCodec.ActorRouteFence(
@@ -2182,7 +2169,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         target.enqueueRemoteActor(
                                 source,
                                 new ZLinkServiceM6BWireCodec.ActorMessage(
-                                        false, 0, null, null, cached),
+                                        false, null, null, cached),
                                 List.of(payload),
                                 ignored -> {}));
             }
@@ -3523,10 +3510,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             RoutingId sessionRid,
             long bindingGeneration,
             long sequence) {
-        int flags =
-                systems.zlink.framework.runtime.protocol.ServiceWireConstants.FLAG_BOUND_SESSION
-                        | systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                .FLAG_SOURCE_SPOT_ID;
         Message payload = Message.from("bound-ingress");
         boolean accepted =
                 target.enqueueRemoteActor(
@@ -3534,7 +3517,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         ownerGeneration,
                         new ZLinkServiceM6BWireCodec.ActorMessage(
                                 false,
-                                flags,
                                 null,
                                 null,
                                 route,
@@ -3556,10 +3538,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             RoutingId sessionRid,
             long bindingGeneration,
             long sequence) {
-        int flags =
-                systems.zlink.framework.runtime.protocol.ServiceWireConstants.FLAG_BOUND_SESSION
-                        | systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                .FLAG_SOURCE_SPOT_ID;
         try (Message payload = Message.from("stale-bound-ingress")) {
             assertFalse(
                     target.enqueueRemoteActor(
@@ -3567,7 +3545,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             ownerGeneration,
                             new ZLinkServiceM6BWireCodec.ActorMessage(
                                     false,
-                                    flags,
                                     null,
                                     null,
                                     route,
@@ -3824,10 +3801,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             assertEquals(List.of("push-one", "push-after-unsettled", "current"), pushed);
             assertEquals(List.of(1, 1, 1), pushedSlots);
 
-            int boundFlags =
-                    systems.zlink.framework.runtime.protocol.ServiceWireConstants.FLAG_BOUND_SESSION
-                            | systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                    .FLAG_SOURCE_SPOT_ID;
             try (Message payload = Message.from("current-ingress")) {
                 assertTrue(
                         target.enqueueRemoteActor(
@@ -3835,7 +3808,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 sessionNode.lifecycleGeneration(),
                                 new ZLinkServiceM6BWireCodec.ActorMessage(
                                         false,
-                                        boundFlags,
                                         null,
                                         null,
                                         currentRoute,
@@ -3849,7 +3821,6 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 sessionNode.lifecycleGeneration() + 1,
                                 new ZLinkServiceM6BWireCodec.ActorMessage(
                                         false,
-                                        boundFlags,
                                         null,
                                         null,
                                         currentRoute,
@@ -4271,7 +4242,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             Optional.empty(),
                             Optional.empty(),
                             new byte[0],
-                            new byte[0],
+                            null,
                             List.of(request),
                             parts -> reply.set(parts.getFirst().toUtf8String()),
                             () -> {},
@@ -4286,7 +4257,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             Optional.empty(),
                             Optional.empty(),
                             new byte[0],
-                            new byte[0],
+                            null,
                             List.of(Message.from("late")),
                             parts -> {},
                             () -> {},
@@ -4402,7 +4373,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         public CompletionStage<Void> handleRoute(
                                 ZLinkBackendReceived received, CompletableFuture<Void> admission) {
                             return queue.enqueueRelocatableLazyRecord(
-                                    () -> new byte[] {1},
+                                    () -> ZLinkJavaRawMeshNodeTesting.journal(new byte[] {1}),
                                     1L,
                                     () -> {
                                         received.close();

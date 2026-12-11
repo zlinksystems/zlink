@@ -445,8 +445,7 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                 new ZLinkServiceM6BWireCodec.InstanceColdActivation(
                         rid, 1, "room-1", MESH, "room", "version", 1);
         var header =
-                new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                        0, route, true, 1, rid, "source", true, 1, 1, 1L);
+                new ZLinkServiceM6BWireCodec.InstanceSpotMessage( route, true, 1, rid, "source", true, 1, 1, 1L);
         byte[] metadata = new byte[0];
         var timeout = Duration.ofSeconds(20);
         int calls = 1_000;
@@ -519,7 +518,7 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                                                                         Optional.of("source"),
                                                                         Optional.of(1L),
                                                                         metadata,
-                                                                        new byte[0],
+                                                                        null,
                                                                         List.of(),
                                                                         reply,
                                                                         null,

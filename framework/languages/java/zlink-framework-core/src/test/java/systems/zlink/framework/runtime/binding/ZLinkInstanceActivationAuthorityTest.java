@@ -119,7 +119,6 @@ final class ZLinkInstanceActivationAuthorityTest {
                 } else {
                     var header =
                             new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                                    0,
                                     new ZLinkServiceM6BWireCodec.InstanceColdActivation(
                                             owner.routingId(),
                                             1,

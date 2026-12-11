@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
 
@@ -311,12 +312,12 @@ final class ZLinkUserSpotRetireTargetEndpoint
     @Override
     public ZLinkTargetRelocationReplies prepareCompletions(
             ZLinkSpotRetireControl.StageRequest request,
-            List<byte[]> verifiedBatch,
+            List<WireRecord> verifiedBatch,
             Consumer<Runnable> resubmit) {
         List<ZLinkRelocationReplyRow> accepted = new ArrayList<>();
         var envelope = request.payload().envelope();
         envelope.journal().forEach(work -> captureRequest(request, work.frozenRecord(), accepted));
-        for (byte[] record : verifiedBatch) {
+        for (WireRecord record : verifiedBatch) {
             captureRequest(request, record, accepted);
         }
         return new ZLinkTargetRelocationReplies(
@@ -325,7 +326,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
 
     private void captureRequest(
             ZLinkSpotRetireControl.StageRequest request,
-            byte[] frozen,
+            WireRecord frozen,
             List<ZLinkRelocationReplyRow> accepted) {
         if (!ZLinkServiceFrozenRecordCodec.mayHaveReplyRoute(frozen)) return;
         if (ZLinkServiceFrozenRecordCodec.isActorRecord(frozen)) {
@@ -492,7 +493,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
 
     @Override
     public CompletionStage<Void> stageRelayedRecord(
-            ZLinkSpotRetireControl.StageRequest request, byte[] frozenRecord) {
+            ZLinkSpotRetireControl.StageRequest request, WireRecord frozenRecord) {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(frozenRecord, "frozenRecord");
         if (isStandaloneActor(request)) {
@@ -515,7 +516,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     public boolean handleReadyInstanceSpot(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.InstanceRouteFence route,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
             Runnable release,
@@ -536,7 +537,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                     sourceAuthority,
             ZLinkServiceM6BWireCodec.InstanceSpotFollow follow,
             byte[] metadata,
-            byte[] payload,
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             Consumer<Throwable> failure) {
         var ingress = instanceIngress(follow.target());
         for (TargetStage target : stages.values()) {
@@ -559,7 +560,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                     metadata,
                                     payload),
                     (long) metadata.length
-                            + payload.length
+                            + payload.payloadForCodec().remaining()
                             + ZLinkServiceFrozenRecordCodec.ACCEPTED_RECORD_OVERHEAD_BYTES,
                     null,
                     failure,
@@ -603,7 +604,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
             byte[] metadata,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
             String contentType,
@@ -627,7 +628,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
             byte[] metadata,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
             String contentType,
@@ -658,7 +659,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     private boolean handleSpotIngress(
             IngressRoute ingress,
             ZLinkInternalMeshNode.PeerAuthorityFence source,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
             Runnable release,
@@ -691,7 +692,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     public boolean handleActor(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             Consumer<List<Message>> reply,
@@ -704,7 +705,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     public boolean handleActor(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             Consumer<List<Message>> reply,
@@ -783,7 +784,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
 
     private boolean acceptJoinIngress(
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             List<Message> parts,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
@@ -809,7 +810,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
      */
     private boolean tryRouteActorIngressToPrewarm(
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
         var actor = header.target().actor();

@@ -58,6 +58,12 @@ public final class ZLinkJavaRawMeshNodeTesting {
                 Map.of(),
                 topologyFactory);
     }
+    static systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord
+            journal(byte[] payload) {
+        return new systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord(
+                ServiceWireV1.FrozenRecord.getDefaultInstance(), payload);
+    }
+
     public static int observedCommand(byte[] head) {
         return ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(head)).getCommandCase().getNumber();
     }

@@ -667,7 +667,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                             new ZLinkInternalMeshNode.PeerAuthorityFence(
                                                     rid, generation, "source-owner", 1))));
             target.setCanonicalActorJoinHandler(
-                    (peer, request) -> {
+                    (peer, request, payload) -> {
                         received.incrementAndGet();
                         return CompletableFuture.completedFuture(
                                 new ZLinkInternalMeshNode.CanonicalActorJoinResponse(

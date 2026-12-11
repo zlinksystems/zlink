@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.*;
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.decode;
@@ -66,7 +67,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEn
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -157,16 +157,15 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             var spots =
                     systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
                             host);
-            byte[] rid = TARGET_RID.toString().getBytes(StandardCharsets.UTF_8);
-            var fence = new ServiceWirePilotCodec.Fence("actor", 1L, rid, 1L, 1L, 1L);
-            var target = new ServiceWirePilotCodec.Fence("absent-spot", 1L, rid, 1L, 1L, 1L);
-            var join = new ServiceWirePilotCodec.ActorJoin28(1L, fence, entry, target, null);
+            var fence = ZLinkActorJoinStoreAdmissionTest.actorFence("actor", 1L, TARGET_RID, 1L, 1L, 1L);
+            var target = ZLinkActorJoinStoreAdmissionTest.spotFence("absent-spot", 1L, TARGET_RID, 1L, 1L, 1L);
+            var join = ZLinkActorJoinStoreAdmissionTest.canonicalJoin(1L, fence, entry, target);
 
             var failure =
                     assertThrows(
                             CompletionException.class,
                             () ->
-                                    spots.admitCanonicalActorJoin(join, SOURCE_RID)
+                                    spots.admitCanonicalActorJoin(join, SOURCE_RID, null)
                                             .toCompletableFuture()
                                             .join());
             assertEquals(
@@ -232,37 +231,37 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             .spotNode()
                             .entrySpot();
             var actorFence =
-                    new ServiceWirePilotCodec.Fence(
+                    ZLinkActorJoinStoreAdmissionTest.actorFence(
                             ACTOR_ID,
                             authority.objectGeneration(),
-                            SOURCE_RID.toBytes(),
+                            SOURCE_RID,
                             source.lifecycleGeneration(),
                             authority.authorityOwnerGeneration(),
                             authority.ownerLeaseGeneration());
             var entryFence =
-                    new ServiceWirePilotCodec.Fence(
+                    ZLinkActorJoinStoreAdmissionTest.spotFence(
                             entry.spotId(),
                             entry.lifecycleGeneration(),
-                            TARGET_RID.toBytes(),
+                            TARGET_RID,
                             target.lifecycleGeneration(),
                             1L,
                             target.leaseGeneration());
             var join =
-                    new ServiceWirePilotCodec.ActorJoin28(1L, actorFence, true, entryFence, null);
+                    ZLinkActorJoinStoreAdmissionTest.canonicalJoin(1L, actorFence, true, entryFence);
             var spots = ZLinkFrameworkRuntimeTestAccess.spots(targetHost);
             assertTrue(
-                    spots.admitCanonicalActorJoin(join, SOURCE_RID)
+                    spots.admitCanonicalActorJoin(join, SOURCE_RID, null)
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS)
                             .accepted());
 
             var relocationId =
                     ZLinkActorJoinRecoveryCodec.canonicalHandoffId(
-                            actorFence.targetNodeRid(),
+                            actorFence.getTargetNodeRid().toByteArray(),
                             ACTOR_ID,
                             authority.objectGeneration(),
                             source.lifecycleGeneration(),
-                            join.correlation());
+                            join.getCorrelation());
             var actors = ZLinkFrameworkRuntimeTestAccess.actors(targetHost);
             var targetJoin =
                     assertInstanceOf(
@@ -279,7 +278,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             authority.objectGeneration(),
                             () ->
                                     new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
-                                            new byte[0],
+                                            ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[0]),
                                             ignored -> fail("parked ingress replied"),
                                             failure -> {
                                                 failures.incrementAndGet();
@@ -862,7 +861,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         @Override
                         public ZLinkTargetRelocationReplies prepareCompletions(
                                 ZLinkSpotRetireControl.StageRequest request,
-                                List<byte[]> verifiedBatch,
+                                List<WireRecord> verifiedBatch,
                                 java.util.function.Consumer<Runnable> resubmit) {
                             return endpoint.prepareCompletions(request, verifiedBatch, resubmit);
                         }
@@ -885,7 +884,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
 
                         @Override
                         public CompletionStage<Void> stageRelayedRecord(
-                                ZLinkSpotRetireControl.StageRequest request, byte[] frozenRecord) {
+                                ZLinkSpotRetireControl.StageRequest request, WireRecord frozenRecord) {
                             return endpoint.stageRelayedRecord(request, frozenRecord);
                         }
 
@@ -1007,7 +1006,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                     sourceRef.generation(),
                                     () ->
                                             new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
-                                                    new byte[0],
+                                                    ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[0]),
                                                     ignored -> fail("parked ingress replied"),
                                                     failure -> expired.complete(null))));
                 }
@@ -1854,7 +1853,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         });
     }
 
-    private static byte[] actorRecord(String packetName) {
+    private static WireRecord actorRecord(String packetName) {
         return ZLinkAcceptedJournalTestRecords.actor(
                 ACTOR_ID,
                 0,
@@ -1880,7 +1879,6 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                 source.leaseGeneration()),
                         new ZLinkServiceM6BWireCodec.ActorMessage(
                                 false,
-                                0,
                                 null,
                                 0,
                                 0,
@@ -1962,7 +1960,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             PreparedSpot spot,
                             List<QueuedTurn> dispatches,
                             String lane,
-                            java.util.function.Supplier<byte[]> record,
+                            java.util.function.Supplier<WireRecord> record,
                             long recordSizeHint,
                             java.util.function.Supplier<CompletionStage<Void>> turn,
                             CompletableFuture<Void> admission) {

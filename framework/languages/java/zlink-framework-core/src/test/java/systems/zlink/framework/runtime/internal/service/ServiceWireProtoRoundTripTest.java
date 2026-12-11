@@ -83,8 +83,9 @@ final class ServiceWireProtoRoundTripTest {
             assertArrayEquals(encoded, codec.encodeCreationOperationTerminal(value));
         }
         byte[] old = golden(fixture, "reject", "legacyV1VersionByte");
-        assertThrows(IllegalArgumentException.class,
+        var error = assertThrows(systems.zlink.framework.errors.ZLinkFrameworkException.class,
                 () -> codec.decodeCreationOperationTerminal(old, "game", target));
+        assertEquals(systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST, error.kind());
     }
 
     private static byte[] golden(String name, String disposition, String caseName) throws IOException {

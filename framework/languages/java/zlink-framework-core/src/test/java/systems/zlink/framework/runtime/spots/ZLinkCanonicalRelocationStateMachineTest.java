@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -114,9 +115,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         CRC32C checksum = new CRC32C();
         int recordCount = 0;
         for (var record : golden.required("frozenRecordHex")) {
-            ZLinkCanonicalRelocationStateMachine.appendBoundaryFrozenRecord(checksum,
-                    zlink.framework.service.v1.ServiceWireV1.FrozenRecord.parseFrom(
-                            HexFormat.of().parseHex(record.asText())));
+            checksum.update(HexFormat.of().parseHex(record.asText()));
             recordCount++;
         }
         assertEquals(golden.required("boundaryRecordCount").intValue(), recordCount);
@@ -1380,7 +1379,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                     @Override
                     public ZLinkTargetRelocationReplies prepareCompletions(
                             ZLinkSpotRetireControl.StageRequest request,
-                            List<byte[]> verifiedBatch,
+                            List<WireRecord> verifiedBatch,
                             java.util.function.Consumer<Runnable> resubmit) {
                         return ZLinkSpotRuntimeTestAccess.noAcceptedRelocationRequests(
                                 request, resubmit);
@@ -1400,7 +1399,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
 
                     @Override
                     public CompletionStage<Void> stageRelayedRecord(
-                            ZLinkSpotRetireControl.StageRequest request, byte[] frozenRecord) {
+                            ZLinkSpotRetireControl.StageRequest request, WireRecord frozenRecord) {
                         return CompletableFuture.completedFuture(null);
                     }
 
@@ -1517,14 +1516,14 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     void cutoverBoundaryChecksumMatchesCanonicalWireRegression() throws Exception {
         var expected = boundaryGolden();
         var frozenRecords = ZLinkCanonicalRelocationProtocolTest.boundaryData().stream()
-                .map(ZLinkCanonicalRelocationProtocol.Data::frozenRecord).toList();
-        var staged = new CopyOnWriteArrayList<byte[]>();
+                .map(ZLinkCanonicalRelocationProtocol.Data::frozen).toList();
+        var staged = new CopyOnWriteArrayList<WireRecord>();
         CountingEndpoint endpoint =
                 new CountingEndpoint() {
                     @Override
                     public CompletionStage<Void> stageRelayedRecord(
-                            ZLinkSpotRetireControl.StageRequest request, byte[] frozenRecord) {
-                        staged.add(frozenRecord.clone());
+                            ZLinkSpotRetireControl.StageRequest request, WireRecord frozenRecord) {
+                        staged.add(frozenRecord);
                         return CompletableFuture.completedFuture(null);
                     }
                 };
@@ -1559,7 +1558,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 .stage(fixture.targetRid, request, Duration.ofSeconds(2), STAGE_DEADLINE)
                 .toCompletableFuture()
                 .join();
-        for (byte[] record : frozenRecords) {
+        for (WireRecord record : frozenRecords) {
             fixture.source
                     .relay(fixture.targetRid, request.fence(), record, Duration.ofSeconds(2))
                     .toCompletableFuture()
@@ -1597,7 +1596,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertEquals(1, fixture.endpoint.published.get());
         assertEquals(frozenRecords.size(), staged.size());
         for (int index = 0; index < frozenRecords.size(); index++) {
-            assertArrayEquals(frozenRecords.get(index), staged.get(index));
+            assertEquals(frozenRecords.get(index), staged.get(index));
         }
     }
 
@@ -1606,7 +1605,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var fixture = fixture(new CountingEndpoint() {
             @Override
             public CompletionStage<Void> stageRelayedRecord(
-                    ZLinkSpotRetireControl.StageRequest request, byte[] frozenRecord) {
+                    ZLinkSpotRetireControl.StageRequest request, WireRecord frozenRecord) {
                 return CompletableFuture.completedFuture(null);
             }
         });
@@ -3043,7 +3042,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         @Override
         public ZLinkTargetRelocationReplies prepareCompletions(
                 ZLinkSpotRetireControl.StageRequest request,
-                List<byte[]> verifiedBatch,
+                List<WireRecord> verifiedBatch,
                 java.util.function.Consumer<Runnable> resubmit) {
             return ZLinkSpotRuntimeTestAccess.noAcceptedRelocationRequests(request, resubmit);
         }
@@ -3061,8 +3060,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
 
         @Override
         public CompletionStage<Void> stageRelayedRecord(
-                ZLinkSpotRetireControl.StageRequest request, byte[] frozenRecord) {
-            assertArrayEquals(ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {1, 2, 3}), frozenRecord);
+                ZLinkSpotRetireControl.StageRequest request, WireRecord frozenRecord) {
+            assertEquals(ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {1, 2, 3}), frozenRecord);
             relayed.incrementAndGet();
             return CompletableFuture.completedFuture(null);
         }

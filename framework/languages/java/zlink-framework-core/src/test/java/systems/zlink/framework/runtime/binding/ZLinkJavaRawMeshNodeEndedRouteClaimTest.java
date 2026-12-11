@@ -196,7 +196,7 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
                 send(
                         source,
                         ZLinkRouteMeshApplicationWire.bytes(
-                                ZLinkRouteMeshApplicationWire.channel("orders", null), List.of(message)));
+                                ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null), List.of(message)));
             }
         }
 

@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.backend;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
 import com.google.protobuf.ByteString;
 import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.contracts.core.RoutingId;
@@ -556,7 +557,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
      * admitted peer.
      */
     default CompletionStage<Void> sendCanonicalRelocationControl(
-            RoutingId targetNodeRid, ServiceWireV1.ServiceRecord record, byte[] payload) {
+            RoutingId targetNodeRid, CanonicalRelocationPacket packet) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Canonical relocation control is unavailable"));
     }
@@ -845,7 +846,8 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     interface CanonicalActorJoinHandler {
         CompletionStage<CanonicalActorJoinResponse> admit(
                 RoutingId sourceNodeRid,
-                systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec.ActorJoin28 join);
+                ServiceWireV1.ActorJoin join,
+                byte[] payload);
     }
 
     record CanonicalActorJoinRequest(

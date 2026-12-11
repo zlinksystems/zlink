@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 
 import java.time.Duration;
@@ -239,7 +240,7 @@ final class ZLinkRelocationHandOffTest {
             public CompletionStage<Void> relay(
                     RoutingId rid,
                     ZLinkSpotRetireControl.Fence value,
-                    byte[] record,
+                    WireRecord record,
                     Duration timeout) {
                 return CompletableFuture.completedFuture(null);
             }

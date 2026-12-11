@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.backend;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress;
 
 import java.time.Clock;
@@ -20,9 +21,9 @@ public class ZLinkBackendReceived implements AutoCloseable {
     private final Optional<String> spotId;
     private final Optional<Long> requestSeq;
     private final byte[] applicationMetadata;
-    private final Supplier<byte[]> acceptedJournalRecordSupplier;
+    private volatile Supplier<WireRecord> acceptedJournalRecordSupplier;
     private final int acceptedJournalRecordSizeHint;
-    private volatile byte[] acceptedJournalRecord;
+    private volatile WireRecord acceptedJournalRecord;
     private final List<Message> parts;
     private final Consumer<List<Message>> reply;
     private final Runnable closeAction;
@@ -53,7 +54,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Optional<String> spotId,
             Optional<Long> requestSeq,
             byte[] applicationMetadata,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             Consumer<List<Message>> reply,
             Runnable closeAction,
@@ -78,7 +79,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Optional<String> spotId,
             Optional<Long> requestSeq,
             byte[] applicationMetadata,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             Consumer<List<Message>> reply,
             Runnable closeAction,
@@ -91,15 +92,14 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 spotId,
                 requestSeq,
                 applicationMetadata,
-                () -> acceptedJournalRecord == null ? new byte[0] : acceptedJournalRecord,
-                acceptedJournalRecord == null ? 0 : acceptedJournalRecord.length,
+                null,
+                acceptedJournalRecord == null ? 0 : acceptedJournalRecord.size(),
                 parts,
                 reply,
                 closeAction,
                 contentType,
                 Objects.requireNonNull(clock, "clock").instant());
-        this.acceptedJournalRecord =
-                acceptedJournalRecord == null ? new byte[0] : acceptedJournalRecord;
+        this.acceptedJournalRecord = acceptedJournalRecord;
     }
 
     protected ZLinkBackendReceived(
@@ -109,7 +109,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Optional<String> spotId,
             Optional<Long> requestSeq,
             byte[] applicationMetadata,
-            Supplier<byte[]> acceptedJournalRecordSupplier,
+            Supplier<WireRecord> acceptedJournalRecordSupplier,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
             Consumer<List<Message>> reply,
@@ -124,9 +124,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
         this.requestSeq = requestSeq == null ? Optional.empty() : requestSeq;
         this.applicationMetadata =
                 applicationMetadata == null ? new byte[0] : applicationMetadata.clone();
-        this.acceptedJournalRecordSupplier =
-                Objects.requireNonNull(
-                        acceptedJournalRecordSupplier, "acceptedJournalRecordSupplier");
+        this.acceptedJournalRecordSupplier = acceptedJournalRecordSupplier;
         this.acceptedJournalRecordSizeHint = Math.max(0, acceptedJournalRecordSizeHint);
         this.parts = Objects.requireNonNull(parts, "parts");
         this.reply = reply;
@@ -140,7 +138,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Optional<String> spotId,
             Optional<Long> requestSeq,
             byte[] applicationMetadata,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
             Consumer<List<Message>> reply,
@@ -220,8 +218,9 @@ public class ZLinkBackendReceived implements AutoCloseable {
     }
 
     public int acceptedJournalRecordSize() {
-        byte[] materialized = acceptedJournalRecord;
-        return materialized == null ? acceptedJournalRecordSizeHint : materialized.length;
+        if (acceptedJournalRecordSupplier != null) return acceptedJournalRecordSizeHint;
+        var materialized = acceptedJournalRecord;
+        return materialized == null ? 0 : materialized.size();
     }
 
     /** Backward-compatible constructor without an inbound content type. */
@@ -231,7 +230,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Optional<String> spotId,
             Optional<Long> requestSeq,
             byte[] applicationMetadata,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             Consumer<List<Message>> reply,
             Runnable closeAction) {
@@ -263,7 +262,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 spotId,
                 requestSeq,
                 applicationMetadata,
-                new byte[0],
+                null,
                 parts,
                 reply,
                 closeAction,
@@ -284,7 +283,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 spotId,
                 requestSeq,
                 new byte[0],
-                new byte[0],
+                null,
                 parts,
                 reply,
                 closeAction,
@@ -302,7 +301,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 spotId,
                 requestSeq,
                 new byte[0],
-                new byte[0],
+                null,
                 parts,
                 null,
                 () -> {},
@@ -321,7 +320,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 spotId,
                 requestSeq,
                 new byte[0],
-                new byte[0],
+                null,
                 parts,
                 reply,
                 () -> {},
@@ -341,7 +340,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 spotId,
                 requestSeq,
                 new byte[0],
-                new byte[0],
+                null,
                 parts,
                 reply,
                 closeAction,
@@ -360,7 +359,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 spotId,
                 requestSeq,
                 new byte[0],
-                new byte[0],
+                null,
                 parts,
                 null,
                 () -> {},
@@ -382,7 +381,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 spotId,
                 requestSeq,
                 new byte[0],
-                () -> new byte[0],
+                null,
                 0,
                 parts,
                 null,
@@ -395,17 +394,13 @@ public class ZLinkBackendReceived implements AutoCloseable {
         return applicationMetadata;
     }
 
-    public byte[] acceptedJournalRecord() {
-        byte[] materialized = acceptedJournalRecord;
-        if (materialized != null) {
-            return materialized;
-        }
+    public WireRecord acceptedJournalRecord() {
+        if (acceptedJournalRecordSupplier == null) return acceptedJournalRecord;
         synchronized (this) {
-            if (acceptedJournalRecord == null) {
-                acceptedJournalRecord =
-                        Objects.requireNonNull(
-                                acceptedJournalRecordSupplier.get(),
-                                "accepted journal supplier returned null");
+            var supplier = acceptedJournalRecordSupplier;
+            if (supplier != null) {
+                acceptedJournalRecord = supplier.get();
+                acceptedJournalRecordSupplier = null;
             }
             return acceptedJournalRecord;
         }

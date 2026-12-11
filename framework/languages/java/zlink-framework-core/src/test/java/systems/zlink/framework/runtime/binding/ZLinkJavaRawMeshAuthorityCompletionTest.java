@@ -16,6 +16,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResul
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
 import java.time.Duration;
@@ -103,7 +104,7 @@ final class ZLinkJavaRawMeshAuthorityCompletionTest {
                                         ZLinkInternalMeshNode.PeerAuthorityFence fence,
                                         ZLinkServiceM6BWireCodec.SpotMessage header,
                                         byte[] metadata,
-                                        Supplier<byte[]> record,
+                                        Supplier<WireRecord> record,
                                         int size,
                                         List<Message> parts,
                                         String contentType,
@@ -118,7 +119,7 @@ final class ZLinkJavaRawMeshAuthorityCompletionTest {
                                 public boolean handleActor(
                                         ZLinkInternalMeshNode.PeerAuthorityFence fence,
                                         ZLinkServiceM6BWireCodec.ActorMessage header,
-                                        Supplier<byte[]> record,
+                                        Supplier<WireRecord> record,
                                         List<Message> parts,
                                         String contentType,
                                         Consumer<List<Message>> reply,

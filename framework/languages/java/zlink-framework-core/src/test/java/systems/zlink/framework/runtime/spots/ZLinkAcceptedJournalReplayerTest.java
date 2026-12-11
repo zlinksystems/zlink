@@ -12,6 +12,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
@@ -62,7 +63,7 @@ final class ZLinkAcceptedJournalReplayerTest {
                                 return relay;
                             }
                         });
-        byte[] record =
+        var record =
                 lane.equals("spot")
                         ? ZLinkAcceptedJournalTestRecords.spot(
                                 "source", "room-a", 41, "query", Map.of(), new byte[0])
@@ -90,7 +91,7 @@ final class ZLinkAcceptedJournalReplayerTest {
     @Test
     void decodesSpotRequestAndRelaysReplyAfterDispatch() {
         List<String> order = new ArrayList<>();
-        byte[] encoded;
+        WireRecord encoded;
         try (var received =
                 new ZLinkBackendReceived(
                         systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
@@ -154,7 +155,7 @@ final class ZLinkAcceptedJournalReplayerTest {
                         Optional.of(41L),
                         "probe",
                         Map.of());
-        byte[] encoded;
+        WireRecord encoded;
         try (Message payload = Message.from(new byte[] {3})) {
             encoded =
                     ZLinkActorAcceptedJournal.encode(

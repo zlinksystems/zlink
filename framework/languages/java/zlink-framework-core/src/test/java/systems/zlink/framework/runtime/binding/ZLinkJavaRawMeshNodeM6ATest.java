@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -128,8 +129,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             RoutingId owner = node.routingId();
             RoutingId session = RoutingId.from("session-a");
             ZLinkBackendActorRef actor = new ZLinkBackendActorRef(owner, "actor-a", 7);
-            assertEquals(
-                    0,
+            assertNull(
                     node.encodeLocalActorAccepted(
                                     actor,
                                     owner,
@@ -139,10 +139,8 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                     0,
                                     "Send",
                                     java.util.Map.of(),
-                                    new byte[0])
-                            .length);
-            assertEquals(
-                    0,
+                                    new byte[0]));
+            assertNull(
                     node.encodeLocalActorAccepted(
                                     actor,
                                     owner,
@@ -152,8 +150,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                     0,
                                     "Send",
                                     java.util.Map.of(),
-                                    new byte[0])
-                            .length);
+                                    new byte[0]));
         }
     }
 
@@ -1824,7 +1821,8 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             source.connectPeer(endpoint, targetRid);
             awaitAdmitted(source);
 
-            source.sendCanonicalRelocationControl(targetRid, ZLinkJavaRawMeshNodeTesting.record(command30), null)
+            source.sendCanonicalRelocationControl(targetRid,
+                    new CanonicalRelocationPacket(ZLinkJavaRawMeshNodeTesting.record(command30), null))
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
 
@@ -1921,7 +1919,8 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             }
             assertTrue(applicationEntered.await(2, TimeUnit.SECONDS));
 
-            source.sendCanonicalRelocationControl(targetRid, ZLinkJavaRawMeshNodeTesting.record(command30), null)
+            source.sendCanonicalRelocationControl(targetRid,
+                    new CanonicalRelocationPacket(ZLinkJavaRawMeshNodeTesting.record(command30), null))
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
             assertArrayEquals(command30, controlReceived.get(2, TimeUnit.SECONDS));

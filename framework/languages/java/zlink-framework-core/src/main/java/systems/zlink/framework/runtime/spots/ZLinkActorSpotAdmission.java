@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
@@ -10,6 +12,7 @@ import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.InstantSource;
 import java.util.UUID;
@@ -96,13 +99,9 @@ final class ZLinkActorSpotAdmission {
 
     CompletionStage<ZLinkSpotActorJoinResult> prepareCanonicalRoutedActor(
             ZLinkActorSpotRoutePackets.TransferRequest request,
-            String routeChannelName,
-            RoutingId sourcePeerRid,
             String targetSpotId,
             Object targetSpot,
-            systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec.ActorJoin28
-                    canonicalJoin,
-            String requestContentType,
+            ServiceWireV1.ActorJoin canonicalJoin,
             byte[] rawRequest,
             InstantSource preparationClock,
             Function<ZLinkActor, CompletionStage<Void>> joinedCallback,
@@ -133,8 +132,8 @@ final class ZLinkActorSpotAdmission {
                                     .thenApply(
                                             response -> {
                                                 if (response.accepted() && canonicalJoin != null) {
-                                                    var actor = canonicalJoin.actor();
-                                                    var target = canonicalJoin.targetSpot();
+                                                    var actor = canonicalJoin.getActor();
+                                                    var target = canonicalJoin.getTargetSpot();
                                                     var preparationDeadline =
                                                             preparationClock
                                                                     .instant()
@@ -157,27 +156,29 @@ final class ZLinkActorSpotAdmission {
                                                                                     .actorGeneration(),
                                                                             RoutingId.from(
                                                                                     actor
-                                                                                            .targetNodeRid()),
+                                                                                            .getTargetNodeRid().toByteArray()),
                                                                             actor
-                                                                                    .targetNodeGeneration(),
+                                                                                    .getTargetNodeGeneration(),
                                                                             actor
-                                                                                    .expectedAuthorityOwnerGeneration(),
+                                                                                    .getExpectedAuthorityOwnerGeneration(),
                                                                             actor
-                                                                                    .expectedOwnerLeaseGeneration(),
+                                                                                    .getExpectedOwnerLeaseGeneration(),
                                                                             targetSpotId,
-                                                                            target.generation(),
+                                                                            target.getSpotObjectGeneration(),
                                                                             RoutingId.from(
                                                                                     target
-                                                                                            .targetNodeRid()),
+                                                                                            .getTargetNodeRid().toByteArray()),
                                                                             target
-                                                                                    .targetNodeGeneration(),
+                                                                                    .getTargetNodeGeneration(),
                                                                             target
-                                                                                    .expectedAuthorityOwnerGeneration(),
+                                                                                    .getExpectedAuthorityOwnerGeneration(),
                                                                             target
-                                                                                    .expectedOwnerLeaseGeneration(),
+                                                                                    .getExpectedOwnerLeaseGeneration(),
                                                                             targetSpot,
                                                                             joinedCallback,
-                                                                            requestContentType,
+                                                                            canonicalJoin.hasPayloadDescriptor()
+                                                                                    ? canonicalJoin.getPayloadDescriptor().getContentType()
+                                                                                    : BINARY_CONTENT_TYPE,
                                                                             rawRequest,
                                                                             preparationDeadline));
                                                 }

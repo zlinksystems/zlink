@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
@@ -305,9 +306,8 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
         return new IllegalArgumentException(message);
     }
 
-    private record Journal(long participantId, long sequence, byte[] record) {
+    private record Journal(long participantId, long sequence, WireRecord record) {
         private Journal {
-            record = record.clone();
         }
     }
 

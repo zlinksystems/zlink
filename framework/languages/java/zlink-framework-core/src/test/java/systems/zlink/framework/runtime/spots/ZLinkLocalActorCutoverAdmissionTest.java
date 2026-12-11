@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -128,7 +129,7 @@ final class ZLinkLocalActorCutoverAdmissionTest {
                                         RoutingId rid,
                                         long sourceGeneration,
                                         ZLinkServiceM6BWireCodec.ActorMessage header,
-                                        byte[] journal,
+                                        WireRecord journal,
                                         List<Message> parts,
                                         String contentType,
                                         Consumer<List<Message>> reply,
@@ -154,7 +155,7 @@ final class ZLinkLocalActorCutoverAdmissionTest {
                                         RoutingId rid,
                                         long sourceGeneration,
                                         ZLinkServiceM6BWireCodec.ActorMessage header,
-                                        byte[] journal,
+                                        WireRecord journal,
                                         List<Message> parts,
                                         String contentType,
                                         Consumer<List<Message>> reply,

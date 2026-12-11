@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -33,6 +34,7 @@ import systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFixture.Fi
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -50,8 +52,8 @@ import java.util.logging.Logger;
  * Location Store, and a won source {@code Preserve} fence ends the target staging.
  */
 final class ZLinkCanonicalRelocationSettlementTest {
-    private static final byte[] R1 = ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {11, 1});
-    private static final byte[] R2 = ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {22, 2, 2});
+    private static final WireRecord R1 = ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {11, 1});
+    private static final WireRecord R2 = ZLinkCanonicalRelocationProtocolTest.frozenPayload(new byte[] {22, 2, 2});
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({
@@ -576,7 +578,7 @@ final class ZLinkCanonicalRelocationSettlementTest {
     void resentWholeBatchReplacesThePartialSectionBeforeTheVerifiedCutover() throws Exception {
         Fixture fixture = new Fixture();
         fixture.dropCutover.set(true);
-        fixture.dropData.set(record -> record[0] == R2[0]);
+        fixture.dropData.set(R2::equals);
         fixture.stageAndRelay(R1, R2);
         assertThrows(CompletionException.class, fixture::publish);
 
@@ -588,10 +590,10 @@ final class ZLinkCanonicalRelocationSettlementTest {
 
         fixture.endpoint.publishedEvent.get(3, TimeUnit.SECONDS);
         assertEquals(1, fixture.commits.get());
-        List<byte[]> relayed = fixture.endpoint.relayed();
+        List<WireRecord> relayed = fixture.endpoint.relayed();
         assertEquals(2, relayed.size(), "each pre-boundary record is staged once, in order");
-        assertArrayEquals(R1, relayed.get(0));
-        assertArrayEquals(R2, relayed.get(1));
+        assertEquals(R1, relayed.get(0));
+        assertEquals(R2, relayed.get(1));
     }
 
     @Test
@@ -649,10 +651,10 @@ final class ZLinkCanonicalRelocationSettlementTest {
                 ZLinkRelocationTransitionClient.Settlement.TARGET_COMMITTED,
                 settlement.get(3, TimeUnit.SECONDS));
         assertEquals(1, fixture.commits.get());
-        List<byte[]> relayed = fixture.endpoint.relayed();
+        List<WireRecord> relayed = fixture.endpoint.relayed();
         assertEquals(2, relayed.size());
-        assertArrayEquals(R1, relayed.get(0));
-        assertArrayEquals(R2, relayed.get(1));
+        assertEquals(R1, relayed.get(0));
+        assertEquals(R2, relayed.get(1));
         assertEquals(fixture.targetOwner.ownerId(), fixture.authority().ownerId());
     }
 

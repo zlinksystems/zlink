@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocolTest.opaqueJournal;
+
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -342,7 +345,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                             });
             CompletionStage<Void> held =
                     context.enqueueAcceptedDispatch(
-                            new byte[] {1},
+                            opaqueJournal(new byte[] {1}),
                             () -> {
                                 LiveSpot.events.add("held");
                                 return CompletableFuture.completedFuture(null);
@@ -711,7 +714,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
             ZLinkUserSpotRetireSourceBuilder.PreparedSource prepared,
             AbortReplyCheck check)
             throws Exception {
-        byte[] accepted =
+        WireRecord accepted =
                 ZLinkAcceptedJournalTestRecords.spot(
                         "source-spot", SPOT_ID, 41, "room.query", Map.of(), new byte[] {1});
         AtomicInteger replies = new AtomicInteger();
@@ -902,7 +905,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
             DefaultSpotContext context = (DefaultSpotContext) LiveSpot.last.get().context();
             CompletionStage<Void> second =
                     context.enqueueAcceptedDispatch(
-                            new byte[] {2},
+                            opaqueJournal(new byte[] {2}),
                             () -> {
                                 events.add("resumed:second");
                                 return CompletableFuture.completedFuture(null);
@@ -910,7 +913,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                             () -> {});
             CompletionStage<Void> third =
                     context.enqueueAcceptedDispatch(
-                            new byte[] {3},
+                            opaqueJournal(new byte[] {3}),
                             () -> {
                                 events.add("resumed:third");
                                 return CompletableFuture.completedFuture(null);
@@ -924,7 +927,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
             CompletionStage<Void> fourth =
                     context.enqueueAcceptedDispatch(
-                            new byte[] {4},
+                            opaqueJournal(new byte[] {4}),
                             () -> {
                                 events.add("resumed:fourth");
                                 return CompletableFuture.completedFuture(null);

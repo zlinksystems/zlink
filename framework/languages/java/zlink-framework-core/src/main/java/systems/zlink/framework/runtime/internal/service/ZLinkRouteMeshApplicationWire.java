@@ -5,7 +5,6 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.ByteBuffer;
@@ -84,14 +83,14 @@ public final class ZLinkRouteMeshApplicationWire {
         return record.setNodeRequest(request).build();
     }
 
-    public static ServiceRecord channel(String channel, Long correlation) {
+    public static ServiceRecord channel(ByteString channel, Long correlation) {
         var descriptor = ZLinkServiceM6AWireCodec.multipartDescriptor();
         var record = ServiceRecord.newBuilder();
         return correlation == null
                 ? record.setChannelSend(ChannelSend.newBuilder()
-                        .setChannelName(channel).setPayloadDescriptor(descriptor)).build()
+                        .setChannelNameBytes(channel).setPayloadDescriptor(descriptor)).build()
                 : record.setChannelRequest(ChannelRequest.newBuilder()
-                        .setChannelName(channel).setCorrelation(correlation)
+                        .setChannelNameBytes(channel).setCorrelation(correlation)
                         .setPayloadDescriptor(descriptor)).build();
     }
 
@@ -126,12 +125,12 @@ public final class ZLinkRouteMeshApplicationWire {
     public static ZLinkServiceM6BWireCodec.SpotMessage spot(ServiceRecord record) {
         if (record.hasSpotRequest()) {
             var body = record.getSpotRequest();
-            return new ZLinkServiceM6BWireCodec.SpotMessage(true, 0, body.getCorrelation(),
+            return new ZLinkServiceM6BWireCodec.SpotMessage(true, body.getCorrelation(),
                     body.getOperation().getHigh(), body.getOperation().getLow(), body.getMessageFollowHopCount(),
                     body.getSourceSpotId(), spotRoute(body.getTargetSpot()));
         }
         var body = record.getSpotSend();
-        return new ZLinkServiceM6BWireCodec.SpotMessage(false, 0, null,
+        return new ZLinkServiceM6BWireCodec.SpotMessage(false, null,
                 body.getOperation().getHigh(), body.getOperation().getLow(), body.getMessageFollowHopCount(),
                 body.getSourceSpotId(), spotRoute(body.getTargetSpot()));
     }
@@ -173,19 +172,17 @@ public final class ZLinkRouteMeshApplicationWire {
             var body = record.getActorRequest();
             return actor(body.getCorrelation(), body.getOperation(), body.getMessageFollowHopCount(),
                     body.hasSourceActor() ? body.getSourceActor() : null, body.getTargetActor(),
-                    body.hasBoundSessionTail() ? body.getBoundSessionTail() : null, body.hasMetadata());
+                    body.hasBoundSessionTail() ? body.getBoundSessionTail() : null);
         }
         var body = record.getActorSend();
         return actor(null, body.getOperation(), body.getMessageFollowHopCount(),
                 body.hasSourceActor() ? body.getSourceActor() : null, body.getTargetActor(),
-                body.hasBoundSessionTail() ? body.getBoundSessionTail() : null, body.hasMetadata());
+                body.hasBoundSessionTail() ? body.getBoundSessionTail() : null);
     }
 
     private static ZLinkServiceM6BWireCodec.ActorMessage actor(Long correlation, OperationId operation,
-            int hop, ActorRef source, ActorRouteFence target, BoundSessionTail tail, boolean hasMetadata) {
-        int flags = hasMetadata ? ServiceWireConstants.FLAG_METADATA : 0;
-        if (tail != null) flags |= ServiceWireConstants.FLAG_BOUND_SESSION | ServiceWireConstants.FLAG_SOURCE_SPOT_ID;
-        return new ZLinkServiceM6BWireCodec.ActorMessage(correlation != null, flags, correlation,
+            int hop, ActorRef source, ActorRouteFence target, BoundSessionTail tail) {
+        return new ZLinkServiceM6BWireCodec.ActorMessage(correlation != null, correlation,
                 operation.getHigh(), operation.getLow(), hop,
                 source == null ? null : new ZLinkServiceM6BWireCodec.ActorIdentity(
                         source.getActorId(), source.getGeneration()),
@@ -256,7 +253,7 @@ public final class ZLinkRouteMeshApplicationWire {
                 : new ZLinkServiceM6BWireCodec.InstanceColdActivation(RoutingId.from(cold.getTargetNodeRid().toByteArray()),
                         cold.getTargetNodeGeneration(), cold.getTargetSpotId(), cold.getTargetMeshName(),
                         cold.getStableType(), cold.getTargetDescriptorVersion(), cold.getDeadlineUnixMs());
-        return new ZLinkServiceM6BWireCodec.InstanceSpotMessage(body.hasMetadata() ? ServiceWireConstants.FLAG_METADATA : 0,
+        return new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
                 route, !isReady || ready.getInstanceIntent(), body.getSourceNodeGeneration(),
                 RoutingId.from(body.getSourceNodeRid().toByteArray()), body.hasSourceSpotId() ? body.getSourceSpotId() : null,
                 body.getOperationKind() == InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST,
@@ -293,7 +290,7 @@ public final class ZLinkRouteMeshApplicationWire {
     }
 
     public static ZLinkServiceM6BWireCodec.InstanceSpotFollow follow(InstanceSpotFollow body) {
-        return new ZLinkServiceM6BWireCodec.InstanceSpotFollow(body.hasMetadata() ? ServiceWireConstants.FLAG_METADATA : 0,
+        return new ZLinkServiceM6BWireCodec.InstanceSpotFollow(
                 body.getSourceNodeGeneration(), RoutingId.from(body.getSourceNodeRid().toByteArray()),
                 body.hasSourceSpotId() ? body.getSourceSpotId() : null, body.getMessageFollowHopCount(),
                 spotRoute(body.getTargetSpot()));

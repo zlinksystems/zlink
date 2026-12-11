@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
 import zlink.framework.service.v1.ServiceWireV1;
@@ -142,9 +143,9 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
                     hasState ? payload : null);
         }
 
-        public void writeJournal(long participant, long order, byte[] frozenRecord) throws IOException {
+        public void writeJournal(long participant, long order, WireRecord frozenRecord) throws IOException {
             if (ZLinkServiceFrozenRecordCodec.isCanonical(frozenRecord)) {
-                writeSavedWork(participant, order, ZLinkServiceFrozenRecordCodec.toWire(frozenRecord));
+                writeSavedWork(participant, order, frozenRecord);
             }
         }
 
@@ -223,7 +224,7 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
                     if (attachment == null) {
                         var payload = Arrays.copyOfRange(bytes, offset, offset + length);
                         work.add(new SavedWorkEntry(entry.getParticipantId(), entry.getOrder(),
-                                ZLinkServiceFrozenRecordCodec.fromWire(entry.getRecord(), payload), null));
+                                new WireRecord(entry.getRecord(), payload), null));
                     } else {
                         if (!root.getObject().hasCase1()) {
                             throw invalid("Actor Join saved work requires an Actor relocation");
@@ -291,22 +292,8 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
         }
     }
 
-    public record SavedWorkEntry(long participantId, long sequence, byte[] frozenRecord,
-            ZLinkActorJoinRecoveryCodec.Recovery joinRecovery) {
-        public SavedWorkEntry {
-            frozenRecord = frozenRecord == null ? null : frozenRecord.clone();
-        }
-
-        @Override
-        public byte[] frozenRecord() {
-            return frozenRecord == null ? null : frozenRecord.clone();
-        }
-
-        public byte[] rawEntry() {
-            return ByteBuffer.allocate(2 * Long.BYTES + frozenRecord.length)
-                    .putLong(participantId).putLong(sequence).put(frozenRecord).array();
-        }
-    }
+    public record SavedWorkEntry(long participantId, long sequence, WireRecord frozenRecord,
+            ZLinkActorJoinRecoveryCodec.Recovery joinRecovery) {}
 
     public record ObjectIdentity(
             int kind,
