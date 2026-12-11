@@ -1425,6 +1425,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
 
   add_executable(test_cpp_framework_service_wire_codec
     tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_codec.cpp)
+  target_sources(test_cpp_framework_service_wire_codec PRIVATE
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_codec_controls.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_codec_payload.cpp)
   target_compile_features(test_cpp_framework_service_wire_codec PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_service_wire_codec PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
