@@ -15,6 +15,8 @@ import systems.zlink.framework.runtime.internal.service.*;
 import systems.zlink.framework.runtime.locations.*;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
@@ -107,11 +109,12 @@ final class StoredInstanceActivationTest {
                                     + (field.equals("deadline") || field.equals("operation")
                                             ? 1
                                             : 0),
-                            field.startsWith("metadata")
-                                    ? new byte[] {1, 0}
+                            field.equals("metadataBytes")
+                                    ? new byte[0]
                                     : envelope.metadataFrame(),
                             envelope.applicationPayloadFrame());
-            byte[] root = new ZLinkInstanceActivationRecoveryCodec().encode(stored);
+            byte[] encoded = new ZLinkInstanceActivationRecoveryCodec().encode(stored);
+            byte[] root = field.equals("metadata") ? withEmptyMetadataField(encoded) : encoded;
             var receipt =
                     recovery.put(root, Duration.ofMinutes(1), () -> false)
                             .toCompletableFuture()
@@ -233,4 +236,20 @@ final class StoredInstanceActivationTest {
                             .payload());
         }
     }
+
+    private static byte[] withEmptyMetadataField(byte[] encoded) throws Exception {
+        var body = ServiceWireV1.InstanceActivationRecoveryV2.parser().parseFrom(
+                encoded, ServiceWireValidator.DURABLE_BODY_OFFSET,
+                encoded.length - ServiceWireValidator.DURABLE_OVERHEAD);
+        byte[] invalidBody = body.toBuilder()
+                .setMetadata(ServiceWireV1.MetadataFrame.getDefaultInstance())
+                .build()
+                .toByteArray();
+        byte[] invalid = new byte[invalidBody.length + ServiceWireValidator.DURABLE_OVERHEAD];
+        assertNull(ServiceWireValidator.sealDurable(
+                ServiceWireValidator.DURABLE.InstanceActivationRecoveryV2,
+                invalidBody, 0, invalidBody.length, invalid, 0));
+        return invalid;
+    }
+
 }
