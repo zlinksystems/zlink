@@ -4548,9 +4548,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
 
-        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await repository.ReadAuthorityAsync(key)
         );
+        Assert.Equal(ZLinkFrameworkErrorKind.DataLost, error.Kind);
+        Assert.IsType<InvalidDataException>(error.InnerException);
     }
 
     [Fact]

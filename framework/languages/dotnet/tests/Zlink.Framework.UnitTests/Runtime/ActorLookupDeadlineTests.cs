@@ -97,10 +97,17 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         try
         {
+            var manager = new ZLinkActorManagerService(runtime);
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-                new ZLinkActorManagerService(runtime).FindAsync(actor.ActorId).AsTask()
+                manager.FindAsync(actor.ActorId).AsTask()
             );
             Assert.Equal(ZLinkFrameworkErrorKind.DataLost, failure.Kind);
+            var destroyFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                manager
+                    .DestroyAsync(new ActorRef(actor.ActorId, actor.Generation, "entry", actor.NodeRid))
+                    .AsTask()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DataLost, destroyFailure.Kind);
             var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key)).Value;
             Assert.Equal(written.PutVersions[key], retained.Version);
             Assert.Equal(corrupt, retained.Bytes.ToArray());
