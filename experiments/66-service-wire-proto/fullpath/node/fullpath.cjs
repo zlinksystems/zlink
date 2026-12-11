@@ -5,8 +5,10 @@ const { performance } = require('node:perf_hooks');
 const { proto, legacy, runtime, pilot, context } = require('./wire.cjs');
 
 function check(ok, rule) { if (!ok) throw new Error(rule); }
-const text = (s, min, max) => Buffer.byteLength(s) >= min &&
-  Buffer.byteLength(s) <= max && !s.includes('\0') && !s.includes('\ufffd');
+const text = (s, min, max) => {
+  const length = Buffer.byteLength(s);
+  return length >= min && length <= max && !s.includes('\0') && !s.includes('\ufffd');
+};
 const rid = s => s.length > 0 && s.length <= 255;
 // 64-bit values are bigint on both sides. The generated legacy codec and the runtime already produce bigint.
 // protobufjs 8.8.1 static code decodes 64-bit fields only as Long (no BigInt reader), so the pass-4 side converts a
@@ -17,7 +19,10 @@ const number = value => {
   const bits = (BigInt(value.high >>> 0) << 32n) | BigInt(value.low >>> 0);
   return value.unsigned ? bits : BigInt.asIntN(64, bits);
 };
-const nz = v => number(v) > 0n && number(v) <= 9223372036854775807n;
+const nz = v => {
+  const n = number(v);
+  return n > 0n && n <= 9223372036854775807n;
+};
 const small = (v, max) => v >= 0 && v <= max;
 const nonzeroPair = (a, b) => number(a) !== 0n || number(b) !== 0n;
 const logicalLength = v => number(v) <= 274877906944n;
@@ -45,6 +50,9 @@ const rules = require('../.build/node/rules.cjs')({
 
 const commands = { 20: 'reply', 24: 'actorSend', 25: 'actorRequest', 28: 'actorJoin', 40: 'relocationPrepare' };
 const cap = name => name[0].toUpperCase() + name.slice(1);
+// Built once at load: the receive path must not allocate or look names up per record.
+const commandNames = new Set(Object.values(commands));
+const validators = new Map(Object.values(commands).map(name => [name, rules['validate' + cap(name)]]));
 const unhex = hex => Buffer.from(hex, 'hex');
 const rows = fs.readFileSync(path.join(__dirname, '../fixtures.tsv'), 'utf8').trim().split('\n').map(line => {
   // Column 7 is the raw application payload ('-' when the record has no payload frame). Pass 5 (O-17) sends it as
@@ -61,18 +69,20 @@ const rows = fs.readFileSync(path.join(__dirname, '../fixtures.tsv'), 'utf8').tr
 // Today-side routing ids are ZLinkOpaqueRoutingId objects (toBytes) or, for actorJoin, utf8 strings that are lossy
 // for non-utf8 ids; for actorJoin the node bytes are taken from the canonical record kept in `raw`.
 const ridBytes = r => typeof r === 'string' ? Buffer.from(r) : Buffer.from(r.toBytes());
-const actorFence = (a, today) => today ? {
+// `node` is given when the caller already has the bytes (join today: taken from the canonical record, so the string route
+// below must not run and be overwritten).
+const actorFence = (a, today, node) => today ? {
   id: a.actor.actorId, generation: number(a.actor.generation),
-  node: ridBytes(a.actor.nodeRid), nodeGeneration: number(a.targetNodeGeneration),
+  node: node ?? ridBytes(a.actor.nodeRid), nodeGeneration: number(a.targetNodeGeneration),
   authority: number(a.authorityOwnerGeneration), lease: number(a.ownerLeaseGeneration),
 } : {
   id: a.actorId, generation: number(a.actorObjectGeneration),
   node: Buffer.from(a.targetNodeRid), nodeGeneration: number(a.targetNodeGeneration),
   authority: number(a.expectedAuthorityOwnerGeneration), lease: number(a.expectedOwnerLeaseGeneration),
 };
-const spotFence = (a, today) => today ? {
+const spotFence = (a, today, node) => today ? {
   id: a.spot.spotId, generation: number(a.spot.generation),
-  node: ridBytes(a.targetNodeRid), nodeGeneration: number(a.targetNodeGeneration),
+  node: node ?? ridBytes(a.targetNodeRid), nodeGeneration: number(a.targetNodeGeneration),
   authority: number(a.authorityOwnerGeneration), lease: number(a.ownerLeaseGeneration),
 } : {
   id: a.spotId, generation: number(a.spotObjectGeneration),
@@ -139,13 +149,13 @@ function receive(row, peer, today, frames = today ? row.today : row.pass) {
   } else {
     const record = proto.ServiceRecord.decode(head);
     command = record.command;
-    check(Object.values(commands).includes(command), 'ServiceRecord');
+    check(commandNames.has(command), 'ServiceRecord');
     check(frames.length <= 2 && (command !== 'relocationPrepare' || frames.length === 1)
       && (!(command === 'actorSend' || command === 'actorRequest') || frames.length === 2), command);
     value = record[command];
     // Pass 5: no envelope exists. The head carries payload_descriptor and the validator checks
     // "descriptor present <=> payload frame present"; the payload frame stays the original owned bytes.
-    rules['validate' + cap(command)](value, payload !== undefined);
+    validators.get(command)(value, payload !== undefined);
     // The consumer reads the descriptor for the same commands whose today receive result carries it (join, reply).
     if ((command === 'actorJoin' || command === 'reply') && value.payloadDescriptor) {
       descriptor = [value.payloadDescriptor.packetName, value.payloadDescriptor.contentType];
@@ -153,7 +163,7 @@ function receive(row, peer, today, frames = today ? row.today : row.pass) {
   }
   let correlation = value.correlation === undefined ? 0n : number(value.correlation);
   let primary, secondary, high = 0n, low = 0n, attempt = 0n;
-  const matches = (id, generation) => (typeof id === 'object' && !Buffer.isBuffer(id) && id.toBytes ? Buffer.from(id.toBytes()) : Buffer.from(id)).equals(peer.id) && number(generation) === peer.generation;
+  const matches = (id, generation) => (Buffer.isBuffer(id) ? id : typeof id === 'object' && id.toBytes ? Buffer.from(id.toBytes()) : Buffer.from(id)).equals(peer.id) && number(generation) === peer.generation;
   switch (command) {
     case 'actorSend':
     case 'actorRequest':
@@ -163,12 +173,9 @@ function receive(row, peer, today, frames = today ? row.today : row.pass) {
       low = number(value.operation.low);
       break;
     case 'actorJoin':
-      primary = actorFence(value.actor, today);
-      secondary = spotFence(today ? value.target : value.targetSpot, today);
-      if (today) {
-        primary.node = Buffer.from(value.raw.actor.targetNodeRid);
-        secondary.node = Buffer.from(value.raw.targetSpot.targetNodeRid);
-      }
+      primary = actorFence(value.actor, today, today ? Buffer.from(value.raw.actor.targetNodeRid) : undefined);
+      secondary = spotFence(today ? value.target : value.targetSpot, today,
+        today ? Buffer.from(value.raw.targetSpot.targetNodeRid) : undefined);
       check(matches(primary.node, primary.nodeGeneration), 'admitted-source-fence');
       break;
     case 'relocationPrepare': {

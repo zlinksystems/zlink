@@ -118,17 +118,19 @@ Fence fence(const pb::SpotRouteFence& f) {
     return {f.spot_id(), bytes(f.target_node_rid()), f.spot_object_generation(),
             f.target_node_generation(), f.expected_authority_owner_generation(), f.expected_owner_lease_generation()};
 }
-Fence fence(const wire::actor_route_fence_t& f) {
-    return {f.actor.actorId.value, f.targetNodeRid.value, f.actor.objectGeneration.value,
+// The today-side decode results are locals that die right after the projection, and the runtime keeps no second record
+// of them at receive, so these overloads move the strings/bytes out instead of copying (pass 5 must copy from its scratch).
+Fence fence(wire::actor_route_fence_t& f) {
+    return {std::move(f.actor.actorId.value), std::move(f.targetNodeRid.value), f.actor.objectGeneration.value,
             f.targetNodeGeneration.value, f.expectedAuthorityOwnerGeneration.value, f.expectedOwnerLeaseGeneration.value};
 }
-Fence fence(const wire::spot_route_fence_t& f) {
-    return {f.spot.spotId.value, f.targetNodeRid.value, f.spot.objectGeneration.value,
+Fence fence(wire::spot_route_fence_t& f) {
+    return {std::move(f.spot.spotId.value), std::move(f.targetNodeRid.value), f.spot.objectGeneration.value,
             f.targetNodeGeneration.value, f.expectedAuthorityOwnerGeneration.value, f.expectedOwnerLeaseGeneration.value};
 }
 
-Fence fence(const zlink::framework::runtime::protocol::service_wire_pilot_fence& f) {
-    return {f.id, f.target_node_rid, f.generation, f.target_node_generation,
+Fence fence(zlink::framework::runtime::protocol::service_wire_pilot_fence& f) {
+    return {std::move(f.id), std::move(f.target_node_rid), f.generation, f.target_node_generation,
             f.expected_authority_owner_generation, f.expected_owner_lease_generation};
 }
 
@@ -373,7 +375,7 @@ Projection receive_today(const Frames& frames, const Peer& peer) {
             // then compares the actor fence with the admitted peer (:445-449).
             std::vector<Bytes> copied;
             for (const auto& frame : frames) copied.push_back(*frame);
-            const auto v = zlink::framework::runtime::protocol::decode_actor_join_28(copied);
+            auto v = zlink::framework::runtime::protocol::decode_actor_join_28(copied);
             out.primary = fence(v.actor);
             out.secondary = fence(v.target_spot);
             out.correlation = v.correlation;
@@ -448,12 +450,13 @@ Projection receive_today(const Frames& frames, const Peer& peer) {
             v.deadline = g.deadlineUnixMs.value;
             const bool source = v.role == static_cast<int>(wire::relocation_role_t::source);
             const bool target = v.role == static_cast<int>(wire::relocation_role_t::target);
-            const std::pair<Bytes, uint64_t> source_fence = source ? std::pair{v.source_rid, v.source_generation}
-                : target ? std::pair{v.target.rid, v.target.generation}
-                : std::pair{v.coordinator.rid, v.coordinator.generation};
-            check(matches(*peer, source_fence.first, source_fence.second), "admitted-source-fence");
-            out.primary = {v.object.id, v.target.rid, v.object.generation, v.target.generation, v.object.authority, v.target.lease};
-            out.secondary = {v.coordinator.owner_id, v.coordinator.rid, v.coordinator.lease, v.coordinator.generation, 0, 0};
+            // Compare by reference (no Bytes copy). The runtime builds a std::pair copy here (raw_mesh_node_receive.cpp:473-486);
+            // pass 5 compares the message fields in place, so the harness does the same.
+            const Bytes& source_rid = source ? v.source_rid : target ? v.target.rid : v.coordinator.rid;
+            const uint64_t source_generation = source ? v.source_generation : target ? v.target.generation : v.coordinator.generation;
+            check(matches(*peer, source_rid, source_generation), "admitted-source-fence");
+            out.primary = {std::move(v.object.id), std::move(v.target.rid), v.object.generation, v.target.generation, v.object.authority, v.target.lease};
+            out.secondary = {std::move(v.coordinator.owner_id), std::move(v.coordinator.rid), v.coordinator.lease, v.coordinator.generation, 0, 0};
             out.high = v.relocation_high;
             out.low = v.relocation_low;
             out.attempt = v.attempt;

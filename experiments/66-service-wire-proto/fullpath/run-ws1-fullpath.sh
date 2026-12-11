@@ -4,7 +4,9 @@
 #   rounds must be even: odd rounds run today-first, even rounds pass5-first, so both orders are equally often.
 #   The summary reports, per cell, the median and the min-max over the rounds (summarize-fullpath.py).
 # env: CPP_PROTOC (protoc 33.5), JAVA_PROTOC (protoc 30.2), DOTNET_PROTOC (protoc 25.1, default nuget grpc.tools 2.62.0),
-#      PROTOBUF_CPP_CMAKE_DIR (Conan generators dir with protobuf-config.cmake 6.33.5), PROTOBUF_JAVA_JAR (protobuf-java 4.30.2)
+#      PROTOBUF_CPP_CMAKE_DIR (Conan generators dir with protobuf-config.cmake 6.33.5), PROTOBUF_JAVA_JAR (protobuf-java 4.30.2,
+#      checked against its manifest by build.sh java), FULLPATH_RESULTS_DIR (raw lines and summary are kept there as
+#      raw-<time>.txt and summary-<time>.txt; default results/ next to this script)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 iterations=${1:-100000}
@@ -21,6 +23,9 @@ export DOTNET_PROTOC=${DOTNET_PROTOC:-"${NUGET_PACKAGES:-$HOME/.nuget/packages}/
 [[ $("$DOTNET_PROTOC" --version) == 'libprotoc 25.1' ]]
 [[ $("$JAVA_PROTOC" --version) == 'libprotoc 30.2' ]]
 export PROTOC="$DOTNET_PROTOC" JAVA_PROTOC PROTOBUF_CPP_CMAKE_DIR PROTOBUF_JAVA_JAR
+FULLPATH_RESULTS_DIR=$(realpath -m "${FULLPATH_RESULTS_DIR:-$PWD/results}")
+mkdir -p "$FULLPATH_RESULTS_DIR"
+export FULLPATH_RESULTS_DIR
 
 # Lock first: ws1-measure-gate stops the CI runner only while a measurement lock is held,
 # and ws1-runner-idle.sh waits for that stop (call it after the lock exists).
@@ -32,7 +37,9 @@ exec flock /tmp/zlink-measure-p66.lock bash -euo pipefail -c '
   PASS5_CPP_DIR=$(mktemp -d /tmp/p66-fullpath-cpp.XXXXXX)
   RAW=$(mktemp /tmp/p66-fullpath-raw.XXXXXX)
   export PASS5_CPP_DIR
-  trap "rm -rf \"$PASS5_CPP_DIR\" \"$RAW\"" EXIT
+  stamp=$(date +%Y%m%dT%H%M%S)
+  # keep the raw lines before they are removed (also when the run fails half way)
+  trap "cp \"$RAW\" \"$FULLPATH_RESULTS_DIR/raw-$stamp.txt\"; rm -rf \"$PASS5_CPP_DIR\" \"$RAW\"" EXIT
   "$CPP_PROTOC" -I . --cpp_out="$PASS5_CPP_DIR" service-wire-v1.proto
   ./build.sh cpp
   ./build.sh dotnet
@@ -56,5 +63,5 @@ exec flock /tmp/zlink-measure-p66.lock bash -euo pipefail -c '
     done
   done
   echo "summary: iterations $iterations rounds $rounds (median [min-max] of us/record over rounds)"
-  python3 summarize-fullpath.py "$RAW"
+  python3 summarize-fullpath.py "$RAW" | tee "$FULLPATH_RESULTS_DIR/summary-$stamp.txt"
 ' bash "$iterations" "$rounds"

@@ -18,6 +18,14 @@ case "$target" in
     dotnet build -c Release --disable-build-servers dotnet/FullPath.csproj
     ;;
   java)
+    # the runtime pins protobuf-java 4.30.2: refuse any other jar (Bundle-Version in the jar manifest)
+    python3 - "${PROTOBUF_JAVA_JAR:?set protobuf-java-4.30.2.jar path}" <<'PY'
+import re, sys, zipfile
+manifest = zipfile.ZipFile(sys.argv[1]).read("META-INF/MANIFEST.MF").decode().replace("\r\n ", "").replace("\n ", "")
+found = re.search(r"^Bundle-Version: *(\S+)", manifest, re.M)
+if not found or found.group(1) != "4.30.2":
+    sys.exit(f"protobuf-java 4.30.2 required, {sys.argv[1]} has {found.group(1) if found else 'no Bundle-Version'}")
+PY
     "${JAVA_PROTOC:-protoc}" -I . --java_out=.build/java service-wire-v1.proto
     python3 generate-rules.py java .build/java/Rules.java
     wire=../../../framework/runtime/wire/generated/jvm
