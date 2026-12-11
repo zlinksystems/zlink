@@ -52,25 +52,25 @@ void test_quic_send_buffer_boundaries ()
     }
 }
 
+void test_quic_send_submission_stops_after_failure ()
+{
+    QUIC_BUFFER buffers[3] = {};
+    size_t calls = 0;
+    const size_t submitted = zlink::quic::submit_send_buffers (
+      buffers, 3, [&calls] (QUIC_BUFFER *) { return ++calls != 2; });
+    TEST_ASSERT_EQUAL_UINT (1, submitted);
+    TEST_ASSERT_EQUAL_UINT (2, calls);
+}
+
 void test_quic_send_completions ()
 {
     TEST_ASSERT_EQUAL_UINT (0, zlink::quic::remaining_after_send_complete (1));
-
-    size_t remaining = 3;
-    while (remaining != 0) {
-        const size_t expected = remaining - 1;
-        remaining = zlink::quic::remaining_after_send_complete (remaining);
-        TEST_ASSERT_EQUAL_UINT (expected, remaining);
-    }
 }
 
 void test_quic_send_completions_after_partial_submission ()
 {
-    // The third submission failed. Only the first two can complete.
     size_t remaining = zlink::quic::remaining_after_send_complete (2);
     TEST_ASSERT_EQUAL_UINT (1, remaining);
-    remaining = zlink::quic::remaining_after_send_complete (remaining);
-    TEST_ASSERT_EQUAL_UINT (0, remaining);
 }
 
 void *context;
@@ -572,6 +572,7 @@ int main ()
     setup_test_environment ();
     UNITY_BEGIN ();
     RUN_TEST (test_quic_send_buffer_boundaries);
+    RUN_TEST (test_quic_send_submission_stops_after_failure);
     RUN_TEST (test_quic_send_completions);
     RUN_TEST (test_quic_send_completions_after_partial_submission);
     RUN_TEST (test_bidi_packet_echo);

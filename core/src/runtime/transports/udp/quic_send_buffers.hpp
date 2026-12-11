@@ -18,6 +18,16 @@ inline size_t send_buffer_count (size_t size_)
     return size_ == 0 ? 1 : 1 + (size_ - 1) / UINT32_MAX;
 }
 
+template <typename Submit>
+inline size_t submit_send_buffers (QUIC_BUFFER *buffers_, size_t count_,
+                                   Submit submit_)
+{
+    size_t submitted = 0;
+    while (submitted < count_ && submit_ (buffers_ + submitted))
+        ++submitted;
+    return submitted;
+}
+
 inline size_t remaining_after_send_complete (size_t remaining_)
 {
     return remaining_ - 1;
