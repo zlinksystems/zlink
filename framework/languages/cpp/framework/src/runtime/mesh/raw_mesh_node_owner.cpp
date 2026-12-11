@@ -2312,8 +2312,11 @@ task_t<actor_join_wire_outcome_t> raw_mesh_node_owner_t::request_actor_join (
       request, payload ? &*payload : nullptr, body ? std::optional{body->size ()} : std::nullopt));
     if (body)
         parts.push_back (std::move (*body));
-    using completion_t = std::pair<foundation::operation_terminal_t, zlink::message_t>;
+    using terminal_t = foundation::operation_terminal_t;
+    using reply_t = decltype (protocol::decode_actor_join_service_reply (0, {}));
+    using completion_t = std::pair<terminal_t, std::optional<reply_t>>;
     auto completion = std::make_shared<task_completion_source_t<completion_t>> ();
+    auto accepted_reply = std::make_shared<std::optional<reply_t>> ();
     auto pending = completion->task ();
     foundation::call_id_t id{};
     {
@@ -2323,41 +2326,56 @@ task_t<actor_join_wire_outcome_t> raw_mesh_node_owner_t::request_actor_join (
     }
     if (!_operations->register_operation (
           id, deadline,
-          [completion] (auto terminal, auto packed) {
-              completion->complete (
-                result_t<completion_t>::success ({terminal, std::move (packed.value ())}));
+          [completion, accepted_reply] (auto terminal, auto) {
+              completion->complete (result_t<completion_t>::success (
+                {terminal, terminal == terminal_t::completed ? std::move (*accepted_reply)
+                                                             : std::nullopt}));
           },
           target_routing_id, {}, {}, detail::current_wait_owner ())) {
         outcome.failure = actor_join_wire_failure_t::unavailable;
         co_return outcome;
     }
+    auto observe = [operations = _operations, id, correlation = request.correlation,
+                    accepted_reply] (result_t<detail::backend::raw_request_completion_t> settled) {
+        if (!settled) {
+            (void) operations->fail (id, terminal_t::transport_failed);
+            return;
+        }
+        auto &result = settled.value ();
+        if (result.terminal != zlink::request_result_t::ok) {
+            (void) operations->fail (
+              id, messaging::request_failure_mapper_t{}.transport_terminal (result.terminal)
+                    .value_or (terminal_t::transport_failed));
+            return;
+        }
+        try {
+            auto reply = protocol::decode_actor_join_service_reply (correlation,
+                                                                   std::move (result.parts));
+            (void) operations->complete (id, zlink::message_t{},
+                                        [accepted_reply, reply = std::move (reply)] () mutable {
+                accepted_reply->emplace (std::move (reply));
+            });
+        }
+        catch (const protocol::service_wire_error_t &) {
+            (void) operations->fail (id, terminal_t::protocol_error);
+        }
+    };
     (void) co_await submit_registered_request (
       std::move (port), std::move (peer_observer), _operations, id, std::nullopt,
-      target_routing_id, std::move (parts), protocol::pack_infrastructure_reply, deadline,
-      completion->task (), {}, {}, {}, request.target_spot.target_node_generation);
-    const auto [terminal, packed] = co_await pending;
-    if (terminal != foundation::operation_terminal_t::completed) {
-        outcome.failure = terminal == foundation::operation_terminal_t::timed_out
+      target_routing_id, std::move (parts), {}, deadline, completion->task (), {},
+      std::move (observe), {}, request.target_spot.target_node_generation);
+    auto [terminal, reply] = co_await pending;
+    if (!reply) {
+        outcome.failure = terminal == terminal_t::timed_out
                             ? actor_join_wire_failure_t::deadline_exceeded
-                          : terminal == foundation::operation_terminal_t::protocol_error
+                          : terminal == terminal_t::protocol_error
                             ? actor_join_wire_failure_t::protocol_error
                             : actor_join_wire_failure_t::unavailable;
         co_return outcome;
     }
-    try {
-        const auto reply_parts =
-          protocol::unpack_infrastructure_reply (protocol::message_bytes (packed));
-        auto [reply, application] =
-          protocol::decode_actor_join_service_reply (request.correlation, reply_parts);
-        outcome.reply = std::move (reply);
-        outcome.application_reply = std::move (application);
-        co_return outcome;
-    }
-    catch (const protocol::service_wire_error_t &) {
-        outcome.failure = actor_join_wire_failure_t::protocol_error;
-        outcome.application_reply.reset ();
-        co_return outcome;
-    }
+    outcome.reply = std::move (reply->first);
+    outcome.application_reply = std::move (reply->second);
+    co_return outcome;
 }
 
 task_t<bool> raw_mesh_node_owner_t::send_instance_spot_follow (
