@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -53,6 +54,18 @@ namespace zlink::framework::runtime
 namespace
 {
 constexpr std::string_view authority_domain = "authority";
+
+std::uint64_t decode_authority_generation (const nlohmann::json &record, const char *field)
+{
+    const auto &text = record.at (field).get_ref<const std::string &> ();
+    std::uint64_t generation = 0;
+    const auto *end = text.data () + text.size ();
+    const auto parsed = std::from_chars (text.data (), end, generation);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || text.front () == '0'
+        || generation > static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ()))
+        throw std::invalid_argument (std::string ("invalid authority generation: ") + field);
+    return generation;
+}
 
 constexpr std::string_view capacity_domain = "zlink:v12:capacity";
 
@@ -2816,12 +2829,17 @@ placement_allocation_t
 provider_location_repository_t::decode_allocation (const json_t &value,
                                                    const location_owner_token_t &owner)
 {
+    const auto &descriptor = value.at (location_record_fields::descriptor);
+    const auto &rid = descriptor.at (location_record_fields::routingIdHex)
+                        .get_ref<const std::string &> ();
+    if (!authority_aggregate_codec::lower_hex (rid))
+        throw std::invalid_argument ("authority descriptor routingIdHex is invalid");
     return {parse_allocation_state (value.at (location_record_fields::state)),
             parse_object_kind3 (value.at (location_record_fields::objectKind).get<std::string> ()),
             value.at (location_record_fields::stableType).get<std::string> (),
             decode_target_descriptor (
-              value.at (location_record_fields::descriptor), owner,
-              parse_u64_field (value.at (location_record_fields::descriptorLifecycleGeneration))),
+              descriptor, owner,
+              decode_authority_generation (value, location_record_fields::descriptorLifecycleGeneration)),
             decode_bundle (value.at (location_record_fields::capacity))};
 }
 
@@ -2888,22 +2906,16 @@ provider_location_repository_t::decode_authority (const json_t &value,
                                                   std::string provider_version,
                                                   std::chrono::system_clock::time_point store_now)
 {
-    // Fail-closed on absent AND present-unknown recordVersion (spec 21
-    // §2.4); tolerating absence would guess at the record layout.
-    const auto owner =
-      value.contains (location_record_fields::owner)
-        ? decode_owner (value.at (location_record_fields::owner))
-        : location_owner_token_t{
-            value.at (location_record_fields::ownerId).get<std::string> (),
-            parse_i64_field (value.at (location_record_fields::ownerLeaseGeneration))};
-    // Clean break (checklist C-4): payload was hex, now base64. There is
-    // no dual-read fallback -- the whole opaque-record key/value scheme
-    // changed in the same conversion, so no pre-conversion record can be
-    // found under these keys to begin with.
+    const location_owner_token_t owner{
+      value.at (location_record_fields::ownerId).get<std::string> (),
+      static_cast<std::int64_t> (
+        decode_authority_generation (value, location_record_fields::ownerLeaseGeneration))};
+    if (owner.owner_id.empty ())
+        throw std::invalid_argument ("authority ownerId is empty");
     return {std::move (provider_version),
             base64_decode (value.at (location_record_fields::payload).get<std::string> ()),
-            parse_u64_field (value.at (location_record_fields::objectGeneration)),
-            parse_u64_field (value.at (location_record_fields::authorityOwnerGeneration)),
+            decode_authority_generation (value, location_record_fields::objectGeneration),
+            decode_authority_generation (value, location_record_fields::authorityOwnerGeneration),
             owner,
             store_now,
             decode_allocation (value.at (location_record_fields::allocation), owner),
