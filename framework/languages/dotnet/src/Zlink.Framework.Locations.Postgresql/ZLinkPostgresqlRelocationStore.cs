@@ -36,7 +36,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
         return new(
             store.Run(
                 cancellationToken,
-                (connection, token) => Put(connection, key, payload.ToArray(), retention, token)
+                (connection, token) => Put(connection, key, payload, retention, token)
             )
         );
     }
@@ -44,7 +44,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
     private async Task<ZLinkBlobPutResult> Put(
         NpgsqlConnection connection,
         byte[] key,
-        byte[] payload,
+        ReadOnlyMemory<byte> payload,
         TimeSpan retention,
         CancellationToken token
     )
@@ -92,7 +92,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 originalExpiry = reader.GetInt64(1);
                 Time(originalExpiry);
             }
-            if (originalExpiry > now && !existing.AsSpan().SequenceEqual(payload))
+            if (originalExpiry > now && !existing.AsSpan().SequenceEqual(payload.Span))
                 return new ZLinkBlobPutResult.Conflict(Time(now));
             if (originalExpiry <= now)
             {
@@ -143,10 +143,9 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
                 cancellationToken,
                 async (connection, token) =>
                 {
-                    await using var transaction = await connection.BeginTransactionAsync(token);
                     await using var command = Command(
                         connection,
-                        transaction,
+                        null,
                         $"SELECT c.now_ms,b.payload,b.expires_ms FROM {store.Tables.Clock} c LEFT JOIN {store.Tables.Blobs} b ON b.namespace=c.namespace AND b.reference=@p1 WHERE c.namespace=@p0 AND {PrimaryPredicate}",
                         store.Namespace,
                         key
