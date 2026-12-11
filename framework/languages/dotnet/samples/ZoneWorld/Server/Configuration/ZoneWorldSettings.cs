@@ -18,7 +18,7 @@ public sealed record ZoneNodeSettings(
     string? MeshAdvertiseHost = null,
     int ZoneCapacity = 0,
     string? TestZoneClaim = null,
-    bool TestHoldD1SourceLeave = false
+    string? TestD1SourceLeaveFile = null
 );
 
 public sealed record GatewaySettings(
@@ -34,7 +34,8 @@ public sealed record ZoneWorldClientSettings(
     string OpsEndpoint,
     string Scenarios = "all",
     bool StreamTrace = false,
-    string? FaultArmFile = null
+    string? FaultArmFile = null,
+    string? TestD1SourceLeaveFile = null
 );
 
 public sealed record ZoneWorldConfiguration(

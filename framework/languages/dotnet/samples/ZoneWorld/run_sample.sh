@@ -77,6 +77,10 @@ RUN_ID="$(basename "$RUN_DIR")-$$-$RANDOM"
 LOG_DIR="$RUN_DIR/logs"
 CONFIG_DIR="$RUN_DIR/config"
 mkdir -p "$LOG_DIR" "$CONFIG_DIR"
+TEST_D1_SOURCE_LEAVE_FILE=null
+if [[ "$TEST_HOLD_D1_SOURCE_LEAVE" == "1" ]]; then
+  TEST_D1_SOURCE_LEAVE_FILE="\"$RUN_DIR/d1-source-leave-held\""
+fi
 
 PIDS=()
 REDIS_CONTAINER=""
@@ -147,15 +151,12 @@ else
 fi
 write_zone_node_config() {
   local name="$1" mesh_host="$2" mesh_port="$3" advertise_host="$4" fault_tick_zone="$5" disable_bots="$6" subscriber_only="$7" allow_empty_zone_set="${8:-false}"
-  local test_zone_claim=null test_hold_d1_source_leave=false
+  local test_zone_claim=null
   if [[ "$TEST_SE_OWNER" == "1" && "$name" == "zone-node-1" ]]; then
     test_zone_claim='"zone-se"'
   fi
-  if [[ "$TEST_HOLD_D1_SOURCE_LEAVE" == "1" && "$name" == "zone-node-2" ]]; then
-    test_hold_d1_source_leave=true
-  fi
   cat >"$CONFIG_DIR/$name.json" <<EOF
-{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"zoneNode":{"nodeId":"${name%-replacement}","zoneCapacity":$(case "${name%-replacement}" in zone-node-1) echo 1;; zone-node-2) echo 3;; *) echo 0;; esac),"meshEndpoint":"tcp://${mesh_host}:${mesh_port}","meshAdvertiseHost":${advertise_host},"faultTickZone":${fault_tick_zone},"disableBots":${disable_bots},"subscriberOnly":${subscriber_only},"allowEmptyZoneSet":${allow_empty_zone_set},"testZoneClaim":${test_zone_claim},"testHoldD1SourceLeave":${test_hold_d1_source_leave}}}
+{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"zoneNode":{"nodeId":"${name%-replacement}","zoneCapacity":$(case "${name%-replacement}" in zone-node-1) echo 1;; zone-node-2) echo 3;; *) echo 0;; esac),"meshEndpoint":"tcp://${mesh_host}:${mesh_port}","meshAdvertiseHost":${advertise_host},"faultTickZone":${fault_tick_zone},"disableBots":${disable_bots},"subscriberOnly":${subscriber_only},"allowEmptyZoneSet":${allow_empty_zone_set},"testZoneClaim":${test_zone_claim},"testD1SourceLeaveFile":${TEST_D1_SOURCE_LEAVE_FILE}}}
 EOF
 }
 
@@ -280,7 +281,7 @@ client_config() {
   local stream_trace=false
   [[ "$TRACE_STREAM" == "1" ]] && stream_trace=true
   cat >"$path" <<EOF
-{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"client":{"gatewayEndpoint":"${GATEWAY_ENDPOINT}","opsEndpoint":"${OPS_ENDPOINT}","scenarios":"${scenarios}","streamTrace":${stream_trace},"faultArmFile":"${RUN_DIR}/b8-block-command-44"}}
+{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"client":{"gatewayEndpoint":"${GATEWAY_ENDPOINT}","opsEndpoint":"${OPS_ENDPOINT}","scenarios":"${scenarios}","streamTrace":${stream_trace},"faultArmFile":"${RUN_DIR}/b8-block-command-44","testD1SourceLeaveFile":${TEST_D1_SOURCE_LEAVE_FILE}}}
 EOF
   printf '%s\n' "$path"
 }

@@ -1086,6 +1086,18 @@ public static class Scenarios
                 await MoveToAsync(player, center.X, center.Y, ct);
             }
 
+            if (options.TestD1SourceLeaveFile is { Length: > 0 } markerFile)
+            {
+                for (var attempt = 0; !File.Exists(markerFile); attempt++)
+                {
+                    if (attempt >= 200)
+                        throw new ScenarioFailure(
+                            "ZW-D1 source Spot did not hold the resident removal"
+                        );
+                    await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
+                }
+            }
+
             var deliveries = players
                 .Select(player =>
                     player

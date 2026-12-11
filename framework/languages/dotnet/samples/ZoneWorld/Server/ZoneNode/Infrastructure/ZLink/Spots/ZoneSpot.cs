@@ -188,7 +188,7 @@ public sealed class ZoneSpot(
         // ZW-D1 moves this player NW -> NE -> SE. Keep the NE resident visible until
         // its Spot has sent the announcement, without holding the Spot execution gate.
         if (
-            settings.TestHoldD1SourceLeave
+            settings.TestD1SourceLeaveFile is { Length: > 0 } markerFile
             && ZoneId == ZoneIds.NorthEast
             && IsD1SouthEastPlayer(actor.ActorId)
         )
@@ -199,6 +199,7 @@ public sealed class ZoneSpot(
                 ZoneId,
                 actor.ActorId
             );
+            File.WriteAllText(markerFile, actor.ActorId);
             return ValueTask.CompletedTask;
         }
 
@@ -318,7 +319,7 @@ public sealed class ZoneSpot(
 
         var players = ZoneTickUseCase.Humans(_state);
         if (
-            settings.TestHoldD1SourceLeave
+            settings.TestD1SourceLeaveFile is { Length: > 0 }
             && ZoneId is ZoneIds.NorthEast or ZoneIds.SouthEast
             && players.FirstOrDefault(IsD1SouthEastPlayer) is { } testPlayer
         )
