@@ -11,6 +11,9 @@ namespace zlink::framework::runtime::mesh_node_host_service_detail
 
 namespace terminal_codec = protocol::generated::detail;
 
+// One codec context for encoding and decoding the creation operation terminal in this file.
+const terminal_codec::codec_context_t creation_terminal_context{1024 * 1024, 1024 * 1024};
+
 std::vector<std::byte>
 actor_terminal_envelope (terminal_codec::request_terminal_result_t terminal_result,
                          terminal_codec::framework_error_code_t failure_code,
@@ -56,7 +59,7 @@ actor_terminal_envelope (terminal_codec::request_terminal_result_t terminal_resu
           terminal_codec::content_type_t{reply->content_type ()},
           terminal_codec::application_payload_bytes_t{reply->payload_bytes ()}};
     }
-    const terminal_codec::codec_context_t context{1024 * 1024, 1024 * 1024};
+    const auto &context = creation_terminal_context;
     terminal_codec::writer_t writer;
     if (terminal_codec::encode_value_creation_operation_terminal_v1 (writer, terminal, context)
         != terminal_codec::error_code::ok)
@@ -85,7 +88,7 @@ decode_creation_failed_terminal (const std::vector<std::byte> &envelope)
     bytes.reserve (envelope.size ());
     for (const auto byte : envelope)
         bytes.push_back (std::to_integer<std::uint8_t> (byte));
-    const terminal_codec::codec_context_t context{1024 * 1024, 1024 * 1024};
+    const auto &context = creation_terminal_context;
     terminal_codec::reader_t reader{bytes};
     terminal_codec::creation_operation_terminal_v1_t decoded;
     if (terminal_codec::decode_value_creation_operation_terminal_v1 (reader, decoded, context)
