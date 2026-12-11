@@ -3,11 +3,13 @@ package systems.zlink.framework.runtime.internal.service;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import zlink.framework.service.v1.ServiceWireV1;
@@ -66,6 +68,23 @@ final class ServiceWireProtoRoundTripTest {
         assertEquals(Long.MIN_VALUE, decoded.getActorSend().getOperation().getHigh());
         assertEquals(-1L, decoded.getActorSend().getOperation().getLow());
         assertArrayEquals(head, decoded.toByteArray());
+    }
+
+    @Test
+    void runtimeCreationTerminalUsesV2StoreBytes() throws Exception {
+        final String fixture = "creation-operation-terminal-v2.json";
+        var codec = new ZLinkServiceM6BWireCodec();
+        var target = RoutingId.from("target");
+        for (String caseName : new String[] {"creationTerminalEmpty", "creationTerminalWithInlinePayload"}) {
+            byte[] encoded = golden(fixture, "canonical", caseName);
+            var value = codec.decodeCreationOperationTerminal(encoded, "game", target);
+            assertEquals("actor-a", value.creation().actor().actorId());
+            assertEquals(1L, value.creation().actor().objectGeneration());
+            assertArrayEquals(encoded, codec.encodeCreationOperationTerminal(value));
+        }
+        byte[] old = golden(fixture, "reject", "legacyV1VersionByte");
+        assertThrows(IllegalArgumentException.class,
+                () -> codec.decodeCreationOperationTerminal(old, "game", target));
     }
 
     private static byte[] golden(String name, String disposition, String caseName) throws IOException {

@@ -845,14 +845,9 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                                     .toCompletableFuture()
                                     .get());
             assertArrayEquals(envelope, raw.value().bytes());
-            var decoded =
-                    new ZLinkServiceM6BWireCodec()
-                            .decodeCreationOperationTerminal(
-                                    raw.value().bytes(),
-                                    "canonical-mesh",
-                                    RoutingId.from("canonical-node"));
-            assertEquals("actor-canonical", decoded.creation().actor().actorId());
-            assertEquals(1L, decoded.creation().actor().objectGeneration());
+            assertThrows(IllegalArgumentException.class, () -> new ZLinkServiceM6BWireCodec()
+                    .decodeCreationOperationTerminal(
+                            raw.value().bytes(), "canonical-mesh", RoutingId.from("canonical-node")));
             assertInstanceOf(
                     ZLinkStoreReadMissing.class,
                     store.read(new ZLinkStoreKey(preimage + ":payload"), () -> false)
