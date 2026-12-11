@@ -5270,10 +5270,12 @@ final class ZLinkProviderAuthorityRepository {
     // cross-language owner-counter convention (dotnet/cpp/node parse
     // counters with a decimal-string reader; raw big-endian bytes are
     // unreadable to them).
-    private static systems.zlink.framework.locationprovider.ZLinkStoreCancellation adapt(
+    static systems.zlink.framework.locationprovider.ZLinkStoreCancellation adapt(
             ZLinkStoreCancellation cancellation) {
         Objects.requireNonNull(cancellation, "cancellation");
-        return cancellation::isCancellationRequested;
+        return cancellation instanceof ZLinkStoreCancellation.Admission admission
+                ? admission
+                : cancellation::isCancellationRequested;
     }
 
     private static void requireKey(String key) {

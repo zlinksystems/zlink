@@ -30,8 +30,14 @@ final class ZLinkProviderOwnerLeaseRepository {
     }
 
     CompletionStage<ZLinkOwnerLeaseReadResult> read(String ownerId) {
+        return read(ownerId, active());
+    }
+
+    CompletionStage<ZLinkOwnerLeaseReadResult> read(
+            String ownerId,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         requireOwner(ownerId);
-        return ZLinkProviderStoreRead.read(provider, ownerKey(ownerId), active(), "owner lease")
+        return ZLinkProviderStoreRead.read(provider, ownerKey(ownerId), cancellation, "owner lease")
                 .thenApply(
                         result -> {
                             if (result instanceof ZLinkStoreReadMissing) {

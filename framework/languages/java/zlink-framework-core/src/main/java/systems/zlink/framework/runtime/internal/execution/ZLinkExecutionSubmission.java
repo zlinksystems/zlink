@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.internal.execution;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -9,6 +12,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /** Owns the resources for independent Framework submissions and deferred work. */
@@ -31,6 +35,34 @@ public final class ZLinkExecutionSubmission {
     public static ScheduledFuture<?> scheduleAfter(Runnable work, long delay, TimeUnit unit) {
         // Timer turns submit work. Completion may execute dependent continuations inline.
         return DEADLINES.schedule(() -> INFRASTRUCTURE_EXECUTOR.execute(work), delay, unit);
+    }
+
+    public static void scheduleAt(Instant deadline, Runnable work) {
+        scheduleAt(
+                deadline,
+                InstantSource.system(),
+                (delay, wake) ->
+                        scheduleAfter(
+                                wake, TimeUnit.NANOSECONDS.convert(delay), TimeUnit.NANOSECONDS),
+                work);
+    }
+
+    public static void scheduleAt(
+            Instant deadline,
+            InstantSource clock,
+            BiConsumer<Duration, Runnable> scheduler,
+            Runnable work) {
+        Duration remaining = Duration.between(clock.instant(), deadline);
+        scheduler.accept(
+                remaining.isNegative() ? Duration.ZERO : remaining,
+                () -> {
+                    // A relative timer can wake before the wall-clock deadline.
+                    if (clock.instant().isBefore(deadline)) {
+                        scheduleAt(deadline, clock, scheduler, work);
+                    } else {
+                        work.run();
+                    }
+                });
     }
 
     public static Executor delayedExecutor(long delay, TimeUnit unit) {

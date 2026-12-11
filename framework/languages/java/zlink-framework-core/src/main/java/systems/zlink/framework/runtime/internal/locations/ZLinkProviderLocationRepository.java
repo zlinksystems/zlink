@@ -12,6 +12,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -268,6 +269,14 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     @Override
     public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(String ownerId) {
         return observeStore(LocationOperation.READ, () -> owners.read(ownerId));
+    }
+
+    @Override
+    public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(
+            String ownerId, ZLinkStoreCancellation cancellation) {
+        return observeStore(
+                LocationOperation.READ,
+                () -> owners.read(ownerId, ZLinkProviderAuthorityRepository.adapt(cancellation)));
     }
 
     @Override
@@ -608,37 +617,38 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
         return authority;
     }
 
-    /** Classifies only SPI failures; record decoding remains outside this boundary. */
+    /** Checks SPI call admission and classifies provider failures before record decoding. */
     private record ProviderBoundary(ZLinkLocationStore delegate) implements ZLinkLocationStore {
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            return observe(() -> delegate.read(key, cancellation), cancellation);
+            return submit(() -> delegate.read(key, cancellation), cancellation, false);
         }
 
         @Override
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            if (cancellation.isCancellationRequested()) {
-                return CompletableFuture.failedFuture(
-                        new java.util.concurrent.CancellationException(
-                                "Location Store operation cancelled"));
-            }
-            return observe(() -> delegate.write(request, cancellation), cancellation);
+            return submit(() -> delegate.write(request, cancellation), cancellation, true);
         }
 
         @Override
         public CompletionStage<ZLinkStoreScanResult> scan(
                 ZLinkStoreScanRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            return observe(() -> delegate.scan(request, cancellation), cancellation);
+            return submit(() -> delegate.scan(request, cancellation), cancellation, false);
         }
 
-        private static <T> CompletionStage<T> observe(
+        private static <T> CompletionStage<T> submit(
                 java.util.function.Supplier<CompletionStage<T>> operation,
-                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
+                boolean write) {
+            if ((write || cancellation instanceof ZLinkStoreCancellation.Admission)
+                    && cancellation.isCancellationRequested()) {
+                return CompletableFuture.failedFuture(
+                        new CancellationException("Location Store operation cancelled"));
+            }
             try {
                 return operation
                         .get()

@@ -2592,13 +2592,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 }
                 publishRuntimeState(ZLinkFrameworkRuntimeState.DRAINING);
                 runDrain(meshBarrier, acceptedTargetRelocations);
-                long remaining =
-                        Math.max(
-                                0L,
-                                Duration.between(Instant.now(), terminationDeadline.get())
-                                        .toNanos());
-                ZLinkExecutionSubmission.delayedExecutor(remaining, TimeUnit.NANOSECONDS)
-                        .execute(() -> forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED));
+                ZLinkExecutionSubmission.scheduleAt(
+                        terminationDeadline.get(),
+                        () -> forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED));
             } catch (RuntimeException | Error failure) {
                 forceStop(InternalDrainForceReason.TEARDOWN_FAILED, failure);
             }
