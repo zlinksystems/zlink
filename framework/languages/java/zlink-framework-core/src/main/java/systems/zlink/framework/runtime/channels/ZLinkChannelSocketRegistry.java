@@ -1297,12 +1297,7 @@ final class ZLinkChannelSocketRegistry {
                 }
             }
         } catch (ZLinkClientServerServiceWire.MissingCommand failure) {
-            if (received.parts().size() > 1) {
-                return false;
-            }
-            if (received.isRequest()) {
-                reply = ZLinkClientServerServiceWire.encodeReject(RejectReason.REJECT_REASON_INVALID_DESCRIPTOR);
-            }
+            return false;
         } catch (IllegalArgumentException failure) {
             if (received.isRequest()) {
                 reply = ZLinkClientServerServiceWire.encodeReject(RejectReason.REJECT_REASON_INVALID_DESCRIPTOR);
