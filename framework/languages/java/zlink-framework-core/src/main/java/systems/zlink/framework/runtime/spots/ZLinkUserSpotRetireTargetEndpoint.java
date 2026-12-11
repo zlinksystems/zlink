@@ -39,7 +39,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWi
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.spots.ZLinkSpot;
 
 import java.nio.charset.StandardCharsets;
@@ -1252,13 +1251,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
             ZLinkSpotRetireControl.StageRequest request,
             ParticipantSlot participant,
             CanonicalReply result) {
-        var payload =
-                result.payload() == null
-                        ? null
-                        : new ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1(
-                                result.payload().packetName(),
-                                result.payload().contentType(),
-                                result.payload().bytes());
+        var payload = result.payload();
+        var descriptor = payload == null ? null : zlink.framework.service.v1.ServiceWireV1.PayloadDescriptor
+                .newBuilder().setPacketName(payload.packetName()).setContentType(payload.contentType()).build();
         return replyRow(
                 request,
                 participant,
@@ -1270,7 +1265,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 result.sourceNodeGeneration(),
                 State.PENDING,
                 relocationWire.encodeStoredReply(
-                        canonicalRelay(request, participant, result), payload));
+                        new ZLinkServiceRelocationWireCodec.StoredReply(
+                                canonicalRelay(request, participant, result), descriptor,
+                                payload == null ? null : payload.bytes())));
     }
 
     private static ZLinkRelocationReplyRow replyRow(
@@ -1300,7 +1297,6 @@ final class ZLinkUserSpotRetireTargetEndpoint
     private CompletionStage<State> sendStored(ZLinkRelocationReplyRow entry) {
         var stored = relocationWire.decodeStoredReply(entry.reply());
         var source = entry.source();
-        var frames = relocationWire.encodeReplyRelayFrames(stored.relay(), stored.payload());
         var expectedSource =
                 new ZLinkServiceRelocationWireCodec.RequestSourceFence(
                         source.ownerId(),
@@ -1311,16 +1307,10 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 .relayCanonicalReply(
                         expectedSource.nodeRid(),
                         expectedSource,
-                        frames.getFirst(),
-                        frames.subList(1, frames.size()),
+                        stored,
                         routeTimeout)
-                .thenApply(
-                        encoded -> {
-                            var ack = relocationWire.decodeReplyRelayAck(encoded);
-                            return ack.status() == ReplyRelayAck.TERMINAL_RECEIVED
-                                    ? State.TERMINAL_RECEIVED
-                                    : State.ALREADY_TERMINAL;
-                        });
+                .thenApply(ack -> ack.status() == ReplyRelayAck.TERMINAL_RECEIVED
+                        ? State.TERMINAL_RECEIVED : State.ALREADY_TERMINAL);
     }
 
     private static ParticipantSlot participant(

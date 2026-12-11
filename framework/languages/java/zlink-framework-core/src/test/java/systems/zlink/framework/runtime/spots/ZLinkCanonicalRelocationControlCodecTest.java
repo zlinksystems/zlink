@@ -81,18 +81,19 @@ final class ZLinkCanonicalRelocationControlCodecTest {
     private static List<byte[]> reencode(List<byte[]> frames) {
         var record = parse(frames);
         return switch (record.getCommandCase()) {
-            case RELOCATION_READY -> List.of(ZLinkCanonicalRelocationProtocol.encodeReady(
+            case RELOCATION_READY -> List.of(ZLinkCanonicalRelocationProtocolTest.encodeReady(
                     ZLinkCanonicalRelocationProtocol.projectReady(record.getRelocationReady())));
-            case RELOCATION_FAILED -> List.of(ZLinkCanonicalRelocationProtocol.encodeFailed(
+            case RELOCATION_FAILED -> List.of(ZLinkCanonicalRelocationProtocolTest.encodeFailed(
                     ZLinkCanonicalRelocationProtocol.projectFailed(record.getRelocationFailed())));
-            case RELOCATION_DATA -> ZLinkCanonicalRelocationProtocol.encodeData(
+            case RELOCATION_DATA -> ZLinkCanonicalRelocationProtocolTest.encodeData(
                     ZLinkCanonicalRelocationProtocol.projectData(record.getRelocationData(),
-                            frames.size() == 2 ? frames.get(1) : null));
-            case RELOCATION_CUTOVER -> List.of(ZLinkCanonicalRelocationProtocol.encodeCutover(
+                            frames.size() == 2 ? frames.get(1) : null,
+                            ZLinkServiceM6AWireCodec.relocationFrozenField(ByteBuffer.wrap(frames.getFirst()))));
+            case RELOCATION_CUTOVER -> List.of(ZLinkCanonicalRelocationProtocolTest.encodeCutover(
                     ZLinkCanonicalRelocationProtocol.projectCutover(record.getRelocationCutover())));
-            case RELOCATION_PREPARE -> List.of(ZLinkCanonicalRelocationProtocol.encodePrepare(
+            case RELOCATION_PREPARE -> List.of(ZLinkCanonicalRelocationProtocolTest.encodePrepare(
                     ZLinkCanonicalRelocationProtocol.projectPrepare(record.getRelocationPrepare())));
-            case RELOCATION_STATE -> List.of(ZLinkCanonicalRelocationProtocol.encodeState(
+            case RELOCATION_STATE -> List.of(ZLinkCanonicalRelocationProtocolTest.encodeState(
                     ZLinkCanonicalRelocationProtocol.projectState(record.getRelocationState())));
             default -> throw new IllegalArgumentException("unexpected relocation control");
         };

@@ -495,7 +495,7 @@ final class ZLinkRelocationSettlementFixture {
         }
 
         void applyToTarget(int command, byte[] encoded) {
-            target.apply(sourceRid, command, encoded)
+            ZLinkCanonicalRelocationProtocolTest.applyControl(target, sourceRid, command, encoded)
                     .toCompletableFuture()
                     .handle((ignored, failure) -> null)
                     .join();
@@ -562,38 +562,34 @@ final class ZLinkRelocationSettlementFixture {
                                             yield (AutoCloseable) () -> {};
                                         }
                                         case "requestCanonicalRelocationPrepare" -> {
-                                            byte[] encoded = ((byte[]) args[1]).clone();
+                                            byte[] encoded = ZLinkCanonicalRelocationProtocolTest.prepareHead(args[1]);
                                             targetAttemptGeneration.set(
-                                                    ZLinkCanonicalRelocationProtocol.decodePrepare(
+                                                    ZLinkCanonicalRelocationProtocolTest.decodePrepare(
                                                                     encoded)
                                                             .targetAttemptGeneration());
                                             var reply =
-                                                    peer.get()
-                                                            .apply(
-                                                                    localRid,
-                                                                    1L,
-                                                                    ZLinkCanonicalRelocationTransitionOwner.command(encoded),
+                                                    ZLinkCanonicalRelocationProtocolTest.applyControl(peer.get(), localRid, 1L,
+                                                                    ZLinkCanonicalRelocationProtocolTest.command(encoded),
                                                                     encoded);
                                             ((CompletableFuture<Void>) args[3]).complete(null);
                                             yield reply.thenApply(
                                                     encodedReply -> {
-                                                        if (ZLinkCanonicalRelocationTransitionOwner.command(encodedReply)
+                                                        if (ZLinkCanonicalRelocationProtocolTest.command(encodedReply)
                                                                 == ServiceWireConstants
                                                                         .COMMAND_RELOCATION_FAILED) {
                                                             failedReplies.incrementAndGet();
                                                             failedFailureCodes.add(
-                                                                    ZLinkCanonicalRelocationProtocol
-                                                                            .decodeFailed(
+                                                                    ZLinkCanonicalRelocationProtocolTest.decodeFailed(
                                                                                     encodedReply)
                                                                             .failureCode());
                                                         }
-                                                        return encodedReply;
+                                                        return ZLinkCanonicalRelocationProtocolTest.replyRecord(encodedReply);
                                                     });
                                         }
                                         case "sendCanonicalRelocationControl" -> {
-                                            var frames = (List<byte[]>) args[1];
+                                            var frames = ZLinkCanonicalRelocationProtocolTest.wireFrames(args);
                                             byte[] encoded = frames.getFirst();
-                                            int command = ZLinkCanonicalRelocationTransitionOwner.command(encoded);
+                                            int command = ZLinkCanonicalRelocationProtocolTest.command(encoded);
                                             if (!sourceSide
                                                     && command
                                                             == ServiceWireConstants
@@ -615,7 +611,7 @@ final class ZLinkRelocationSettlementFixture {
                                                                     .COMMAND_RELOCATION_DATA) {
                                                 data.add(frames);
                                                 byte[] record =
-                                                        ZLinkCanonicalRelocationProtocol.decodeData(frames)
+                                                        ZLinkCanonicalRelocationProtocolTest.decodeData(frames)
                                                                 .frozenRecord();
                                                 if (dropData.get().test(record)) {
                                                     if (silentlyDrop.get())

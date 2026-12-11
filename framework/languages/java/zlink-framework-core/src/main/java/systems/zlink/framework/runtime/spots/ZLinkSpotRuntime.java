@@ -3274,19 +3274,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             ZLinkFrameworkErrorKind.DATA_LOST,
                                                             "Stored Instance activation is"
                                                                     + " missing");
-                                                ZLinkInstanceActivationRecoveryCodec
-                                                                .RecoveryEnvelope
-                                                        stored;
-                                                try {
-                                                    stored =
-                                                            new ZLinkInstanceActivationRecoveryCodec()
-                                                                    .decode(found.payload());
-                                                } catch (IllegalArgumentException failure) {
-                                                    throw ZLinkFrameworkErrorOrigin.framework(
-                                                            ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                                                            "Stored Instance activation is"
-                                                                    + " invalid");
-                                                }
+                                                var stored =
+                                                        new ZLinkInstanceActivationRecoveryCodec()
+                                                                .decode(found.payload());
                                                 if (stored.operationHigh()
                                                                 == envelope.operationHigh()
                                                         && stored.operationLow()
@@ -3305,9 +3295,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                         .descriptorVersion())
                                                                 || stored.deadlineUnixMs()
                                                                         != envelope.deadlineUnixMs()
-                                                                || !java.util.Arrays.equals(
-                                                                        stored.metadataFrame(),
-                                                                        envelope.metadataFrame())))
+                                                                || !stored.metadata()
+                                                                        .equals(envelope.metadata())))
                                                     throw ZLinkFrameworkErrorOrigin.framework(
                                                             ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                                                             "Instance route does not match the"

@@ -88,7 +88,7 @@ public final class ZLinkActorIngressProbe {
                                                 }
 
                                                 @Override
-                                                public CompletionStage<byte[]> claimPrepare(
+                                                public CompletionStage<ServiceWireV1.ServiceRecord> claimPrepare(
                                                         RoutingId source,
                                                         Long sequence,
                                                         ServiceWireV1.RelocationPrepare command,
@@ -98,19 +98,12 @@ public final class ZLinkActorIngressProbe {
                                                 }
 
                                                 @Override
-                                                public CompletionStage<byte[]> handle(
-                                                        RoutingId source,
-                                                        Long sequence,
-                                                        byte[] command) {
-                                                    return handler.handle(source, sequence, command);
-                                                }
-
-                                                @Override
-                                                public CompletionStage<byte[]> handleRecord(
+                                                public CompletionStage<Void> handleRecord(
                                                         RoutingId source,
                                                         ServiceWireV1.ServiceRecord record,
-                                                        byte[] payload) {
-                                                    return handler.handleRecord(source, record, payload)
+                                                        byte[] payload,
+                                                        com.google.protobuf.ByteString frozenFieldBytes) {
+                                                    return handler.handleRecord(source, record, payload, frozenFieldBytes)
                                                             .whenComplete((reply, failure) -> {
                                                                 if (failure == null && record.hasRelocationCutover()) {
                                                                     published.complete(null);

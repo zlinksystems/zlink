@@ -105,6 +105,44 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     @Test
+    void authorityScansContinuePastUnreadableRows() throws Exception {
+        var provider = seedReadyAuthorities(1, "scan-ready-");
+        var repository = new ZLinkProviderAuthorityRepository(provider);
+        String healthy = ZLinkAuthorityKeyCodec.actor("scan-ready-0");
+        var corrupt = ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor("broken-actor"));
+        var open = (ZLinkStoreCancellation) () -> false;
+        byte[] invalid = {'{'};
+        provider.write(new ZLinkStoreWriteRequest(List.of(),
+                List.of(new ZLinkStorePut(corrupt, invalid, null))), open)
+                .toCompletableFuture().join();
+        var before = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(corrupt, open).toCompletableFuture().join());
+
+        var fence = new ZLinkAggregateFence(
+                UUID.fromString("0f1e2d3c-4b5a-4968-8778-a1b2c3d4e5f6"), 7);
+        assertAll(
+                () -> {
+                    var page = assertInstanceOf(ZLinkAuthorityPage.class,
+                            repository.list("zla1:a:", Optional.empty(), 10, () -> false)
+                                    .toCompletableFuture().join());
+                    assertEquals(1, page.items().size());
+                    assertEquals(healthy, page.items().getFirst().key());
+                },
+                () -> assertEquals(ZLinkAggregateAbortResult.ALREADY_ABORTED,
+                        repository.abortAggregate(fence, () -> false).toCompletableFuture().join()),
+                () -> assertEquals(1L,
+                        repository.removeAllByOwner(new ZLinkLocationOwnerToken("idle-owner", 1))
+                                .toCompletableFuture().join()));
+        assertInstanceOf(ZLinkAuthorityMissing.class,
+                repository.read(healthy, () -> false).toCompletableFuture().join());
+
+        var after = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(corrupt, open).toCompletableFuture().join());
+        assertEquals(before.value().version(), after.value().version());
+        assertArrayEquals(invalid, after.value().bytes());
+    }
+
+    @Test
     void authorityWithoutOwnerIsDataLostAndCannotBeDeleted() throws Exception {
         String id = "missing-owner-0";
         var provider = seedReadyAuthorities(1, "missing-owner-");

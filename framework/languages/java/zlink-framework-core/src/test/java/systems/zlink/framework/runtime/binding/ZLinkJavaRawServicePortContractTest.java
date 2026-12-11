@@ -753,7 +753,7 @@ final class ZLinkJavaRawServicePortContractTest {
     })
     void startedLocalCanonicalProducerSurvivesLogicalCancellation(
             boolean cancel, boolean invalidReply) throws Exception {
-        var physical = new java.util.concurrent.CompletableFuture<byte[]>();
+        var physical = new java.util.concurrent.CompletableFuture<ServiceWireV1.ServiceRecord>();
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         var local = RoutingId.from("registry-local-canonical");
         var port = new ZLinkJavaRawServicePort();
@@ -768,14 +768,14 @@ final class ZLinkJavaRawServicePortContractTest {
                         Runnable::run)) {
             node.setRoutingId(local);
             node.setCanonicalRelocationControlHandler(
-                    (source, sequence, command) -> {
+                    ZLinkJavaRawMeshNodeTesting.prepareHandler((source, sequence, command) -> {
                         calls.incrementAndGet();
                         return physical;
-                    });
+                    }));
             var admitted = new java.util.concurrent.CompletableFuture<Void>();
             var caller =
                     node.requestCanonicalRelocationPrepare(
-                                    local, canonicalCommand(40), Duration.ofSeconds(5), admitted, 0)
+                                    local, ZLinkJavaRawMeshNodeTesting.record(canonicalCommand(40)).getRelocationPrepare(), Duration.ofSeconds(5), admitted, 0)
                             .toCompletableFuture();
             admitted.get(2, TimeUnit.SECONDS);
             assertEquals(1, calls.get());
@@ -790,7 +790,8 @@ final class ZLinkJavaRawServicePortContractTest {
                 assertFalse(physical.isDone());
             }
             byte[] reply = invalidReply ? canonicalCommand(40) : canonicalCommand(30);
-            assertTrue(physical.complete(reply));
+            var terminal = ZLinkJavaRawMeshNodeTesting.record(reply);
+            assertTrue(physical.complete(terminal));
             if (cancel) {
                 assertSame(cancellation, caller.handle((value, failure) -> failure).join());
                 assertTrue(caller.isCancelled());
@@ -803,9 +804,9 @@ final class ZLinkJavaRawServicePortContractTest {
                         "canonical relocation prepare reply must be READY or FAILED",
                         failure.getCause().getMessage());
             } else {
-                byte[] decoded = caller.get(2, TimeUnit.SECONDS);
-                assertArrayEquals(reply, decoded);
-                org.junit.jupiter.api.Assertions.assertNotSame(reply, decoded);
+                var decoded = caller.get(2, TimeUnit.SECONDS);
+                assertArrayEquals(reply, decoded.toByteArray());
+                assertSame(terminal, decoded);
             }
             assertFalse(physical.isCancelled());
             assertEquals(1, calls.get());

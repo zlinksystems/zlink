@@ -20,6 +20,8 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.io.ByteArrayOutputStream;
@@ -44,20 +46,43 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
     @TestFactory
     Stream<DynamicTest> protobufV2Golden() throws IOException {
         var tests = new ArrayList<DynamicTest>();
+        int filesChecked = 0;
+        int canonicalCount = 0;
+        int rejectCount = 0;
         try (var files = Files.list(ZLinkWireFiles.golden("actor-join-reply-v2.json").getParent())) {
             for (var file : files.filter(path -> path.toString().endsWith("-v2.json")).sorted().toList()) {
-                var fixture = JSON.readTree(file.toFile());
-                if (!"gen/golden-v2/generate.mjs".equals(fixture.path("generator").asText())) {
-                    continue;
+                String name = file.getFileName().toString();
+                if (name.equals("authority-aggregate-relocation-v2.json")
+                        || name.equals("protobuf-validator-boundaries-v2.json")) {
+                    continue; // These fixtures have their own test cases.
                 }
-                for (String group : List.of("canonical", "reject")) {
-                    for (var row : fixture.path(group)) {
-                        tests.add(dynamicTest(file.getFileName() + ": " + row.required("name").asText(),
-                                () -> checkV2Golden(row)));
-                    }
+                var fixture = JSON.readTree(file.toFile());
+                assertEquals("gen/golden-v2/generate.mjs", fixture.required("generator").asText(), name);
+                assertTrue(fixture.required("canonical").isArray(), name);
+                var rejects = fixture.path("reject");
+                if (!name.equals("zljr-v2.json")) {
+                    assertTrue(rejects.isArray(), name);
+                }
+                filesChecked++;
+                canonicalCount += fixture.required("canonical").size();
+                rejectCount += rejects.size();
+                if (name.equals("protobuf-operation-boundaries-v2.json")) {
+                    assertEquals(12, fixture.required("canonical").size());
+                    assertEquals(19, rejects.size());
+                }
+                for (var row : fixture.required("canonical")) {
+                    tests.add(dynamicTest(name + ": " + row.required("name").asText(),
+                            () -> checkV2Golden(row)));
+                }
+                for (var row : rejects) {
+                    tests.add(dynamicTest(name + ": " + row.required("name").asText(),
+                            () -> checkV2Golden(row)));
                 }
             }
         }
+        assertEquals(21, filesChecked);
+        assertEquals(67, canonicalCount);
+        assertEquals(94, rejectCount);
         addMetadataAndUtf8Tests(tests);
         return tests.stream();
     }
@@ -78,12 +103,13 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             assertNull(ServiceWireValidator.sealDurable(
                     ServiceWireValidator.DURABLE.InstanceActivationRecoveryV2,
                     body, 0, body.length, absent, 0));
-            assertEquals(0, codec.decode(absent).metadataFrame().length);
+            assertEquals(0, codec.decode(absent).metadata().getItemsCount());
             assertArrayEquals(absent, codec.encode(codec.decode(absent)));
         }
         for (var row : fixture.required("reject")) {
-            assertThrows(IllegalArgumentException.class, () -> codec.decode(hex(row, "hex")),
-                    row.required("name").asText());
+            var error = assertThrows(ZLinkFrameworkException.class,
+                    () -> codec.decode(hex(row, "hex")), row.required("name").asText());
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, error.kind());
         }
     }
 
@@ -131,10 +157,10 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             checkV2Stream(row);
         } else if (row.has("inputHex")) {
             byte[] bytes = hex(row, "inputHex");
-            assertEquals(row.required("crc32c").asLong(),
-                    ServiceWireValidator.crc32c(bytes, 0, bytes.length));
+            long checksum = ServiceWireValidator.crc32c(bytes, 0, bytes.length);
+            assertEquals(row.required("crc32c").asLong(), checksum);
             if (row.has("layer")) {
-                assertNotEquals(row.required("expectedCrc32c").asLong(), row.required("crc32c").asLong());
+                assertNotEquals(row.required("expectedCrc32c").asLong(), checksum);
                 assertTrue(ServiceWireValidator.RUNTIME_RULES.stream()
                         .anyMatch(rule -> rule.name().equals(row.required("rule").asText())));
             } else {
@@ -199,6 +225,17 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             assertNull(error);
             assertArrayEquals(head, value.toByteArray());
         }
+        if (value instanceof ServiceWireV1.ServiceRecord record
+                && payload == null && context.isMissingNode()) {
+            if (error == null) {
+                assertArrayEquals(head, ZLinkServiceM6AWireCodec.encodeRecord(record));
+            } else {
+                var failure = assertThrows(IllegalArgumentException.class,
+                        () -> ZLinkServiceM6AWireCodec.encodeRecord(record));
+                assertTrue(failure.getMessage().contains(row.required("rule").asText()),
+                        failure::getMessage);
+            }
+        }
     }
 
     private static String lastField(String path) {
@@ -234,6 +271,11 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
     }
 
     private static void checkV2Stream(JsonNode row) throws IOException {
+        checkV2Stream(row, 1);
+        checkV2Stream(row, 7);
+    }
+
+    private static void checkV2Stream(JsonNode row, int chunkSize) throws IOException {
         byte[] bytes = hex(row, "streamHex");
         long length = row.path("declaredBytes").asLong(row.path("streamLength").asLong());
         long crc = row.path("expectedCrc32c").asLong(row.path("streamCrc32c").asLong());
@@ -251,21 +293,52 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                         throw new UncheckedIOException(failure);
                     }
                 });
-        ServiceWireValidator.ValidationError error = null;
-        for (int i = 0; i < bytes.length && error == null; i++) {
-            error = stream.push(bytes, i, 1);
+        var expectedFailure = switch (row.required("name").asText()) {
+            case "envelopeStream" -> null;
+            case "headerLengthOverLimit" -> new StreamFailure(3, 0, false);
+            case "payloadLengthOverLimit" -> new StreamFailure(51, 1, false);
+            case "incompleteFinalRecord" -> new StreamFailure(321, 7, true);
+            case "bytesAfterLastRecord" -> new StreamFailure(323, 8, false);
+            case "declaredEnvelopeLengthOverLimit" -> new StreamFailure(0, 0, false);
+            case "saved-work-adjacent-duplicate" -> new StreamFailure(330, 5, false);
+            default -> throw new AssertionError("Unindexed relocation stream " + row.required("name"));
+        };
+        var chunk = new byte[chunkSize + 2];
+        int pushed = 0;
+        int chunkIndex = -1;
+        var error = stream.push(chunk, 1, 0);
+        while (pushed < bytes.length && error == null) {
+            int size = Math.min(chunkSize, bytes.length - pushed);
+            System.arraycopy(bytes, pushed, chunk, 1, size);
+            error = stream.push(chunk, 1, size);
+            Arrays.fill(chunk, (byte) 0);
+            pushed += size;
+            chunkIndex++;
         }
+        boolean failedAtFinish = error == null;
         if (error == null) error = stream.finish();
-        if (row.has("rule")) {
+        if (expectedFailure != null) {
             assertNotNull(error);
+            assertEquals(expectedFailure.onFinish(), failedAtFinish);
+            int offset = expectedFailure.offset();
+            int expectedChunkIndex = offset == 0 ? -1 : (offset - 1) / chunkSize;
+            assertEquals(expectedChunkIndex, chunkIndex, "failure chunk");
+            assertEquals(Math.min(bytes.length, (expectedChunkIndex + 1) * chunkSize),
+                    pushed, "bytes supplied at failure");
             assertEquals(row.required("rule").asText(), error.rule());
+            assertEquals(expectedFailure.records(), headers.size());
+            assertEquals(error, stream.push(chunk, 1, 0));
+            assertEquals(error, stream.finish());
         } else {
+            assertEquals(bytes.length, pushed);
             assertNull(error);
             assertEquals(row.required("records").asInt(), headers.size());
             output.flush();
             assertArrayEquals(bytes, rebuilt.toByteArray());
         }
     }
+
+    private record StreamFailure(int offset, int records, boolean onFinish) {}
 
     private static byte[] hex(JsonNode row, String field) {
         return HexFormat.of().parseHex(row.required(field).asText());

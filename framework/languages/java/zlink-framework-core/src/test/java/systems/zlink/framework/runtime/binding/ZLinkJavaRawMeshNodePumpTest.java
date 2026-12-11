@@ -1224,20 +1224,25 @@ final class ZLinkJavaRawMeshNodePumpTest {
     }
 
     private static Object admissionRecord(Runnable publication, List<Received> owned) {
-        var received =
-                new Received(
-                        RoutingId.from("rotation-source"),
-                        new Message[] {Message.from(new byte[] {1})});
-        owned.add(received);
-        var inbound =
-                new ZLinkJavaRawServicePort.Inbound(
-                        RoutingId.from("rotation-source"), null, received);
-        return ZLinkJavaRawMeshNode.claimedRecordForTest(
-                inbound,
-                java.util.Optional.empty(),
-                new byte[] {1},
-                new ZLinkServiceM6AWireCodec.Header(ServiceWireConstants.COMMAND_HELLO, 0),
-                publication);
+        var source = RoutingId.from("rotation-source");
+        var wire = new ZLinkServiceM6AWireCodec();
+        var descriptor = admissionDescriptor(source, 1);
+        byte[] head = wire.encodeAdmission(
+                zlink.framework.service.v1.ServiceWireV1.ServiceRecord.CommandCase.HELLO.getNumber(), descriptor);
+        var ownedRecord = new Received(source, new Message[] {Message.from(head)});
+        owned.add(ownedRecord);
+        var inbound = new ZLinkJavaRawServicePort.Inbound(source, null, ownedRecord);
+        var record = ZLinkJavaRawMeshNodeTesting.record(head);
+        // These pump tests script publication after commit.
+        try {
+            var claimed = Class.forName(ZLinkJavaRawMeshNode.class.getName() + "$ClaimedRecord");
+            var constructor = claimed.getDeclaredConstructors()[0];
+            constructor.setAccessible(true);
+            return constructor.newInstance(inbound, null, 0L, record.getCommandCase(),
+                    record, publication, null);
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+        }
     }
 
     private static void installClaims(

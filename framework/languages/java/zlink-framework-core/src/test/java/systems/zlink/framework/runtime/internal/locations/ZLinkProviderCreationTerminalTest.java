@@ -17,6 +17,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ActorRef;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreAdd;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
@@ -68,6 +70,17 @@ import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
 final class ZLinkProviderCreationTerminalTest {
+    @Test
+    void unreadableCreationTerminalIsDataLost() {
+        var codec = new ZLinkServiceM6BWireCodec();
+        for (byte[] invalid : new byte[][] {{1}, {8, 1}}) {
+            var error = assertThrows(ZLinkFrameworkException.class,
+                    () -> codec.decodeCreationOperationTerminal(
+                            invalid, "canonical-mesh", RoutingId.from("canonical-node")));
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, error.kind());
+        }
+    }
+
     private static final ZLinkCreationOperationIdentity OPERATION =
             new ZLinkCreationOperationIdentity(
                     RoutingId.from(new byte[] {0, (byte) 0xff, 0x10}), 7L, 1L, 0xabcdefL);

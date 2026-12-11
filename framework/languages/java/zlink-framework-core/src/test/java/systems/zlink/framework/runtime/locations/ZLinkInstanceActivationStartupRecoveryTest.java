@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.locations;
 
+import com.google.protobuf.ByteString;
+import zlink.framework.service.v1.ServiceWireV1;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -373,18 +376,14 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
     }
 
     private static byte[] recoveryEnvelope() {
-        var payloadCodec = new ZLinkServiceM6AWireCodec();
-        byte[] application =
-                payloadCodec.encodeApplicationPayload(
-                        new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                "packet",
-                                "application/json",
-                                "{}".getBytes(StandardCharsets.UTF_8)));
+        var application = new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                "packet", "application/json", "{}".getBytes(StandardCharsets.UTF_8));
         return new ZLinkInstanceActivationRecoveryCodec().encode(
                 new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
                         SPOT_RID.toString(), STABLE_TYPE, MESH_NAME, NODE_RID, NODE_GENERATION,
                         "41", RoutingId.from("source-node"), 19, Optional.empty(),
-                        false, 1, 2, null, 1000, new byte[0], application));
+                        false, 1, 2, null, 1000, ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                        application.descriptor(), ByteString.copyFrom(application.payloadForCodec())));
     }
 
     private static void assertFence(ZLinkServiceM6BWireCodec.InstanceRouteFence fence) {

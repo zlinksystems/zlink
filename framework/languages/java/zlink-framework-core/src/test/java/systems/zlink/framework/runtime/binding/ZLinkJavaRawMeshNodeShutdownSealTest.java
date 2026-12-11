@@ -82,10 +82,7 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
                     if (inbound != null) {
                         try (var message = inbound) {
                             // ROUTER probe is an empty transport frame, not admission.
-                            assertEquals(
-                                    -1,
-                                    ZLinkJavaRawMeshNode.allowedInfrastructureControlCommand(
-                                            message.frames()),
+                            assertTrue(message.frames().stream().allMatch(frame -> frame.length == 0),
                                     "sealed Hello must be unanswered");
                         }
                     }
@@ -108,9 +105,9 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
                             }
                             try (var message = inbound) {
                                 receivedAdmit.set(
-                                        ZLinkJavaRawMeshNode.allowedInfrastructureControlCommand(
-                                                        message.frames())
-                                                == ServiceWireConstants.COMMAND_ADMIT);
+                                        message.frames().size() == 1 && message.frames().getFirst().length != 0
+                                                && ZLinkJavaRawMeshNodeTesting.record(message.frames().getFirst())
+                                                        .hasAdmit());
                                 return receivedAdmit.get();
                             }
                         });

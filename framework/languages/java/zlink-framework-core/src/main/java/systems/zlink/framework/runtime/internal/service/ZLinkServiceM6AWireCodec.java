@@ -1,23 +1,30 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.WireFormat;
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.sockets.RequestResult;
 import zlink.framework.service.v1.ServiceWireV1;
+import zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode;
+import zlink.framework.service.v1.ServiceWireV1.RequestTerminalResult;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** Closed M6A codec for admission, Node/Channel messaging and reply records. */
 public final class ZLinkServiceM6AWireCodec {
-    public static final int IDENTITY_MISMATCH_REJECT_REASON =
-            (int) ServiceWireCodec.RejectReason.IDENTITY_MISMATCH.wire;
     public static final String BINARY_CONTENT_TYPE = "application/octet-stream";
     private static final int MAX_ENDPOINT_BYTES = 4096;
     private static final int APPLICATION_PREFIX_BYTES = 1 + Integer.BYTES;
@@ -25,6 +32,115 @@ public final class ZLinkServiceM6AWireCodec {
             applicationProfileFields(
                     ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME,
                     ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE);
+
+    private static final WireStatuses<RequestTerminalResult> TERMINALS =
+            new WireStatuses<>(Map.ofEntries(
+                    Map.entry(RequestResult.OK.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_OK),
+                    Map.entry(RequestResult.TIMED_OUT.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_TIMED_OUT),
+                    Map.entry(RequestResult.NOT_FOUND.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_FOUND),
+                    Map.entry(RequestResult.TERMINATED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_TERMINATED),
+                    Map.entry(RequestResult.PROTOCOL_ERROR.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
+                    Map.entry(RequestResult.INTERNAL_ERROR.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                    Map.entry(RequestResult.REJECTED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_REJECTED),
+                    Map.entry(RequestResult.CONFLICT.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_CONFLICT),
+                    Map.entry(RequestResult.BUSY.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_BUSY),
+                    Map.entry(RequestResult.NOT_CONNECTED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_CONNECTED),
+                    Map.entry(RequestResult.INVALID_ARGUMENT.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_INVALID_ARGUMENT),
+                    Map.entry(RequestResult.INVALID_STATE.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_INVALID_STATE),
+                    Map.entry(RequestResult.NOT_SUPPORTED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_SUPPORTED),
+                    Map.entry(RequestResult.BACKPRESSURED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_BACKPRESSURED)));
+    private static final WireStatuses<FrameworkErrorCode> FAILURES =
+            new WireStatuses<>(Map.ofEntries(
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_ROUTE_NOT_FOUND,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_CREATE_FAILED,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_ALREADY_EXISTS,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_TYPE_MISMATCH,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_CREATE_FAILED,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_ROUTE_NOT_FOUND,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_ROUTE_NOT_FOUND),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_TYPE_MISMATCH,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_SESSION_NOT_BOUND,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_HANDLER_NOT_FOUND,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_HANDLER_NOT_FOUND,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_HANDLER_NOT_FOUND),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_DISPATCH_HANDLER_NOT_FOUND,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_DISPATCH_HANDLER_NOT_FOUND),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_PAYLOAD_DECODE_FAILED,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_TARGET_NOT_FOUND,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_REJECTED,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_REJECTED),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_FAILED,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_WORKER_QUEUE_FULL,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_WORKER_TIMED_OUT,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_WORKER_FAILED,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_FAILED),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_CREATE_REJECTED,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_REJECTED),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_GENERATION_STALE,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_MOVING,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING),
+                    Map.entry((int) ServiceWireConstants.FRAMEWORK_ERROR_RELOCATION_DATA_LOST,
+                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST)));
+
+    private record WireStatuses<E>(Map<Integer, E> outbound, Map<E, Integer> inbound) {
+        WireStatuses(Map<Integer, E> outbound) {
+            this(outbound, reverse(outbound));
+        }
+
+        private static <E> Map<E, Integer> reverse(Map<Integer, E> outbound) {
+            Map<E, Integer> inbound = new HashMap<>();
+            outbound.forEach((code, value) -> inbound.put(value, code));
+            return Map.copyOf(inbound);
+        }
+
+        E write(int code) {
+            E value = outbound.get(code);
+            if (value == null) throw protocol("unknown reply status " + code);
+            return value;
+        }
+
+        int read(E value) {
+            Integer code = inbound.get(value);
+            if (code == null) throw protocol("unknown reply status " + value);
+            return code;
+        }
+    }
+
+    static RequestTerminalResult protobufTerminal(int code) {
+        return TERMINALS.write(code);
+    }
+
+    public static FrameworkErrorCode protobufFailure(int code) {
+        return FAILURES.write(code);
+    }
+
+    static int terminalResult(RequestTerminalResult value) {
+        return TERMINALS.read(value);
+    }
+
+    public static int failureCode(FrameworkErrorCode value) {
+        return FAILURES.read(value);
+    }
 
     private volatile java.util.Map<String, byte[]> channelNames = java.util.Map.of();
 
@@ -41,11 +157,6 @@ public final class ZLinkServiceM6AWireCodec {
 
     public boolean hasPreparedChannelName(String name) {
         return name != null && channelNames.containsKey(name);
-    }
-
-    byte[] channelNameBytes(String name) {
-        byte[] prepared = name == null ? null : channelNames.get(name);
-        return prepared == null ? Writer.text8Bytes(name, "channelName") : prepared;
     }
 
     public byte[] encodeAdmission(int command, ZLinkServiceNodeDescriptor descriptor) {
@@ -90,13 +201,15 @@ public final class ZLinkServiceM6AWireCodec {
                                 .setChannels(channels)
                                 .setExtension(extension)));
         var record = ServiceWireV1.ServiceRecord.newBuilder();
-        switch (command) {
-            case ServiceWireConstants.COMMAND_HELLO -> record.setHello(ServiceWireV1.Hello.newBuilder()
+        var commandCase = ServiceWireV1.ServiceRecord.CommandCase.forNumber(command);
+        if (commandCase == null) throw protocol("command is not an admission record");
+        switch (commandCase) {
+            case HELLO -> record.setHello(ServiceWireV1.Hello.newBuilder()
                     .setWireMajor((int) ServiceWireValidator.CONSTANTS.wireMajor)
                     .setAdmission(admission));
-            case ServiceWireConstants.COMMAND_ADMIT ->
+            case ADMIT ->
                     record.setAdmit(ServiceWireV1.Admit.newBuilder().setAdmission(admission));
-            case ServiceWireConstants.COMMAND_UPDATE ->
+            case UPDATE ->
                     record.setUpdate(ServiceWireV1.Update.newBuilder().setAdmission(admission));
             default -> throw protocol("command is not an admission record");
         }
@@ -159,6 +272,41 @@ public final class ZLinkServiceM6AWireCodec {
             return ServiceWireV1.ServiceRecord.parseFrom(head);
         } catch (InvalidProtocolBufferException invalid) {
             throw protocol("invalid ServiceRecord: " + invalid.getMessage());
+        }
+    }
+
+    /** Returns the nested FrozenRecord body spans from a validated relocation data head. */
+    public static ByteString relocationFrozenField(ByteBuffer head) {
+        var input = CodedInputStream.newInstance(head);
+        var frozen = ByteString.EMPTY;
+        try {
+            for (int tag; (tag = input.readTag()) != 0; ) {
+                int field = WireFormat.getTagFieldNumber(tag);
+                if (WireFormat.getTagWireType(tag) != WireFormat.WIRETYPE_LENGTH_DELIMITED) {
+                    input.skipField(tag);
+                } else if (field == ServiceWireV1.ServiceRecord.RELOCATION_DATA_FIELD_NUMBER) {
+                    int limit = input.pushLimit(input.readRawVarint32());
+                    for (int nested; (nested = input.readTag()) != 0; ) {
+                        if (WireFormat.getTagFieldNumber(nested)
+                                        == ServiceWireV1.RelocationData.RECORD_FIELD_NUMBER
+                                && WireFormat.getTagWireType(nested)
+                                        == WireFormat.WIRETYPE_LENGTH_DELIMITED) {
+                            frozen = frozen.concat(input.readBytes());
+                        } else {
+                            input.skipField(nested);
+                        }
+                    }
+                    input.popLimit(limit);
+                } else {
+                    if (ServiceWireV1.ServiceRecord.CommandCase.forNumber(field) != null) {
+                        frozen = ByteString.EMPTY;
+                    }
+                    input.skipField(tag);
+                }
+            }
+            return frozen;
+        } catch (IOException invalid) {
+            throw protocol("invalid relocation data: " + invalid.getMessage());
         }
     }
 
@@ -240,8 +388,8 @@ public final class ZLinkServiceM6AWireCodec {
             ServiceWireV1.RequestSpecificTail tail, ServiceWireV1.PayloadDescriptor descriptor,
             int payloadSize, int operationKind) {
         var reply = ServiceWireV1.Reply.newBuilder().setCorrelation(correlation)
-                .setTerminalResultValue(terminal + 1).setTail(tail);
-        if (failure != 0) reply.setFailureCodeValue(failure + 1);
+                .setTerminalResult(protobufTerminal(terminal)).setTail(tail);
+        if (failure != 0) reply.setFailureCode(protobufFailure(failure));
         if (descriptor != null) reply.setPayloadDescriptor(descriptor);
         var record = ServiceWireV1.ServiceRecord.newBuilder().setReply(reply).build();
         validateRecord(record, payloadSize < 0 ? 1 : 2, payloadSize, operationKind);
@@ -267,8 +415,8 @@ public final class ZLinkServiceM6AWireCodec {
     }
 
     public static Reply replyStatus(ServiceWireV1.Reply reply) {
-        return new Reply(reply.getCorrelation(), reply.getTerminalResultValue() - 1,
-                reply.hasFailureCode() ? reply.getFailureCodeValue() - 1 : 0);
+        return new Reply(reply.getCorrelation(), terminalResult(reply.getTerminalResult()),
+                reply.hasFailureCode() ? failureCode(reply.getFailureCode()) : 0);
     }
 
     public static List<Message> decodeBorrowedReplyPayload(
@@ -321,183 +469,6 @@ public final class ZLinkServiceM6AWireCodec {
                 packet.getBytes(java.nio.charset.StandardCharsets.UTF_8),
                 payload.asReadOnlyBuffer(),
                 systems.zlink.framework.runtime.channels.ZLinkChannelContentTypeFrame.encode(content)}, null);
-    }
-
-    public byte[] encodeNodeSendHeader(int flags) {
-        return prefixBytes(ServiceWireConstants.COMMAND_NODE_SEND, flags, 0);
-    }
-
-    public byte[] encodeNodeRequestHeader(long correlation, int flags) {
-        return encodeRequestHeader(correlation, null, flags);
-    }
-
-    public Message encodeNodeRequestMessage(long correlation, int flags) {
-        return encodeRequestMessage(correlation, null, flags);
-    }
-
-    public long decodeNodeRequestHeader(byte[] frame) {
-        int header = decodeHeaderFields(frame);
-        if ((header >>> Byte.SIZE) != ServiceWireConstants.COMMAND_NODE_REQUEST) {
-            throw protocol("invalid nodeRequest header");
-        }
-        ByteBuffer reader = Reader.view(frame, ZLinkServiceWireCodec.PREFIX_BYTES);
-        long correlation = Reader.opaqueNonzeroU64(reader, "correlation");
-        Reader.end(reader);
-        return correlation;
-    }
-
-    public byte[] encodeChannelSendHeader(String channelName, int flags) {
-        byte[] channel = channelNameBytes(channelName);
-        byte[] header =
-                prefixBytes(
-                        ServiceWireConstants.COMMAND_CHANNEL_SEND,
-                        flags,
-                        Byte.BYTES + channel.length);
-        header[ZLinkServiceWireCodec.PREFIX_BYTES] = (byte) channel.length;
-        System.arraycopy(
-                channel,
-                0,
-                header,
-                ZLinkServiceWireCodec.PREFIX_BYTES + Byte.BYTES,
-                channel.length);
-        return header;
-    }
-
-    public String decodeChannelSendHeader(byte[] frame) {
-        int header = decodeHeaderFields(frame);
-        if ((header >>> Byte.SIZE) != ServiceWireConstants.COMMAND_CHANNEL_SEND) {
-            throw protocol("invalid channelSend header");
-        }
-        ByteBuffer reader = Reader.view(frame, ZLinkServiceWireCodec.PREFIX_BYTES);
-        String channelName = Reader.text8(reader, "channelName");
-        Reader.end(reader);
-        return channelName;
-    }
-
-    public byte[] encodeChannelRequestHeader(long correlation, String channelName, int flags) {
-        return encodeRequestHeader(correlation, channelNameBytes(channelName), flags);
-    }
-
-    public Message encodeChannelRequestMessage(long correlation, String channelName, int flags) {
-        return encodeRequestMessage(correlation, channelNameBytes(channelName), flags);
-    }
-
-    private static byte[] encodeRequestHeader(long correlation, byte[] channel, int flags) {
-        requireCorrelation(correlation);
-        validateFlags(flags);
-        ByteBuffer target =
-                ByteBuffer.allocate(ZLinkServiceWireCodec.PREFIX_BYTES + requestBodySize(channel));
-        writeRequestHeader(target, correlation, channel, flags);
-        return target.array();
-    }
-
-    private static Message encodeRequestMessage(long correlation, byte[] channel, int flags) {
-        requireCorrelation(correlation);
-        validateFlags(flags);
-        Message frame =
-                Message.allocate(ZLinkServiceWireCodec.PREFIX_BYTES + requestBodySize(channel));
-        try {
-            writePrefix(frame, requestCommand(channel), flags);
-            frame.writeLongLe(ZLinkServiceWireCodec.PREFIX_BYTES, Long.reverseBytes(correlation));
-            if (channel != null) {
-                int offset = ZLinkServiceWireCodec.PREFIX_BYTES + Long.BYTES;
-                frame.writeByte(offset, (byte) channel.length);
-                frame.copyFrom(channel, 0, offset + Byte.BYTES, channel.length);
-            }
-            return frame;
-        } catch (RuntimeException | Error failure) {
-            frame.close();
-            throw failure;
-        }
-    }
-
-    private static int requestBodySize(byte[] channel) {
-        return Long.BYTES + (channel == null ? 0 : Byte.BYTES + channel.length);
-    }
-
-    private static void writeRequestHeader(
-            ByteBuffer target, long correlation, byte[] channel, int flags) {
-        writePrefix(target, requestCommand(channel), flags);
-        target.putLong(correlation);
-        if (channel != null) target.put((byte) channel.length).put(channel);
-    }
-
-    private static int requestCommand(byte[] channel) {
-        return channel == null
-                ? ServiceWireConstants.COMMAND_NODE_REQUEST
-                : ServiceWireConstants.COMMAND_CHANNEL_REQUEST;
-    }
-
-    public ChannelRequest decodeChannelRequestHeader(byte[] frame) {
-        int header = decodeHeaderFields(frame);
-        if ((header >>> Byte.SIZE) != ServiceWireConstants.COMMAND_CHANNEL_REQUEST) {
-            throw protocol("invalid channelRequest header");
-        }
-        ByteBuffer reader = Reader.view(frame, ZLinkServiceWireCodec.PREFIX_BYTES);
-        long correlation = Reader.opaqueNonzeroU64(reader, "correlation");
-        String channelName = Reader.text8(reader, "channelName");
-        Reader.end(reader);
-        return new ChannelRequest(correlation, channelName);
-    }
-
-    private static final int REPLY_HEADER_BYTES =
-            ZLinkServiceWireCodec.PREFIX_BYTES + Long.BYTES + 2 * Integer.BYTES;
-
-    public byte[] encodeReplyHeader(long correlation, int terminalResult, int failureCode) {
-        validateReply(correlation, terminalResult, failureCode);
-        ByteBuffer target = ByteBuffer.allocate(REPLY_HEADER_BYTES);
-        writeReplyHeader(target, correlation, terminalResult, failureCode);
-        return target.array();
-    }
-
-    public Message encodeReplyMessage(long correlation, int terminalResult, int failureCode) {
-        validateReply(correlation, terminalResult, failureCode);
-        Message frame = Message.allocate(REPLY_HEADER_BYTES);
-        try {
-            writePrefix(frame, ServiceWireConstants.COMMAND_REPLY, 0);
-            int offset = ZLinkServiceWireCodec.PREFIX_BYTES;
-            frame.writeLongLe(offset, Long.reverseBytes(correlation));
-            frame.writeIntBe(offset + Long.BYTES, terminalResult);
-            frame.writeIntBe(offset + Long.BYTES + Integer.BYTES, failureCode);
-            return frame;
-        } catch (RuntimeException | Error failure) {
-            frame.close();
-            throw failure;
-        }
-    }
-
-    private static void writeReplyHeader(
-            ByteBuffer target, long correlation, int terminalResult, int failureCode) {
-        writePrefix(target, ServiceWireConstants.COMMAND_REPLY, 0);
-        target.putLong(correlation).putInt(terminalResult).putInt(failureCode);
-    }
-
-    public Reply decodeReplyHeader(byte[] frame) {
-        return decodeReplyHeader(frame == null ? null : ByteBuffer.wrap(frame));
-    }
-
-    /** Reads the binding-owned header without copying or changing the caller's buffer. */
-    public Reply decodeReplyHeader(ByteBuffer frame) {
-        int header = decodeHeaderFields(frame);
-        if ((header >>> Byte.SIZE) != ServiceWireConstants.COMMAND_REPLY || (header & 0xff) != 0) {
-            throw protocol("invalid reply header");
-        }
-        //  service-wire-v1.schema.json: reply(20).tail -> `request-specific-tail`,
-        //  a conditional-union with NO `bodyLengthType`, so any inline tail
-        //  bytes for the selected case (keyed on the original operation kind,
-        //  which is not recoverable from this generic header) follow
-        //  immediately after failureCode. This generic decoder therefore only
-        //  requires the fixed 16-byte body to be present; trailing bytes
-        //  belong to the tail and are validated by the operation-specific
-        //  reply decoder, matching Node/.NET's decodeReplyHeader semantics.
-        //  Do not call Reader.end(reader) here: it would reject a reply that
-        //  carries a non-empty tail.
-        ByteBuffer reader = Reader.view(frame).position(ZLinkServiceWireCodec.PREFIX_BYTES);
-        long correlation = Reader.opaqueNonzeroU64(reader, "correlation");
-        int terminal = Reader.intU32(reader, "terminalResult");
-        int failure = Reader.intU32(reader, "failureCode");
-        validateReply(correlation, terminal, failure);
-        return new Reply(correlation, terminal, failure);
     }
 
     public byte[] encodeApplicationPayload(ApplicationPayload payload) {
@@ -736,129 +707,15 @@ public final class ZLinkServiceM6AWireCodec {
         return new ApplicationPayload(packetName, contentType, payload);
     }
 
-    public Header decodeHeader(byte[] frame) {
-        int header = decodeHeaderFields(frame);
-        return new Header(header >>> Byte.SIZE, header & 0xff);
-    }
-
-    private static int decodeHeaderFields(byte[] frame) {
-        requirePrefix(frame == null ? 0 : frame.length);
-        return decodeHeaderFields(frame[0], frame[1], frame[2], frame[3], frame[4]);
-    }
-
-    private static int decodeHeaderFields(ByteBuffer frame) {
-        requirePrefix(frame == null ? 0 : frame.remaining());
-        int offset = frame.position();
-        return decodeHeaderFields(
-                frame.get(offset),
-                frame.get(offset + 1),
-                frame.get(offset + 2),
-                frame.get(offset + 3),
-                frame.get(offset + 4));
-    }
-
-    private static void requirePrefix(int length) {
-        if (length < ZLinkServiceWireCodec.PREFIX_BYTES) {
-            throw protocol("truncated service wire prefix");
-        }
-    }
-
-    private static int decodeHeaderFields(
-            byte magic0, byte magic1, byte major, byte command, byte flags) {
-        if (Byte.toUnsignedInt(magic0) != ServiceWireConstants.MAGIC_0
-                || Byte.toUnsignedInt(magic1) != ServiceWireConstants.MAGIC_1) {
-            throw protocol("invalid service wire magic");
-        }
-        if (Byte.toUnsignedInt(major) != ServiceWireConstants.WIRE_MAJOR) {
-            throw protocol("unsupported service wire major");
-        }
-        int id = Byte.toUnsignedInt(command);
-        if (!ZLinkServiceWireCodec.isKnownCommand(id)) {
-            throw protocol("unknown service command: " + id);
-        }
-        return (id << Byte.SIZE) | Byte.toUnsignedInt(flags);
-    }
-
-    public byte[] encodeReject(int reason) {
+    public byte[] encodeReject(ServiceWireV1.RejectReason reason) {
         return encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setReject(ServiceWireV1.Reject.newBuilder().setReasonValue(reason + 1))
+                .setReject(ServiceWireV1.Reject.newBuilder().setReason(reason))
                 .build());
-    }
-
-    public int decodeReject(byte[] frame) {
-        var record = parseRecord(ByteBuffer.wrap(frame));
-        validateRecord(record, 1, -1);
-        if (!record.hasReject()) {
-            throw protocol("invalid reject record");
-        }
-        return record.getReject().getReasonValue() - 1;
-    }
-
-    private static ByteBuffer prefix(int command, int flags, int bodySize) {
-        return ByteBuffer.wrap(prefixBytes(command, flags, bodySize))
-                .order(ByteOrder.BIG_ENDIAN)
-                .position(ZLinkServiceWireCodec.PREFIX_BYTES);
-    }
-
-    private static byte[] prefixBytes(int command, int flags, int bodySize) {
-        validateFlags(flags);
-        byte[] bytes = new byte[ZLinkServiceWireCodec.PREFIX_BYTES + bodySize];
-        int prefix = prefixWord(command);
-        bytes[0] = (byte) (prefix >>> 24);
-        bytes[1] = (byte) (prefix >>> 16);
-        bytes[2] = (byte) (prefix >>> 8);
-        bytes[3] = (byte) prefix;
-        bytes[4] = (byte) flags;
-        return bytes;
-    }
-
-    private static void writePrefix(ByteBuffer target, int command, int flags) {
-        target.order(ByteOrder.BIG_ENDIAN).putInt(prefixWord(command)).put((byte) flags);
-    }
-
-    private static void writePrefix(Message frame, int command, int flags) {
-        frame.writeIntBe(0, prefixWord(command));
-        frame.writeByte(Integer.BYTES, (byte) flags);
-    }
-
-    private static int prefixWord(int command) {
-        return (ServiceWireConstants.MAGIC_0 << 24)
-                | (ServiceWireConstants.MAGIC_1 << 16)
-                | (ServiceWireConstants.WIRE_MAJOR << 8)
-                | (command & 0xff);
-    }
-
-    private static void validateFlags(int flags) {
-        if ((flags & ~ServiceWireConstants.FLAG_METADATA) != 0) {
-            throw protocol("M6A application header contains an unknown flag");
-        }
-    }
-
-    private static void validateReply(long correlation, int terminal, int failure) {
-        //  Schema terminal-failure-integrity (spec 51-internal-service-wire
-        //  -protocol:43-47, service-wire-v1.schema.json): success is ok+none,
-        //  boundary terminals carry none, a typed failure code must match its
-        //  exact schema terminal, and an unknown failure code is rejected as a
-        //  protocol error before dispatch. The generated predicate is the
-        //  single source of that pairing table.
-        if (correlation == 0 || !ServiceWireConstants.validTerminalFailure(terminal, failure)) {
-            throw protocol("invalid reply terminal fields");
-        }
-    }
-
-    private static void requireCorrelation(long correlation) {
-        if (correlation == 0) {
-            throw protocol("correlation must be non-zero");
-        }
     }
 
     private static ZLinkServiceWireException protocol(String message) {
         return new ZLinkServiceWireException(message);
     }
-
-    public record Header(int command, int flags) {}
-
-    public record ChannelRequest(long correlation, String channelName) {}
 
     public record Reply(long correlation, int terminalResult, int failureCode) {}
 
@@ -894,13 +751,20 @@ public final class ZLinkServiceM6AWireCodec {
             return contentType;
         }
 
+        public ServiceWireV1.PayloadDescriptor descriptor() {
+            return ServiceWireV1.PayloadDescriptor.newBuilder()
+                    .setPacketName(packetName)
+                    .setContentType(contentType)
+                    .build();
+        }
+
         public byte[] payload() {
             byte[] result = new byte[payload.remaining()];
             payloadForCodec().get(result);
             return result;
         }
 
-        ByteBuffer payloadForCodec() {
+        public ByteBuffer payloadForCodec() {
             return payload.asReadOnlyBuffer();
         }
     }

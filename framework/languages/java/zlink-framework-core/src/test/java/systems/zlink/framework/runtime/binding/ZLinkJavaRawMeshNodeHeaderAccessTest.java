@@ -81,7 +81,8 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
     @ValueSource(booleans = {false, true})
     void infrastructureRejectKeepsItsShapeValidationAndClosesAllOwnedParts(boolean extraPart)
             throws Exception {
-        byte[] reject = new ZLinkServiceM6AWireCodec().encodeReject(1);
+        byte[] reject = new ZLinkServiceM6AWireCodec().encodeReject(
+                zlink.framework.service.v1.ServiceWireV1.RejectReason.REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED);
         try (var context = Zlink.createContext();
                 var node = node(context);
                 var record = extraPart ? new Record(reject, new byte[] {1}) : new Record(reject)) {

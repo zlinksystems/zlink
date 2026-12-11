@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -40,12 +41,19 @@ final class ZLinkRelocatedTimerRebindTest {
     private static final Instant NEXT_AT = STARTED_AT.plus(PERIOD.multipliedBy(12));
     private static final ZLinkTimerOptions OPTIONS =
             new ZLinkTimerOptions(ZLinkTimerOverrunPolicy.SKIP_LATE_TICKS, 1, false);
+    private static final ZLinkServiceRelocationEnvelopeCodec.TimerRegistration GOLDEN_TIMER =
+            new ZLinkServiceRelocationEnvelopeCodec.TimerRegistration(
+                    3, "heartbeat", "HeartbeatTimer", 1_000,
+                    ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS,
+                    1, false, 4, 5, 1_760_000_000_000L);
+    private static final ZLinkServiceRelocationEnvelopeCodec.PendingTimerTick GOLDEN_PENDING =
+            new ZLinkServiceRelocationEnvelopeCodec.PendingTimerTick(
+                    3, 2, "heartbeat", 5, 6, 1_760_000_000_000L, 1);
 
     @Test
-    void selectedPendingTickEncodesTheGoldenCompletedCursor() throws Exception {
-        var envelope = goldenEnvelope();
-        var fixture = envelope.timerRegistrations().getFirst();
-        var pending = envelope.pendingTimerTicks().getFirst();
+    void selectedPendingTickEncodesTheGoldenCompletedCursor() {
+        var fixture = GOLDEN_TIMER;
+        var pending = GOLDEN_PENDING;
         var period = Duration.ofMillis(fixture.periodMilliseconds());
         var scheduledAt =
                 Instant.ofEpochMilli(pending.scheduledAtUnixMilliseconds());
@@ -86,19 +94,20 @@ final class ZLinkRelocatedTimerRebindTest {
                 canonical.lastCompletedScheduledIndex());
         assertEquals(pending.deliveryIndex(), canonical.pending().deliveryIndex());
         assertEquals(pending.scheduledIndex(), canonical.pending().scheduledIndex());
+        assertEquals(pending.scheduledAtUnixMilliseconds(), canonical.pending().scheduledAtUnixMilliseconds());
+        assertEquals(fixture.periodMilliseconds(), canonical.periodMilliseconds());
     }
 
     @Test
     void goldenPendingDecodeAdvancesTheCompletedCursorBeforeTheFollowingTick() throws Exception {
-        var envelope = goldenEnvelope();
-        var fixture = envelope.timerRegistrations().getFirst();
-        var pending = envelope.pendingTimerTicks().getFirst();
+        var fixture = GOLDEN_TIMER;
+        var pending = GOLDEN_PENDING;
         var canonical =
                 new ZLinkSpotTimerRelocationEnvelope.CanonicalTimer(
                         fixture.name(),
                         TickHandler.class.getName(),
                         fixture.periodMilliseconds(),
-                        1,
+                        fixture.overrunPolicy(),
                         fixture.maxCatchUpTicks(),
                         fixture.stopOnUnhandledException(),
                         fixture.lastCompletedDeliveryIndex(),
@@ -116,7 +125,11 @@ final class ZLinkRelocatedTimerRebindTest {
                         .timers()
                         .getFirst();
         var schedule = new ZLinkSpotTimerSchedule(restored.schedule());
-        schedule.markDelivered(restored.pendingTick().orElseThrow());
+        var restoredPending = restored.pendingTick().orElseThrow();
+        assertEquals(pending.deliveryIndex(), restoredPending.tick().deliveryIndex());
+        assertEquals(pending.scheduledIndex(), restoredPending.tick().scheduledIndex());
+        assertEquals(pending.skippedTicks(), restoredPending.tick().skippedTicks());
+        schedule.markDelivered(restoredPending);
         var next = schedule.nextTick(0, Instant.EPOCH).tick();
 
         assertEquals(pending.deliveryIndex() + 1, next.deliveryIndex());
@@ -216,11 +229,18 @@ final class ZLinkRelocatedTimerRebindTest {
         return deliveries;
     }
 
-    private static ZLinkServiceRelocationEnvelopeCodec.Envelope goldenEnvelope() throws Exception {
+    @Test
+    void goldenRelocationStreamPreservesTimerRegistrationAndPendingTick() throws Exception {
         var path = ZLinkWireFiles.golden("relocation-envelope-v2.json");
         var fixture = new ObjectMapper().readTree(Files.readString(path));
-        var stream = HexFormat.of().parseHex(fixture.path("canonical").get(0).path("streamHex").asText());
-        return ZLinkServiceRelocationEnvelopeCodec.decode(stream);
+        var canonical = fixture.required("canonical").required(0);
+        assertEquals("envelopeStream", canonical.required("name").asText());
+        var reader = new ZLinkServiceRelocationEnvelopeCodec.StreamReader(
+                canonical.required("streamLength").asLong(), canonical.required("streamCrc32c").asLong());
+        reader.push(HexFormat.of().parseHex(canonical.required("streamHex").asText()));
+        var envelope = reader.finish().envelope();
+        assertEquals(List.of(GOLDEN_TIMER), envelope.timerRegistrations());
+        assertEquals(List.of(GOLDEN_PENDING), envelope.pendingTimerTicks());
     }
 
     @Test

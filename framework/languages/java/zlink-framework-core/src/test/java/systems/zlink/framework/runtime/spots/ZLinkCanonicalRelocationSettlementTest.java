@@ -540,10 +540,7 @@ final class ZLinkCanonicalRelocationSettlementTest {
                         "shutdown left the accepted target attempt nonterminal: " + result);
                 assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
                 assertEquals(1, fixture.endpoint.aborted.get());
-                fixture.target
-                        .apply(
-                                fixture.sourceRid,
-                                ServiceWireConstants.COMMAND_RELOCATION_CUTOVER,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, ServiceWireConstants.COMMAND_RELOCATION_CUTOVER,
                                 fixture.cutover.get())
                         .toCompletableFuture()
                         .get(3, TimeUnit.SECONDS);

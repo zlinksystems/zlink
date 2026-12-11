@@ -28,6 +28,7 @@ import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1479,11 +1480,43 @@ final class ZLinkStoreLocationResolversTest {
 
     @Test
     void unreadableForeignActorPayloadCannotUseOuterAuthorityRoute() {
+        try (var resolvers = foreignActorResolver(new byte[] {0x44, 0x4f, 0x54, 0x4e, 0x45, 0x54})) {
+            var failure = assertThrows(CompletionException.class,
+                    () -> resolvers.resolveActor("foreign-actor").toCompletableFuture().join());
+            var classified = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, classified.kind());
+            assertTrue(classified.getMessage().contains("foreign-actor"));
+        }
+    }
+
+    @Test
+    void foreignActorPayloadUsesCanonicalOuterAuthorityRoute() {
+        // Shared with .NET ActorAuthorityPayloadFixedVectorTests.
+        byte[] foreignPayload = HexFormat.of().parseHex(
+                "5a4c4155010000000000340001001001410142010143"
+                        + "0000000000000002010144000000000000000301450146"
+                        + "000000000000000400000000000000000000b2374797");
+        try (var resolvers = foreignActorResolver(foreignPayload)) {
+            var route = resolvers.resolveActor("foreign-actor").toCompletableFuture().join();
+
+            assertEquals("foreign-actor", route.actorRef().actorId());
+            assertEquals(29, route.actorRef().objectGeneration());
+            assertEquals("foreign-mesh", route.meshName());
+            assertEquals(RoutingId.from("dotnet-owner"), route.nodeRid());
+            assertEquals(41, route.targetNodeGeneration());
+            assertEquals(ZLinkSpotKind.ENTRY, route.locationKind());
+            assertEquals("", route.spotId());
+            assertEquals(31, route.authorityOwnerGeneration());
+            assertEquals(37, route.ownerLeaseGeneration());
+        }
+    }
+
+    private static ZLinkStoreLocationResolvers foreignActorResolver(byte[] payload) {
         RoutingId foreignNode = RoutingId.from("dotnet-owner");
         ZLinkAuthoritySnapshot snapshot =
                 new ZLinkAuthoritySnapshot(
                         "foreign-v1",
-                        new byte[] {0x44, 0x4f, 0x54, 0x4e, 0x45, 0x54},
+                        payload,
                         29,
                         31,
                         "foreign-owner",
@@ -1510,17 +1543,8 @@ final class ZLinkStoreLocationResolversTest {
                                                             NOW));
                                     default -> throw new UnsupportedOperationException(method);
                                 });
-        var resolvers =
-                new ZLinkStoreLocationResolvers(
-                        ZLinkRegisteredLocationStores.fromUnified(store),
-                        new ZLinkLocationOptions());
-
-        var failure = assertThrows(CompletionException.class,
-                () -> resolvers.resolveActor("foreign-actor").toCompletableFuture().join());
-        var classified = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
-        assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, classified.kind());
-        assertTrue(classified.getMessage().contains("foreign-actor"));
-
+        return new ZLinkStoreLocationResolvers(
+                ZLinkRegisteredLocationStores.fromUnified(store), new ZLinkLocationOptions());
     }
 
     @Test

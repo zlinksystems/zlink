@@ -1,6 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
@@ -59,10 +59,55 @@ public final class ZLinkJavaRawMeshNodeTesting {
                 topologyFactory);
     }
     public static int observedCommand(byte[] head) {
-        if (head.length >= 2 && head[0] == (byte) ServiceWireConstants.MAGIC_0
-                && head[1] == (byte) ServiceWireConstants.MAGIC_1) {
-            return new ZLinkServiceM6AWireCodec().decodeHeader(head).command();
-        }
         return ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(head)).getCommandCase().getNumber();
+    }
+
+    static ServiceWireV1.ServiceRecord record(byte[] head) {
+        return ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(head));
+    }
+
+    static systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.CanonicalRelocationControlHandler prepareHandler(
+            PrepareHandler prepare) {
+        return relocationHandler(prepare, (source, record, payload) -> {
+            throw new AssertionError("unexpected relocation control " + record.getCommandCase());
+        });
+    }
+
+    static systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.CanonicalRelocationControlHandler controlHandler(
+            ControlHandler control) {
+        return relocationHandler((source, sequence, prepare) -> {
+            throw new AssertionError("unexpected relocation prepare");
+        }, control);
+    }
+
+    private static systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.CanonicalRelocationControlHandler relocationHandler(
+            PrepareHandler prepareHandler, ControlHandler controlHandler) {
+        return new systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.CanonicalRelocationControlHandler() {
+            @Override
+            public java.util.concurrent.CompletionStage<ServiceWireV1.ServiceRecord> claimPrepare(
+                    systems.zlink.contracts.core.RoutingId source, Long sequence,
+                    ServiceWireV1.RelocationPrepare prepare, java.time.Instant arrivedAt) {
+                return prepareHandler.apply(source, sequence, prepare);
+            }
+
+            @Override
+            public java.util.concurrent.CompletionStage<Void> handleRecord(
+                    systems.zlink.contracts.core.RoutingId source, ServiceWireV1.ServiceRecord record,
+                    byte[] payload, com.google.protobuf.ByteString frozenFieldBytes) {
+                return controlHandler.apply(source, record, payload);
+            }
+        };
+    }
+
+    interface PrepareHandler {
+        java.util.concurrent.CompletionStage<ServiceWireV1.ServiceRecord> apply(
+                systems.zlink.contracts.core.RoutingId source, Long sequence,
+                ServiceWireV1.RelocationPrepare prepare);
+    }
+
+    interface ControlHandler {
+        java.util.concurrent.CompletionStage<Void> apply(
+                systems.zlink.contracts.core.RoutingId source, ServiceWireV1.ServiceRecord record,
+                byte[] payload);
     }
 }

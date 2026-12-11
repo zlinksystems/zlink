@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -23,7 +24,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SessionRelocationRouteAction;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SessionRelocationSeal;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SessionRelocationSealed;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.file.Files;
@@ -45,8 +45,8 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
             byte[] input = golden(name);
             var decoded = codec.decodeSessionRelocationSealed(input);
             assertEquals(name.equals("sessionRelocationSealed")
-                            ? ServiceWirePilotCodec.SessionSealResult.SEALED
-                            : ServiceWirePilotCodec.SessionSealResult.BINDING_ABSENT,
+                            ? ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED
+                            : ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT,
                     decoded.result());
             assertArrayEquals(input, codec.encodeSessionRelocationSealed(decoded));
         }
@@ -62,7 +62,7 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
                 () -> codec.decodeSessionRelocationSealed(sealed.build().toByteArray()));
         byte[] bytes = golden("sessionRelocationBindingAbsent");
         var absent = codec.decodeSessionRelocationSealed(bytes);
-        assertEquals(ServiceWirePilotCodec.SessionSealResult.BINDING_ABSENT, absent.result());
+        assertEquals(ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT, absent.result());
         assertFalse(absent.sealed());
         assertArrayEquals(bytes, codec.encodeSessionRelocationSealed(absent));
     }
@@ -80,7 +80,7 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
                         seal.coordinator(),
                         seal.actor(),
                         seal.session(),
-                        ServiceWirePilotCodec.SessionSealResult.SEALED);
+                        ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED);
         assertEquals(
                 sealed,
                 codec.decodeSessionRelocationSealed(codec.encodeSessionRelocationSealed(sealed)));
@@ -93,7 +93,7 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
                                 seal.coordinator(),
                                 seal.actor(),
                                 new SessionOwnerFence(SOURCE, 2, "session-owner", 8, SESSION, 7),
-                                ServiceWirePilotCodec.SessionSealResult.SEALED)
+                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED)
                         .echoes(seal));
     }
 
@@ -123,7 +123,7 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
                                 coordinator(),
                                 actorRoute(),
                                 session(),
-                                ServiceWirePilotCodec.SessionSealResult.SEALED));
+                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED));
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->

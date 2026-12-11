@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.google.protobuf.ByteString;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -70,6 +71,8 @@ final class StoredInstanceActivationTest {
                             .join()
                             .items()
                             .get(0);
+            var application = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
+            var metadata = ServiceWireV1.MetadataFrame.getDefaultInstance();
             var envelope =
                     new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
                             "spot",
@@ -87,9 +90,11 @@ final class StoredInstanceActivationTest {
                             null,
                             System.currentTimeMillis() + 5000,
                             field.equals("metadataBytes")
-                                    ? new byte[] {1, 1, 1, 107, 0, 1, 118}
-                                    : new byte[0],
-                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(List.of(part)));
+                                    ? ServiceWireV1.MetadataFrame.newBuilder().addItems(
+                                            ServiceWireV1.MetadataEntry.newBuilder().setKey("k").setValue("v")).build()
+                                    : metadata,
+                            application.descriptor(),
+                            ByteString.copyFrom(application.payloadForCodec()));
             var stored =
                     new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
                             envelope.targetSpotId(),
@@ -110,9 +115,10 @@ final class StoredInstanceActivationTest {
                                             ? 1
                                             : 0),
                             field.equals("metadataBytes")
-                                    ? new byte[0]
-                                    : envelope.metadataFrame(),
-                            envelope.applicationPayloadFrame());
+                                    ? metadata
+                                    : envelope.metadata(),
+                            envelope.payloadDescriptor(),
+                            envelope.payload());
             byte[] encoded = new ZLinkInstanceActivationRecoveryCodec().encode(stored);
             byte[] root = field.equals("metadata") ? withEmptyMetadataField(encoded) : encoded;
             var receipt =
@@ -211,7 +217,9 @@ final class StoredInstanceActivationTest {
                                 ExecutionException.class,
                                 () -> result.toCompletableFuture().get(5, TimeUnit.SECONDS));
                 assertEquals(
-                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                        field.equals("metadata")
+                                ? ZLinkFrameworkErrorKind.DATA_LOST
+                                : ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                         assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
             }
             var after =

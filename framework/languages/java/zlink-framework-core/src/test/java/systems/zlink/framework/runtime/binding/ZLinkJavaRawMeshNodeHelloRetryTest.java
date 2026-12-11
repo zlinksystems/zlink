@@ -95,13 +95,12 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                                 null,
                                 List.of(
                                         wire.encodeReject(
-                                                ZLinkServiceM6AWireCodec
-                                                        .IDENTITY_MISMATCH_REJECT_REASON)),
+                                                zlink.framework.service.v1.ServiceWireV1.RejectReason.REJECT_REASON_IDENTITY_MISMATCH)),
                                 new systems.zlink.contracts.messaging.Received()));
                 assertEquals(1, node.readyPeerCount());
                 // A truncated selected-route REJECT leaves admission intact.
                 byte[] valid =
-                        wire.encodeReject(ZLinkServiceM6AWireCodec.IDENTITY_MISMATCH_REJECT_REASON);
+                        wire.encodeReject(zlink.framework.service.v1.ServiceWireV1.RejectReason.REJECT_REASON_IDENTITY_MISMATCH);
                 byte[] malformed = java.util.Arrays.copyOf(valid, valid.length - 1);
                 org.junit.jupiter.api.Assertions.assertThrows(
                         IllegalArgumentException.class,
@@ -119,8 +118,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                             localRid,
                             List.of(
                                     wire.encodeReject(
-                                            ZLinkServiceM6AWireCodec
-                                                    .IDENTITY_MISMATCH_REJECT_REASON)))
+                                            zlink.framework.service.v1.ServiceWireV1.RejectReason.REJECT_REASON_IDENTITY_MISMATCH)))
                     .toCompletableFuture()
                     .get(2, java.util.concurrent.TimeUnit.SECONDS);
             dispatchNext(node, port, router, ServiceWireConstants.COMMAND_REJECT);

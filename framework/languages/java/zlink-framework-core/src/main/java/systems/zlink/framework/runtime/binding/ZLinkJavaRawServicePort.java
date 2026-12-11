@@ -18,8 +18,6 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceWireCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceWireFrame;
 
 import java.time.Duration;
 import java.util.AbstractList;
@@ -260,15 +258,6 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
             Message.closeAll(messages);
             throw failure;
         }
-    }
-
-    CompletionStage<Void> sendService(
-            RouterSocket router, RoutingId target, int command, int flags, List<byte[]> frames) {
-        return send(
-                router,
-                target,
-                new ZLinkServiceWireCodec()
-                        .encode(new ZLinkServiceWireFrame(command, flags, frames)));
     }
 
     CompletionStage<List<byte[]>> request(

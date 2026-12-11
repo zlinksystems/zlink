@@ -434,18 +434,7 @@ public final class ZLinkActorCreationCoordinator
             byte[] envelope,
             ZLinkMeshNodeDescriptor target,
             Supplier<CompletionStage<ZLinkActorCreateResult>> retry) {
-        try {
-            var terminal =
-                    wire.decodeCreationOperationTerminal(envelope, target.meshName(), target.rid());
-            if (terminal.terminalResult() == RequestResult.INTERNAL_ERROR.value()
-                    && terminal.failureCode()
-                            == ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED) {
-                return retry.get();
-            }
-        } catch (RuntimeException undecodable) {
-            //  completedResult reports the undecodable terminal as ProtocolError.
-        }
-        return completedResult(envelope, target.meshName(), target.rid());
+        return completedResult(envelope, target.meshName(), target.rid(), retry);
     }
 
     private static Duration remainingTimeout(long deadlineUnixMs) {
@@ -828,18 +817,17 @@ public final class ZLinkActorCreationCoordinator
             ZLinkMessage reply,
             int terminalResult,
             int failureCode) {
-        byte[] applicationFrame =
+        var application =
                 reply == null
                         ? null
-                        : payloads.encodeApplicationPayload(
-                                new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                        "zlink.actor-create-reply",
-                                        LEGACY_JSON_CONTENT_TYPE,
-                                        ZLinkEncodedPayloadAccess.borrow(
-                                                reply.toEncodedPayload(serializer))));
+                        : new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                "zlink.actor-create-reply",
+                                LEGACY_JSON_CONTENT_TYPE,
+                                ZLinkEncodedPayloadAccess.borrow(
+                                        reply.toEncodedPayload(serializer)));
         return wire.encodeCreationOperationTerminal(
                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
-                        terminalResult, failureCode, creation, applicationFrame));
+                        terminalResult, failureCode, creation, application));
     }
 
     private ZLinkCreationOperationTerminal terminal(
@@ -875,9 +863,23 @@ public final class ZLinkActorCreationCoordinator
 
     private CompletionStage<ZLinkActorCreateResult> completedResult(
             byte[] envelope, String targetMeshName, RoutingId targetNodeRid) {
+        return completedResult(envelope, targetMeshName, targetNodeRid, null);
+    }
+
+    private CompletionStage<ZLinkActorCreateResult> completedResult(
+            byte[] envelope,
+            String targetMeshName,
+            RoutingId targetNodeRid,
+            Supplier<CompletionStage<ZLinkActorCreateResult>> retry) {
         try {
             var terminal =
                     wire.decodeCreationOperationTerminal(envelope, targetMeshName, targetNodeRid);
+            if (retry != null
+                    && terminal.terminalResult() == RequestResult.INTERNAL_ERROR.value()
+                    && terminal.failureCode()
+                            == ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED) {
+                return retry.get();
+            }
             if (terminal.terminalResult() != 0 || terminal.creation() == null) {
                 //  Classify the create terminal + fine failure code via the
                 //  shared translator instead of collapsing to InternalFailure
@@ -895,7 +897,9 @@ public final class ZLinkActorCreationCoordinator
                                 terminal.failureCode(),
                                 Map.of()));
             }
-            ZLinkMessage reply = decodeReply(terminal.applicationPayloadFrame());
+            var application = terminal.applicationPayload();
+            ZLinkMessage reply = application == null ? null
+                    : ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(application.payload()), serializer);
             return CompletableFuture.completedFuture(
                     switch (terminal.creation().result()) {
                         case EXISTING ->
@@ -908,9 +912,6 @@ public final class ZLinkActorCreationCoordinator
         } catch (ZLinkFrameworkException framework) {
             return CompletableFuture.failedFuture(framework);
         } catch (IllegalArgumentException decode) {
-            //  Spec 32-framework-error-model:40,91 — a malformed create terminal
-            //  or reply that fails decoding is a ProtocolError, not an
-            //  InternalFailure.
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
@@ -919,14 +920,6 @@ public final class ZLinkActorCreationCoordinator
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }
-    }
-
-    private ZLinkMessage decodeReply(byte[] frame) {
-        if (frame == null) {
-            return null;
-        }
-        var payload = payloads.decodeApplicationPayload(frame);
-        return ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(payload.payload()), serializer);
     }
 
     CompletionStage<ZLinkMeshNodeDescriptor> selectTarget(
@@ -1035,6 +1028,8 @@ public final class ZLinkActorCreationCoordinator
         try {
             wire.decodeCreationOperationTerminal(envelope, meshName, node.status().routingId());
             return response(envelope);
+        } catch (ZLinkFrameworkException failure) {
+            return CompletableFuture.failedFuture(failure);
         } catch (IllegalArgumentException invalid) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(

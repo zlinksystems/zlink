@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.protobuf.ByteString;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -33,6 +35,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Duration;
 import java.util.List;
@@ -262,6 +265,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
             var route = pair.instanceRoute("recovered-request-missing");
             try (Message packet = Message.from("Packet");
                     Message body = Message.from("body")) {
+                var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(packet, body));
                 var envelope =
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
@@ -279,9 +283,9 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                 1,
                                 1L,
                                 System.currentTimeMillis() + 2000,
-                                new byte[0],
-                                new ZLinkServiceM6AWireCodec()
-                                        .encodeFrameworkMultipartFrame(List.of(packet, body)));
+                                ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                                payload.descriptor(),
+                                ByteString.copyFrom(payload.payloadForCodec()));
                 assertThrows(
                         java.util.concurrent.ExecutionException.class,
                         () ->
@@ -395,6 +399,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             });
             try (Message packet = Message.from("Packet");
                     Message body = Message.from("body")) {
+                var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(packet, body));
                 var envelope =
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
@@ -412,9 +417,9 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                 replyRouteId,
                                 replyRouteId,
                                 System.currentTimeMillis() + 5000,
-                                new byte[0],
-                                new ZLinkServiceM6AWireCodec()
-                                        .encodeFrameworkMultipartFrame(List.of(packet, body)));
+                                ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                                payload.descriptor(),
+                                ByteString.copyFrom(payload.payloadForCodec()));
                 pair.target
                         .recoverInstanceActivation(envelope, route)
                         .toCompletableFuture()

@@ -91,7 +91,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                         (proxy, method, arguments) -> {
                             if (method.getName().equals("sendSessionRelocationRoute")) {
                                 var command =
-                                        wire.decodeSessionRelocationRoute((byte[]) arguments[1]);
+                                        (ZLinkServiceM6BWireCodec.SessionRelocationRoute) arguments[1];
                                 operations.add("command44");
                                 return CompletableFuture.completedFuture(null);
                             }
@@ -99,26 +99,21 @@ final class ZLinkUserSpotRetireTargetFixture {
                                 relayDestinations.add((RoutingId) arguments[0]);
                                 var expected = (RequestSourceFence) arguments[1];
                                 relayExpectedSources.add(expected);
-                                var frames = new ArrayList<byte[]>();
-                                frames.add((byte[]) arguments[2]);
-                                for (var payload : (List<?>) arguments[3]) {
-                                    frames.add((byte[]) payload);
-                                }
-                                var relay = relocationWire.decodeReplyRelayFrames(frames).relay();
+                                var reply = (ZLinkServiceRelocationWireCodec.StoredReply) arguments[2];
+                                var relay = reply.relay();
                                 relayAttempts.add(relay.targetAttemptGeneration());
                                 int status =
                                         relays.incrementAndGet() == 1
                                                 ? ReplyRelayAck.TERMINAL_RECEIVED
                                                 : ReplyRelayAck.ALREADY_TERMINAL;
                                 return CompletableFuture.completedFuture(
-                                        relocationWire.encodeReplyRelayAck(
-                                                new ReplyRelayAck(
+                                        new ReplyRelayAck(
                                                         relay.relocation(),
                                                         relay.coordinator(),
                                                         relay.operation(),
                                                         relay.replyRouteId(),
                                                         expected,
-                                                        status)));
+                                                        status));
                             }
                             if (method.getDeclaringClass() == Object.class) {
                                 return method.invoke(proxy, arguments);

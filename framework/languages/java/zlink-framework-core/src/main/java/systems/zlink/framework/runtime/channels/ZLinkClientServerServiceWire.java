@@ -75,10 +75,6 @@ final class ZLinkClientServerServiceWire {
         return record.toByteArray();
     }
 
-    static Control decode(byte[] frame) {
-        return project(parse(ByteBuffer.wrap(frame)), 1);
-    }
-
     static Control decode(List<Message> parts) {
         if (parts.isEmpty()) {
             throw new MissingCommand("ClientServer record has no head", null);
@@ -128,7 +124,8 @@ final class ZLinkClientServerServiceWire {
         if (record.getCommandCase() == ServiceWireV1.ServiceRecord.CommandCase.COMMAND_NOT_SET) {
             throw new MissingCommand("ClientServer record has no command", null);
         }
-        if (record.hasHello() && error.rule().equals("wire-major")) {
+        if (record.hasHello()
+                && record.getHello().getWireMajor() != ServiceWireValidator.CONSTANTS.wireMajor) {
             throw new UnsupportedVersion(error.field());
         }
         throw new IllegalArgumentException(error.rule() + " " + error.field());

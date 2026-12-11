@@ -161,7 +161,8 @@ final class ZLinkJavaRawMeshNodeAdmissionSourceTest {
                                 assertEquals(
                                         ServiceWireConstants.COMMAND_REJECT,
                                         ZLinkJavaRawMeshNodeTesting.observedCommand(rejection.frames().getFirst()));
-                                wire.decodeReject(rejection.frames().getFirst());
+                                var reject = ZLinkJavaRawMeshNodeTesting.record(rejection.frames().getFirst());
+                                ZLinkServiceM6AWireCodec.validateRecord(reject, 1, -1);
                                 break;
                             }
                         }

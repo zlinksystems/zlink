@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -38,7 +39,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.StagingBackend;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -300,8 +300,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 .collect(Collectors.toSet()));
                 assertEquals(
                         List.of(
-                                ServiceWirePilotCodec.SessionSealResult.SEALED,
-                                ServiceWirePilotCodec.SessionSealResult.SEALED),
+                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED,
+                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED),
                         seals.stream().map(value -> value.result()).toList());
 
                 if (abort) {
@@ -705,7 +705,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                         new Class<?>[] {ZLinkInternalMeshNode.class},
                         (proxy, method, arguments) -> {
                             if (method.getName().equals("sealSessionRelocation")) {
-                                var seal = wire.decodeSessionRelocationSeal((byte[]) arguments[1]);
+                                var seal = (ZLinkServiceM6BWireCodec.SessionRelocationSeal) arguments[1];
                                 if (sessionHost != null) {
                                     sealCommands.add(seal);
                                     if (dropSecondSeal && sealCommands.size() == 2) {
@@ -727,21 +727,20 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                             .thenApply(
                                                     reply -> {
                                                         seals.add(reply);
-                                                        return wire.encodeSessionRelocationSealed(
-                                                                reply);
+                                                        return reply;
                                                     });
                                 }
                                 var reply =
                                         ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
                                                 seal,
-                                                ServiceWirePilotCodec.SessionSealResult.SEALED);
+                                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED);
                                 seals.add(reply);
                                 return CompletableFuture.completedFuture(
-                                        wire.encodeSessionRelocationSealed(reply));
+                                        reply);
                             }
                             if (method.getName().equals("sendSessionRelocationRoute")) {
                                 var route =
-                                        wire.decodeSessionRelocationRoute((byte[]) arguments[1]);
+                                        (ZLinkServiceM6BWireCodec.SessionRelocationRoute) arguments[1];
                                 routes.add(new SubmittedRoute((RoutingId) arguments[0], route));
                                 if (sessionHost != null) {
                                     return beforeAbort

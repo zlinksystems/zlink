@@ -294,7 +294,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                     fixture.source
                                             .requestCanonicalRelocationPrepare(
                                                     fixture.target.routingId(),
-                                                    prepareCommand(),
+                                                    ZLinkJavaRawMeshNodeTesting.record(prepareCommand()).getRelocationPrepare(),
                                                     timeout,
                                                     null,
                                                     fixture.target.lifecycleGeneration())

@@ -87,14 +87,12 @@ final class ZLinkSpotRetireControl {
                     .thenApply(reply -> decodeRelayAck(reply, fence));
         }
 
-        CompletionStage<byte[]> relayCanonicalReply(
+        CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck> relayCanonicalReply(
                 RoutingId landingNodeRid,
                 ZLinkServiceRelocationWireCodec.RequestSourceFence expectedSource,
-                byte[] command33,
-                List<byte[]> payload,
+                ZLinkServiceRelocationWireCodec.StoredReply reply,
                 Duration timeout) {
-            return node.requestRelocationReplyRelay(
-                    landingNodeRid, expectedSource, command33, payload, timeout);
+            return node.requestRelocationReplyRelay(landingNodeRid, expectedSource, reply, timeout);
         }
     }
 

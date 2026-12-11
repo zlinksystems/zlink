@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import com.google.protobuf.ByteString;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
@@ -39,6 +41,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReadResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -51,6 +54,7 @@ import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -3485,10 +3489,10 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkServiceM6BWireCodec.InstanceRouteFence route) {
         reconcileInstanceSpotAuthority(envelope.stableType(), route);
         ZLinkServiceM6AWireCodec.ApplicationPayload payload =
-                new ZLinkServiceM6AWireCodec()
-                        .decodeApplicationPayload(envelope.applicationPayloadFrame());
+                ZLinkRouteMeshApplicationWire.application(
+                        envelope.payloadDescriptor(), envelope.payload().asReadOnlyByteBuffer());
         List<Message> parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(payload);
-        byte[] metadataFrame = envelope.metadataFrame();
+        byte[] metadataFrame = ZLinkRouteMeshApplicationWire.metadata(envelope.metadata());
         ZLinkServiceM6BWireCodec.InstanceSpotMessage header =
                 new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
                         metadataFrame.length == 0 ? 0 : ServiceWireConstants.FLAG_METADATA,
@@ -3625,25 +3629,53 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             String contentType,
             InstanceReply reply,
             Consumer<Throwable> failure) {
+        ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope = null;
         if (header.route() instanceof ZLinkServiceM6BWireCodec.InstanceColdActivation cold) {
-            var envelope =
-                    new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
-                            cold.targetSpotId(),
-                            cold.stableType(),
-                            cold.targetMeshName(),
-                            cold.targetNodeRid(),
-                            cold.targetNodeGeneration(),
-                            cold.targetDescriptorVersion(),
-                            header.sourceNodeRid(),
-                            header.sourceNodeGeneration(),
-                            Optional.ofNullable(header.sourceSpotId()),
-                            header.request(),
-                            header.operationHigh(),
-                            header.operationLow(),
-                            header.replyRouteId(),
-                            cold.deadlineUnixMs(),
-                            metadata,
-                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(parts));
+            var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts);
+            envelope = recoveryEnvelope(
+                    header, cold, ZLinkRouteMeshApplicationWire.metadata(metadata),
+                    payload.descriptor(), ByteString.copyFrom(payload.payloadForCodec()));
+        }
+        return enqueueRemoteInstanceSpot(
+                sourceNodeRid, header, metadata, parts, contentType, envelope, reply, failure);
+    }
+
+    static ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope recoveryEnvelope(
+            ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
+            ZLinkServiceM6BWireCodec.InstanceColdActivation cold,
+            ServiceWireV1.MetadataFrame metadata,
+            ServiceWireV1.PayloadDescriptor descriptor,
+            ByteString payload) {
+        return new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
+                cold.targetSpotId(),
+                cold.stableType(),
+                cold.targetMeshName(),
+                cold.targetNodeRid(),
+                cold.targetNodeGeneration(),
+                cold.targetDescriptorVersion(),
+                header.sourceNodeRid(),
+                header.sourceNodeGeneration(),
+                Optional.ofNullable(header.sourceSpotId()),
+                header.request(),
+                header.operationHigh(),
+                header.operationLow(),
+                header.replyRouteId(),
+                cold.deadlineUnixMs(),
+                metadata,
+                descriptor,
+                payload);
+    }
+
+    boolean enqueueRemoteInstanceSpot(
+            RoutingId sourceNodeRid,
+            ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
+            byte[] metadata,
+            List<Message> parts,
+            String contentType,
+            ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
+            InstanceReply reply,
+            Consumer<Throwable> failure) {
+        if (header.route() instanceof ZLinkServiceM6BWireCodec.InstanceColdActivation cold) {
             var received =
                     reply.progress()
                             .receiveInstance(

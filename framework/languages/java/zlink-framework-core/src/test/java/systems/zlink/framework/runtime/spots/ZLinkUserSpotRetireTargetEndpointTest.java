@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.decode;
 
 import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.*;
 
@@ -222,7 +223,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                 true,
                                 4,
                                 7));
-        byte[] root =
+        var root =
                 ZLinkCanonicalActorRelocationEnvelope.encode(
                         relocationId, actorId, 4, 7, true, new byte[] {1}, List.of());
         AuthorityState authority = new AuthorityState();
@@ -455,15 +456,15 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         var relocationId = UUID.randomUUID();
         byte[] saved =
                 ZLinkAcceptedJournalTestRecords.actor("actor-a", 1, "saved", Map.of(), new byte[0]);
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
+        var root =
+                decode(ZLinkCanonicalActorRelocationEnvelope.encode(
                         relocationId,
                         "actor-a",
                         4,
                         7,
                         false,
                         new byte[0],
-                        List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved)));
+                        List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved))));
         var request =
                 new ZLinkStandaloneActorRelocationStagingOwner.Request(
                         relocationId, "actor-a", "player", 4, 7, false, "room-a");
@@ -571,15 +572,15 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         byte[] saved =
                 ZLinkAcceptedJournalTestRecords.actor(
                         "actor-a", 1, "deferred", Map.of(), new byte[0]);
-        byte[] root =
-                ZLinkCanonicalActorRelocationEnvelope.encode(
+        var root =
+                decode(ZLinkCanonicalActorRelocationEnvelope.encode(
                         relocationId,
                         "actor-a",
                         4,
                         7,
                         false,
                         new byte[0],
-                        List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved)));
+                        List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved))));
         var request =
                 new ZLinkStandaloneActorRelocationStagingOwner.Request(
                         relocationId, "actor-a", "player", 4, 7, false, "room-a");
@@ -1220,7 +1221,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         (proxy, method, arguments) -> {
                             if (method.getName().equals("sendSessionRelocationRoute")) {
                                 var command =
-                                        wire.decodeSessionRelocationRoute((byte[]) arguments[1]);
+                                        (ZLinkServiceM6BWireCodec.SessionRelocationRoute) arguments[1];
                                 operations.add("command44");
                                 return CompletableFuture.completedFuture(null);
                             }
