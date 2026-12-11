@@ -34,12 +34,17 @@ internal static class ZLinkServiceRuntimeRules
         ReadNumber(OwnerLeaseTimingRule, 4)
     );
 
-    private static long ReadNumber(string name, int index)
+    internal static readonly string FrameworkJsonContentType =
+        ReadValue("framework-json-v1-integrity", 1).Text!;
+
+    private static long ReadNumber(string name, int index) => ReadValue(name, index).Number!.Value;
+
+    private static RuntimeRuleValue ReadValue(string name, int index)
     {
         foreach (var rule in ServiceWireValidator.RUNTIME_RULES)
         {
             if (StringComparer.Ordinal.Equals(rule.Name, name))
-                return rule.Tuple[index].Number!.Value;
+                return rule.Tuple[index];
         }
         throw new InvalidOperationException($"The generated service wire rule '{name}' is missing.");
     }
