@@ -7,6 +7,9 @@ namespace ZoneWorld.Shared.Contracts;
 /// </summary>
 public static class ZoneWorldNames
 {
+    /// <summary>Prefix used by the ZoneWorld D1 scenario's per-zone player IDs.</summary>
+    public static string D1ScenarioPlayerIdPrefix(string zoneId) => $"d1-{zoneId}";
+
     /// <summary>Physical RouteMesh hosting all ZoneWorld MeshNodes.</summary>
     public const string MeshName = "zoneworld.mesh";
 

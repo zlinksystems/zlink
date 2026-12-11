@@ -953,6 +953,10 @@ def synchronize_framework(
 # templates. The Java file owns both the Java and the Kotlin templates.
 TEMPLATE_FRAMEWORK_KEY = "ZLINK_TEMPLATE_FRAMEWORK_VERSION"
 TEMPLATE_BINDING_KEY = "ZLINK_TEMPLATE_BINDING_VERSION"
+TEMPLATE_DOTNET_NETWORK_SYNC_KEYS = {
+    "ZLINK_TEMPLATE_NETWORK_SYNC_VERSION": "network_sync",
+    "ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION": "network_sync_binding",
+}
 # C++ templates take the binding from the Framework prebuilt, so they pin no binding.
 TEMPLATE_BINDING_LANGUAGES = ("dotnet", "java", "node")
 
@@ -965,10 +969,13 @@ CONNECTOR_EXAMPLES = "framework/templates/connector-examples"
 CONNECTOR_EXAMPLE_VERSIONS = f"{CONNECTOR_EXAMPLES}/TEMPLATE_VERSIONS"
 
 
-def read_template_versions(relative: str, pins_binding: bool) -> dict[str, str]:
+def read_template_versions(
+    relative: str, pins_binding: bool, extra_keys: dict[str, str] | None = None,
+) -> dict[str, str]:
     keys = {TEMPLATE_FRAMEWORK_KEY: "framework"}
     if pins_binding:
         keys[TEMPLATE_BINDING_KEY] = "binding"
+    keys.update(extra_keys or {})
     layout = ", ".join(f"{key}=X.Y.Z" for key in keys)
     values: dict[str, str] = {}
     for line in (REPO_ROOT / relative).read_text(encoding="utf-8").splitlines():
@@ -990,7 +997,9 @@ def template_versions() -> dict[str, dict[str, str]]:
     """Read the language-owned genre template pins."""
     return {
         language: read_template_versions(
-            template_versions_path(language), language in TEMPLATE_BINDING_LANGUAGES
+            template_versions_path(language),
+            language in TEMPLATE_BINDING_LANGUAGES,
+            TEMPLATE_DOTNET_NETWORK_SYNC_KEYS if language == "dotnet" else None,
         )
         for language in FRAMEWORK_LANGUAGES
     }
@@ -1054,11 +1063,22 @@ TEMPLATE_CONFIG_FIELDS = {
     ),
 }
 
-# .NET templates that pin more Framework packages than the default four. The
-# fps-entry-lobby copy pins the opt-in network-sync server plugin package (#3774).
+# The opt-in Network Sync packages use separately owned published template pins.
 TEMPLATE_DOTNET_FRAMEWORK_PINS = {
-    "framework/languages/dotnet/templates/fps-entry-lobby": 5,
+    "framework/languages/dotnet/templates/fps-entry-lobby": (
+        TemplateField(
+            "Directory.Packages.props",
+            "network_sync",
+            rf"(<NetworkSyncPackageVersion>)(?P<version>{SEMVER})(</NetworkSyncPackageVersion>)",
+        ),
+        TemplateField(
+            "Directory.Packages.props",
+            "network_sync_binding",
+            rf"(<NetworkSyncBindingVersion>)(?P<version>{SEMVER})(</NetworkSyncBindingVersion>)",
+        ),
+    ),
 }
+
 
 # These .NET templates receive the binding transitively from Zlink.Framework and
 # pin no Zlink package.
@@ -1251,8 +1271,6 @@ def synchronize_templates(sync: Synchronizer, pins: dict[str, dict[str, str]]) -
                     lambda match, version=version: replace_version_group(match, version),
                     0
                     if field.kind == "binding" and template in TEMPLATE_TRANSITIVE_BINDING
-                    else TEMPLATE_DOTNET_FRAMEWORK_PINS.get(template, field.expected)
-                    if language == "dotnet" and field.kind == "framework"
                     else field.expected,
                 )
             lock = f"{game}/package-lock.json"
@@ -1352,6 +1370,15 @@ def synchronize_template_versions(
     templates = template_versions()
     sync = Synchronizer(write)
     synchronize_templates(sync, templates)
+    if "dotnet" in templates:
+        for template, fields in TEMPLATE_DOTNET_FRAMEWORK_PINS.items():
+            for field in fields:
+                sync.regex(
+                    f"{template}/my-game/{field.relative}",
+                    field.pattern,
+                    lambda match, version=templates["dotnet"][field.kind]: replace_version_group(match, version),
+                    field.expected,
+                )
     for template in TEMPLATE_NODE_LOCKS:
         synchronize_node_lock(
             sync, f"{template}/my-game/package-lock.json", regenerate=not local_packages

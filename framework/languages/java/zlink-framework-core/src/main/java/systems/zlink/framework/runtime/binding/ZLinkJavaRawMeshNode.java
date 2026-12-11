@@ -2146,6 +2146,26 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 : Optional.of(ZLinkOneWayCalls.TARGET_NOT_FOUND);
     }
 
+    void requireNodeRequestTarget(RoutingId targetNodeRid) {
+        if (!isObjectClientNodeDirectTarget(targetNodeRid)) {
+            if (routingId.equals(targetNodeRid)) return;
+            var classification = classifyNodeSendTarget(targetNodeRid);
+            if (classification.isEmpty()) return;
+            // This status is recorded only after local admission rejection or intent closure.
+            // An intent still connecting or waiting for ADMIT enters durable request admission.
+            if (classification.orElseThrow() == ZLinkOneWayCalls.ROUTE_NOT_CONNECTED) {
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "RouteMesh node request route is not connected: " + targetNodeRid);
+            }
+            // The reconciler can publish a descriptor before issuing the connection intent.
+            if (peerAdmissionExpectations.containsKey(targetNodeRid)) return;
+        }
+        throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.NOT_FOUND,
+                "RouteMesh node request target was not found: " + targetNodeRid);
+    }
+
     @Override
     public boolean isCanonicalRelocationTargetAdmitted(
             RoutingId peerRid, long lifecycleGeneration) {

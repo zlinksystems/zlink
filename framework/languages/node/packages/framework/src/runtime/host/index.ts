@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { startActorTeardown } from '../actors/actor-runtime-state';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
@@ -1366,14 +1367,14 @@ export class ZLinkFrameworkRuntimeHost
     this.shutdownDeadline = deadline;
     const ownsRuntimeDeadline = this.runtimeDeadline === undefined;
     this.runtimeDeadline ??= new Date(Date.now() + deadlineMs);
-    const timer = setTimeout(
+    const timer = scheduleDeadline(
       () => deadline.abort(createDeadlineExceededError('Shutdown deadline exceeded.')),
       Math.max(0, this.runtimeDeadline.getTime() - Date.now())
     );
     try {
       return await operation();
     } finally {
-      clearTimeout(timer);
+      timer.cancel();
       this.shutdownDeadline = undefined;
       if (ownsRuntimeDeadline) this.runtimeDeadline = undefined;
     }
@@ -2290,8 +2291,8 @@ export class ZLinkFrameworkRuntimeHost
       } catch {
         storeUnavailable = true;
       }
-      await new Promise((resolve) =>
-        setTimeout(
+      await new Promise<void>((resolve) =>
+        scheduleDeadline(
           resolve,
           Math.min(
             this.options.registration.locations.options.pollingIntervalMs ??
@@ -3599,7 +3600,7 @@ export class ZLinkFrameworkRuntimeHost
 
     let callbackTimedOut = false;
     const callbackState = { notifying: false };
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    let timeoutHandle: ReturnType<typeof scheduleDeadline> | undefined;
     const cancellation = new AbortController();
     const lifecycleSignal = signal ?? this.executionState?.abortController.signal;
     const callbackSignal =
@@ -3611,8 +3612,8 @@ export class ZLinkFrameworkRuntimeHost
       finishWait = resolve;
     });
     const startCallbackTimeout = (): void => {
-      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
-      timeoutHandle = setTimeout(() => {
+      if (timeoutHandle !== undefined) timeoutHandle.cancel();
+      timeoutHandle = scheduleDeadline(() => {
         callbackTimedOut = true;
         finishWait('timedOut');
       }, this.options.registration.sessionReplacementCallbackTimeoutMs);
@@ -3701,7 +3702,7 @@ export class ZLinkFrameworkRuntimeHost
       }
     } finally {
       lifecycleSignal?.removeEventListener('abort', stopNotification);
-      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+      if (timeoutHandle !== undefined) timeoutHandle.cancel();
     }
   }
 

@@ -175,10 +175,12 @@ void app_state_t::framework_assembly_t::start_mesh_assembly (
     auto &mesh_node_registrations = assembly.mesh_node_registrations;
     if (!mesh_node_registrations.empty ()) {
         bind_mesh_membership (assembly);
+        // Copy, not move: configure_instance_spot later binds the Instance Spot
+        // target selector through these registrations.
         auto mesh_service = std::make_unique<runtime::mesh_node_host_service_t> (
-          _state->monitoring->runtime_failures, std::move (mesh_node_registrations),
-          _state->serializers, _state->handlers, options.dispatch_options (),
-          _state->listener_statuses, _state->application_job_queue);
+          _state->monitoring->runtime_failures, mesh_node_registrations, _state->serializers,
+          _state->handlers, options.dispatch_options (), _state->listener_statuses,
+          _state->application_job_queue);
         mesh_node_service = mesh_service.get ();
         mesh_nodes = mesh_service->nodes ();
         _state->route_mesh_nodes = mesh_nodes;

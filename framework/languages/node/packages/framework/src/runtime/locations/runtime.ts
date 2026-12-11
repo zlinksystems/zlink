@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
 import type { ZLinkExecutionDecision } from '../admission';
@@ -384,10 +385,15 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     this.leaseScopes =
       runtimeOptions.leaseScopes ?? this.meshNames.map((name) => ({ kind: 'mesh', name }));
     this.monotonicNowMs = runtimeOptions.monotonicNowMs ?? (() => performance.now());
-    this.setTimer =
-      runtimeOptions.setTimer ?? ((callback, delayMs) => setTimeout(callback, delayMs));
-    this.clearTimer =
-      runtimeOptions.clearTimer ?? ((handle) => clearTimeout(handle as NodeJS.Timeout));
+    if (runtimeOptions.setTimer === undefined && runtimeOptions.clearTimer === undefined) {
+      this.setTimer = scheduleDeadline;
+      this.clearTimer = (handle) => (handle as ReturnType<typeof scheduleDeadline>).cancel();
+    } else {
+      this.setTimer =
+        runtimeOptions.setTimer ?? ((callback, delayMs) => setTimeout(callback, delayMs));
+      this.clearTimer =
+        runtimeOptions.clearTimer ?? ((handle) => clearTimeout(handle as NodeJS.Timeout));
+    }
     this.leaseTracker =
       runtimeOptions.leaseTracker ??
       new ZLinkOwnerLeaseTracker({
@@ -1998,13 +2004,13 @@ async function withTimeout<T>(
       : timeoutController === undefined
         ? signal
         : AbortSignal.any([signal, timeoutController.signal]);
-  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let timeout: ReturnType<typeof scheduleDeadline> | undefined;
   let abort: (() => void) | undefined;
   const deadline =
     timeoutMs === undefined
       ? undefined
       : new Promise<never>((_resolve, reject) => {
-          timeout = setTimeout(() => {
+          timeout = scheduleDeadline(() => {
             const error = new OwnerLeaseRenewTimeoutError(timeoutMs);
             timeoutController!.abort(error);
             reject(error);
@@ -2030,7 +2036,7 @@ async function withTimeout<T>(
       cancellation === undefined ? [operation, deadline] : [operation, deadline, cancellation]
     );
   } finally {
-    if (timeout !== undefined) clearTimeout(timeout);
+    if (timeout !== undefined) timeout.cancel();
     if (abort !== undefined) signal?.removeEventListener('abort', abort);
   }
 }

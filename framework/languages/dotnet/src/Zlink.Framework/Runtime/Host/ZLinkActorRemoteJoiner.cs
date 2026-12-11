@@ -1161,15 +1161,17 @@ internal sealed class ZLinkActorRemoteJoiner(
                             runtime.ForceStopToken,
                             (
                                 leave,
-                                () => actorSessionManager.ObserveSourceMembershipReceiptAsync(leave),
+                                () =>
+                                    actorSessionManager.ObserveSourceMembershipReceiptAsync(leave),
                                 // No Location lifecycle means no owner admission lease, so settlement
                                 // treats the source as lease-expired instead of waiting for evidence.
-                                () => runtime.LocationLifecycle is { } lifecycle
-                                    ? lifecycle.GetOwnerAdmissionDeadlineAsync(
-                                        sourceOwner,
-                                        registration.TimeProvider
-                                    )
-                                    : ValueTask.FromResult<TimeSpan?>(null),
+                                () =>
+                                    runtime.LocationLifecycle is { } lifecycle
+                                        ? lifecycle.GetOwnerAdmissionDeadlineAsync(
+                                            sourceOwner,
+                                            registration.TimeProvider
+                                        )
+                                        : ValueTask.FromResult<TimeSpan?>(null),
                                 registration.TimeProvider
                             )
                         )
