@@ -1,7 +1,11 @@
 using System.Buffers.Binary;
 using System.Text;
+using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Configuration;
+using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Service;
 
@@ -102,8 +106,7 @@ internal static partial class ZLinkServiceWireCodec
         uint PendingCapacityLimit,
         uint ActiveCapacityUsed,
         uint PendingCapacityUsed,
-        IReadOnlyDictionary<byte, byte[]> ExtensionFields,
-        byte[] DescriptorBytes
+        Pb.RouteMeshAdmission? Descriptor
     );
 
     internal static byte[] EncodeLiveness(ServiceWireConstants.Command command, ulong probeId)
@@ -2108,18 +2111,8 @@ internal static partial class ZLinkServiceWireCodec
     internal static byte[] EncodeRouteAdmission(
         ServiceWireConstants.Command command,
         AdmissionRecord descriptor
-    ) =>
-        EncodeRouteAdmission(
-            command,
-            descriptor.MeshName,
-            descriptor.AdvertisedEndpoint,
-            descriptor.LifecycleGeneration,
-            descriptor.DescriptorRevision,
-            descriptor.Channels,
-            descriptor.ObjectRole,
-            descriptor.RuntimeState,
-            descriptor.SecurityIdentity
-        );
+    ) => EncodeRouteAdmission(command, descriptor.Descriptor
+        ?? throw new ArgumentException("A route admission descriptor is required.", nameof(descriptor)));
 
     internal static byte[] EncodeRouteAdmission(
         ServiceWireConstants.Command command,
@@ -2129,61 +2122,60 @@ internal static partial class ZLinkServiceWireCodec
         ulong descriptorRevision,
         IReadOnlyDictionary<string, uint> channels,
         byte objectRole = 0,
-        //  descriptor-extension field 1. Schema는 preparing=0·serving=1·
-        //  draining=2를 이미 정의하고, admission guard도 field 1을 변경 가능한
-        //  것으로 둔다. 기본값 serving을 유지해야 golden fixture가 바이트
-        //  동일하게 남는다.
         byte runtimeState = 1,
         string securityIdentity = ZLinkServiceSecurityIdentity.Plaintext
     )
     {
-        if (
-            command
-            is not (
-                ServiceWireConstants.Command.Hello
-                or ServiceWireConstants.Command.Admit
-                or ServiceWireConstants.Command.Update
-            )
-        )
-            throw new ArgumentOutOfRangeException(nameof(command));
-        if (lifecycleGeneration == 0)
-            throw new ArgumentOutOfRangeException(nameof(lifecycleGeneration));
-        if (descriptorRevision == 0)
-            throw new ArgumentOutOfRangeException(nameof(descriptorRevision));
-        if (objectRole > (byte)ZLinkMeshNodeObjectRole.Server)
-            throw new ArgumentOutOfRangeException(nameof(objectRole));
-        ArgumentException.ThrowIfNullOrWhiteSpace(securityIdentity);
-        ArgumentNullException.ThrowIfNull(channels);
-
-        var body = new WireWriter();
-        body.Text8(meshName);
-        body.Text8(securityIdentity);
-        body.U64(lifecycleGeneration);
-        body.U64(descriptorRevision);
-        body.Text16(advertisedEndpoint, requireNonEmpty: true);
-        var orderedChannels = channels
-            .OrderBy(static entry => entry.Key, StringComparer.Ordinal)
-            .ToArray();
-        if (orderedChannels.Length > ushort.MaxValue)
-            throw new ArgumentOutOfRangeException(nameof(channels));
-        body.U16((ushort)orderedChannels.Length);
-        foreach (var (name, weight) in orderedChannels)
+        var descriptor = new Pb.RouteMeshAdmission
         {
-            if (weight > ZLinkSocketConfig.MaximumPeerWeight)
-                throw new ArgumentOutOfRangeException(nameof(channels));
-            body.Text8(name);
-            body.U32(weight);
+            MeshName = meshName,
+            SecurityIdentity = securityIdentity,
+            AdvertisedEndpoint = advertisedEndpoint,
+            LifecycleGeneration = lifecycleGeneration,
+            DescriptorRevision = descriptorRevision,
+            Channels = new(),
+            Extension = new()
+            {
+                RuntimeState = (Pb.RuntimeState)(runtimeState + 1),
+                ApplicationVersion = 0,
+                SpotTypes = new(),
+                StatefulCapabilities = new(),
+                ProtocolCapabilities = new() { Items = { ServiceWireValidator.CONSTANTS.requiredCapability } },
+                ObjectRole = (Pb.ObjectRole)(objectRole + 1),
+                PlacementWeight = ZLinkSpotNodeRegistration.DefaultPlacementWeight,
+                ActiveCapacityLimit = (uint)ServiceWireConstants.NodeActiveCapacityDefault,
+                PendingCapacityLimit = (uint)ServiceWireConstants.NodePendingCapacityDefault,
+                ActiveCapacityUsed = 0,
+                PendingCapacityUsed = 0,
+            },
+        };
+        foreach (var (name, weight) in channels.OrderBy(
+            static entry => entry.Key, ZLinkMeshMetadataCodec.Utf8ByteComparer))
+        {
+            descriptor.Channels.Items.Add(new Pb.ChannelEntry { ChannelName = name, Weight = weight });
         }
-        body.Bytes(EncodeDescriptorExtension(objectRole, runtimeState));
+        return EncodeRouteAdmission(command, descriptor);
+    }
 
-        var admission = new WireWriter();
-        admission.U8(1); // service-topology-kind.routeMesh
-        admission.U32(checked((uint)body.Count));
-        admission.Bytes(body.ToArray());
-
-        var result = Prefix(command, ServiceWireConstants.Flag.None, admission.Count);
-        admission.CopyTo(result.AsSpan(5));
-        return result;
+    private static byte[] EncodeRouteAdmission(
+        ServiceWireConstants.Command command,
+        Pb.RouteMeshAdmission descriptor
+    )
+    {
+        var admission = new Pb.ServiceAdmission { Case1 = new() { RouteMesh = descriptor } };
+        var wire = command switch
+        {
+            ServiceWireConstants.Command.Hello => new Pb.ServiceRecord
+            {
+                Hello = new() { WireMajor = ServiceWireValidator.CONSTANTS.wireMajor, Admission = admission },
+            },
+            ServiceWireConstants.Command.Admit => new Pb.ServiceRecord { Admit = new() { Admission = admission } },
+            ServiceWireConstants.Command.Update => new Pb.ServiceRecord { Update = new() { Admission = admission } },
+            _ => throw new ArgumentOutOfRangeException(nameof(command)),
+        };
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
+            throw new ArgumentException($"Invalid RouteMesh admission at {error.Field} ({error.Rule}).");
+        return wire.ToByteArray();
     }
 
     internal static bool TryDecodeRouteAdmission(
@@ -2193,122 +2185,71 @@ internal static partial class ZLinkServiceWireCodec
         out DecodeError error
     )
     {
+        command = default;
         admission = default;
-        if (!TryDecodePrefix(bytes, out command, out var flags, out error))
+        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
             return false;
-        if (
-            command
-            is not (
-                ServiceWireConstants.Command.Hello
-                or ServiceWireConstants.Command.Admit
-                or ServiceWireConstants.Command.Update
-            )
-        )
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        if (flags != ServiceWireConstants.Flag.None)
-        {
-            error = DecodeError.ForbiddenFlag;
-            return false;
-        }
+        command = (ServiceWireConstants.Command)wire.CommandCase;
+        if (TryProjectRouteAdmission(wire, out admission))
+            return true;
+        error = DecodeError.UnknownCommand;
+        return false;
+    }
 
-        var reader = new WireReader(bytes[5..]);
-        if (
-            !reader.TryU8(out var topology)
-            || topology != 1
-            || !reader.TryU32(out var bodyLength)
-            || bodyLength != reader.Remaining
-        )
-        {
-            error = reader.Truncated ? DecodeError.TruncatedField : DecodeError.InvalidField;
+    internal static bool TryProjectRouteAdmission(Pb.ServiceRecord wire, out AdmissionRecord admission)
+    {
+        admission = default;
+        var descriptor = (wire.Hello?.Admission ?? wire.Admit?.Admission ?? wire.Update?.Admission)
+            ?.Case1?.RouteMesh;
+        if (descriptor is null)
             return false;
-        }
-        if (
-            !reader.TryText8(out var meshName)
-            || !reader.TryText8(out var securityIdentity)
-            || !reader.TryU64(out var lifecycleGeneration)
-            || lifecycleGeneration == 0
-            || !reader.TryU64(out var descriptorRevision)
-            || descriptorRevision == 0
-            || !reader.TryText16(out var endpoint, requireNonEmpty: true)
-            || !reader.TryU16(out var channelCount)
-        )
-        {
-            error = reader.Truncated ? DecodeError.TruncatedField : DecodeError.InvalidField;
-            return false;
-        }
 
-        var channels = new Dictionary<string, uint>(channelCount, StringComparer.Ordinal);
-        string? previousChannel = null;
-        for (var index = 0; index < channelCount; index++)
-        {
-            if (
-                !reader.TryText8(out var channel)
-                || !reader.TryU32(out var weight)
-                || weight > ZLinkSocketConfig.MaximumPeerWeight
-                || (
-                    previousChannel is not null
-                    && StringComparer.Ordinal.Compare(previousChannel, channel) >= 0
-                )
-                || !channels.TryAdd(channel, weight)
-            )
-            {
-                error = reader.Truncated ? DecodeError.TruncatedField : DecodeError.InvalidField;
-                return false;
-            }
-            previousChannel = channel;
-        }
-
-        if (
-            !TryDecodeDescriptorExtension(
-                ref reader,
-                out var runtimeState,
-                out var applicationVersion,
-                out var objectRole,
-                out var placementWeight,
-                out var activeCapacityLimit,
-                out var pendingCapacityLimit,
-                out var activeCapacityUsed,
-                out var pendingCapacityUsed,
-                out var extensionFields
-            )
-        )
-        {
-            error = reader.Truncated ? DecodeError.TruncatedField : DecodeError.InvalidField;
-            return false;
-        }
-        if (reader.Remaining != 0)
-        {
-            error = DecodeError.TrailingByte;
-            return false;
-        }
-
+        var extension = descriptor.Extension;
         admission = new AdmissionRecord(
-            meshName,
-            securityIdentity,
-            // Accepted from the wire (a peer, potentially another language or
-            // an older build); normalize once here so downstream Ordinal
-            // endpoint comparisons in ZLinkMeshPeerAdmission and
-            // ZLinkManagedMeshNode cannot fail on notation alone.
-            ZLinkEndpointNotation.Normalize(endpoint),
-            lifecycleGeneration,
-            descriptorRevision,
-            channels,
-            runtimeState,
-            applicationVersion,
-            objectRole,
-            placementWeight,
-            activeCapacityLimit,
-            pendingCapacityLimit,
-            activeCapacityUsed,
-            pendingCapacityUsed,
-            extensionFields,
-            bytes[10..].ToArray()
+            descriptor.MeshName,
+            descriptor.SecurityIdentity,
+            ZLinkEndpointNotation.Normalize(descriptor.AdvertisedEndpoint),
+            descriptor.LifecycleGeneration,
+            descriptor.DescriptorRevision,
+            descriptor.Channels.Items.ToDictionary(
+                static channel => channel.ChannelName,
+                static channel => channel.Weight,
+                StringComparer.Ordinal
+            ),
+            checked((byte)(extension.RuntimeState - Pb.RuntimeState.Preparing)),
+            extension.ApplicationVersion,
+            checked((byte)(extension.ObjectRole - Pb.ObjectRole.None)),
+            extension.PlacementWeight,
+            extension.ActiveCapacityLimit,
+            extension.PendingCapacityLimit,
+            extension.ActiveCapacityUsed,
+            extension.PendingCapacityUsed,
+            descriptor
         );
-        error = DecodeError.None;
         return true;
+    }
+
+    internal static bool TryDecodeServiceRecord(
+        ReadOnlySpan<byte> head,
+        int frameCount,
+        out Pb.ServiceRecord wire,
+        out DecodeError error
+    )
+    {
+        try
+        {
+            wire = Pb.ServiceRecord.Parser.ParseFrom(head);
+        }
+        catch (InvalidProtocolBufferException)
+        {
+            wire = null!;
+            error = DecodeError.TruncatedField;
+            return false;
+        }
+
+        error = ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = frameCount })
+            is null ? DecodeError.None : DecodeError.InvalidField;
+        return error == DecodeError.None;
     }
 
     internal static byte[] EncodeText(string value)
@@ -2584,299 +2525,6 @@ internal static partial class ZLinkServiceWireCodec
         bytes[4] = (byte)flags;
     }
 
-    private static byte[] EncodeDescriptorExtension(byte objectRole, byte runtimeState)
-    {
-        var fields = new WireWriter();
-        fields.Tlv(
-            (byte)ServiceWireConstants.DescriptorExtensionField.RuntimeState,
-            [runtimeState]
-        ); // runtime-state
-
-        var applicationVersion = new byte[sizeof(long)];
-        BinaryPrimitives.WriteInt64BigEndian(applicationVersion, 0);
-        fields.Tlv(
-            (byte)ServiceWireConstants.DescriptorExtensionField.ApplicationVersion,
-            applicationVersion
-        );
-
-        var capabilities = new WireWriter();
-        capabilities.U16(1);
-        capabilities.Text8(ServiceWireConstants.RequiredCapability);
-        fields.Tlv(
-            (byte)ServiceWireConstants.DescriptorExtensionField.ProtocolCapabilities,
-            capabilities.ToArray()
-        );
-        fields.Tlv((byte)ServiceWireConstants.DescriptorExtensionField.ObjectRole, [objectRole]);
-        fields.TlvU32(
-            (byte)ServiceWireConstants.DescriptorExtensionField.PlacementWeight,
-            ZLinkSpotNodeRegistration.DefaultPlacementWeight
-        );
-        fields.TlvU32(
-            (byte)ServiceWireConstants.DescriptorExtensionField.ActiveCapacityLimit,
-            (uint)ServiceWireConstants.NodeActiveCapacityDefault
-        );
-        fields.TlvU32(
-            (byte)ServiceWireConstants.DescriptorExtensionField.PendingCapacityLimit,
-            (uint)ServiceWireConstants.NodePendingCapacityDefault
-        );
-        fields.TlvU32((byte)ServiceWireConstants.DescriptorExtensionField.ActiveCapacityUsed, 0);
-        fields.TlvU32((byte)ServiceWireConstants.DescriptorExtensionField.PendingCapacityUsed, 0);
-
-        var result = new WireWriter();
-        result.U32(checked((uint)fields.Count));
-        result.Bytes(fields.ToArray());
-        return result.ToArray();
-    }
-
-    private static bool TryDecodeDescriptorExtension(
-        ref WireReader reader,
-        out byte runtimeState,
-        out long applicationVersion,
-        out byte objectRole,
-        out uint placementWeight,
-        out uint activeCapacityLimit,
-        out uint pendingCapacityLimit,
-        out uint activeCapacityUsed,
-        out uint pendingCapacityUsed,
-        out IReadOnlyDictionary<byte, byte[]> fields
-    )
-    {
-        runtimeState = 0;
-        applicationVersion = 0;
-        objectRole = 0;
-        placementWeight = 0;
-        activeCapacityLimit = 0;
-        pendingCapacityLimit = 0;
-        activeCapacityUsed = 0;
-        pendingCapacityUsed = 0;
-        fields = new Dictionary<byte, byte[]>();
-        if (!reader.TryU32(out var length) || length > reader.Remaining)
-            return false;
-        if (!reader.TrySlice(checked((int)length), out var extensionBytes))
-            return false;
-
-        var extension = new WireReader(extensionBytes);
-        var required = new HashSet<byte>();
-        var preserved = new Dictionary<byte, byte[]>();
-        byte previousId = 0;
-        var hasCapability = false;
-        while (extension.Remaining > 0)
-        {
-            if (
-                !extension.TryU8(out var id)
-                || id <= previousId
-                || !extension.TryU32(out var fieldLength)
-                || fieldLength > extension.Remaining
-                || !extension.TrySlice(checked((int)fieldLength), out var field)
-            )
-                return false;
-            previousId = id;
-            preserved.Add(id, field.ToArray());
-            if (
-                id
-                is (byte)ServiceWireConstants.DescriptorExtensionField.RuntimeState
-                    or (byte)ServiceWireConstants.DescriptorExtensionField.ApplicationVersion
-                    or (byte)ServiceWireConstants.DescriptorExtensionField.ProtocolCapabilities
-                    or (byte)ServiceWireConstants.DescriptorExtensionField.ObjectRole
-                    or (byte)ServiceWireConstants.DescriptorExtensionField.PlacementWeight
-                    or (byte)ServiceWireConstants.DescriptorExtensionField.ActiveCapacityLimit
-                    or (byte)ServiceWireConstants.DescriptorExtensionField.PendingCapacityLimit
-                    or (byte)ServiceWireConstants.DescriptorExtensionField.ActiveCapacityUsed
-                    or (byte)ServiceWireConstants.DescriptorExtensionField.PendingCapacityUsed
-            )
-                required.Add(id);
-            var value = new WireReader(field);
-            switch (id)
-            {
-                case (byte)ServiceWireConstants.DescriptorExtensionField.RuntimeState:
-                    if (
-                        !value.TryU8(out runtimeState)
-                        || runtimeState > (byte)ServiceWireCodec.RuntimeState.Error
-                        || value.Remaining != 0
-                    )
-                        return false;
-                    break;
-                case (byte)ServiceWireConstants.DescriptorExtensionField.ApplicationVersion:
-                {
-                    if (
-                        !value.TryU64(out var encodedVersion)
-                        || encodedVersion > long.MaxValue
-                        || value.Remaining != 0
-                    )
-                        return false;
-                    applicationVersion = checked((long)encodedVersion);
-                    break;
-                }
-                case (byte)ServiceWireConstants.DescriptorExtensionField.SpotTypes:
-                    if (!TryDecodeSortedText8Vector(ref value) || value.Remaining != 0)
-                        return false;
-                    break;
-                case (byte)ServiceWireConstants.DescriptorExtensionField.StatefulCapabilities:
-                    if (!TryDecodeStatefulCapabilities(ref value) || value.Remaining != 0)
-                        return false;
-                    break;
-                case (byte)ServiceWireConstants.DescriptorExtensionField.MaintenanceWave:
-                    if (!value.TryOptionalText8(out _) || value.Remaining != 0)
-                        return false;
-                    break;
-                case (byte)ServiceWireConstants.DescriptorExtensionField.ProtocolCapabilities:
-                {
-                    if (
-                        !value.TryU16(out var count)
-                        || count > ServiceWireConstants.SortedText8VectorMaximumItems
-                    )
-                        return false;
-                    byte[]? previousCapability = null;
-                    for (var index = 0; index < count; index++)
-                    {
-                        if (!value.TryText8(out var capability))
-                            return false;
-                        var encodedCapability = Encoding.UTF8.GetBytes(capability);
-                        if (
-                            previousCapability is not null
-                            && previousCapability.AsSpan().SequenceCompareTo(encodedCapability) >= 0
-                        )
-                            return false;
-                        previousCapability = encodedCapability;
-                        hasCapability |= string.Equals(
-                            capability,
-                            ServiceWireConstants.RequiredCapability,
-                            StringComparison.Ordinal
-                        );
-                    }
-                    if (value.Remaining != 0)
-                        return false;
-                    break;
-                }
-                case (byte)ServiceWireConstants.DescriptorExtensionField.ObjectRole:
-                    if (
-                        !value.TryU8(out objectRole)
-                        || objectRole > (byte)ServiceWireCodec.ObjectRole.Server
-                        || value.Remaining != 0
-                    )
-                        return false;
-                    break;
-                case (byte)ServiceWireConstants.DescriptorExtensionField.PlacementWeight:
-                    if (
-                        !value.TryU32(out placementWeight)
-                        || placementWeight > ZLinkSpotNodeRegistration.MaximumPlacementWeight
-                        || value.Remaining != 0
-                    )
-                        return false;
-                    break;
-                case (byte)ServiceWireConstants.DescriptorExtensionField.ActiveCapacityLimit:
-                    if (
-                        !value.TryU32(out activeCapacityLimit)
-                        || activeCapacityLimit == 0
-                        || value.Remaining != 0
-                    )
-                        return false;
-                    break;
-                case (byte)ServiceWireConstants.DescriptorExtensionField.PendingCapacityLimit:
-                    if (!value.TryU32(out pendingCapacityLimit) || value.Remaining != 0)
-                        return false;
-                    break;
-                case (byte)ServiceWireConstants.DescriptorExtensionField.ActiveCapacityUsed:
-                    if (!value.TryU32(out activeCapacityUsed) || value.Remaining != 0)
-                        return false;
-                    break;
-                case (byte)ServiceWireConstants.DescriptorExtensionField.PendingCapacityUsed:
-                    if (!value.TryU32(out pendingCapacityUsed) || value.Remaining != 0)
-                        return false;
-                    break;
-            }
-        }
-
-        if (
-            !hasCapability
-            || !required.SetEquals(
-                new byte[]
-                {
-                    (byte)ServiceWireConstants.DescriptorExtensionField.RuntimeState,
-                    (byte)ServiceWireConstants.DescriptorExtensionField.ApplicationVersion,
-                    (byte)ServiceWireConstants.DescriptorExtensionField.ProtocolCapabilities,
-                    (byte)ServiceWireConstants.DescriptorExtensionField.ObjectRole,
-                    (byte)ServiceWireConstants.DescriptorExtensionField.PlacementWeight,
-                    (byte)ServiceWireConstants.DescriptorExtensionField.ActiveCapacityLimit,
-                    (byte)ServiceWireConstants.DescriptorExtensionField.PendingCapacityLimit,
-                    (byte)ServiceWireConstants.DescriptorExtensionField.ActiveCapacityUsed,
-                    (byte)ServiceWireConstants.DescriptorExtensionField.PendingCapacityUsed,
-                }
-            )
-            || activeCapacityUsed > activeCapacityLimit
-            || pendingCapacityUsed > pendingCapacityLimit
-        )
-            return false;
-        fields = preserved;
-        return true;
-    }
-
-    private static bool TryDecodeSortedText8Vector(ref WireReader reader)
-    {
-        if (
-            !reader.TryU16(out var count)
-            || count > ServiceWireConstants.SortedText8VectorMaximumItems
-        )
-            return false;
-        byte[]? previous = null;
-        for (var index = 0; index < count; index++)
-        {
-            if (!reader.TryText8(out var item))
-                return false;
-            var current = Encoding.UTF8.GetBytes(item);
-            if (previous is not null && previous.AsSpan().SequenceCompareTo(current) >= 0)
-                return false;
-            previous = current;
-        }
-        return true;
-    }
-
-    private static bool TryDecodeStatefulCapabilities(ref WireReader reader)
-    {
-        if (
-            !reader.TryU16(out var count)
-            || count > ServiceWireConstants.StatefulCapabilityVectorMaximumItems
-        )
-            return false;
-        byte previousKind = 0;
-        byte[]? previousType = null;
-        for (var index = 0; index < count; index++)
-        {
-            if (
-                !reader.TryU8(out var objectKind)
-                || objectKind
-                    is < (byte)ServiceWireCodec.StatefulObjectKind.Actor
-                        or > (byte)ServiceWireCodec.StatefulObjectKind.InstanceSpot
-                || !reader.TryText8(out var type)
-                || !reader.TryU8(out var relocationPolicy)
-                || relocationPolicy > (byte)ServiceWireCodec.RelocationPolicyKind.Snapshot
-                || !TryDecodeSortedText8Vector(ref reader)
-                || !reader.TryU32(out var activeCapacityLimit)
-                || activeCapacityLimit == 0
-                || !reader.TryU32(out _)
-                || !reader.TryU8(out var hasSnapshotAdapter)
-                || hasSnapshotAdapter > 1
-                || !reader.TryU64(out var available)
-                || available > long.MaxValue
-            )
-                return false;
-
-            var encodedType = Encoding.UTF8.GetBytes(type);
-            if (
-                objectKind < previousKind
-                || (
-                    objectKind == previousKind
-                    && previousType is not null
-                    && previousType.AsSpan().SequenceCompareTo(encodedType) >= 0
-                )
-            )
-                return false;
-            previousKind = objectKind;
-            previousType = encodedType;
-        }
-        return true;
-    }
-
     internal static bool TryDecodePrefix(
         ReadOnlySpan<byte> bytes,
         out ServiceWireConstants.Command command,
@@ -3005,20 +2653,6 @@ internal static partial class ZLinkServiceWireCodec
         }
 
         internal void Bytes(ReadOnlySpan<byte> value) => _bytes.AddRange(value);
-
-        internal void Tlv(byte id, ReadOnlySpan<byte> value)
-        {
-            U8(id);
-            U32(checked((uint)value.Length));
-            Bytes(value);
-        }
-
-        internal void TlvU32(byte id, uint value)
-        {
-            Span<byte> bytes = stackalloc byte[sizeof(uint)];
-            BinaryPrimitives.WriteUInt32BigEndian(bytes, value);
-            Tlv(id, bytes);
-        }
 
         internal byte[] ToArray() => _bytes.ToArray();
 

@@ -644,8 +644,7 @@ public sealed class MeshPermitHandoffTests
                 0,
                 0,
                 0,
-                new Dictionary<byte, byte[]>(),
-                Array.Empty<byte>()
+                null
             ),
             State = MeshPeerState.Admitted,
             Admitted = true,

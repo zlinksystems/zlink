@@ -666,8 +666,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 0,
                 0,
                 0,
-                new Dictionary<byte, byte[]>(),
-                Array.Empty<byte>()
+                null
             ),
         };
         peers.Add(sourceRid, peer);

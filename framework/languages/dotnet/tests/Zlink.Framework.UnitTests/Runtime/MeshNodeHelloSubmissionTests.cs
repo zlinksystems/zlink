@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 
 namespace Zlink.Framework.UnitTests;
@@ -386,7 +387,7 @@ public sealed class MeshNodeHelloSubmissionTests
         var response = ReceiveAdmission(peer, poller);
         Assert.Equal(ServiceWireConstants.Command.Admit, response.Command);
         Assert.Equal(hello.Record.DescriptorRevision, response.Record.DescriptorRevision);
-        Assert.Equal(hello.Record.DescriptorBytes, response.Record.DescriptorBytes);
+        Assert.Equal(hello.Record.Descriptor!.ToByteArray(), response.Record.Descriptor!.ToByteArray());
         Assert.Equal(
             ZLinkServiceAdmissionDecision.Idempotent,
             ZLinkServiceAdmissionGuard.Evaluate(hello.Record, response.Command, response.Record)

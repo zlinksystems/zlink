@@ -386,27 +386,19 @@ internal static partial class ZLinkServiceWireCodec
     )
     {
         record = null!;
-        Pb.ServiceRecord wire;
-        try
-        {
-            wire = Pb.ServiceRecord.Parser.ParseFrom(bytes);
-        }
-        catch (InvalidProtocolBufferException)
-        {
-            error = DecodeError.TruncatedField;
+        if (!TryDecodeServiceRecord(bytes, frameCount, out var wire, out error))
             return false;
-        }
         if (wire.RelocationPrepare is not { } prepare)
         {
             error = DecodeError.UnknownCommand;
             return false;
         }
-        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = frameCount }) is not null)
-        {
-            error = DecodeError.InvalidField;
-            return false;
-        }
-        record = new RelocationPrepareRecord(
+        record = ProjectRelocationPrepare(prepare);
+        return true;
+    }
+
+    internal static RelocationPrepareRecord ProjectRelocationPrepare(Pb.RelocationPrepare prepare) =>
+        new(
             new(prepare.Relocation.High, prepare.Relocation.Low),
             prepare.TargetAttemptGeneration,
             new(
@@ -441,9 +433,6 @@ internal static partial class ZLinkServiceWireCodec
             checked((ulong)prepare.ApplicationVersion),
             prepare.DeadlineUnixMs
         );
-        error = DecodeError.None;
-        return true;
-    }
 
     internal static bool TryDecodeRelocationReady(
         ReadOnlySpan<byte> bytes,
