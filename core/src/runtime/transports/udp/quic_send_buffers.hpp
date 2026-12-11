@@ -28,11 +28,6 @@ inline size_t submit_send_buffers (QUIC_BUFFER *buffers_, size_t count_,
     return submitted;
 }
 
-inline size_t remaining_after_send_complete (size_t remaining_)
-{
-    return remaining_ - 1;
-}
-
 inline void make_send_buffers (uint8_t *data_,
                                size_t size_,
                                QUIC_BUFFER *buffers_)

@@ -62,17 +62,6 @@ void test_quic_send_submission_stops_after_failure ()
     TEST_ASSERT_EQUAL_UINT (2, calls);
 }
 
-void test_quic_send_completions ()
-{
-    TEST_ASSERT_EQUAL_UINT (0, zlink::quic::remaining_after_send_complete (1));
-}
-
-void test_quic_send_completions_after_partial_submission ()
-{
-    size_t remaining = zlink::quic::remaining_after_send_complete (2);
-    TEST_ASSERT_EQUAL_UINT (1, remaining);
-}
-
 void *context;
 void *server;
 void *monitor;
@@ -573,8 +562,6 @@ int main ()
     UNITY_BEGIN ();
     RUN_TEST (test_quic_send_buffer_boundaries);
     RUN_TEST (test_quic_send_submission_stops_after_failure);
-    RUN_TEST (test_quic_send_completions);
-    RUN_TEST (test_quic_send_completions_after_partial_submission);
     RUN_TEST (test_bidi_packet_echo);
     RUN_TEST (test_receive_pause_and_resume);
     RUN_TEST (test_send_backpressure_and_writable);

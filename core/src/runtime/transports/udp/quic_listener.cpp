@@ -247,14 +247,11 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
                 // (api.c:1249-1263) and assigns consecutive stream offsets
                 // in that order (stream_send.c:608-634,552-553).
                 // Completion callbacks post commands to this I/O thread.
-                while (pending->remaining < count) {
-                    const auto status = owner._api->StreamSend (
-                      stream, buffers + pending->remaining, 1,
-                      QUIC_SEND_FLAG_NONE, &*pending);
-                    if (QUIC_FAILED (status))
-                        break;
-                    ++pending->remaining;
-                }
+                pending->remaining = quic::submit_send_buffers (
+                  buffers, count, [this, &pending] (QUIC_BUFFER *buffer_) {
+                      return QUIC_SUCCEEDED (owner._api->StreamSend (
+                        stream, buffer_, 1, QUIC_SEND_FLAG_NONE, &*pending));
+                  });
             }
             if (pending->remaining != count) {
                 fail_stream ();
@@ -286,7 +283,7 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
         if (canceled_ && !closing)
             fail_stream ();
         zlink_assert (send_.remaining > 0);
-        send_.remaining = quic::remaining_after_send_complete (send_.remaining);
+        --send_.remaining;
         if (release_completed_send (send_))
             restart_output ();
     }
