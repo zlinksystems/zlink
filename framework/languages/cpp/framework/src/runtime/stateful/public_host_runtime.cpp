@@ -14,6 +14,7 @@
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/spots/activation_admission.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
@@ -1433,9 +1434,7 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
             record.source_node_rid = original->source_rid ();
             record.operation_id = {header.operation.high, header.operation.low};
             record.reply_route_id = header.correlation.value_or (0);
-            const auto request_command = original->service_header ();
-            original->replace_parts ({});
-            original->classify (request_command);
+            (void) original->take_parts ();
             if (header.correlation)
                 record.reply_token = {
                   weak_from_this (),

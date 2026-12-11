@@ -984,106 +984,6 @@ bound_session_close_t decode_bound_session_close (std::span<const std::uint8_t> 
              s.retiredBindingGeneration.value}};
 }
 
-std::vector<std::uint8_t> encode_session_relocation_route (const session_relocation_route_t &record)
-{
-    validate_session_relocation_route (record);
-    return generated_codec_call ([&] {
-        return encode_session_relocation_route_44 (
-          {to_generated (record.relocation),
-           to_generated (record.coordinator),
-           to_generated (record.sender_role),
-           {record.actor.actor_id, record.actor.object_generation},
-           to_generated_session (record),
-           to_generated (record.route)});
-    });
-}
-
-std::vector<std::uint8_t> encode_session_relocation_seal (const session_relocation_seal_t &record)
-{
-    namespace codec = generated::detail;
-    auto frames = generated_codec_call ([&] {
-        return codec::encode_sessionRelocationSeal_42_frames (
-          {0,
-           to_generated<codec::relocation_id_t> (record.relocation),
-           to_generated<codec::relocation_coordinator_fence_t> (record.coordinator),
-           static_cast<codec::relocation_role_t> (record.sender_role),
-           to_generated<codec::actor_route_fence_t> (record.actor),
-           {record.session_owner_node_routing_id},
-           {record.session_owner_node_generation},
-           {record.session_owner_id},
-           {record.session_owner_lease_generation},
-           {record.session_routing_id},
-           {record.binding_generation},
-           {record.target_node_routing_id},
-           {record.target_node_generation}});
-    });
-    return std::move (frames.front ());
-}
-
-session_relocation_seal_t decode_session_relocation_seal (std::span<const std::uint8_t> bytes)
-{
-    const auto value = generated_codec_call ([&] {
-        return generated::detail::decode_sessionRelocationSeal_42_frames ({wire_bytes (bytes)});
-    });
-    return {{value.relocation.high.value, value.relocation.low.value},
-            {value.coordinator.coordinatorOwnerId.value,
-             value.coordinator.coordinatorLeaseGeneration.value,
-             value.coordinator.coordinatorNodeRid.value,
-             value.coordinator.coordinatorNodeGeneration.value,
-             value.coordinator.expectedAuthorityStoreVersion.value},
-            static_cast<relocation_role_t> (value.senderRole),
-            {value.actor.actor.actorId.value, value.actor.actor.objectGeneration.value,
-             value.actor.targetNodeRid.value, value.actor.targetNodeGeneration.value,
-             value.actor.expectedAuthorityOwnerGeneration.value,
-             value.actor.expectedOwnerLeaseGeneration.value},
-            value.sessionOwnerNodeRid.value,
-            value.sessionOwnerNodeGeneration.value,
-            value.sessionOwnerId.value,
-            value.sessionOwnerLeaseGeneration.value,
-            value.sessionRid.value,
-            value.bindingGeneration.value,
-            value.targetNodeRid.value,
-            value.targetNodeGeneration.value};
-}
-
-std::vector<std::uint8_t>
-encode_session_relocation_sealed (const session_relocation_sealed_t &record)
-{
-    return generated_codec_call ([&] {
-        return encode_session_relocation_sealed_43 (
-          {to_generated (record.relocation), to_generated (record.coordinator),
-           to_generated (record.actor), to_generated_session (record), record.seal_result});
-    });
-}
-
-session_relocation_sealed_t decode_session_relocation_sealed (std::span<const std::uint8_t> bytes)
-{
-    const auto generated = generated_codec_call (
-      [&] { return decode_session_relocation_sealed_43 (wire_bytes (bytes)); });
-    session_relocation_sealed_t record;
-    record.relocation = from_generated (generated.relocation);
-    record.coordinator = from_generated (generated.coordinator);
-    record.actor = from_generated (generated.actor);
-    from_generated_session (record, generated.session);
-    record.seal_result = generated.seal_result;
-    return record;
-}
-
-session_relocation_route_t decode_session_relocation_route (std::span<const std::uint8_t> bytes)
-{
-    const auto generated = generated_codec_call (
-      [&] { return decode_session_relocation_route_44 (wire_bytes (bytes)); });
-    session_relocation_route_t record;
-    record.relocation = from_generated (generated.relocation);
-    record.coordinator = from_generated (generated.coordinator);
-    record.sender_role = from_generated (generated.sender_role);
-    record.actor = {generated.actor.actor_id, generated.actor.object_generation};
-    from_generated_session (record, generated.session);
-    record.route = from_generated (generated.route);
-    validate_session_relocation_route (record);
-    return record;
-}
-
 namespace
 {
 template <typename Buffer>
@@ -1432,28 +1332,6 @@ decode_relocation_completion_reply (std::span<const std::byte> bytes, bool captu
     if (offset != input.size () || (relay.terminal_result != 0 && reply))
         throw service_wire_error_t ("Invalid relocation completion reply");
     return {std::move (relay), std::move (reply)};
-}
-
-std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &record)
-{
-    return generated_codec_call ([&] {
-        return encode_reply_relay_ack_46 (
-          {to_generated (record.relocation), to_generated (record.coordinator),
-           to_generated (record.operation), record.reply_route_id,
-           to_generated (record.request_source), static_cast<std::uint8_t> (record.status)});
-    });
-}
-
-reply_relay_ack_t decode_reply_relay_ack (std::span<const std::uint8_t> bytes)
-{
-    const auto generated =
-      generated_codec_call ([&] { return decode_reply_relay_ack_46 (wire_bytes (bytes)); });
-    return {from_generated (generated.relocation),
-            from_generated (generated.coordinator),
-            from_generated (generated.operation),
-            generated.reply_route_id,
-            from_generated (generated.request_source),
-            static_cast<reply_relay_ack_status_t> (generated.status)};
 }
 
 std::vector<std::uint8_t> encode_relocation_control (const relocation_control_t &record)
@@ -4030,6 +3908,57 @@ std::vector<std::uint8_t> bytes_from_record (std::string_view value)
     return {value.begin (), value.end ()};
 }
 
+void write_coordinator (const relocation_coordinator_fence_t &value,
+                        pb::RelocationCoordinatorFence &coordinator)
+{
+    coordinator.set_coordinator_owner_id (value.owner_id);
+    coordinator.set_coordinator_lease_generation (value.lease_generation);
+    coordinator.set_coordinator_node_rid (value.node_routing_id.data (), value.node_routing_id.size ());
+    coordinator.set_coordinator_node_generation (value.node_generation);
+    coordinator.set_expected_authority_store_version (value.expected_authority_store_version);
+}
+
+relocation_coordinator_fence_t read_coordinator (const pb::RelocationCoordinatorFence &coordinator)
+{
+    return {coordinator.coordinator_owner_id (), coordinator.coordinator_lease_generation (),
+            bytes_from_record (coordinator.coordinator_node_rid ()),
+            coordinator.coordinator_node_generation (), coordinator.expected_authority_store_version ()};
+}
+
+template <class Value, class Wire>
+void write_session_barrier (const Value &value, Wire &wire)
+{
+    wire.mutable_relocation ()->set_high (value.relocation.high);
+    wire.mutable_relocation ()->set_low (value.relocation.low);
+    write_coordinator (value.coordinator, *wire.mutable_coordinator ());
+    wire.set_session_owner_node_rid (value.session_owner_node_routing_id.data (),
+                                     value.session_owner_node_routing_id.size ());
+    wire.set_session_owner_node_generation (value.session_owner_node_generation);
+    wire.set_session_owner_id (value.session_owner_id);
+    wire.set_session_owner_lease_generation (value.session_owner_lease_generation);
+    wire.set_session_rid (value.session_routing_id.data (), value.session_routing_id.size ());
+    wire.set_binding_generation (value.binding_generation);
+    if constexpr (requires { value.sender_role; })
+        wire.set_sender_role (static_cast<pb::RelocationRole> (static_cast<int> (value.sender_role) + 1));
+}
+
+template <class Value, class Wire>
+Value read_session_barrier (const Wire &wire)
+{
+    Value value;
+    value.relocation = {wire.relocation ().high (), wire.relocation ().low ()};
+    value.coordinator = read_coordinator (wire.coordinator ());
+    value.session_owner_node_routing_id = bytes_from_record (wire.session_owner_node_rid ());
+    value.session_owner_node_generation = wire.session_owner_node_generation ();
+    value.session_owner_id = wire.session_owner_id ();
+    value.session_owner_lease_generation = wire.session_owner_lease_generation ();
+    value.session_routing_id = bytes_from_record (wire.session_rid ());
+    value.binding_generation = wire.binding_generation ();
+    if constexpr (requires { wire.sender_role (); })
+        value.sender_role = static_cast<relocation_role_t> (static_cast<int> (wire.sender_role ()) - 1);
+    return value;
+}
+
 template <typename Value, typename Record>
 void write_relocation_identity (const Value &value, Record &record)
 {
@@ -4037,13 +3966,7 @@ void write_relocation_identity (const Value &value, Record &record)
     id.set_high (value.relocation.high);
     id.set_low (value.relocation.low);
     record.set_target_attempt_generation (value.target_attempt_generation);
-    auto &coordinator = *record.mutable_coordinator ();
-    coordinator.set_coordinator_owner_id (value.coordinator.owner_id);
-    coordinator.set_coordinator_lease_generation (value.coordinator.lease_generation);
-    coordinator.set_coordinator_node_rid (value.coordinator.node_routing_id.data (),
-                                          value.coordinator.node_routing_id.size ());
-    coordinator.set_coordinator_node_generation (value.coordinator.node_generation);
-    coordinator.set_expected_authority_store_version (value.coordinator.expected_authority_store_version);
+    write_coordinator (value.coordinator, *record.mutable_coordinator ());
     write_relocation_object (value.object, *record.mutable_object ());
     if constexpr (requires { value.target; }) {
         auto &target = *record.mutable_target ();
@@ -4063,10 +3986,7 @@ Value read_relocation_identity (const Record &record)
     Value value;
     value.relocation = {record.relocation ().high (), record.relocation ().low ()};
     value.target_attempt_generation = record.target_attempt_generation ();
-    const auto &coordinator = record.coordinator ();
-    value.coordinator = {coordinator.coordinator_owner_id (), coordinator.coordinator_lease_generation (),
-                         bytes_from_record (coordinator.coordinator_node_rid ()),
-                         coordinator.coordinator_node_generation (), coordinator.expected_authority_store_version ()};
+    value.coordinator = read_coordinator (record.coordinator ());
     value.object = read_relocation_object (record.object ());
     if constexpr (requires { record.target (); }) {
         const auto &target = record.target ();
@@ -4079,6 +3999,190 @@ Value read_relocation_identity (const Record &record)
     return value;
 }
 } // namespace
+
+std::vector<std::uint8_t> encode_session_relocation_seal (const session_relocation_seal_t &value)
+{
+    pb::ServiceRecord record;
+    auto &wire = *record.mutable_session_relocation_seal ();
+    write_session_barrier (value, wire);
+    write_route_mesh_fence (*wire.mutable_actor (), value.actor);
+    wire.set_target_node_rid (value.target_node_routing_id.data (),
+                              value.target_node_routing_id.size ());
+    wire.set_target_node_generation (value.target_node_generation);
+    return serialize_service_record (record);
+}
+
+session_relocation_seal_t read_session_relocation_seal (const pb::SessionRelocationSeal &wire)
+{
+    auto value = read_session_barrier<session_relocation_seal_t> (wire);
+    value.actor = read_route_mesh_fence<actor_route_fence_t> (wire.actor ());
+    value.target_node_routing_id = bytes_from_record (wire.target_node_rid ());
+    value.target_node_generation = wire.target_node_generation ();
+    return value;
+}
+
+session_relocation_seal_t decode_session_relocation_seal (std::span<const std::uint8_t> bytes)
+{
+    return read_session_relocation_seal (
+      read_service_control (bytes, command::sessionRelocationSeal).session_relocation_seal ());
+}
+
+std::vector<std::uint8_t> encode_session_relocation_sealed (const session_relocation_sealed_t &value)
+{
+    pb::ServiceRecord record;
+    auto &wire = *record.mutable_session_relocation_sealed ();
+    write_session_barrier (value, wire);
+    write_route_mesh_fence (*wire.mutable_actor (), value.actor);
+    wire.set_seal_result (static_cast<pb::SessionSealResult> (static_cast<int> (value.seal_result) + 1));
+    return serialize_service_record (record);
+}
+
+session_relocation_sealed_t read_session_relocation_sealed (const pb::SessionRelocationSealed &wire)
+{
+    auto value = read_session_barrier<session_relocation_sealed_t> (wire);
+    value.actor = read_route_mesh_fence<actor_route_fence_t> (wire.actor ());
+    value.seal_result =
+      static_cast<session_relocation_seal_result_t> (static_cast<int> (wire.seal_result ()) - 1);
+    return value;
+}
+
+session_relocation_sealed_t decode_session_relocation_sealed (std::span<const std::uint8_t> bytes)
+{
+    return read_session_relocation_sealed (
+      read_service_control (bytes, command::sessionRelocationSealed).session_relocation_sealed ());
+}
+
+std::vector<std::uint8_t> encode_session_relocation_route (const session_relocation_route_t &value)
+{
+    validate_session_relocation_route (value);
+    pb::ServiceRecord record;
+    auto &wire = *record.mutable_session_relocation_route ();
+    write_session_barrier (value, wire);
+    wire.set_actor_id (value.actor.actor_id);
+    wire.set_actor_object_generation (value.actor.object_generation);
+    auto &route = *wire.mutable_route ();
+    if (value.route.action == session_relocation_route_action_t::commit) {
+        auto &commit = *route.mutable_case_1 ();
+        commit.set_previous_authority_owner_generation (value.route.previous_authority_owner_generation);
+        commit.set_target_authority_owner_generation (value.route.target_authority_owner_generation);
+        commit.set_target_node_rid (value.route.target_node_routing_id.data (),
+                                    value.route.target_node_routing_id.size ());
+        commit.set_target_node_generation (value.route.target_node_generation);
+        commit.set_target_owner_lease_generation (value.route.target_owner_lease_generation);
+    } else {
+        route.mutable_case_2 ()->set_current_authority_owner_generation (
+          value.route.current_authority_owner_generation);
+    }
+    return serialize_service_record (record);
+}
+
+session_relocation_route_t read_session_relocation_route (const pb::SessionRelocationRoute &wire)
+{
+    auto value = read_session_barrier<session_relocation_route_t> (wire);
+    value.actor = {wire.actor_id (), wire.actor_object_generation ()};
+    const auto &route = wire.route ();
+    if (route.has_case_1 ()) {
+        const auto &commit = route.case_1 ();
+        value.route = {session_relocation_route_action_t::commit,
+                       commit.previous_authority_owner_generation (),
+                       commit.target_authority_owner_generation (),
+                       bytes_from_record (commit.target_node_rid ()),
+                       commit.target_node_generation (), 0, commit.target_owner_lease_generation ()};
+    } else {
+        value.route.action = session_relocation_route_action_t::abort;
+        value.route.current_authority_owner_generation = route.case_2 ().current_authority_owner_generation ();
+    }
+    validate_session_relocation_route (value);
+    return value;
+}
+
+session_relocation_route_t decode_session_relocation_route (std::span<const std::uint8_t> bytes)
+{
+    return read_session_relocation_route (
+      read_service_control (bytes, command::sessionRelocationRoute).session_relocation_route ());
+}
+
+std::vector<std::vector<std::uint8_t>> encode_reply_relay_service_record (
+  const reply_relay_t &value, const application_payload_t *payload)
+{
+    pb::ServiceRecord record;
+    auto &relay = *record.mutable_reply_relay ();
+    relay.mutable_operation ()->set_high (value.operation.high);
+    relay.mutable_operation ()->set_low (value.operation.low);
+    relay.set_reply_route_id (value.reply_route_id);
+    auto &context = *relay.mutable_context ()->mutable_case_2 ();
+    context.mutable_relocation ()->set_high (value.relocation.high);
+    context.mutable_relocation ()->set_low (value.relocation.low);
+    context.set_target_attempt_generation (value.target_attempt_generation);
+    write_coordinator (value.coordinator, *context.mutable_coordinator ());
+    context.set_participant_id (value.participant_id);
+    context.set_sequence (value.sequence);
+    relay.set_terminal_result (static_cast<pb::RequestTerminalResult> (value.terminal_result + 1));
+    if (value.failure_code != framework_error_code::none)
+        relay.set_failure_code (static_cast<pb::FrameworkErrorCode> (
+          static_cast<std::uint32_t> (value.failure_code) + 1));
+    if (!payload)
+        return {serialize_service_record (record)};
+    auto &descriptor = *relay.mutable_payload_descriptor ();
+    descriptor.set_packet_name (payload->packet_name ());
+    descriptor.set_content_type (payload->content_type ());
+    auto body = encode_raw_application_payload (*payload);
+    validate_service_record (record, 2, body.size ());
+    auto head = record.SerializeAsString ();
+    return {{head.begin (), head.end ()}, std::move (body)};
+}
+
+reply_relay_t read_reply_relay (const pb::ReplyRelay &record)
+{
+    if (!record.context ().has_case_2 ())
+        throw service_wire_error_t ("expected maintenance relocation reply relay");
+    const auto &context = record.context ().case_2 ();
+    return {{record.operation ().high (), record.operation ().low ()}, record.reply_route_id (),
+            {context.relocation ().high (), context.relocation ().low ()},
+            context.target_attempt_generation (), read_coordinator (context.coordinator ()),
+            context.participant_id (), context.sequence (),
+            static_cast<std::uint32_t> (record.terminal_result ()) - 1,
+            record.has_failure_code ()
+              ? static_cast<framework_error_code> (static_cast<int> (record.failure_code ()) - 1)
+              : framework_error_code::none};
+}
+
+std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &value)
+{
+    pb::ServiceRecord record;
+    auto &ack = *record.mutable_reply_relay_ack ();
+    ack.mutable_relocation ()->set_high (value.relocation.high);
+    ack.mutable_relocation ()->set_low (value.relocation.low);
+    write_coordinator (value.coordinator, *ack.mutable_coordinator ());
+    ack.mutable_operation ()->set_high (value.operation.high);
+    ack.mutable_operation ()->set_low (value.operation.low);
+    ack.set_reply_route_id (value.reply_route_id);
+    auto &source = *ack.mutable_request_source ();
+    source.set_source_owner_id (value.request_source.owner_id);
+    source.set_source_owner_lease_generation (value.request_source.lease_generation);
+    source.set_source_node_rid (value.request_source.node_routing_id.data (),
+                                value.request_source.node_routing_id.size ());
+    source.set_source_node_generation (value.request_source.node_generation);
+    ack.set_status (static_cast<pb::ReplyRelayAckStatus> (static_cast<int> (value.status) + 1));
+    return serialize_service_record (record);
+}
+
+reply_relay_ack_t read_reply_relay_ack (const pb::ReplyRelayAck &record)
+{
+    const auto &source = record.request_source ();
+    return {{record.relocation ().high (), record.relocation ().low ()},
+            read_coordinator (record.coordinator ()),
+            {record.operation ().high (), record.operation ().low ()}, record.reply_route_id (),
+            {source.source_owner_id (), source.source_owner_lease_generation (),
+             bytes_from_record (source.source_node_rid ()), source.source_node_generation ()},
+            static_cast<reply_relay_ack_status_t> (static_cast<int> (record.status ()) - 1)};
+}
+
+reply_relay_ack_t decode_reply_relay_ack (std::span<const std::uint8_t> bytes)
+{
+    return read_reply_relay_ack (
+      read_service_control (bytes, command::replyRelayAck).reply_relay_ack ());
+}
 
 std::vector<std::uint8_t> encode_relocation_service_record (const relocation_control_t &control)
 {

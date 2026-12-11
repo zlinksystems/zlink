@@ -1380,12 +1380,9 @@ task_t<bool> raw_mesh_node_owner_t::send_reply_relay (
     if (relay.terminal_result != 0 && application_reply) {
         throw std::invalid_argument ("failed reply relay cannot carry an application payload");
     }
-    std::vector<std::vector<std::uint8_t>> parts;
-    parts.emplace_back (protocol::encode_reply_relay (relay));
-    if (application_reply) {
-        parts.emplace_back (protocol::encode_application_payload (*application_reply));
-    }
-    co_return co_await send_control (target_routing_id, std::move (parts));
+    co_return co_await send_control (
+      target_routing_id, protocol::encode_reply_relay_service_record (
+                           relay, application_reply ? &*application_reply : nullptr));
 }
 
 task_t<bool>
@@ -3012,23 +3009,16 @@ raw_mesh_node_owner_t::admit_control (const service_node_descriptor_t &local,
                     return raw_mesh_pump_result_t::protocol_error;
                 break;
             }
-            case protocol::command::replyRelay: {
-                if (record.parts ().size () > 2)
+            case protocol::command::replyRelay:
+                if (!record.service_control
+                    || !record.service_control->record.reply_relay ().context ().has_case_2 ())
                     return raw_mesh_pump_result_t::protocol_error;
-                const auto relay =
-                  protocol::decode_reply_relay (protocol::message_bytes (record.parts ().front ()));
-                if (relay.terminal_result != 0 && record.parts ().size () == 2)
-                    return raw_mesh_pump_result_t::protocol_error;
-                if (record.parts ().size () == 2)
-                    (void) protocol::decode_application_payload (
-                      protocol::message_bytes (record.parts ().back ()), false);
                 break;
-            }
             case protocol::command::replyRelayAck: {
-                if (record.parts ().size () != 1)
+                if (!record.service_control)
                     return raw_mesh_pump_result_t::protocol_error;
-                const auto ack = protocol::decode_reply_relay_ack (
-                  protocol::message_bytes (record.parts ().front ()));
+                const auto ack = protocol::read_reply_relay_ack (
+                  record.service_control->record.reply_relay_ack ());
                 if (ack.request_source.node_routing_id != actual_source.node_routing_id
                     || ack.request_source.node_generation != actual_source.lifecycle_generation)
                     return raw_mesh_pump_result_t::protocol_error;
@@ -3051,10 +3041,10 @@ raw_mesh_node_owner_t::admit_control (const service_node_descriptor_t &local,
                 break;
             }
             case protocol::command::sessionRelocationRoute: {
-                if (record.parts ().size () != 1)
+                if (!record.service_control)
                     return raw_mesh_pump_result_t::protocol_error;
-                const auto route = protocol::decode_session_relocation_route (
-                  protocol::message_bytes (record.parts ().front ()));
+                const auto route = protocol::read_session_relocation_route (
+                  record.service_control->record.session_relocation_route ());
                 const auto &expected_rid = route.sender_role == protocol::relocation_role_t::target
                                              ? route.route.target_node_routing_id
                                              : route.coordinator.node_routing_id;
