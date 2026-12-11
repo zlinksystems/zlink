@@ -68,6 +68,8 @@ mesh, though, so the names have to be the ones that client uses.
 A session stands for one connection. Connect, disconnect, error and packet arrival all come as
 callbacks, and the callbacks for one connection run in order.
 
+**Call `Context.Handlers.TryHandleAsync` from `OnDispatchAsync` to run registered packet handlers.**
+
 ```csharp
 --8<-- "framework/languages/dotnet/tutorial/Server/Sessions/GameSession.cs:session-class"
 ```
@@ -90,6 +92,10 @@ request is answered with reply; pushing to a client that is waiting for none use
 --8<-- "framework/languages/dotnet/tutorial/Server/Sessions/PingHandler.cs:session-handler"
 ```
 
+An application exception (not a Framework exception) thrown by a handler reaches the client as `InternalFailure` with the exception message.
+Send a business rejection (for example, the user is not a conversation member) as a result field in the typed reply payload instead of throwing.
+The client reads that result field ([Error handling](../stream-connector/07-error-handling.en.md) §3).
+
 ### 3.3 Registration
 
 A stream node opens a port and takes one session type. It is a registration of its own, separate from a mesh node.
@@ -97,6 +103,13 @@ A stream node opens a port and takes one session type. It is a registration of i
 ```csharp
 --8<-- "framework/languages/dotnet/tutorial/Server/Program.cs:stream-register"
 ```
+
+Manual registration with `Context.Handlers.AddHandler<T>(name)` registers the first `IZLinkSessionPacketHandler<,>` interface on `T`.
+When specifying packet names manually, implement one such interface per handler type.
+With `AddHandlersFromAssemblyOf`, each handler interface that matches the session context is registered under the name derived from its payload type.
+
+`Context.Client.Send(...)` can be called outside callbacks and from many threads at once. Sends from different execution contexts have no arrival order between them, so when order matters, send the next call from one context after the previous call's `Async()` completes.
+The Framework creates one DI scope per session and disposes it when the session ends. A scoped service injected into a handler (for example `DbContext`) stays the same instance while the connection lasts; when each request needs a fresh scope, create one inside the handler with `IServiceScopeFactory` ([STREAM session interface §1](../../../common/spec/server/languages/dotnet/interfaces/07-stream-session.en.md#1-stream-server-session)).
 
 ## 4. The Attaching Side — a Client Outside the Mesh
 

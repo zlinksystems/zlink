@@ -229,11 +229,14 @@ EOF
     for project in Systems.Zlink.Stream.Connector Zlink.Framework.AspNetCore \
         Zlink.Framework.Codecs.MessagePack Zlink.Framework.Codecs.Protobuf \
         Zlink.Framework.Contracts Zlink.Framework.Locations.Etcd Zlink.Framework.Locations.Redis \
+        Zlink.Framework.Locations.Postgresql Zlink.Framework.Locations.Postgresql.Admin \
         Zlink.Framework.Provider.Abstractions Zlink.Framework Zlink.HttpClient; do
         mkdir -p "$TEST_ROOT/repo/framework/languages/dotnet/src/$project"
         package_id=""
         [[ "$project" != Systems.Zlink.Stream.Connector ]] \
             || package_id='<PackageId>Zlink.Stream.Connector</PackageId>'
+        [[ "$project" != Zlink.Framework.Locations.Postgresql.Admin ]] \
+            || package_id='<PackageId>zlink-location-postgresql-admin</PackageId>'
         license=""
         [[ "$project" != Systems.Zlink.Stream.Connector && "$project" != Zlink.HttpClient ]] \
             || license='<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>'
