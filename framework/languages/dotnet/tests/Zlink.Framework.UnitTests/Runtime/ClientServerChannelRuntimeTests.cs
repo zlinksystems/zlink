@@ -3320,6 +3320,94 @@ public sealed partial class ClientServerChannelRuntimeTests(
         Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord([], out _));
     }
 
+    [Theory]
+    [InlineData("", 0, false)]
+    [InlineData("2A", 1, false)]
+    [InlineData("2A02", 2, false)]
+    [InlineData("2A0208", 3, false)]
+    [InlineData("000000", 3, false)]
+    [InlineData("", 1024, false)]
+    [InlineData("", 4096, false)]
+    [InlineData("2A02080B", 1024, true)]
+    [InlineData("2A02080B", 4096, true)]
+    [InlineData("2A02080B", 4, true)]
+    [InlineData("5A4D010500000000000000000B", 12, false)]
+    public void ClientServerControlClassification_DoesNotAllocate(
+        string hex, int length, bool expected
+    )
+    {
+        var prefix = Convert.FromHexString(hex);
+        var bytes = new byte[length];
+        prefix.CopyTo(bytes, 0);
+        if (expected && length > prefix.Length)
+        {
+            // Keep the original size coverage using an accepted protobuf unknown field.
+            const int unusedFieldNumber = 1000;
+            var unknownLength = length - prefix.Length - 4;
+            using var output = new MemoryStream(bytes) { Position = prefix.Length };
+            using var encoded = new CodedOutputStream(output, leaveOpen: true);
+            encoded.WriteTag(unusedFieldNumber, WireFormat.WireType.LengthDelimited);
+            encoded.WriteBytes(ByteString.CopyFrom(new byte[unknownLength]));
+            encoded.Flush();
+            Assert.Equal(length, output.Position);
+        }
+        using var head = Message.From(bytes);
+        IReadOnlyList<Message> parts = [head];
+        const int iterations = 1000;
+        var matches = 0;
+        var allocated = PerCallAllocation.MinWindow(
+            _ =>
+            {
+                var decoded = ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out var record);
+                if (expected ? decoded && record.LivenessProbe?.ProbeId == 11 : !decoded)
+                    matches++;
+            },
+            iterations,
+            beforeWindow: _ => matches = 0
+        );
+
+        Assert.Equal(iterations, matches);
+        Assert.True(head.AsReadOnlySpan().SequenceEqual(bytes));
+        Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord([], out _));
+        Assert.Equal(0, allocated);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClientServerControlReaders_DoNotAllocate(bool valid)
+    {
+        // Independent protobuf vectors. The invalid variants keep framing intact
+        // and omit the required nonzero semantics.
+        using var probe = Message.From(Convert.FromHexString(valid ? "2A02080B" : "2A020800"));
+        using var ack = Message.From(Convert.FromHexString(valid ? "3202080B" : "32020800"));
+        using var reject = Message.From(Convert.FromHexString(valid ? "1A020802" : "1A020800"));
+        IReadOnlyList<Message> probes = [probe];
+        IReadOnlyList<Message> acks = [ack];
+        IReadOnlyList<Message> rejects = [reject];
+        const int iterations = 1000;
+        var matches = 0;
+        var allocated = PerCallAllocation.MinWindow(
+            _ =>
+            {
+                if (ZLinkClientServerControlProtocol.TryDecodeRecord(probes, out var probeRecord)
+                    && probeRecord.LivenessProbe?.ProbeId == 11)
+                    matches++;
+                if (ZLinkClientServerControlProtocol.TryDecodeRecord(acks, out var ackRecord)
+                    && ackRecord.LivenessAck?.ProbeId == 11)
+                    matches++;
+                if (ZLinkClientServerControlProtocol.TryDecodeRecord(rejects, out var rejectRecord)
+                    && rejectRecord.Reject?.Reason == Pb.RejectReason.ProtocolVersionUnsupported)
+                    matches++;
+            },
+            iterations,
+            beforeWindow: _ => matches = 0
+        );
+
+        Assert.Equal(valid ? iterations * 3 : 0, matches);
+        Assert.Equal(0, allocated);
+    }
+
     [Fact]
     public void ClientServerControlProtocol_RejectsAnExtraFrameWithoutCopyingPayload()
     {
@@ -3329,11 +3417,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
         for (var index = 0; index < 128; index++)
             Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out _));
 
-        // The protobuf reader allocates the head and probe. Rejected payload bytes stay borrowed.
         var allocated = PerCallAllocation.MinWindow(
             _iteration => ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out _), 16
         );
-        Assert.True(allocated < payload.Size, $"Unexpected allocation of {allocated} bytes.");
+        Assert.Equal(0, allocated);
     }
 
     [Fact]

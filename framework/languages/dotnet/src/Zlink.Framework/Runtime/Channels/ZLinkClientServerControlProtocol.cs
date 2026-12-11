@@ -126,17 +126,9 @@ internal static class ZLinkClientServerControlProtocol
         record = null;
         if (parts.Count == 0 || parts[0].Size > ServiceWireValidator.BOUNDS.descriptorEnvelopeBytes)
             return false;
-        try
-        {
-            record = Pb.ServiceRecord.Parser.ParseFrom(parts[0].AsReadOnlySpan());
-        }
-        catch (InvalidProtocolBufferException)
-        {
-            return false;
-        }
-        return ServiceWireValidator.Validate(
-            record, new ValidatorContext { FrameCount = parts.Count }
-        ) is null;
+        return ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            parts[0].AsReadOnlySpan(), parts.Count, out record, out _
+        );
     }
 
     internal static Hello? ReadHello(Pb.ServiceRecord? record) =>
