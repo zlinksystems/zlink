@@ -27,7 +27,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOpe
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorUnbindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
-import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -563,13 +562,20 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
     }
 
     @Test
-    void unreliableSpotBoundSessionRejectsWithoutSubmittingToStream() {
-        var submissions = new AtomicInteger();
+    void unreliableBoundSessionWithoutSpotNodeSubmitsToLocalStreamOnce() {
+        var unreliableSubmissions = new AtomicInteger();
+        var otherSubmissions = new AtomicInteger();
         var stream =
                 streamProxy(
                         (method, args) -> {
-                            submissions.incrementAndGet();
-                            return CompletableFuture.completedFuture(null);
+                            if (method.getName().equals("sendUnreliableAsync")) {
+                                unreliableSubmissions.incrementAndGet();
+                                assertEquals(7, args[3]);
+                                assertEquals(1, args[4]);
+                                return CompletableFuture.completedFuture(null);
+                            }
+                            otherSubmissions.incrementAndGet();
+                            throw new UnsupportedOperationException(method.getName());
                         });
         var runtime =
                 new ZLinkBoundSessionRuntime(
@@ -583,13 +589,9 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         new ZLinkSessionActorsRuntime.ActorSlot(7, 1),
                         ZLinkStreamCodec.JSON,
                         ZLinkRelayMetadataPolicy.EMPTY);
-        var submission = runtime.send("payload").unreliable(7).submit().toCompletableFuture();
-        assertTrue(submission.isCompletedExceptionally());
-        var failure = assertThrows(CompletionException.class, submission::join);
-        assertEquals(
-                ZLinkFrameworkErrorKind.INVALID_OPERATION,
-                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-        assertEquals(0, submissions.get());
+        runtime.send("payload").unreliable(7).submit().toCompletableFuture().join();
+        assertEquals(1, unreliableSubmissions.get());
+        assertEquals(0, otherSubmissions.get());
     }
 
     static Stream<Arguments> unreliableSubmitFailures() {
@@ -624,13 +626,7 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
         var runtime =
                 new ZLinkBoundSessionRuntime(
                         stream,
-                        (ZLinkInternalSpotNode)
-                                Proxy.newProxyInstance(
-                                        getClass().getClassLoader(),
-                                        new Class<?>[] {ZLinkInternalSpotNode.class},
-                                        (proxy, method, args) -> {
-                                            throw new AssertionError(method);
-                                        }),
+                        null,
                         SESSION,
                         "actor-1",
                         new RawSerializer(),
