@@ -122,11 +122,11 @@ internal sealed record ZLinkRelocationEnvelope(
     // A decoded protocol-schema logical stream is retained byte-for-byte.  The
     // current runtime projection does not expose every frozen-record field yet,
     // so re-encoding the projection would silently discard durable information.
-    internal ReadOnlyMemory<byte> CanonicalLogicalStream { get; init; }
-    internal bool IsCanonicalStream => CanonicalApplicationVersion.HasValue;
+    internal ReadOnlySequence<byte> CanonicalLogicalStream { get; init; }
+    internal bool IsCanonicalStream => !CanonicalLogicalStream.IsEmpty;
     internal ulong CanonicalRelocationHigh { get; init; }
     internal ulong CanonicalRelocationLow { get; init; }
-    internal long? CanonicalApplicationVersion { get; init; }
+    internal long CanonicalApplicationVersion { get; init; }
     internal ulong CanonicalSourceAuthorityOwnerGeneration { get; init; }
 }
 
@@ -277,7 +277,8 @@ internal static class ZLinkRelocationEnvelopeCodec
         ArgumentNullException.ThrowIfNull(envelope);
         if (!envelope.CanonicalLogicalStream.IsEmpty)
         {
-            stream.Write(EncodeCanonical(envelope.CanonicalLogicalStream));
+            foreach (var segment in envelope.CanonicalLogicalStream)
+                stream.Write(segment.Span);
             return;
         }
         ValidateEnvelope(envelope);
@@ -647,7 +648,7 @@ internal static class ZLinkRelocationEnvelopeCodec
     {
         var projection = new CanonicalStreamProjection();
         ValidateCanonicalStream(encoded.Span, projection.Add);
-        return projection.Complete(inventoryDigest) with { CanonicalLogicalStream = encoded };
+        return projection.Complete(inventoryDigest) with { CanonicalLogicalStream = new(encoded) };
     }
 
     internal sealed class CanonicalStreamProjection
@@ -810,12 +811,6 @@ internal static class ZLinkRelocationEnvelopeCodec
 
     internal static ServiceWireCodec.DecodeContext FrozenWireContext(int bytes) =>
         new(null, null, null, bytes, bytes);
-
-    internal static byte[] EncodeCanonical(ReadOnlyMemory<byte> encoded)
-    {
-        ValidateCanonicalStream(encoded.Span);
-        return encoded.ToArray();
-    }
 
     private static void ValidateCanonicalStream(
         ReadOnlySpan<byte> encoded,

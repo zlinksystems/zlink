@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text;
 using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
@@ -69,15 +70,17 @@ internal static partial class ZLinkRelocationTreeStore
                 )
                 .ConfigureAwait(false);
 
-        var path = envelope.CanonicalLogicalStream.Length is > 0 and <= ChunkBytes
+        ArraySegment<byte> contiguous = default;
+        var path = envelope.CanonicalLogicalStream.IsSingleSegment
+            && envelope.CanonicalLogicalStream.Length is > 0 and <= ChunkBytes
+            && MemoryMarshal.TryGetArray(envelope.CanonicalLogicalStream.First, out contiguous)
             ? null
             : Path.GetTempFileName();
         try
         {
             await using Stream input = path is null
                 ? new MemoryStream(
-                    ZLinkRelocationEnvelopeCodec.EncodeCanonical(envelope.CanonicalLogicalStream),
-                    writable: false
+                    contiguous.Array!, contiguous.Offset, contiguous.Count, writable: false
                 )
                 : new FileStream(
                     path,

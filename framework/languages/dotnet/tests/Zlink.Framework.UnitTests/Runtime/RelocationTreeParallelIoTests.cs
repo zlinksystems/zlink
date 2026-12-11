@@ -1,10 +1,10 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Zlink.Framework.UnitTests.Runtime;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
-using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
@@ -348,7 +348,7 @@ public sealed class RelocationTreeParallelIoTests
         var state = restored.Participants[0].ApplicationState;
         Assert.Equal(ZLinkRelocationTreeStore.ChunkBytes, state.Length);
         Assert.True(
-            MemoryMarshal.TryGetArray(restored.CanonicalLogicalStream, out var logicalSegment)
+            MemoryMarshal.TryGetArray(restored.CanonicalLogicalStream.First, out var logicalSegment)
         );
         Assert.True(MemoryMarshal.TryGetArray(state, out var stateSegment));
         Assert.NotSame(logicalSegment.Array, stateSegment.Array);
@@ -382,7 +382,7 @@ public sealed class RelocationTreeParallelIoTests
         );
         Assert.Equal(replacementBytes, restoredRequest.ApplicationPayload.Payload.Length);
         Assert.True(
-            MemoryMarshal.TryGetArray(restored.CanonicalLogicalStream, out var logicalSegment)
+            MemoryMarshal.TryGetArray(restored.CanonicalLogicalStream.First, out var logicalSegment)
         );
         Assert.True(
             MemoryMarshal.TryGetArray(
@@ -572,11 +572,11 @@ public sealed class RelocationTreeParallelIoTests
                 UpdateMaximum(ref _maxConcurrentChunkReads, active);
                 try
                 {
-                    var chunk = ZLinkServiceDurableEnvelope.Decode(
-                        ServiceWireValidator.DURABLE.RelocationDataChunkV2,
-                        payload,
-                        Pb.RelocationDataChunkV2.Parser
-                    );
+                    // Corruption probes intentionally damage the CRC. The repository
+                    // fixture uses only the body ordinal to schedule completion order.
+                    var bodyStart = ServiceWireValidator.DURABLE_OVERHEAD - sizeof(uint);
+                    var bodyLength = payload.Length - ServiceWireValidator.DURABLE_OVERHEAD;
+                    var chunk = Pb.RelocationDataChunkV2.Parser.ParseFrom(payload.AsSpan(bodyStart, bodyLength));
                     await Task.Delay(chunk.Order == 0 ? 20 : 5, cancellationToken);
                 }
                 finally
