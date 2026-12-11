@@ -910,7 +910,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             || !same_owner (snapshot.owner, source_owner))
             return false;
         if (snapshot.allocation.object_kind == placement_object_kind_t::instance_spot
-            && runtime::decode_instance_closing_state (snapshot.payload))
+            && runtime::decode_instance_closing_state (snapshot))
             return false;
         const auto &placement = snapshot.allocation.target;
         const auto rid = placement.node_rid.value ();
@@ -1016,7 +1016,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             || !same_owner (current->owner, fence.source_owner))
             return {relocation_authority_t::data_lost, {}};
         if (source.kind == object_kind_t::instance_spot) {
-            const auto closing = runtime::decode_instance_closing_state (current->payload);
+            const auto closing = runtime::decode_instance_closing_state (*current);
             if (current->allocation.object_kind == placement_object_kind_t::instance_spot && closing
                 && closing->spot_id == source.key
                 && closing->stable_type == current->allocation.stable_type

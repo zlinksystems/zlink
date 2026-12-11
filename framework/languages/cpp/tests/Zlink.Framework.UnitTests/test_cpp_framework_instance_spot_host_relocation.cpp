@@ -326,7 +326,9 @@ TEST_F (InstanceSpotHostRelocation, SkipsAnInstanceWhoseClosingFenceCommittedFir
     ASSERT_TRUE (observe ([&] { return closing_started->task ().await_ready (); }));
     const auto reads_before_observation = locations->authority_reads.load ();
     const auto current = std::get<fw::authority_snapshot_t> (read_authority ());
-    ASSERT_TRUE (fw::runtime::decode_instance_closing_state (current.payload));
+    const auto closing_payload = fw::runtime::decode_instance_spot_authority_payload (current.payload);
+    ASSERT_TRUE (closing_payload);
+    ASSERT_EQ (closing_payload->state, fw::runtime::instance_spot_authority_state_t::closing);
     const auto reads_after_closing_observed = locations->authority_reads.load ();
     ASSERT_EQ (reads_after_closing_observed, reads_before_observation + 1);
 
