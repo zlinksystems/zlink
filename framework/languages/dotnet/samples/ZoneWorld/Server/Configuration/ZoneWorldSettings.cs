@@ -16,7 +16,9 @@ public sealed record ZoneNodeSettings(
     bool SubscriberOnly = false,
     bool AllowEmptyZoneSet = false,
     string? MeshAdvertiseHost = null,
-    int ZoneCapacity = 0
+    int ZoneCapacity = 0,
+    string? TestZoneClaim = null,
+    bool TestHoldD1SourceLeave = false
 );
 
 public sealed record GatewaySettings(
