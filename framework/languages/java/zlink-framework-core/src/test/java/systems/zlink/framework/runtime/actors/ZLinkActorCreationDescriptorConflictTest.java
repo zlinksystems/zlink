@@ -44,11 +44,11 @@ import systems.zlink.framework.spots.ZLinkSpotCreateState;
 import systems.zlink.framework.testsupport.CommonPoolOccupation;
 
 import java.io.IOException;
-import java.time.Duration;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -195,9 +195,7 @@ final class ZLinkActorCreationDescriptorConflictTest {
                     new ZLinkServiceM6BWireCodec()
                             .decodeCreationOperationTerminal(
                                     terminals.getFirst().value().bytes(), "invalid-request", rid);
-            assertEquals(
-                    RequestResult.INTERNAL_ERROR.value(),
-                    terminal.terminalResult());
+            assertEquals(RequestResult.INTERNAL_ERROR.value(), terminal.terminalResult());
             assertEquals(
                     actor
                             ? FRAMEWORK_ERROR_ACTOR_CREATE_FAILED

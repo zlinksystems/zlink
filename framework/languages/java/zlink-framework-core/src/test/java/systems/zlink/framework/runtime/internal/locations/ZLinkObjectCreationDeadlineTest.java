@@ -25,19 +25,18 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.messaging.ZLinkMessage;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
-import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.ActorCreateIntent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.ActorCreateRequest;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.ActorCreateResponse;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
@@ -45,6 +44,7 @@ import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
+import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -417,10 +417,11 @@ final class ZLinkObjectCreationDeadlineTest {
                                             }
                                             default -> {
                                                 if (method.isDefault()) {
-                                                    yield java.lang.reflect.InvocationHandler.invokeDefault(
-                                                            proxy, method, args);
+                                                    yield java.lang.reflect.InvocationHandler
+                                                            .invokeDefault(proxy, method, args);
                                                 }
-                                                throw new AssertionError("Unexpected mesh call: " + method);
+                                                throw new AssertionError(
+                                                        "Unexpected mesh call: " + method);
                                             }
                                         });
     }

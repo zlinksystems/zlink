@@ -33,7 +33,6 @@ import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotCloseReason;
 
 import java.time.Instant;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -118,7 +117,7 @@ final class ZLinkUserSpotOperationHandler
                         read -> {
                             if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
                                 return CompletableFuture.failedFuture(
-                                        moving("User Spot reservation is missing"));
+                                        createMoving("User Spot reservation is missing"));
                             }
                             long generation = intent.reservation().objectGeneration();
                             if (snapshot.allocation().objectKind()
@@ -298,7 +297,7 @@ final class ZLinkUserSpotOperationHandler
                                 read instanceof ZLinkCreationTerminalFound found
                                         ? replayTerminal(request, found.terminalEnvelope())
                                         : CompletableFuture.failedFuture(
-                                                moving("User Spot reservation changed")));
+                                                createMoving("User Spot reservation changed")));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> replayTerminal(
@@ -390,9 +389,14 @@ final class ZLinkUserSpotOperationHandler
                                     authorities
                                             .decode(snapshot.payload())
                                             .orElseThrow(
-                                                    () -> moving("invalid User Spot authority"));
+                                                    () ->
+                                                            closeConflict(
+                                                                    FAILURE_SPOT_MOVING,
+                                                                    "invalid User Spot authority"));
                             if (snapshot.objectGeneration() != fence.objectGeneration()) {
-                                throw stale("User Spot generation is stale");
+                                throw closeConflict(
+                                        FAILURE_SPOT_GENERATION_STALE,
+                                        "User Spot generation is stale");
                             }
                             if (authority.user().isEmpty()
                                     || !authority.spotId().equals(fence.spotId())
@@ -407,7 +411,8 @@ final class ZLinkUserSpotOperationHandler
                                     || snapshot.authorityOwnerGeneration()
                                             != fence.authorityOwnerGeneration()
                                     || !snapshot.storeVersion().equals(fence.storeVersion())) {
-                                throw moving("User Spot owner fence has changed");
+                                throw closeConflict(
+                                        FAILURE_SPOT_MOVING, "User Spot owner fence has changed");
                             }
                             if (authority.state()
                                     == ZLinkServiceAuthorityPayloadCodec.State.CLOSING) {
@@ -417,8 +422,7 @@ final class ZLinkUserSpotOperationHandler
                                                 fence.objectGeneration(),
                                                 fence.authorityOwnerGeneration());
                                 if (closing == null || closing.commandFence() == null) {
-                                    return failed(
-                                            TERMINAL_CONFLICT,
+                                    throw closeConflict(
                                             FAILURE_SPOT_MOVING,
                                             "Closing User Spot is missing its owner coordinator");
                                 }
@@ -426,7 +430,7 @@ final class ZLinkUserSpotOperationHandler
                             }
                             if (authority.state()
                                     != ZLinkServiceAuthorityPayloadCodec.State.READY) {
-                                throw moving("User Spot is moving");
+                                throw closeConflict(FAILURE_SPOT_MOVING, "User Spot is moving");
                             }
                             ZLinkSpotLifecycle.CloseReadiness readiness =
                                     lifecycle.closeReadiness(
@@ -435,14 +439,12 @@ final class ZLinkUserSpotOperationHandler
                                 return CompletableFuture.completedFuture(false);
                             }
                             if (readiness == ZLinkSpotLifecycle.CloseReadiness.LOCAL_MISSING) {
-                                return failed(
-                                        TERMINAL_CONFLICT,
+                                throw closeConflict(
                                         FAILURE_SPOT_MOVING,
                                         "Ready User Spot is missing local admission");
                             }
                             if (readiness == ZLinkSpotLifecycle.CloseReadiness.GENERATION_STALE) {
-                                return failed(
-                                        TERMINAL_CONFLICT,
+                                throw closeConflict(
                                         FAILURE_SPOT_GENERATION_STALE,
                                         "User Spot local generation is stale");
                             }
@@ -458,8 +460,7 @@ final class ZLinkUserSpotOperationHandler
                                             node.status().lifecycleGeneration());
                             SpotActivation activation = lifecycle.spotActivationFor(fence.spotId());
                             if (activation == null) {
-                                return failed(
-                                        TERMINAL_CONFLICT,
+                                throw closeConflict(
                                         FAILURE_SPOT_MOVING,
                                         "Ready User Spot is missing local activation");
                             }
@@ -524,7 +525,8 @@ final class ZLinkUserSpotOperationHandler
                                                                                                                         .storeVersion())) {
                                                                                             return CompletableFuture
                                                                                                     .failedFuture(
-                                                                                                            moving(
+                                                                                                            closeConflict(
+                                                                                                                    FAILURE_SPOT_MOVING,
                                                                                                                     "User Spot"
                                                                                                                             + " authority"
                                                                                                                             + " changed"
@@ -546,7 +548,8 @@ final class ZLinkUserSpotOperationHandler
                                                                                                                     instanceof
                                                                                                                     ZLinkAuthorityStored
                                                                                                                             stored)) {
-                                                                                                                throw moving(
+                                                                                                                throw closeConflict(
+                                                                                                                        FAILURE_SPOT_MOVING,
                                                                                                                         "User Spot"
                                                                                                                                 + " authority"
                                                                                                                                 + " changed"
@@ -769,7 +772,9 @@ final class ZLinkUserSpotOperationHandler
                                     || closing.objectGeneration() != fence.objectGeneration()
                                     || closing.authorityOwnerGeneration()
                                             != fence.authorityOwnerGeneration()) {
-                                throw moving("User Spot authority changed while closing");
+                                throw closeConflict(
+                                        FAILURE_SPOT_MOVING,
+                                        "User Spot authority changed while closing");
                             }
                             return authorityStore
                                     .compareExchange(
@@ -780,7 +785,8 @@ final class ZLinkUserSpotOperationHandler
                                     .thenAccept(
                                             deleted -> {
                                                 if (!(deleted instanceof ZLinkAuthorityDeleted)) {
-                                                    throw moving(
+                                                    throw closeConflict(
+                                                            FAILURE_SPOT_MOVING,
                                                             "User Spot authority changed while closing");
                                                 }
                                             });
@@ -855,7 +861,7 @@ final class ZLinkUserSpotOperationHandler
                             if (result != ZLinkObjectCommitResult.COMMITTED
                                     && result != ZLinkObjectCommitResult.ALREADY_COMMITTED) {
                                 return SpotActivationBase.finishCleanup(
-                                                stale(
+                                                createStale(
                                                         "User Spot Ready commit lost its"
                                                                 + " reservation"),
                                                 lifecycle.discardReserved(prepared))
@@ -899,14 +905,15 @@ final class ZLinkUserSpotOperationHandler
         var allocation = snapshot.allocation();
         var pending =
                 snapshot.pendingCreation()
-                        .orElseThrow(() -> moving("User Spot creation projection is missing"));
+                        .orElseThrow(
+                                () -> createMoving("User Spot creation projection is missing"));
         if (!pending.reservationId().equals(fence.reservationId())) {
-            throw moving("stale User Spot create reservation");
+            throw createMoving("stale User Spot create reservation");
         }
         var authority =
                 authorities
                         .decode(snapshot.payload())
-                        .orElseThrow(() -> stale("invalid User Spot authority"));
+                        .orElseThrow(() -> createStale("invalid User Spot authority"));
         var factory = factories.get(request.intent().stableType());
         boolean current =
                 authority.user().isPresent()
@@ -938,7 +945,7 @@ final class ZLinkUserSpotOperationHandler
                                                 request.intent().stableType(),
                                                 Math.toIntExact(fence.pendingCapacityDelta())));
         if (!current) {
-            throw moving("stale User Spot create reservation");
+            throw createMoving("stale User Spot create reservation");
         }
         return new Admission(
                 new ZLinkObjectReservation(
@@ -972,12 +979,16 @@ final class ZLinkUserSpotOperationHandler
                 result, request.intent().spotId(), generation, parts);
     }
 
-    private static ZLinkFrameworkException moving(String message) {
+    private static ZLinkUserSpotOperationException closeConflict(int failureCode, String message) {
+        return new ZLinkUserSpotOperationException(TERMINAL_CONFLICT, failureCode, message);
+    }
+
+    private static ZLinkFrameworkException createMoving(String message) {
         return ZLinkRequestFailureMapping.receivedFailure(
                 ZLinkFrameworkErrorKind.UNAVAILABLE, message, FAILURE_SPOT_MOVING, Map.of());
     }
 
-    private static ZLinkFrameworkException stale(String message) {
+    private static ZLinkFrameworkException createStale(String message) {
         return ZLinkRequestFailureMapping.receivedFailure(
                 ZLinkFrameworkErrorKind.INVALID_OPERATION,
                 message,

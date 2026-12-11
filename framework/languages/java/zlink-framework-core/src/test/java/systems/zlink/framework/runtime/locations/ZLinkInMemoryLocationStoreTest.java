@@ -37,8 +37,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkCreationTerminalM
 import systems.zlink.framework.runtime.internal.locations.ZLinkCreationTerminalState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkFanoutPublisherDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkFanoutPublisherDescriptorKey;
-import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
@@ -1533,12 +1533,16 @@ class ZLinkInMemoryLocationStoreTest {
     void staleReclaimDeletesTheCreationRequestRecord() throws Exception {
         var store =
                 new ZLinkInMemoryLocationStore(
-                        Clock.fixed(NOW, ZoneOffset.UTC), new AtomicLong()::get, Duration.ofNanos(1));
+                        Clock.fixed(NOW, ZoneOffset.UTC),
+                        new AtomicLong()::get,
+                        Duration.ofNanos(1));
         var oldOwner = claimOwnerWithDescriptor(store, "stale-old", 1, "tcp://127.0.0.1:6200");
         String key = ZLinkAuthorityKeyCodec.actor("stale-reclaim");
         assertInstanceOf(
                 ZLinkObjectReserved.class,
-                store.reserve(actorRequest(key, oldOwner.descriptor(), oldOwner.token(), 1), () -> false)
+                store.reserve(
+                                actorRequest(key, oldOwner.descriptor(), oldOwner.token(), 1),
+                                () -> false)
                         .toCompletableFuture()
                         .get());
         String oldReservationId = pendingReservationId(store, key);
@@ -1572,7 +1576,8 @@ class ZLinkInMemoryLocationStoreTest {
         assertCreationRequest(store, reservationId, false);
     }
 
-    private record ClaimedOwner(ZLinkLocationOwnerToken token, ZLinkMeshNodeDescriptor descriptor) {}
+    private record ClaimedOwner(
+            ZLinkLocationOwnerToken token, ZLinkMeshNodeDescriptor descriptor) {}
 
     private static ClaimedOwner claimOwnerWithDescriptor(
             ZLinkInMemoryLocationStore store, String ownerId, int ridByte, String endpoint)

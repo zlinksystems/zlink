@@ -745,7 +745,8 @@ final class ZLinkProviderCreationTerminalTest {
         assertTrue(committed.pendingCreation().isEmpty());
     }
 
-    // Location runtime §3.2 (PM decision 12-11 #19-2): the whole authority record value must fit the
+    // Location runtime §3.2 (PM decision 12-11 #19-2): the whole authority record value must fit
+    // the
     // Store value limit; over it, the request is a caller error and nothing is written.
     @Test
     void authorityRecordOverTheStoreValueLimitIsRejectedAsCallerErrorWithoutWriting() {
