@@ -145,17 +145,9 @@ public final class ZLinkJavaRequestCompletionCostTest {
                                                     .getFirst()
                                                     .toByteArray())
                                     .correlation();
-                    var body = Message.from(new byte[] {42});
-                    byte[] encoded;
-                    try {
-                        encoded = wire.encodeFrameworkMultipartFrame(List.of(body));
-                    } finally {
-                        body.close();
+                    try (var body = Message.from(new byte[] {42})) {
+                        reply.complete(wire.encodeGenericReply(correlation, List.of(body)));
                     }
-                    reply.complete(
-                            List.of(
-                                    Message.from(wire.encodeReplyHeader(correlation, 0, 0)),
-                                    Message.from(encoded)));
                     var received = result.toCompletableFuture().get(1, TimeUnit.SECONDS);
                     try {
                         assertArrayEquals(new byte[] {42}, received.getFirst().toByteArray());
@@ -274,15 +266,9 @@ public final class ZLinkJavaRequestCompletionCostTest {
                                                                 .getFirst()
                                                                 .toByteArray())
                                                 .correlation();
-                                byte[] encoded;
                                 try (var body = Message.from(new byte[] {42})) {
-                                    encoded = wire.encodeFrameworkMultipartFrame(List.of(body));
+                                    frames = wire.encodeGenericReply(correlation, List.of(body));
                                 }
-                                frames =
-                                        List.of(
-                                                Message.from(
-                                                        wire.encodeReplyHeader(correlation, 0, 0)),
-                                                Message.from(encoded));
                                 reply.complete(frames);
                             } else {
                                 reply.completeExceptionally(

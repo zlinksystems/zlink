@@ -180,6 +180,90 @@ public final class ZLinkServiceM6AWireCodec {
         return record.toByteArray();
     }
 
+    private static final ServiceWireV1.RequestSpecificTail GENERIC_REPLY_TAIL =
+            ServiceWireV1.RequestSpecificTail.newBuilder()
+                    .setOtherwiseCase(ServiceWireV1.RequestSpecificTail.OtherwiseCase.getDefaultInstance())
+                    .build();
+
+    private static final ServiceWireV1.PayloadDescriptor MULTIPART_DESCRIPTOR =
+            ServiceWireV1.PayloadDescriptor.newBuilder()
+                    .setPacketName(ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME)
+                    .setContentType(ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE)
+                    .build();
+
+    public static byte[] encodeGenericReply(long correlation, int terminal, int failure) {
+        return encodeReplyRecord(correlation, terminal, failure, GENERIC_REPLY_TAIL, -1,
+                ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE);
+    }
+
+    public static List<Message> encodeGenericReply(long correlation, List<Message> parts) {
+        return encodeReplyParts(correlation, GENERIC_REPLY_TAIL,
+                ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE, parts);
+    }
+
+    public static List<Message> encodeReplyParts(long correlation, ServiceWireV1.RequestSpecificTail tail,
+            int operationKind, List<Message> parts) {
+        // A null list denotes success without an application payload.
+        int size = parts == null ? -1 : multipartSize(parts);
+        byte[] head = encodeReplyRecord(correlation, 0, 0, tail, size, operationKind);
+        Message headFrame = Message.from(head);
+        if (parts == null) {
+            return List.of(headFrame);
+        }
+        Message payloadFrame = null;
+        try {
+            payloadFrame = Message.allocate(size);
+            writeMultipart(payloadFrame.mutableDataBuffer().order(ByteOrder.BIG_ENDIAN), parts);
+            return List.of(headFrame, payloadFrame);
+        } catch (RuntimeException | Error failure) {
+            Message.closeAll(new Message[] {headFrame, payloadFrame});
+            throw failure;
+        }
+    }
+
+    private static byte[] encodeReplyRecord(long correlation, int terminal, int failure,
+            ServiceWireV1.RequestSpecificTail tail, int payloadSize, int operationKind) {
+        var reply = ServiceWireV1.Reply.newBuilder().setCorrelation(correlation)
+                .setTerminalResultValue(terminal + 1).setTail(tail);
+        if (failure != 0) reply.setFailureCodeValue(failure + 1);
+        if (payloadSize >= 0) reply.setPayloadDescriptor(MULTIPART_DESCRIPTOR);
+        var record = ServiceWireV1.ServiceRecord.newBuilder().setReply(reply).build();
+        validateRecord(record, payloadSize < 0 ? 1 : 2, payloadSize, operationKind);
+        return record.toByteArray();
+    }
+
+    public static ServiceWireV1.Reply readReply(
+            ByteBuffer head, int frameCount, long payloadSize, int operationKind, long correlation) {
+        var record = parseRecord(head);
+        validateRecord(record, frameCount, payloadSize, operationKind);
+        if (!record.hasReply() || record.getReply().getCorrelation() != correlation) {
+            throw protocol("unexpected reply command or correlation");
+        }
+        return record.getReply();
+    }
+
+    public static Reply replyStatus(ServiceWireV1.Reply reply) {
+        return new Reply(reply.getCorrelation(), reply.getTerminalResultValue() - 1,
+                reply.hasFailureCode() ? reply.getFailureCodeValue() - 1 : 0);
+    }
+
+    public static List<Message> decodeBorrowedReplyPayload(
+            ServiceWireV1.Reply reply, Message payload) {
+        return decodeReplyPayload(reply, payload, false).detachAll();
+    }
+
+    public static ZLinkFrameworkMultipartView decodeReplyPayload(
+            ServiceWireV1.Reply reply, Message payload, boolean ownsPayload) {
+        var descriptor = reply.getPayloadDescriptor();
+        try {
+            return decodeMultipartView(descriptor.getPacketName(), descriptor.getContentType(),
+                    Reader.view(payload.dataBuffer()), ownsPayload ? payload : null);
+        } catch (RuntimeException | Error failure) {
+            if (ownsPayload) payload.close();
+            throw failure;
+        }
+    }
+
     public byte[] encodeNodeSendHeader(int flags) {
         return prefixBytes(ServiceWireConstants.COMMAND_NODE_SEND, flags, 0);
     }

@@ -560,7 +560,10 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                     null)
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
-            assertEquals(104, wire.decodeReplyHeader(reply.getFirst()).terminalResult());
+            assertEquals(104, ZLinkServiceM6AWireCodec.replyStatus(
+                    ZLinkServiceM6AWireCodec.readReply(java.nio.ByteBuffer.wrap(reply.getFirst()), 1, -1,
+                            zlink.framework.service.v1.ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
+                            41)).terminalResult());
             var multicast = new ZLinkServiceM6BWireCodec();
             pair.send(
                     List.of(
