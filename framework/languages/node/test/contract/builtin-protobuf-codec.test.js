@@ -288,6 +288,74 @@ test('an empty pbjs static-module message selects Protobuf and emits zero wire b
   assert.deepEqual([...encoded.message.data()], []);
 });
 
+test('STREAM replies select the generated message serializer before falling back', async (t) => {
+  const { Probe, GetStatusRequest } =
+    require(createPbjsFixture(t)('stream-reply.js', ['--no-convert'])).zlink.codec.generated;
+  const { ZLinkEncodedPayload, ZLinkMessage } = require('../../packages/framework/dist');
+  const { ZLinkStreamFrameMessageFactory } =
+    require('../../packages/framework/dist/runtime/streams/stream-frame-factory');
+  const {
+    decodeStreamFrame, decodeStreamHeader, ZLinkStreamCodec, ZLinkStreamMessageKind
+  } = require('../../packages/framework/dist/runtime/streams/protocol');
+  const request = { name: 'ProbeRequest', requestSeq: 7n, metadata: new Map() };
+
+  function reply(payload, messageSerializers, streamPayloadCodec) {
+    const factory = new ZLinkStreamFrameMessageFactory({ messageSerializers, streamPayloadCodec });
+    const message = factory.createJsonReplyFrameMessage(
+      request, ZLinkStreamMessageKind.Response, new Map(), false, payload
+    );
+    try {
+      const frame = decodeStreamFrame(message.data());
+      const header = decodeStreamHeader(frame.header);
+      assert.equal(header.kind, ZLinkStreamMessageKind.Response);
+      assert.equal(header.requestSeq, request.requestSeq);
+      return { codec: header.codec, body: [...frame.payload] };
+    } finally {
+      message.close();
+    }
+  }
+
+  const payload = Probe.create({ text: 'reply', number: 7 });
+  const wire = Probe.encode(payload).finish();
+  await t.test('built-in Protobuf keeps the header and body in sync, including empty messages', () => {
+    const response = reply(payload, registry);
+    assert.equal(response.codec, ZLinkStreamCodec.Protobuf);
+    assert.deepEqual(response.body, [...wire]);
+    assert.deepEqual(reply(new GetStatusRequest(), registry), {
+      codec: ZLinkStreamCodec.Protobuf, body: []
+    });
+  });
+
+  const serializer = { serialize: () => ZLinkEncodedPayload.from(Uint8Array.of(42)) };
+  await t.test('a later matching serializer supplies both the wire codec and body', () => {
+    const codecs = createCodecRegistry(undefined);
+    codecs.addSerializer('application/x-msgpack', serializer, (type) => type === Probe);
+    assert.deepEqual(reply(payload, codecs.registeredSerializers), {
+      codec: ZLinkStreamCodec.MessagePack, body: [42]
+    });
+    assert.deepEqual(reply(ZLinkMessage.from({ text: 'reply' }, Probe), codecs.registeredSerializers), {
+      codec: ZLinkStreamCodec.MessagePack, body: [42]
+    });
+  });
+
+  await t.test('an unmapped serializer uses the configured STREAM codec or JSON', () => {
+    const codecs = createCodecRegistry(undefined);
+    codecs.addSerializer('application/x-probe', {
+      serialize: () => assert.fail('An unmapped serializer must not encode the STREAM body')
+    }, (type) => type === Probe);
+    const streamCodec = {
+      encode: () => ({ codec: ZLinkStreamCodec.Raw, payload: Uint8Array.of(17) })
+    };
+    assert.deepEqual(reply(payload, codecs.registeredSerializers, streamCodec), {
+      codec: ZLinkStreamCodec.Raw, body: [17]
+    });
+    const plain = reply({ text: 'reply' }, codecs.registeredSerializers);
+    assert.equal(plain.codec, ZLinkStreamCodec.Json);
+    assert.equal(Buffer.from(plain.body).toString(), '{"text":"reply"}');
+    assert.equal(reply(payload, codecs.registeredSerializers).codec, ZLinkStreamCodec.Json);
+  });
+});
+
 test('a bundled and minified pbjs static-module class uses the built-in codec', (t) => {
   const output = createPbjsFixture(t)('unminified.js');
   const minified = path.join(path.dirname(output), 'minified.js');
