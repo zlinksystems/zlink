@@ -271,7 +271,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                     return CompletableFuture.failedFuture(failure);
                 }
                 return ZLinkOneWayCalls.adaptBoundSession(
-                        submission.whenComplete((ignored, failure) -> payloadPart.close()), channel);
+                        submission.whenComplete((ignored, failure) -> payloadPart.close()),
+                        channel);
             }
         }
     }

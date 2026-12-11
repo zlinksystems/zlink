@@ -208,8 +208,7 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
                 return CompletableFuture.failedFuture(failure);
             }
             return ZLinkOneWayCalls.adaptBoundSession(
-                    submission.whenComplete(
-                            (ignored, failure) -> Message.closeAll(List.of(frame))),
+                    submission.whenComplete((ignored, failure) -> Message.closeAll(List.of(frame))),
                     channel);
         }
         if (!spotNode.hasLocalActorBoundSessionRoute(actorRef)) {

@@ -432,16 +432,21 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
     void boundActorPushWithoutStreamRouteRejectsBeforeCoreAdmission(boolean preEncoded) {
         var admission = new Admission();
         try (var context = Zlink.createContext();
-                var stream = new ZLinkJavaStreamSocket(
-                        context.createStreamSocket(), new ZLinkStateLane(), admission);
-                var frame = Message.from(ZLinkStreamFrameCodec.encode(send("Push"), new byte[] {1}))) {
-            var stage = preEncoded
-                    ? stream.sendBoundSessionPushAsync(PEER, 9, List.of(frame), 4, 2)
-                    : stream.sendUnreliableAsync(PEER, send("Push").withActorSlot(9), List.of(frame), 4, 2);
+                var stream =
+                        new ZLinkJavaStreamSocket(
+                                context.createStreamSocket(), new ZLinkStateLane(), admission);
+                var frame =
+                        Message.from(ZLinkStreamFrameCodec.encode(send("Push"), new byte[] {1}))) {
+            var stage =
+                    preEncoded
+                            ? stream.sendBoundSessionPushAsync(PEER, 9, List.of(frame), 4, 2)
+                            : stream.sendUnreliableAsync(
+                                    PEER, send("Push").withActorSlot(9), List.of(frame), 4, 2);
             var submission = stage.toCompletableFuture();
             assertTrue(submission.isCompletedExceptionally());
             var failure = assertThrows(CompletionException.class, submission::join);
-            assertEquals(SubmitResult.NOT_SUPPORTED,
+            assertEquals(
+                    SubmitResult.NOT_SUPPORTED,
                     assertInstanceOf(ZlinkSubmitException.class, failure.getCause()).getResult());
             assertEquals(0, admission.unreliable.size());
             assertEquals(0, admission.reliable.get());

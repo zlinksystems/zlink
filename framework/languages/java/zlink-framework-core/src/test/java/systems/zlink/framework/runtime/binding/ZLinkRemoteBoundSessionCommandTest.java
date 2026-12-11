@@ -46,7 +46,8 @@ final class ZLinkRemoteBoundSessionCommandTest {
     void unreliableRelayWithNoReadySessionOwnerRouteRejectsBeforeSubmission() {
         try (var route = new ZLinkNativeSessionRouteFixture()) {
             var failure = assertThrows(ExecutionException.class, () -> route.firstPush(255));
-            assertEquals(SubmitResult.NOT_SUPPORTED,
+            assertEquals(
+                    SubmitResult.NOT_SUPPORTED,
                     assertInstanceOf(ZlinkSubmitException.class, failure.getCause()).getResult());
         }
     }
