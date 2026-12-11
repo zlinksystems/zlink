@@ -889,9 +889,13 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             || !string.Equals(session.BindingToken, expectedBindingToken, StringComparison.Ordinal)
         )
         {
-            // Nothing was submitted for this stale binding, so report the drop explicitly.
+            // The caller selected this binding before submitting the frame.
             return ValueTask.FromResult(
-                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.SkippedNotBound)
+                new ZLinkOneWaySubmitResult(
+                    unreliableChannel is null
+                        ? ZLinkOneWaySubmitStatus.SkippedNotBound
+                        : ZLinkOneWaySubmitStatus.RouteNotConnected
+                )
             );
         }
         return SendCurrentAsync(
@@ -913,11 +917,6 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         byte? unreliableChannel
     )
     {
-        if (unreliableChannel is not null && session.IsSpotBinding)
-            throw new InvalidOperationException(
-                "An unreliable push requires a native Session binding."
-            );
-
         Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
             $"bound_session_send_async actor={actorId} session_node={session.SessionNodeRid} session_rid={session.SessionRid} binding={session.BindingToken} binding_gen={session.BindingGeneration} parts={parts.Count}"
         );
