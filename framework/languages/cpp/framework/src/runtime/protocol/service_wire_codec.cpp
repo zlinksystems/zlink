@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/protocol/service_runtime_rule.hpp"
 #include "runtime/protocol/instance_spot_service_record.hpp"
 #include "runtime/protocol/relocation_wire_object.hpp"
 #include "runtime/protocol/relocation_stream_record.hpp"
@@ -886,19 +887,8 @@ template <typename Record = service_wire_pilot_coordinator_fence>
 Record to_generated (const relocation_coordinator_fence_t &value);
 service_wire_pilot_relocation_role to_generated (relocation_role_t value);
 relocation_role_t from_generated (service_wire_pilot_relocation_role value);
-template <typename Record = service_wire_pilot_fence>
-Record to_generated (const actor_route_fence_t &value);
-actor_route_fence_t from_generated (const service_wire_pilot_fence &value);
 relocation_id_t from_generated (const service_wire_pilot_relocation_id &value);
 relocation_coordinator_fence_t from_generated (const service_wire_pilot_coordinator_fence &value);
-service_wire_pilot_session_route_update
-to_generated (const session_relocation_route_update_t &value);
-session_relocation_route_update_t
-from_generated (const service_wire_pilot_session_route_update &value);
-template <typename Record>
-service_wire_pilot_session_identity to_generated_session (const Record &value);
-template <typename Record>
-void from_generated_session (Record &record, const service_wire_pilot_session_identity &value);
 void validate_session_relocation_route (const session_relocation_route_t &record);
 }
 
@@ -1026,17 +1016,6 @@ relocation_target_fence_t from_generated (const service_wire_pilot_target_fence 
             value.target_owner_lease_generation};
 }
 
-service_wire_pilot_request_source_fence to_generated (const request_source_fence_t &value)
-{
-    return {value.owner_id, value.lease_generation, value.node_routing_id, value.node_generation};
-}
-
-request_source_fence_t from_generated (const service_wire_pilot_request_source_fence &value)
-{
-    return {value.source_owner_id, value.source_owner_lease_generation, value.source_node_rid,
-            value.source_node_generation};
-}
-
 service_wire_pilot_relocation_role to_generated (relocation_role_t value)
 {
     return static_cast<service_wire_pilot_relocation_role> (value);
@@ -1047,82 +1026,6 @@ relocation_role_t from_generated (service_wire_pilot_relocation_role value)
     return static_cast<relocation_role_t> (value);
 }
 
-
-template <typename Record> Record to_generated (const actor_route_fence_t &value)
-{
-    return {value.actor_id,
-            value.object_generation,
-            value.target_node_routing_id,
-            value.target_node_generation,
-            value.authority_owner_generation,
-            value.owner_lease_generation};
-}
-
-actor_route_fence_t from_generated (const service_wire_pilot_fence &value)
-{
-    return {value.id,
-            value.generation,
-            value.target_node_rid,
-            value.target_node_generation,
-            value.expected_authority_owner_generation,
-            value.expected_owner_lease_generation};
-}
-
-service_wire_pilot_session_identity
-to_generated_session (const std::vector<std::uint8_t> &owner_node_routing_id,
-                      std::uint64_t owner_node_generation,
-                      const std::string &owner_id,
-                      std::uint64_t owner_lease_generation,
-                      const std::vector<std::uint8_t> &session_routing_id,
-                      std::uint64_t binding_generation)
-{
-    return {owner_node_routing_id,  owner_node_generation, owner_id,
-            owner_lease_generation, session_routing_id,    binding_generation};
-}
-
-template <typename Record>
-service_wire_pilot_session_identity to_generated_session (const Record &value)
-{
-    return to_generated_session (value.session_owner_node_routing_id,
-                                 value.session_owner_node_generation, value.session_owner_id,
-                                 value.session_owner_lease_generation, value.session_routing_id,
-                                 value.binding_generation);
-}
-
-template <typename Record>
-void from_generated_session (Record &record, const service_wire_pilot_session_identity &value)
-{
-    record.session_owner_node_routing_id = value.session_owner_node_rid;
-    record.session_owner_node_generation = value.session_owner_node_generation;
-    record.session_owner_id = value.session_owner_id;
-    record.session_owner_lease_generation = value.session_owner_lease_generation;
-    record.session_routing_id = value.session_rid;
-    record.binding_generation = value.binding_generation;
-}
-
-service_wire_pilot_session_route_update
-to_generated (const session_relocation_route_update_t &value)
-{
-    return {static_cast<service_wire_pilot_session_route_action> (value.action),
-            value.previous_authority_owner_generation,
-            value.target_authority_owner_generation,
-            value.target_node_routing_id,
-            value.target_node_generation,
-            value.target_owner_lease_generation,
-            value.current_authority_owner_generation};
-}
-
-session_relocation_route_update_t
-from_generated (const service_wire_pilot_session_route_update &value)
-{
-    return {static_cast<session_relocation_route_action_t> (value.action),
-            value.previous_authority_owner_generation,
-            value.target_authority_owner_generation,
-            value.target_node_rid,
-            value.target_node_generation,
-            value.current_authority_owner_generation,
-            value.target_owner_lease_generation};
-}
 
 void validate_session_relocation_route (const session_relocation_route_t &record)
 {
@@ -1149,23 +1052,7 @@ void validate_session_relocation_route (const session_relocation_route_t &record
           "Session relocation abort route has an invalid authority fence");
 }
 
-service_wire_pilot_object_reservation_fence to_generated (const object_reservation_fence_t &value)
-{
-    return {value.reservation_id,         value.expected_store_version,
-            value.object_generation,      value.authority_owner_generation,
-            value.target_node_routing_id, value.target_node_generation,
-            value.target_owner_id,        value.target_owner_lease_generation,
-            value.pending_capacity_delta};
-}
 
-object_reservation_fence_t from_generated (const service_wire_pilot_object_reservation_fence &value)
-{
-    return {value.reservation_id,        value.expected_store_version,
-            value.object_generation,     value.authority_owner_generation,
-            value.target_node_rid,       value.target_node_generation,
-            value.target_owner_id,       value.target_owner_lease_generation,
-            value.pending_capacity_delta};
-}
 }
 
 std::vector<std::uint8_t> encode_reply_relay (const reply_relay_t &record)
@@ -3583,11 +3470,6 @@ actor_destroy_command_t read_actor_destroy (const pb::ActorDestroy &record)
     return {record.correlation (), read_route_mesh_fence<actor_route_fence_t> (record.actor ())};
 }
 
-actor_destroy_command_t decode_actor_destroy (std::span<const std::uint8_t> bytes)
-{
-    return read_actor_destroy (read_service_control (bytes, command::actorDestroy).actor_destroy ());
-}
-
 std::vector<std::uint8_t> encode_message_follow (const message_follow_notice_t &notice)
 {
     pb::ServiceRecord record;
@@ -5225,6 +5107,9 @@ namespace zlink::framework::runtime::mesh
 {
 std::string_view route_mesh_required_capability () noexcept
 {
-    return protocol::service_wire::CONSTANTS.requiredCapability;
+    constexpr auto capability = protocol::service_wire::runtime_rule_value<std::string_view> (
+      "transport-admission-integrity", 1);
+    static_assert (capability == protocol::service_wire::CONSTANTS.requiredCapability);
+    return capability;
 }
 } // namespace zlink::framework::runtime::mesh
