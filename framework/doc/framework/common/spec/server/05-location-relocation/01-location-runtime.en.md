@@ -398,7 +398,7 @@ generation isn't created for a nonexistent record.
 ### 3.4 How Different Languages Read and Write the Same Redis Record
 
 MeshNode descriptor, owner lease, ClientServer server descriptor, fanout publisher
-descriptor, authority record (§4, §3.2, §3.3), and creation terminal (§7) must be written to
+descriptor, authority record (§4, §3.2, §3.3), creation terminal (§7), and creation request record (§7) must be written to
 Redis through the same storage scheme regardless of language, so a runtime in one language can read a
 record another language wrote. This storage scheme is defined by the
 [Location Store provider's official Redis implementation](02-location-store-redis.en.md#8-official-redis-provider--counter-issuance),
@@ -418,6 +418,7 @@ descriptor's and fanout publisher descriptor's key, is called a
 | Fanout publisher descriptor | `fanout-publisher\0{ChannelName}\0{hex(RoutingId)}` |
 | Authority | `authority\0{actor \| spot}\0{Id}` |
 | Creation terminal | `creation-terminal\0{hex(SourceNodeRid)}\0{SourceHostGeneration}\0{hex(OperationId)}` |
+| Creation request | `creation-request\0{reservationId}` |
 
 `{hex(RoutingId)}` and `{hex(SourceNodeRid)}` are the lowercase hex representation of each
 identifier's raw bytes. `{SourceHostGeneration}` is a decimal with no sign and no leading
@@ -527,6 +528,13 @@ logical key in all four languages. `objectGeneration` is issued from a Store-wid
 monotonic sequence, which also guarantees per-identity monotonicity; this sequence's
 counter keys and issuance contract are defined by
 [02 §8](02-location-store-redis.en.md#8-official-redis-provider--counter-issuance).
+
+The encoded size of the whole authority record value (the canonical JSON below, including the base64 `payload`) must
+not exceed the Location Store value limit ([02 §3](02-location-store-redis.en.md#3-key-value-version-and-clock), 1 MiB).
+Framework decides this in one place from the encoded size before writing the record; if it is over, it writes nothing
+to the Store and rejects that create or save request as a caller error (the language's standard argument error,
+[error model §3](../00-foundation/07-framework-error-model.en.md#3-errors-checkable-before-the-call)). There is no
+separate payload size limit.
 
 The authority record's canonical JSON includes at least the following fields. Except for
 `payload`, integer fields are written as JSON strings rather than JSON numbers, the same
@@ -1299,9 +1307,12 @@ resubmitting the same call, is `InvalidOperation`.
 The creation request's stored size is at most 1 MiB. Actor and User Spot requests are
 stored in the Location Store's creation request record. They aren't stored in the
 Relocation Store. The creation request record stores the request bytes as they are, not JSON
-(the same way as the §8.3 participant mutation bytes), under the key
-`{prefix}creation-request:{reservationId}` (`{prefix}` is the authority record's namespace prefix,
-`{reservationId}` is the `pendingCreation.reservationId` string as is). The reservation batch writes
+(the same way as the §8.3 participant mutation bytes). Its key follows the opaque record rule of
+[§3.4](#34-how-different-languages-read-and-write-the-same-redis-record) with the logical key preimage
+`creation-request\0{reservationId}` (`{reservationId}` is the `pendingCreation.reservationId` string as is); this is a
+different rule from the `{prefix}` notation of the §8.3 aggregate keys. The reservation batch writes the creation request
+record under a `Missing` condition: if the key already exists, the whole batch is a `Conflict` and nothing is written.
+The reservation batch writes
 it together with the authority record's `pendingCreation`, and the batch that removes
 `pendingCreation` (commit, reject, abort, stale reclaim, owner removal) deletes it together. Its
 lifetime is therefore that of `pendingCreation`, with no separate retention period.
