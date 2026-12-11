@@ -1380,6 +1380,22 @@ if(WITH_UDP)
   set_tests_properties(test_stream_udp test_stream_udp_faults PROPERTIES TIMEOUT 45)
 endif()
 
+if(ZLINK_WITH_QUIC_SERVER AND ZLINK_HAVE_ASIO_SSL AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(stream_quic_bench EXCLUDE_FROM_ALL perf/stream_quic_bench.cpp)
+  target_include_directories(stream_quic_bench SYSTEM PRIVATE
+    "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
+  # Link the production objects before the distribution link hides MsQuic.
+  # The listener and public counter reader share one MsQuic instance.
+  set_source_files_properties("${ZLINK_MSQUIC_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+  add_dependencies(stream_quic_bench zlink-msquic-embedded)
+  target_sources(stream_quic_bench PRIVATE "${ZLINK_MSQUIC_OBJECT}")
+  if(TARGET zlink-udp-objects)
+    target_sources(stream_quic_bench PRIVATE $<TARGET_OBJECTS:zlink-udp-objects>)
+  endif()
+  target_link_libraries(stream_quic_bench PRIVATE objects
+    $<TARGET_PROPERTY:libzlink-static,INTERFACE_LINK_LIBRARIES>)
+endif()
+
 if(ZLINK_WITH_QUIC_SERVER)
   foreach(quic_test test_stream_quic_lifetime test_stream_quic_packet test_stream_quic_datagram)
     add_executable(${quic_test} integration/${quic_test}.cpp)

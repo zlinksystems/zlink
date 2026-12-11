@@ -161,3 +161,73 @@ Recommended per-test budget:
   runs the same raw monitor thread-safe regression lane against that build
   tree.
 - CURVE/libsodium and GSSAPI are not supported in zlink.
+
+## QUIC STREAM V8·V9 하니스
+
+`stream_quic_bench`는 Linux에서 Core STREAM 수명과 신뢰 PACKET의 backpressure를 확인한다.
+QUIC 서버는 Core의 `udp://` bind를 사용하고, 클라이언트는 통합 시험과 같은 공개 MsQuic API를
+사용한다. TLS 비교에서는 서버를 `tls://`로 바꾸고 OpenSSL 클라이언트로 같은 PACKET을 보낸다.
+이 타깃은 명시적으로 빌드한다. 실행은 두 프로세스가 별도의 TCP 제어 포트로 단계를 맞춘다.
+
+```bash
+cmake -S core -B build-quic -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DZLINK_BUILD_TESTS=ON -DZLINK_WITH_QUIC_SERVER=ON -DWITH_TLS=ON \
+  -DWITH_UDP=OFF -DENABLE_LTO=OFF -DZLINK_QUIC_OPENSSL_ROOT="$quic_openssl"
+cmake --build build-quic -j4 --target stream_quic_bench
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost \
+  -addext 'subjectAltName=DNS:localhost' -keyout key.pem -out cert.pem
+```
+
+ws1에서 서버를 시작한 뒤 ws2에서 같은 시나리오와 연결 수로 클라이언트를 시작한다.
+`WS1_IP`에는 측정망의 서버 IPv4 주소를 넣는다. 기본 데이터 포트는 13576이며 기본 제어 포트는
+13577/TCP다. 두 포트는 `--port`, `--control-port`로 지정할 수 있다. 측정망에서만 사용한다.
+클라이언트에는 공개 테스트 인증서만 복사한다. QUIC 클라이언트는 통합 시험과 같이 인증서 검증을
+끄며 TLS 클라이언트는 `--cert`를 신뢰하고 `--tls-name`으로 서버 이름을 확인한다.
+래퍼는 FD 한도 65536, ws1 CPU 16–23과 ws2 CPU 0–7, 프로세스별 `pidstat`를 사용한다.
+ws1에서는 저장소의 perf lock을 보유한 동안만 실행한다. 로컬 실행에는
+`local-server`, `local-client`를 사용하며 CPU 집합은 `ZLINK_BENCH_CPUS`로 지정할 수 있다.
+
+```bash
+# ws1
+scripts/perf/run-stream-quic.sh ws1 build-quic/bin/stream_quic_bench logs/v8.server churn \
+  --host "$WS1_IP" --connections 10000 --seed 85 --cert cert.pem --key key.pem
+# ws2
+scripts/perf/run-stream-quic.sh ws2 build-quic/bin/stream_quic_bench logs/v8.client churn \
+  --host "$WS1_IP" --connections 10000 --seed 85
+```
+
+| 시나리오 | 동작과 판정에 쓰는 관측값 |
+| --- | --- |
+| `churn` | 양방향 수신을 확인한 뒤 seed로 섞은 연결 목록의 절반은 서버가, 나머지는 클라이언트가 송신을 계속하며 닫는다. 연결 종료 뒤 다른 스레드에서 클라이언트 핸들을 해제한다. |
+| `handshake` | 클라이언트 쪽 UDP 릴레이가 한 연결의 첫 서버 응답을 보류한다. 이때 연결이 활성 상태이며 READY가 0인 것을 확인한 뒤 서버를 닫아 `ListenerStop` 경로를 실행한다. |
+| `term` | 모든 연결이 READY인 상태에서 별도 스레드가 `zlink_ctx_term`을 시작한다. STREAM 수신에서 `ETERM`을 확인한 뒤 소켓을 닫고 컨텍스트 종료를 기다린다. 종료가 모니터를 닫으므로 이 시나리오는 종료 전 ACCEPTED·READY와 종료 후 공개 QUIC 카운터를 사용한다. |
+| `limit` | `--connections`를 서버 상한으로 사용한다. 전체 READY 이후 추가 접속을 한 번 시도한다. 추가 READY가 없고 서버 `CONN_APP_REJECT`가 1 증가했는지 확인한다. |
+| `cycles --cycles K` | 같은 리스너에서 N개 연결을 열고 닫는 작업을 K회 반복한다. 다음 주기에 N개가 모두 READY가 되는지 확인해 슬롯 재사용을 관측한다. 각 주기의 `closed` RSS, 활성 연결·stream 카운터와 FD를 비교한다. |
+| `pause-client` | 클라이언트의 읽기를 멈추고 서버에서 송신한다. |
+| `pause-server` | 서버 앱의 읽기를 멈추고 클라이언트에서 송신한다. |
+| `pause-both` | 양쪽 앱의 읽기를 멈추고 모든 연결에 두 방향으로 송신한다. |
+
+V8의 ASan 및 TSan 실행에는 각각 별도 빌드 디렉터리에서 같은 타깃을 빌드하고
+`-DENABLE_ASAN=ON -DQUIC_ENABLE_ASAN=ON` 또는
+`-DENABLE_TSAN=ON -DQUIC_ENABLE_TSAN=ON`을 추가한다. TSan 구성에는 Clang을 사용한다.
+모니터의 연결 ID로 ACCEPTED와 READY를 맞추고 READY의 RID를 DISCONNECTED와 대조한다.
+종료 시 활성 핸들 수, sanitizer 진단, 종료 소요 시간과 FD를 확인한다. 클라이언트 결과는
+MsQuic fixture 경로에 해당하며 S2 ngtcp2 클라이언트의 수명은 해당 구현으로 확인한다.
+
+V9는 두 호스트에서 `--transport quic` 또는 `--transport tls`를 동일하게 지정한다.
+TLS 클라이언트에도 `--cert cert.pem`을 준다. 두 전송에서 같은 `--frame`(기본 16384),
+`--sndhwm`, `--rcvhwm`(기본 각각 65536)과 `--fill-ms`(기본 3000)를 사용한다.
+`--batch`는 연결 시작과 churn 종료에 사용하는 묶음 크기이며 기본값은 128이다. 종료나 단계 진행이
+`--timeout-ms`(기본 120000)를 넘으면 오류를 보고한다. 스케일 비교는 1000, 5000, 10000개
+연결로 각각 실행한다. `blocked_routes`를 연결 수와 대조해 각 방향에서 실제로 압력이
+발생한 범위를 확인하고, 송신 측 수락 바이트를 상대의 재개 전후 수신 바이트 합과 맞춘다.
+
+- `sample`은 단계·주기별 RSS(KiB), FD, Core에서 READY로 관측한 연결 수, 공개 QUIC 카운터를 기록한다. QUIC V9에는 설계 §2.13 제안식 `N × (64 KiB + 64 KiB + 21 KiB)`와 현재 Core 창·설정 HWM을 반영한 `N × (128 KiB + SNDHWM + 21 KiB)`을 바이트 단위로 함께 기록한다. RSS는 프로세스 전체 값이다.
+- `traffic`은 행에 표시된 프로세스의 송신 수락 바이트와 반대 방향의 수신 바이트를 기록한다. Core의 `eagain`과 `writable`은 제출 거절과 RID별 완료 건수다. `resume`은 재개 이후까지 집계한 송신 준비 건수다. QUIC 클라이언트의 `client_cap_stalls`와 `flow_blocked_us`는 하니스의 송신 제한과 공개 QUIC 흐름 제어 통계다. TLS 클라이언트는 OpenSSL의 WANT_READ·WANT_WRITE와 이후 소켓 준비를 같은 열에 기록한다.
+- `lifetime`은 READY 성공 건수, 실패한 점검 수, 이벤트별 건수와 짝 불일치, 종료 시간(ms)을 기록한다. 조기 오류는 래퍼의 종료 코드와 stderr에서 확인한다.
+- 래퍼의 `.meta`에는 HEAD, 실행 파일 해시, CPU 집합과 실행 인자가 있고 `.csv`, `.stderr`, `.pidstat`은 프로세스별로 기록한다.
+
+장시간 RSS는 `cycles`의 같은 위상끼리 비교한다. `closed`에서 활성 핸들이 0으로
+돌아온 주기들의 RSS가 계속 증가하면 같은 조건의 별도 Massif 실행으로 할당 위치를 대조한다.
+Massif에는 `--tool=massif --threshold=0.0 --depth=20 --time-unit=B`를 사용하고
+`mem_heap_B`와 RSS를 각각 비교한다. 평탄화 판정에는 주기별 변화와 공개 카운터를 함께 사용한다.
