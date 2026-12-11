@@ -932,7 +932,7 @@ class exercise_t final : public zf::hosted_service_t
             require_ready (intent_arrived, "intent request did not reach the Closing owner");
             const auto held = _store->inspect_authority ().result ().value ();
             const auto &fence = std::get<zf::authority_snapshot_t> (held);
-            const auto payload = zf::runtime::decode_instance_closing_state (fence.payload);
+            const auto payload = zf::runtime::decode_instance_closing_state (fence);
             if (!payload || payload->stable_type != stable_type || payload->spot_id != spot_id
                 || payload->object_generation != fence.object_generation
                 || payload->authority_owner_generation != fence.authority_owner_generation
