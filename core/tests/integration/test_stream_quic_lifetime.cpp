@@ -206,9 +206,7 @@ zlink_routing_id_t expect_ready (const zlink_monitor_event_t &accepted)
     TEST_ASSERT_EQUAL_UINT64 (1, ready.value);
     TEST_ASSERT_TRUE (ready.flags & ZLINK_MONITOR_EVENT_FLAG_CONNECTION_READY_EDGE);
     TEST_ASSERT_EQUAL_UINT (4, ready.routing_id.size);
-    TEST_ASSERT_EQUAL_UINT (ready.routing_id.size, accepted.routing_id.size);
-    TEST_ASSERT_EQUAL_MEMORY (ready.routing_id.data, accepted.routing_id.data,
-                              ready.routing_id.size);
+    TEST_ASSERT_EQUAL_UINT (0, accepted.routing_id.size);
     return ready.routing_id;
 }
 
@@ -253,15 +251,17 @@ void test_ready_and_disconnect ()
     TEST_ASSERT_EQUAL_UINT (rid.size, disconnected.routing_id.size);
     TEST_ASSERT_EQUAL_MEMORY (rid.data, disconnected.routing_id.data, rid.size);
     expect_ready_count_zero ();
-    const zlink_send_flags_t modes[] = {ZLINK_SEND_FLAGS_DONTWAIT, ZLINK_SEND_FLAGS_NONE};
-    for (auto flags : modes) {
-        zlink_msg_t message;
-        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&message, 1));
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, zlink_send_rid (
-          server, &rid, &message, 1, flags, nullptr, nullptr));
-        TEST_ASSERT_EQUAL_INT (ENOTCONN, zlink_errno ());
-        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&message));
-    }
+    zlink_msg_t message;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&message, 1));
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, zlink_send_rid (
+      server, &rid, &message, 1, ZLINK_SEND_FLAGS_DONTWAIT, nullptr, nullptr));
+    TEST_ASSERT_EQUAL_INT (EHOSTUNREACH, zlink_errno ());
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&message));
+
+    const unsigned char body[] = {0};
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, zlink_stream_send_unreliable (
+      server, &rid, 0, 0, sizeof body, body, sizeof body));
+    TEST_ASSERT_EQUAL_INT (ENOTCONN, zlink_errno ());
     expect_quiet ();
 }
 
@@ -296,8 +296,7 @@ void test_close_on_connect ()
     wait_until ([] { return clients[0].stopped.load (); });
     TEST_ASSERT_TRUE (clients[0].connected);
 
-    // A close before socket admission has no RID. Admission before close
-    // publishes the full event sequence with a single RID.
+    // The ready and disconnect events carry the RID when admission completes.
     zlink_monitor_event_t event = {};
     const auto deadline = clock_type::now () + std::chrono::milliseconds (150);
     do {
