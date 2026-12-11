@@ -7,6 +7,54 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
+    [Fact]
+    public async Task Spot_bound_actor_rejects_unreliable_push_without_submission_or_drop()
+    {
+        var node = new CapturingSpotNode();
+        using var observer = new CapturingMessageFlowObserver();
+        var (runtime, actor) = await CreateStartedRuntimeAsync(node, observer);
+        try
+        {
+            var sessionOwner = RoutingId.From("remote-session-node");
+            runtime.GetOrCreateActorState(actor.ActorId).BindNativeActorRef(actor);
+            runtime.BindActorSession(
+                actor.ActorId,
+                sessionOwner,
+                RoutingId.From("session-rid"),
+                ZLinkActorBoundSessionBindingToken.Canonical(
+                    sessionOwner,
+                    1,
+                    "session-owner",
+                    1,
+                    RoutingId.From("session-rid"),
+                    5
+                ),
+                bindingGeneration: 5,
+                objectGeneration: actor.Generation,
+                authorityOwnerGeneration: 3,
+                meshName: "entry",
+                targetNodeGeneration: 2,
+                ownerLeaseGeneration: 4,
+                sessionOwnerNodeGeneration: 1,
+                isSpotBinding: true
+            );
+
+            var call = new ZLinkBoundSessionService(runtime)
+                .Create(actor.ActorId)
+                .Send(new ProbeRouteMessage("remote-unreliable-push"))
+                .Unreliable(7);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(async () => await call.Async());
+
+            Assert.Empty(node.BoundSessionPushes);
+            Assert.DoesNotContain(observer.Events, flow => flow.Outcome == "dropped");
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
     /// <summary>
     /// A push from an Actor to a session bound on another node is one
     /// boundSessionSend(36) record to the Session owner: the Actor fence and

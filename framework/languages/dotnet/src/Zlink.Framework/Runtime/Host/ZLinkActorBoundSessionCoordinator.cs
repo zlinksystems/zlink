@@ -590,7 +590,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         ulong sessionOwnerNodeGeneration = 1,
         ulong acceptedHighWater = 0,
         string sessionOwnerId = "",
-        ulong sessionOwnerLeaseGeneration = 0
+        ulong sessionOwnerLeaseGeneration = 0,
+        bool isSpotBinding = false
     )
     {
         //  Recorded at bind time and read again when a relocation seals the
@@ -612,7 +613,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 sessionOwnerNodeGeneration,
                 acceptedHighWater,
                 sessionOwnerId,
-                sessionOwnerLeaseGeneration
+                sessionOwnerLeaseGeneration,
+                isSpotBinding
             );
         _boundSessions.Register(actorId, sessionRid, bindingToken);
         return previous;
@@ -634,7 +636,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         string sessionOwnerId = "",
         ulong sessionOwnerLeaseGeneration = 0,
         Action<ZLinkActorRuntimeState>? acceptAuthority = null,
-        Action? beforePublish = null
+        Action? beforePublish = null,
+        bool isSpotBinding = false
     )
     {
         var transition = _getState(actorId)
@@ -653,7 +656,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 sessionOwnerId,
                 sessionOwnerLeaseGeneration,
                 acceptAuthority,
-                beforePublish
+                beforePublish,
+                isSpotBinding
             );
         _boundSessions.Register(
             actorId,
@@ -903,6 +907,11 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         byte? unreliableChannel
     )
     {
+        if (unreliableChannel is not null && session.IsSpotBinding)
+            throw new InvalidOperationException(
+                "An unreliable push requires a native Session binding."
+            );
+
         Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
             $"bound_session_send_async actor={actorId} session_node={session.SessionNodeRid} session_rid={session.SessionRid} binding={session.BindingToken} binding_gen={session.BindingGeneration} parts={parts.Count}"
         );

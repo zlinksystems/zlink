@@ -617,7 +617,8 @@ internal sealed class ZLinkActorRuntimeState(
         ulong sessionOwnerNodeGeneration = 1,
         ulong acceptedHighWater = 0,
         string sessionOwnerId = "",
-        ulong sessionOwnerLeaseGeneration = 0
+        ulong sessionOwnerLeaseGeneration = 0,
+        bool isSpotBinding = false
     )
     {
         var replacement = CreateSessionBinding(
@@ -633,7 +634,8 @@ internal sealed class ZLinkActorRuntimeState(
             sessionOwnerNodeGeneration,
             acceptedHighWater,
             sessionOwnerId,
-            sessionOwnerLeaseGeneration
+            sessionOwnerLeaseGeneration,
+            isSpotBinding
         );
         return RunState<ZLinkActorBoundSession?>(() =>
         {
@@ -674,7 +676,8 @@ internal sealed class ZLinkActorRuntimeState(
         string sessionOwnerId = "",
         ulong sessionOwnerLeaseGeneration = 0,
         Action<ZLinkActorRuntimeState>? acceptAuthority = null,
-        Action? beforePublish = null
+        Action? beforePublish = null,
+        bool isSpotBinding = false
     )
     {
         return RunState(() =>
@@ -693,7 +696,8 @@ internal sealed class ZLinkActorRuntimeState(
                 sessionOwnerNodeGeneration,
                 acceptedHighWater,
                 sessionOwnerId,
-                sessionOwnerLeaseGeneration
+                sessionOwnerLeaseGeneration,
+                isSpotBinding
             );
 
             PurgeExpiredSessionBindingTombstones();
@@ -757,7 +761,8 @@ internal sealed class ZLinkActorRuntimeState(
         ulong sessionOwnerNodeGeneration,
         ulong acceptedHighWater,
         string sessionOwnerId,
-        ulong sessionOwnerLeaseGeneration
+        ulong sessionOwnerLeaseGeneration,
+        bool isSpotBinding
     )
     {
         EnsureReusable();
@@ -798,7 +803,8 @@ internal sealed class ZLinkActorRuntimeState(
             sessionOwnerNodeGeneration,
             acceptedHighWater,
             sessionOwnerId,
-            sessionOwnerLeaseGeneration
+            sessionOwnerLeaseGeneration,
+            isSpotBinding
         );
     }
 
@@ -2210,7 +2216,8 @@ internal readonly record struct ZLinkActorBoundSession(
     ulong SessionOwnerNodeGeneration = 1,
     ulong AcceptedHighWater = 0,
     string SessionOwnerId = "",
-    ulong SessionOwnerLeaseGeneration = 0
+    ulong SessionOwnerLeaseGeneration = 0,
+    bool IsSpotBinding = false
 )
 {
     internal bool IsSamePhysicalSessionOwner(
