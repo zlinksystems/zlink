@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { after, test } = require('node:test');
+const { Writer } = require('protobufjs/minimal');
 
 const nodeRoot = path.resolve(__dirname, '../..');
 const { wireDirectory: protocolRoot } = require('../../scripts/wire-paths');
@@ -30,6 +31,10 @@ execFileSync(
 
 const codec = require(path.join(outputDirectory, 'service_wire_codec.generated.js'));
 const pilot = require('../../packages/framework/dist/runtime/protocol/service_wire_pilot_codec.generated');
+const {
+  decodeStatefulHeader,
+  encodeBoundSessionSendHeader
+} = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const {
   decodeCanonicalAuthorityPayload,
   encodeCanonicalAuthorityPayload
@@ -183,6 +188,7 @@ const commands = new Map([
   [24, [codec.decodeActorSendCommand, codec.encodeActorSendCommand]],
   [25, [codec.decodeActorRequestCommand, codec.encodeActorRequestCommand]],
   [28, [codec.decodeActorJoinCommand, codec.encodeActorJoinCommand]],
+  [36, [codec.decodeBoundSessionSendCommand, codec.encodeBoundSessionSendCommand]],
   [47, [codec.decodeUserSpotCreateCommand, codec.encodeUserSpotCreateCommand]],
   [48, [codec.decodeUserSpotCloseCommand, codec.encodeUserSpotCloseCommand]],
   [49, [codec.decodeActorCreateCommand, codec.encodeActorCreateCommand]]
@@ -244,6 +250,55 @@ const typeCodecs = new Map([
   ['descriptor-extension', [codec.decodeDescriptorExtension, codec.encodeDescriptorExtension]],
   ['text8', [codec.decodeText8, codec.encodeText8]]
 ]);
+
+const boundSessionPayload = {
+  packetName: 'test',
+  contentType: 'application/json',
+  payload: Buffer.from('{}')
+};
+const boundSessionPayloadFrame = Buffer.from(codec.encodeApplicationPayloadEnvelopeV1(
+  boundSessionPayload,
+  context
+));
+
+function assertBoundSessionSendFixture(entry, fixture, bytes, label) {
+  const expected = pointer(fixture, entry.pointers.decoded);
+  const frames = [...bytes, boundSessionPayloadFrame];
+  const [decode, encode] = commands.get(36);
+  const decoded = decode(frames, context);
+  const value = {
+    command: 'boundSessionSend',
+    flags: Number(expected.flags),
+    actor: {
+      actor: {
+        actorId: expected.actor.actor.actorId,
+        objectGeneration: BigInt(expected.actor.actor.objectGeneration)
+      },
+      targetNodeRid: Buffer.from(expected.actor.targetNodeRid, 'hex'),
+      targetNodeGeneration: BigInt(expected.actor.targetNodeGeneration),
+      expectedAuthorityOwnerGeneration: BigInt(expected.actor.expectedAuthorityOwnerGeneration),
+      expectedOwnerLeaseGeneration: BigInt(expected.actor.expectedOwnerLeaseGeneration)
+    },
+    expectedBindingGeneration: BigInt(expected.expectedBindingGeneration),
+    ...(expected.channel === undefined ? {} : { channel: Number(expected.channel) }),
+    payload: boundSessionPayload
+  };
+  assert.deepEqual({
+    ...decoded,
+    actor: { ...decoded.actor, targetNodeRid: Buffer.from(decoded.actor.targetNodeRid) },
+    payload: { ...decoded.payload, payload: Buffer.from(decoded.payload.payload) }
+  }, value, label);
+  assertWireEqual(encode(value, context), frames, label);
+  if (value.flags === 0) {
+    const production = decodeStatefulHeader(bytes[0]);
+    assert.equal(production.kind, 'boundSessionSend', label);
+    assert.deepEqual(
+      encodeBoundSessionSendHeader(production.actor, production.expectedBindingGeneration),
+      bytes[0],
+      `${label}:production`
+    );
+  }
+}
 
 function generatedName(name) {
   return name
@@ -437,14 +492,14 @@ function assertWireEqual(actual, expected, label) {
 
 test('generated TypeScript codec consumes every indexed conformance case', () => {
   assert.equal(catalog.version, 4);
-  assert.equal(catalog.fixtures.length, 9);
+  assert.equal(catalog.fixtures.length, 10);
   assert.equal(
     catalog.fixtures.reduce((count, fixture) => count + fixture.canonical.length, 0),
-    11
+    14
   );
   assert.equal(
     catalog.fixtures.reduce((count, fixture) => count + fixture.malformed.length, 0),
-    12
+    19
   );
   assert.equal(catalog.operationCases.filter((entry) => entry.expect === 'accept').length, 35);
   assert.equal(catalog.operationCases.filter((entry) => entry.expect === 'reject').length, 65);
@@ -472,6 +527,10 @@ test('generated TypeScript codec consumes every indexed conformance case', () =>
       const { indexed, fixture, entry } = item;
       if (indexed.kind === 'command') {
         const bytes = frameBytes(entry, fixture);
+        if (indexed.surface.commandId === 36) {
+          assertBoundSessionSendFixture(entry, fixture, bytes, label);
+          continue;
+        }
         const [decode, encode] = commands.get(indexed.surface.commandId);
         assert.deepEqual(
           encode(decode(bytes, context), context).map((frame) => Buffer.from(frame)),
@@ -509,9 +568,15 @@ test('generated TypeScript codec consumes every indexed conformance case', () =>
 
     if (item.kind === 'malformed') {
       const bytes = frameBytes(item.entry, item.fixture);
-      const [decode] = commands.get(item.indexed.surface.commandId);
+      const commandId = item.indexed.surface.commandId;
+      const [decode] = commands.get(commandId);
+      if (commandId === 36) {
+        assert.throws(() => decode([...bytes, boundSessionPayloadFrame], context), undefined, label);
+        assert.throws(() => decodeStatefulHeader(bytes[0]), undefined, `${label}:production`);
+        continue;
+      }
       assert.throws(() => decode(bytes, context), undefined, label);
-      const [oracleDecode] = commandOracles.get(item.indexed.surface.commandId);
+      const [oracleDecode] = commandOracles.get(commandId);
       assert.throws(() => oracleDecode(bytes), undefined, `${label}:oracle`);
       continue;
     }
@@ -672,6 +737,25 @@ function checkV2Protobuf(entry) {
         ...validation
       });
       if ('rule' in result) throw new ServiceWireValidationError(result);
+      if (result.attachment !== undefined) {
+        assert.deepEqual(
+          encodeServiceWireMessage('JoinRelocationSavedWorkPayload', result.attachment),
+          payload
+        );
+        const record = value.savedWork.record;
+        const { operation, ...missingOperation } = record.body.joinRelocationSavedWork;
+        assert.ok(operation);
+        assert.deepEqual(validateRelocationRecordPayload({
+          ...value,
+          savedWork: {
+            ...value.savedWork,
+            record: { ...record, body: { joinRelocationSavedWork: missingOperation } }
+          }
+        }, payload, relocationAttachmentParsers, validation), {
+          rule: 'required',
+          field: 'savedWork.record.body.joinRelocationSavedWork.operation'
+        });
+      }
     } else {
       validateServiceWireMessage(entry.message, value, validation);
     }
@@ -712,11 +796,11 @@ function checkV2Durable(entry) {
 
 function checkV2RelocationStream(entry) {
   const bytes = Buffer.from(entry.streamHex, 'hex');
-  const read = (chunks) => {
+  const read = (chunks, expectedCrc32c = entry.expectedCrc32c ?? entry.streamCrc32c) => {
     const records = [];
     const stream = createRelocationStreamValidator({
       declaredBytes: entry.declaredBytes ?? entry.streamLength,
-      expectedCrc32c: entry.expectedCrc32c ?? entry.streamCrc32c,
+      expectedCrc32c,
       parseHeader: (head) => parseServiceWireMessage('RelocationRecordHeader', head),
       attachmentParsers: relocationAttachmentParsers,
       validation: { serializedSize: serviceWireEncodedSize },
@@ -732,8 +816,21 @@ function checkV2RelocationStream(entry) {
   assert.equal(error?.rule, entry.rule);
   if (entry.rule === undefined) {
     assert.equal(records.length, entry.records);
-    assert.deepEqual(read(Array.from(bytes.keys(), (index) => bytes.subarray(index, index + 1))), {
-      error: null,
+    const rebuilt = records.flatMap(({ header, payload }) => {
+      const head = encodeServiceWireMessage('RelocationRecordHeader', header);
+      return [Writer.create().uint32(head.length).finish(), head, payload];
+    });
+    assert.deepEqual(Buffer.concat(rebuilt), bytes);
+    const expected = { error: null, records };
+    assert.deepEqual(
+      read(Array.from(bytes.keys(), (index) => bytes.subarray(index, index + 1))),
+      expected
+    );
+    for (let split = 0; split <= bytes.length; split += 1) {
+      assert.deepEqual(read([bytes.subarray(0, split), bytes.subarray(split)]), expected);
+    }
+    assert.deepEqual(read([bytes], (entry.streamCrc32c ^ 1) >>> 0), {
+      error: { rule: 'relocation-stream-crc32c', field: 'crc32c' },
       records
     });
   }
