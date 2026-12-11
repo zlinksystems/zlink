@@ -136,6 +136,24 @@ bool zlink::pipe_t::read (msg_t *msg_)
     return read_internal<false> (msg_, NULL, NULL, NULL, NULL);
 }
 
+bool zlink::pipe_t::read_for_transport (msg_t *msg_, transport_read_t &read_)
+{
+    zlink_assert (!read_._pipe);
+    return read_internal<false, false, true> (
+      msg_, NULL, NULL, NULL, NULL, &read_);
+}
+
+void zlink::pipe_t::transport_read_t::complete (const msg_t *msg_)
+{
+    if (_pipe) {
+        pipe_t *const pipe = _pipe;
+        _pipe = NULL;
+        pipe->release_inbound_frame (msg_, _batch_exhausted);
+        pipe->release_inbound_read_ref ();
+        pipe->release_lifetime_ref ();
+    }
+}
+
 bool zlink::pipe_t::read_for_route_discard (msg_t *msg_)
 {
     return read_internal<false, true> (msg_, NULL, NULL, NULL, NULL);
@@ -193,12 +211,13 @@ bool invoke_pipe_record_admission (const zlink::msg_t &msg_, void *userdata_)
 
 }
 
-template <bool WithAdmission, bool DeferControl>
+template <bool WithAdmission, bool DeferControl, bool DeferCredit>
 bool zlink::pipe_t::read_internal (msg_t *msg_,
                                    read_admission_fn *admission_,
                                    void *userdata_,
                                    bool *admission_failed_out_,
-                                   bool *admission_consumed_out_)
+                                   bool *admission_consumed_out_,
+                                   transport_read_t *read_)
 {
     const lifecycle_state_t state = _state.load (std::memory_order_acquire);
     if (unlikely (state != active && state != waiting_for_delimiter))
@@ -284,15 +303,30 @@ bool zlink::pipe_t::read_internal (msg_t *msg_,
         return false;
     }
 
+    if constexpr (DeferCredit) {
+        // STREAM writes one complete part per routed send.
+        zlink_assert ((msg_->flags () & msg_t::more) == 0);
+        const bool retained_pipe = retain_lifetime_ref ();
+        const bool retained_queue = retain_inbound_read_ref ();
+        zlink_assert (retained_pipe && retained_queue);
+        read_->_pipe = this;
+        read_->_batch_exhausted = prefetched_batch_exhausted;
+    } else {
+        release_inbound_frame (msg_, prefetched_batch_exhausted);
+    }
+    return true;
+}
+
+inline void zlink::pipe_t::release_inbound_frame (
+  const msg_t *msg_, bool batch_exhausted_)
+{
     if (_registry_accounting) {
         const uint64_t frame_bytes = frame_accounted_bytes (msg_);
         const uint64_t counted_messages = counted_pending_message_ref (*msg_);
         get_ctx ()->_physical_queue_registry.release_committed_frame (
           _in_physical_queue, frame_bytes, counted_messages);
     }
-    account_inbound_frame (msg_, prefetched_batch_exhausted);
-
-    return true;
+    account_inbound_frame (msg_, batch_exhausted_);
 }
 
 int zlink::pipe_t::reserve_inbound_decoder_frame (

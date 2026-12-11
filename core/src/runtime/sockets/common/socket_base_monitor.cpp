@@ -437,10 +437,11 @@ void zlink::socket_base_t::event_accepted (const endpoint_uri_pair_t &endpoint_u
 void zlink::socket_base_t::process_quic_disconnected (pipe_t *pipe_, uint64_t reason_)
 {
     const uint32_t rid = pipe_->get_server_socket_routing_id ();
-    if (rid != 0) {
+    const auto &endpoint = pipe_->get_endpoint_pair ();
+    if (rid != 0 && pipe_->try_claim_transport_disconnected_event (endpoint.connection_id)) {
         unsigned char bytes[sizeof rid];
         put_uint32 (bytes, rid);
-        event_disconnected (pipe_->get_endpoint_pair (), reason_, bytes, sizeof bytes);
+        event_disconnected (endpoint, reason_, bytes, sizeof bytes);
     }
     pipe_->release_lifetime_ref ();
 }

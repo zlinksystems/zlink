@@ -65,6 +65,7 @@ struct command_t
         struct
         {
             void *subject;
+            void *data;
             uint32_t status;
             unsigned char event;
         } quic_callback;

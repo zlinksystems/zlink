@@ -22,9 +22,6 @@ class zmp_decoder_t;
 
 class session_base_t : public own_t, public io_object_t, public i_pipe_events
 {
-#ifdef ZLINK_WITH_QUIC_SERVER
-    friend class quic_listener_t;
-#endif
 #ifdef ZLINK_BUILD_TESTS
     friend class session_termination_test_access_t;
 #endif
@@ -38,6 +35,7 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
 
     //  To be used once only, when creating the session.
     void attach_pipe (zlink::pipe_t *pipe_);
+    pipe_t *process_attach (zlink::i_engine *engine_) ZLINK_FINAL;
 
     //  Following functions are the interface exposed towards the engine.
     void flush ();
@@ -70,6 +68,9 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     //  The caller is responsible for freeing the message when no
     //  longer used.
     virtual int pull_msg (msg_t *msg_);
+#ifdef ZLINK_WITH_QUIC_SERVER
+    int pull_msg_for_transport (msg_t *msg_, pipe_t::transport_read_t &read_);
+#endif
 
     // Termination is draining output after a term request or pipe detachment.
     bool is_termination_drain_pending () const
@@ -116,6 +117,8 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
                                       unsigned char msg_flags_,
                                       void **reservation_out_);
     static void release_decoder_frame (void *subject_, void *reservation_);
+    template <bool DeferCredit>
+    int pull_msg_internal (msg_t *msg_, pipe_t::transport_read_t *read_);
     int push_msg_internal (msg_t *msg_, void **reservation_);
     void start_connecting (bool wait_);
 
@@ -128,7 +131,6 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
 
     //  Handlers for incoming commands.
     void process_plug () ZLINK_FINAL;
-    void process_attach (zlink::i_engine *engine_) ZLINK_FINAL;
     void process_term (int linger_) ZLINK_FINAL;
     void process_conn_failed () ZLINK_OVERRIDE;
     void process_transport_pair_owner_decision (
