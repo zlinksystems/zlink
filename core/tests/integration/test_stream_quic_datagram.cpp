@@ -139,11 +139,11 @@ void test_datagram_peer_limit ()
 void test_datagram_initial_path_limit ()
 {
     const auto rid = start (0, 0, false);
-    size_t max_body = 0;
+    uint32_t max_body = 0;
     size_t size = sizeof max_body;
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_stream_option (
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_get_stream_option (
       server, ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY, &max_body, &size));
-    TEST_ASSERT_EQUAL_UINT64 (890, max_body);
+    TEST_ASSERT_EQUAL_UINT32 (890, max_body);
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT,
                            submit (rid, bytes_t (max_body + 1, 0xA5)));
     TEST_ASSERT_EQUAL_INT (EMSGSIZE, zlink_errno ());
