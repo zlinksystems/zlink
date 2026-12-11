@@ -217,8 +217,7 @@ for (const backend of ['provider', 'in-memory']) {
         repository,
         'occupant-' + index,
         golden.standaloneActorCommit.input.stableType,
-        targetAllocation,
-        Buffer.from('ready')
+        targetAllocation
       );
     }
     await assertCommitDeclined(fixture, await fixture.prepareAttempt());

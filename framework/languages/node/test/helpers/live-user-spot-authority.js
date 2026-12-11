@@ -76,7 +76,16 @@ async function liveUserSpotAuthority(store, meshName, spotId, objectGeneration) 
       },
       target,
       capacity: { actors: 0, spots: 1 },
-      creatingPayload: Buffer.from([1])
+      creatingPayload: encodeServiceUserSpotAuthorityPayload({
+        state: 'creating',
+        stableType: 'game',
+        spotId,
+        ownerId,
+        ownerLeaseGeneration: owner.token.leaseGeneration,
+        ownerMeshName: meshName,
+        ownerNodeRid: nodeRid,
+        ownerNodeGeneration: 1n
+      })
     });
     assert.equal(reserved.kind, 'reserved');
     assert.equal(reserved.creating.objectGeneration, generation);

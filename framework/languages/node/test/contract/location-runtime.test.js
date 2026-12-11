@@ -1,6 +1,10 @@
 const { goldenPath } = require('../../scripts/wire-paths');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const { liveUserSpotAuthority } = require('../helpers/live-user-spot-authority');
+const { actorAuthorityPayload } = require('./helpers/location-aggregate-fixture');
+const {
+  encodeServiceUserSpotAuthorityPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 const { ownerLeaseClaimMutation } = require('./helpers/owner-lease-claim-mutation');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -118,43 +122,28 @@ test('store record golden fixture: key derivation and value byte vectors decode 
   }
 });
 
-// 21-location-runtime.md#2.4: pendingCreation.requestContentReference is
-// `inline-v1:{base64url}` and no other form is recognized; the node that runs
-// the creation verifies the decoded bytes against the same record's
-// requestEncodedSize and requestSha256. This drives the production codec with
-// the fixture's accepted and rejected vectors, so node demonstrates rejection
-// as well as acceptance.
-test('store record golden fixture: creation content references accept and reject as pinned', () => {
+test('inline creation content verifies form and SHA-256 using v2 golden bytes', () => {
   const fixture = JSON.parse(
-    fs.readFileSync(
-      goldenPath('store-record-v1.json'),
-      'utf8'
-    )
+    fs.readFileSync(goldenPath('creation-operation-terminal-v2.json'), 'utf8')
   );
   const codec = require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator');
-  const creation = fixture.creationContentReference;
-
-  assert.ok(creation.accepted.length > 0);
-  for (const item of creation.accepted) {
-    const expected = Buffer.from(item.payloadHex, 'hex');
-    const payload = codec.decodeLocationCreationContent(
-      item.reference,
-      Buffer.from(item.requestSha256, 'hex'),
-      BigInt(item.requestEncodedSize)
-    );
-    assert.deepEqual(payload, expected, item.name);
-    assert.equal(codec.encodeLocationCreationContent(expected), item.reference, item.name);
-  }
-
-  assert.ok(creation.rejected.length > 0);
-  for (const item of creation.rejected) {
+  assert.ok(fixture.canonical.length > 0);
+  for (const item of fixture.canonical) {
+    const payload = Buffer.from(item.framesHex[0], 'hex');
+    const encoded = payload.toString('base64url');
+    const reference = `inline-v1:${encoded}`;
+    const sha256 = crypto.createHash('sha256').update(payload).digest();
+    const size = BigInt(payload.byteLength);
+    assert.equal(codec.encodeLocationCreationContent(payload), reference, item.name);
+    assert.deepEqual(codec.decodeLocationCreationContent(reference, sha256, size), payload, item.name);
     assert.throws(
-      () =>
-        codec.decodeLocationCreationContent(
-          item.reference,
-          Buffer.from(item.requestSha256, 'hex'),
-          BigInt(item.requestEncodedSize)
-        ),
+      () => codec.decodeLocationCreationContent(`inline-v1:a2ad96cf:${encoded}`, sha256, size),
+      /inline-v1 form/,
+      item.name
+    );
+    assert.throws(
+      () => codec.decodeLocationCreationContent(reference, Buffer.alloc(32, 0x22), size),
+      /SHA-256/,
       item.name
     );
   }
@@ -2949,29 +2938,14 @@ test('production repository persists owner lease and MeshNode records through on
   assert.equal(observed.items[0].entrySpotId, descriptor.entrySpotId);
   assert.equal(observed.items[0].leaseGeneration, claimed.token.leaseGeneration);
 
-  const reserved = await writer.reserve({
-    key: { kind: 'actor', globalId: 'canonical-actor' },
-    intent: {
-      stableType: 'Player',
-      requestContentReference: 'request:canonical-actor',
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 16n
-    },
-    target: {
-      meshName: 'play',
-      nodeRid: rid('node-a'),
-      nodeLifecycleGeneration: 1n,
-      owner: claimed.token
-    },
-    capacity: { actors: 1, spots: 0 },
-    creatingPayload: Buffer.from([0xde, 0xad, 0xbe, 0xef])
-  });
+  const request = authorityReserveRequest('canonical-actor', descriptor, claimed.token);
+  const reserved = await writer.reserve(request);
   assert.equal(reserved.kind, 'reserved');
   const canonical = await provider.read({ value: 'authority\0actor\0canonical-actor' });
   assert.equal(canonical.kind, 'found');
   const envelope = JSON.parse(Buffer.from(canonical.value.bytes).toString('utf8'));
   assert.equal(envelope.recordVersion, 1);
-  assert.equal(envelope.payload, '3q2+7w==');
+  assert.equal(envelope.payload, request.creatingPayload.toString('base64'));
   assert.equal(envelope.objectGeneration, '1');
   assert.equal(envelope.authorityOwnerGeneration, '1');
   const objectCounter = await provider.read({
@@ -3657,7 +3631,11 @@ test('production repository rejects legacy public records without recordVersion'
   });
   assert.equal(written.kind, 'applied');
   const repository = testLocationStoreRepository(provider);
-  await assert.rejects(repository.readAuthority(authorityKey), /unrecognized recordVersion/);
+  await assert.rejects(repository.readAuthority(authorityKey), (error) => {
+    assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.DataLost);
+    assert.match(error.cause.message, /unrecognized recordVersion/);
+    return true;
+  });
 });
 
 test('production owner sweep preserves descriptors without issuing delete writes', async () => {
@@ -4387,7 +4365,7 @@ test('creation Store calculations follow authority and owner qualification', asy
               target: request.target,
               completion: {
                 kind: 'created',
-                readyPayload: Buffer.from('ready'),
+                readyPayload: fixtureAuthorityPayload(request, 'ready'),
                 terminal: {
                   operation: {
                     sourceNodeRid: descriptor.rid,
@@ -4433,7 +4411,7 @@ test('creation Store calculations follow authority and owner qualification', asy
 });
 
 function authorityReserveRequest(globalId, descriptor, owner) {
-  return {
+  const request = {
     key: { kind: 'actor', globalId },
     intent: {
       stableType: 'Player',
@@ -4447,9 +4425,25 @@ function authorityReserveRequest(globalId, descriptor, owner) {
       nodeLifecycleGeneration: descriptor.lifecycleGeneration,
       owner
     },
-    capacity: { actors: 1, spots: 0 },
-    creatingPayload: Buffer.from(globalId)
+    capacity: { actors: 1, spots: 0 }
   };
+  return { ...request, creatingPayload: fixtureAuthorityPayload(request, 'creating') };
+}
+
+function fixtureAuthorityPayload(request, state) {
+  const { key, intent, target } = request;
+  return key.kind === 'actor'
+    ? actorAuthorityPayload(key.globalId, target, state, intent.stableType)
+    : encodeServiceUserSpotAuthorityPayload({
+        state,
+        stableType: intent.stableType,
+        spotId: key.globalId,
+        ownerId: target.owner.ownerId,
+        ownerLeaseGeneration: target.owner.leaseGeneration,
+        ownerMeshName: target.meshName,
+        ownerNodeRid: target.nodeRid,
+        ownerNodeGeneration: target.nodeLifecycleGeneration
+      });
 }
 
 function rid(value) {
@@ -4567,6 +4561,7 @@ async function creationDescriptorFixture(objectKind = 'actor') {
   };
 
   request.key.kind = objectKind;
+  request.creatingPayload = fixtureAuthorityPayload(request, 'creating');
   if (objectKind === 'user_spot')
     request.capacity = {
       actors: 0,
@@ -4620,7 +4615,7 @@ async function applyCreationTransition(fixture, transition) {
       : transition === 'Commit'
         ? await fixture.repository.commit({
             ...fixture.transition,
-            readyPayload: Buffer.from('ready')
+            readyPayload: fixtureAuthorityPayload(fixture.request, 'ready')
           })
         : await fixture.repository.abort(fixture.transition);
   assert.equal(
@@ -4708,7 +4703,7 @@ test('previousLifecycleCommitIsRejected', async () => {
   const fixture = await creationDescriptorFixture();
   fixture.beforeWrite(() => fixture.republish({ lifecycleGeneration: '2' }));
   assert.equal(
-    (await fixture.repository.commit({ ...fixture.transition, readyPayload: Buffer.from('ready') }))
+    (await fixture.repository.commit({ ...fixture.transition, readyPayload: fixtureAuthorityPayload(fixture.request, 'ready') }))
       .kind,
     'stale'
   );

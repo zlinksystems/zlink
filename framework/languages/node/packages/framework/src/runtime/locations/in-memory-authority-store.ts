@@ -75,11 +75,13 @@ import {
 import { decodeServiceReadySpotAuthority } from '../foundation/service-authority-payload-codec';
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
 import { projectRelocationAuthorityPayload } from './authority-payload-projection';
+import { RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
 import { ZLinkSpotKind } from '../../contracts';
 
 const MAX_GENERATION = 0x7fff_ffff_ffff_ffffn;
 
-const CREATION_TERMINAL_RETENTION_MS = 5 * 60 * 1000;
+const [, , , CREATION_TERMINAL_RETENTION_MS] =
+  RUNTIME_RULES['actor-create-terminal-operation-integrity'];
 const MAX_U64 = UINT64_MAX;
 const relocationAuthorityCodec = new ServiceRelocationAuthorityPayloadCodec();
 

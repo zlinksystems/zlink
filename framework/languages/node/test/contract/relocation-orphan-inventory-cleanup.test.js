@@ -150,7 +150,7 @@ for (const backend of ['InMemory', 'provider repository']) {
       await createReadyUserSpot(store, spotId, source);
       const actorId = 'bound-player';
       const actorAuthority = hostCase
-        ? await createReadyActor(store, actorId, actorType, source, Buffer.from('ready'))
+        ? await createReadyActor(store, actorId, actorType, source)
         : undefined;
       const events = [];
       const sessionRoutes = new ZLinkStreamBindingRuntime().routes;
