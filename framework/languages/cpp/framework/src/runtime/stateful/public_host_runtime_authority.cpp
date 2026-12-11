@@ -543,19 +543,18 @@ task_t<bool> public_host_runtime_t::activate_instance_spot_remote (
     co_return co_await _transport->request_instance_spot_activation (
       target_node.to_bytes (), std::move (request), std::move (metadata),
       std::move (application_payload), timeout,
-      [completion = std::move (completion), capture = capture_flow ()] (
+      foundation::completion_sink_t::with_reply (
+      [completion = std::move (completion)] (
         foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto packed = std::move (completion_payload.value ());
+        foundation::completion_payload_t reply_payload) mutable {
+          auto packed = std::move (reply_payload.frame.value ());
           protocol::reply_header_t reply{};
           std::optional<protocol::application_payload_t> application_reply;
           if (terminal == foundation::operation_terminal_t::completed) {
               try {
-                  const auto parts =
-                    protocol::unpack_infrastructure_reply (protocol::message_bytes (packed));
-                  reply = protocol::decode_reply_header (parts.front ());
-                  if (parts.size () == 2)
-                      application_reply = protocol::decode_application_payload (parts[1], capture);
+                  reply = protocol::decode_reply_header (protocol::message_bytes (packed));
+                  if (reply_payload.application)
+                      application_reply = std::move (*reply_payload.application);
               }
               catch (const protocol::service_wire_error_t &) {
                   //  Spec 32-framework-error-model:91-92 — a reply that can't
@@ -571,7 +570,7 @@ task_t<bool> public_host_runtime_t::activate_instance_spot_remote (
               }
           }
           completion (terminal, reply, std::move (application_reply));
-      });
+      }));
 }
 
 task_t<bool> public_host_runtime_t::send_instance_spot_activation_remote (
@@ -595,26 +594,25 @@ public_host_runtime_t::create_user_spot_remote (const zlink::routing_id_t &targe
         throw std::invalid_argument ("User Spot create completion is required");
     co_return co_await _transport->request_user_spot_create (
       target_node.to_bytes (), std::move (request), timeout,
-      [completion = std::move (completion), capture = capture_flow ()] (
+      foundation::completion_sink_t::with_reply (
+      [completion = std::move (completion)] (
         foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          if (!completion_payload) {
+        foundation::completion_payload_t reply_payload) mutable {
+          if (!reply_payload.frame) {
               completion (terminal,
                           detail::propagate_failure<protocol::user_spot_create_reply_t> (
-                            completion_payload, "User Spot creation failed"),
+                            reply_payload.frame, "User Spot creation failed"),
                           std::nullopt);
               return;
           }
-          auto packed = std::move (completion_payload.value ());
+          auto packed = std::move (reply_payload.frame.value ());
           protocol::user_spot_create_reply_t reply{};
           std::optional<protocol::application_payload_t> application_reply;
           if (terminal == foundation::operation_terminal_t::completed) {
               try {
-                  const auto parts =
-                    protocol::unpack_infrastructure_reply (protocol::message_bytes (packed));
-                  reply = protocol::decode_user_spot_create_reply (parts.front ());
-                  if (parts.size () == 2)
-                      application_reply = protocol::decode_application_payload (parts[1], capture);
+                  reply = protocol::decode_user_spot_create_reply (protocol::message_bytes (packed));
+                  if (reply_payload.application)
+                      application_reply = std::move (*reply_payload.application);
               }
               catch (const protocol::service_wire_error_t &) {
                   //  Spec 32-framework-error-model:91-92 — a reply that can't
@@ -633,7 +631,7 @@ public_host_runtime_t::create_user_spot_remote (const zlink::routing_id_t &targe
           completion (terminal,
                       result_t<protocol::user_spot_create_reply_t>::success (std::move (reply)),
                       std::move (application_reply));
-      });
+      }));
 }
 
 task_t<bool>
@@ -678,19 +676,18 @@ public_host_runtime_t::create_actor_remote (zlink::routing_id_t target_node,
     }
     co_return co_await _transport->request_actor_create (
       target_node.to_bytes (), std::move (request), timeout,
-      [completion = std::move (completion), capture = capture_flow ()] (
+      foundation::completion_sink_t::with_reply (
+      [completion = std::move (completion)] (
         foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto packed = std::move (completion_payload.value ());
+        foundation::completion_payload_t reply_payload) mutable {
+          auto packed = std::move (reply_payload.frame.value ());
           protocol::actor_create_reply_t reply;
           std::optional<protocol::application_payload_t> application_reply;
           if (terminal == foundation::operation_terminal_t::completed) {
               try {
-                  const auto parts =
-                    protocol::unpack_infrastructure_reply (protocol::message_bytes (packed));
-                  reply = protocol::decode_actor_create_reply (parts.front ());
-                  if (parts.size () == 2)
-                      application_reply = protocol::decode_application_payload (parts[1], capture);
+                  reply = protocol::decode_actor_create_reply (protocol::message_bytes (packed));
+                  if (reply_payload.application)
+                      application_reply = std::move (*reply_payload.application);
               }
               catch (const protocol::service_wire_error_t &) {
                   //  Spec 32-framework-error-model:91-92 — a reply that can't
@@ -706,7 +703,7 @@ public_host_runtime_t::create_actor_remote (zlink::routing_id_t target_node,
               }
           }
           completion (terminal, std::move (reply), std::move (application_reply));
-      });
+      }));
 }
 
 task_t<bool>
@@ -726,12 +723,7 @@ public_host_runtime_t::close_user_spot_remote (const zlink::routing_id_t &target
           protocol::user_spot_close_reply_t reply;
           if (terminal == foundation::operation_terminal_t::completed) {
               try {
-                  const auto parts =
-                    protocol::unpack_infrastructure_reply (protocol::message_bytes (packed));
-                  if (parts.size () != 1)
-                      throw protocol::service_wire_error_t (
-                        "User Spot close reply carries a payload");
-                  reply = protocol::decode_user_spot_close_reply (parts.front ());
+                  reply = protocol::decode_user_spot_close_reply (protocol::message_bytes (packed));
               }
               catch (const protocol::service_wire_error_t &) {
                   //  Spec 32-framework-error-model:91-92 — a reply that can't

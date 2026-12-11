@@ -595,12 +595,14 @@ void verify_raw_spot_and_actor_routing ()
               .request_to_actor (
                 target_descriptor.node_routing_id, std::nullopt, actor_fence,
                 {"ActorPacket", "application/json", bytes ("request")}, 2s,
-                [&promise] (foundation::operation_terminal_t terminal,
-                            ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-                    auto native_payload = std::move (completion_payload.value ());
-                    auto payload = native_payload.to_bytes ();
-                    promise.set_value ({terminal, std::move (payload)});
-                },
+                foundation::completion_sink_t::with_reply (
+                  [&promise] (foundation::operation_terminal_t terminal,
+                               foundation::completion_payload_t completion_payload) {
+                      auto payload = completion_payload.application
+                        ? completion_payload.application->payload_bytes ()
+                        : completion_payload.frame.value ().to_bytes ();
+                      promise.set_value ({terminal, std::move (payload)});
+                  }),
                 protocol::wire_operation_id_t{77, 88})
               .result ()
               .value ());
@@ -650,7 +652,7 @@ void verify_raw_spot_and_actor_routing ()
     assert (future.wait_for (0ms) == std::future_status::ready);
     const auto result = future.get ();
     assert (result.first == foundation::operation_terminal_t::completed);
-    assert (protocol::decode_application_payload (result.second).payload_bytes ()
+    assert (result.second
             == bytes ("reply"));
 
     // A bound-session actorRequest journals the frozen source with the
@@ -667,12 +669,14 @@ void verify_raw_spot_and_actor_routing ()
         .request_to_actor (
           target_descriptor.node_routing_id, std::nullopt, actor_fence,
           {"ActorPacket", "application/json", bytes ("bound")}, 2s,
-          [&bound_promise] (foundation::operation_terminal_t terminal,
-                            ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-              auto native_payload = std::move (completion_payload.value ());
-              auto payload = native_payload.to_bytes ();
-              bound_promise.set_value ({terminal, std::move (payload)});
-          },
+          foundation::completion_sink_t::with_reply (
+                  [&bound_promise] (foundation::operation_terminal_t terminal,
+                               foundation::completion_payload_t completion_payload) {
+                      auto payload = completion_payload.application
+                        ? completion_payload.application->payload_bytes ()
+                        : completion_payload.frame.value ().to_bytes ();
+                      bound_promise.set_value ({terminal, std::move (payload)});
+                  }),
           bound_operation, bound_session_tail, 91)
         .result ()
         .value ());
@@ -736,7 +740,7 @@ void verify_raw_spot_and_actor_routing ()
     assert (bound_future.wait_for (0ms) == std::future_status::ready);
     const auto bound_result = bound_future.get ();
     assert (bound_result.first == foundation::operation_terminal_t::completed);
-    assert (protocol::decode_application_payload (bound_result.second).payload_bytes ()
+    assert (bound_result.second
             == bytes ("bound-reply"));
 
     // A bound-session-routed actorRequest that is missing its exact fence
@@ -837,14 +841,15 @@ void verify_raw_spot_and_actor_routing ()
       source
         .request_to_actor (target_descriptor.node_routing_id, std::nullopt, stale_fence,
                            {"ActorPacket", "application/json", bytes ("stale")}, 2s,
-                           [&stale_promise, &stale_terminal_count] (
-                             foundation::operation_terminal_t terminal,
-                             ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-                               auto native_payload = std::move (completion_payload.value ());
-                               auto payload = native_payload.to_bytes ();
-                               ++stale_terminal_count;
-                               stale_promise.set_value ({terminal, std::move (payload)});
-                           })
+                           foundation::completion_sink_t::with_reply (
+                  [&stale_promise, &stale_terminal_count] (foundation::operation_terminal_t terminal,
+                               foundation::completion_payload_t completion_payload) {
+                      auto payload = completion_payload.application
+                        ? completion_payload.application->payload_bytes ()
+                        : completion_payload.frame.value ().to_bytes ();
+                    ++stale_terminal_count;
+                      stale_promise.set_value ({terminal, std::move (payload)});
+                  }))
         .result ()
         .value ());
     actor_pump = mesh::raw_mesh_pump_result_t::no_data;
@@ -887,7 +892,7 @@ void verify_raw_spot_and_actor_routing ()
     assert (stale_future.wait_for (0ms) == std::future_status::ready);
     const auto recreated_result = stale_future.get ();
     assert (recreated_result.first == foundation::operation_terminal_t::completed);
-    assert (protocol::decode_application_payload (recreated_result.second).payload_bytes ()
+    assert (recreated_result.second
             == bytes ("recreated"));
     assert (stale_terminal_count == 1);
     source.close ();

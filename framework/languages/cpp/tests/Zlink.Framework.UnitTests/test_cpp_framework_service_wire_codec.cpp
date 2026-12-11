@@ -2430,6 +2430,31 @@ int main (int argc, char **argv)
         require_frozen_rejection (fixture::frame_saved_turn (invalid, frozen_payload));
     }
 
+    {
+        const std::vector<std::uint8_t> bytes (4096, 0x46);
+        auto body = zlink::message_t::from (bytes);
+        const auto *address = body.data ();
+        auto application = protocol::application_payload_t::from_service_frame (
+          "Probe", "application/octet-stream", std::move (body));
+        const protocol::actor_create_reply_t creation{
+          {11, 0, 0}, protocol::actor_create_result_t::created, {1}, "actor", 2};
+        const auto encoded = protocol::encode_service_infrastructure_reply (creation, &application);
+        auto reply = protocol::complete_service_infrastructure_reply (
+          protocol::command::actorCreate, 11,
+          {zlink::message_t::from (encoded.front ()), application.service_frame ()->copy ()},
+          creation.node_routing_id);
+        const auto decoded = protocol::decode_actor_create_reply (protocol::message_bytes (reply.head));
+        assert (decoded.header.correlation == creation.header.correlation);
+        assert (decoded.header.terminal_result == creation.header.terminal_result);
+        assert (decoded.result == creation.result);
+        assert (decoded.node_routing_id == creation.node_routing_id);
+        assert (decoded.actor_id == creation.actor_id);
+        assert (decoded.object_generation == creation.object_generation);
+        assert (reply.application && reply.application->service_frame ());
+        assert (reply.application->service_frame ()->data () == address);
+        assert (*reply.application == application);
+    }
+
     constexpr std::uint64_t probe_id = 0x0102030405060708ULL;
     const auto probe = protocol::encode_liveness (protocol::command::livenessProbe, probe_id);
     const auto decoded_probe = protocol::decode_liveness (probe);
