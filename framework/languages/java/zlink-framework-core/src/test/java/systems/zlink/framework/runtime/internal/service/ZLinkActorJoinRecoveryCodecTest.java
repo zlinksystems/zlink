@@ -64,8 +64,7 @@ final class ZLinkActorJoinRecoveryCodecTest {
     void typedApplicationReplyPreservesProfileThroughRecovery() {
         var recovery =
                 recovery(
-                        systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                .FRAMEWORK_MULTIPART_CONTENT_TYPE,
+                        "application/x-zlink-multipart",
                         "[]".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var decoded =
                 decode(ZLinkActorJoinRecoveryCodec.encodeSavedWork(recovery));

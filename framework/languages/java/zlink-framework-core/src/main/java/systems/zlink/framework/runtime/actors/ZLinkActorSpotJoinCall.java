@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.actors;
 
-import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
-
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
@@ -30,6 +28,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSu
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
+import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
@@ -53,7 +52,6 @@ import java.util.function.Function;
 
 final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
     private static final String CANONICAL_ACTOR_JOIN_PACKET_NAME = "ZLinkFrameworkActorJoinRequest";
-    private static final String CANONICAL_ACTOR_JOIN_CONTENT_TYPE = ZLinkFrameworkJsonProfile.CONTENT_TYPE;
     private final ZLinkActorRuntime.DefaultActorContext context;
     private final String spotId;
     private final Message request;
@@ -794,7 +792,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                 target.ownerLeaseGeneration(),
                 entry,
                 CANONICAL_ACTOR_JOIN_PACKET_NAME,
-                CANONICAL_ACTOR_JOIN_CONTENT_TYPE,
+                ZLinkFrameworkJsonProfile.CONTENT_TYPE,
                 payload);
     }
 
@@ -836,7 +834,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                         rawReply,
                         deferredActiveTurnSeal,
                         Math.max(0L, advertisedReceiveChunkLimitBytes),
-                        CANONICAL_ACTOR_JOIN_CONTENT_TYPE,
+                        ZLinkFrameworkJsonProfile.CONTENT_TYPE,
                         request.toByteArray(),
                         replyContentType,
                         deferred.get());
