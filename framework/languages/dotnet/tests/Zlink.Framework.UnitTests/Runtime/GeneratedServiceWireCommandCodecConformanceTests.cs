@@ -642,7 +642,9 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             var commandId = surface.GetProperty("commandId").GetInt32();
             var frames = Frames(fixture, vector);
             Assert.Equal(frames, GeneratedCommandRoundTrip(commandId, frames));
-            if (commandId != 36)
+            // The wire module supplies no pilot codec for this command. The golden vector
+            // and the byte-exact Actor-owner head test cover it.
+            if (commandId != (int)ServiceWireConstants.Command.BoundSessionSend)
                 Assert.Equal(frames, PilotCommandRoundTrip(commandId, frames));
             return;
         }
