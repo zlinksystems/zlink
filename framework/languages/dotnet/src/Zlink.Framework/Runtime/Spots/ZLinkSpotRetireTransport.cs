@@ -3059,13 +3059,12 @@ internal sealed record TargetStage(
                     $"Command {(byte)ServiceWireConstants.Command.RelocationData} arrived after target cutover."
                 );
             // The verified batch receives its accepted sequences at cutover.
-            held.Add(
-                ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
-                    order: 0,
-                    data.FrozenRecord.Encoded.ToArray(),
-                    data.Object
-                )
+            var job = ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
+                order: 0,
+                data.FrozenRecord.EncodeReplay(),
+                data.Object
             );
+            held.Add(job with { Payload = data.FrozenRecord.Encoded });
         });
 
     private AbortCleanupPreparation PrepareAbortCleanup()

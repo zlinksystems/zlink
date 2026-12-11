@@ -2237,9 +2237,16 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         return peer;
     }
 
-    private async ValueTask SendCanonicalRelocationRecordAsync(
+    private ValueTask SendCanonicalRelocationRecordAsync(
         Peer expectedPeer,
         byte[] encoded,
+        CancellationToken cancellationToken
+    ) =>
+        SendCanonicalRelocationRecordAsync(expectedPeer, [encoded], cancellationToken);
+
+    private async ValueTask SendCanonicalRelocationRecordAsync(
+        Peer expectedPeer,
+        IReadOnlyList<ReadOnlyMemory<byte>> wire,
         CancellationToken cancellationToken
     )
     {
@@ -2254,7 +2261,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (!ReferenceEquals(current, expectedPeer) || !expectedPeer.Admitted)
             throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected);
 
-        await SendRoutedAsync(expectedPeer.PhysicalRoutingId, [encoded], cancellationToken)
+        await SendRoutedAsync(expectedPeer.PhysicalRoutingId, wire, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -7008,10 +7015,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (!HasLegacyServiceMagic(head))
         {
             if (head.Length > MaxInfrastructureControlBytes
-                || !ZLinkServiceWireCodec.TryDecodeServiceRecord(head, parts.Count, out var wire, out _))
+                || !ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    head, parts.Count, out var wire, out _,
+                    parts.Count == 2 ? parts[1].Size : null
+                ))
                 return false;
             command = (ServiceWireConstants.Command)wire.CommandCase;
             return wire.RelocationPrepare is not null
+                || wire.RelocationData is not null
+                || wire.RelocationCutover is not null
                 || ZLinkServiceWireCodec.TryProjectRouteAdmission(wire, out _);
         }
         return parts.Count <= MaxInfrastructureControlParts
@@ -7049,9 +7061,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 or ServiceWireConstants.Command.RelocationReady
                 or ServiceWireConstants.Command.RelocationFailed
                 or ServiceWireConstants.Command.ReplyRelay
-                or ServiceWireConstants.Command.RelocationData
                 or ServiceWireConstants.Command.RelocationState
-                or ServiceWireConstants.Command.RelocationCutover
                 or ServiceWireConstants.Command.ReplyRelayAck
                 or ServiceWireConstants.Command.MessageFollow
                 or ServiceWireConstants.Command.BoundSessionReplaced
@@ -7128,11 +7138,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         command
             is ServiceWireConstants.Command.Reply
                 or ServiceWireConstants.Command.ReplyRelay
-                // RelocationData carries a frozen application payload and uses
-                // the structural envelope limit rather than the small
-                // infrastructure-control limit. RelocationState carries a direct
-                // transfer payload chunk with the same envelope-scale bound.
-                or ServiceWireConstants.Command.RelocationData
+                // RelocationState carries a direct transfer chunk.
                 or ServiceWireConstants.Command.RelocationState;
 
     private static bool IsInfrastructureControlFrameShape(
@@ -7195,6 +7201,31 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         if (wire is not null)
         {
+            if (wire.RelocationData is { } data)
+            {
+                if (replyToken is not null)
+                    return false;
+                ProcessRelocationData(
+                    sourceRid,
+                    sourceGeneration,
+                    ZLinkServiceWireCodec.ProjectRelocationData(
+                        data,
+                        parts.Count == 2 ? (ReadOnlyMemory<byte>)parts[1].AsReadOnlySpan().ToArray() : null
+                    )
+                );
+                return true;
+            }
+            if (wire.RelocationCutover is { } cutover)
+            {
+                if (replyToken is not null)
+                    return false;
+                ProcessRelocationCutover(
+                    sourceRid,
+                    sourceGeneration,
+                    ZLinkServiceWireCodec.ProjectRelocationCutover(cutover)
+                );
+                return true;
+            }
             if (!ZLinkServiceWireCodec.TryProjectRouteAdmission(wire, out var admission))
                 return false;
             var command = (ServiceWireConstants.Command)wire.CommandCase;
@@ -7415,16 +7446,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"canonical_ready_decode_skipped source={sourceRid} error={relocationReadyError}"
             );
-        if (ZLinkServiceWireCodec.TryDecodeRelocationData(head, out var relocationData, out _))
-        {
-            if (parts.Count != 1)
-            {
-                Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
-                return true;
-            }
-            ProcessRelocationData(sourceRid, sourceGeneration, relocationData);
-            return true;
-        }
         if (ZLinkServiceWireCodec.TryDecodeRelocationState(head, out var relocationState, out _))
         {
             if (parts.Count != 1)
@@ -7433,13 +7454,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 return true;
             }
             ProcessRelocationState(sourceRid, sourceGeneration, relocationState);
-            return true;
-        }
-        if (
-            ZLinkServiceWireCodec.TryDecodeRelocationCutover(head, out var relocationCutover, out _)
-        )
-        {
-            ProcessRelocationCutover(sourceRid, sourceGeneration, relocationCutover);
             return true;
         }
         if (
@@ -8738,7 +8752,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (
             target is null
             || peer is null
-            || data.SenderRole != 1
             || data.Coordinator.NodeRid != sourceNodeRid
             || data.Coordinator.NodeGeneration != sourceGeneration
         )
@@ -8838,7 +8851,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var target = RunState(() => _canonicalRelocationTarget);
         if (
             target is null
-            || cutover.SenderRole != 1
             || cutover.Coordinator.NodeRid != sourceNodeRid
             || cutover.Coordinator.NodeGeneration != sourceGeneration
         )

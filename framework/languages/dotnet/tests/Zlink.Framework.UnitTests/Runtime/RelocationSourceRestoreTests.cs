@@ -47,7 +47,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             coordinator,
             1,
             actor,
-            new(new byte[] { 1 })
+            new(new Zlink.Framework.Runtime.Protocol.ServiceWireV1.FrozenRecord(), null)
         );
         var cutover = new ZLinkServiceWireCodec.RelocationCutoverRecord(
             new(1, 2),

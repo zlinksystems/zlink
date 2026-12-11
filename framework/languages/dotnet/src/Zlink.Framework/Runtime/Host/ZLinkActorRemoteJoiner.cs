@@ -1106,21 +1106,17 @@ internal sealed class ZLinkActorRemoteJoiner(
                     .ToArray();
                 //  Spec 28 §4.4: the pre-boundary relay batch is encoded once so the
                 //  cutover boundary CRC covers exactly the relayed bytes.
-                var boundaryRecords = cutoverRecords
+                var boundaryData = cutoverRecords
                     .Skip(acceptedRecords.Length)
-                    .Select(accepted =>
-                        (ReadOnlyMemory<byte>)
-                            ZLinkCanonicalActorAcceptedJournal.Encode(accepted, actorRef)
-                    )
-                    .ToArray();
-                var boundaryData = boundaryRecords
-                    .Select(encodedRecord => new ZLinkServiceWireCodec.RelocationDataRecord(
+                    .Select(accepted => new ZLinkServiceWireCodec.RelocationDataRecord(
                         prepare.RelocationId,
                         prepare.TargetAttemptGeneration,
                         prepare.Coordinator,
                         1,
                         prepare.Object,
-                        new ZLinkServiceWireCodec.FrozenRecord(encodedRecord)
+                        new ZLinkServiceWireCodec.FrozenRecord(
+                            ZLinkCanonicalActorAcceptedJournal.Encode(accepted, actorRef)
+                        )
                     ))
                     .ToArray();
                 var cutover = new ZLinkServiceWireCodec.RelocationCutoverRecord(
@@ -1129,8 +1125,10 @@ internal sealed class ZLinkActorRemoteJoiner(
                     prepare.Coordinator,
                     1,
                     prepare.Object,
-                    checked((ulong)boundaryRecords.Length),
-                    ZLinkRelocationBoundaryBatch.ComputeChecksum(boundaryRecords)
+                    checked((ulong)boundaryData.Length),
+                    ZLinkRelocationBoundaryBatch.ComputeChecksum(
+                        boundaryData.Select(static item => item.FrozenRecord.Encoded)
+                    )
                 );
                 var sourceOwner = new ZLinkLocationOwnerToken(
                     sourceAuthoritySnapshot.OwnerId,

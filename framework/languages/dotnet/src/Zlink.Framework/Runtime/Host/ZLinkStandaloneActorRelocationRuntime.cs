@@ -1393,7 +1393,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     //  Relocation flow §4.4: each relay record is kept as its
                     //  own received record; it is staged only after the
                     //  cutover verifies the boundary batch.
-                    stage.ReceiveRelayRecord(data.FrozenRecord.Encoded);
+                    stage.ReceiveRelayRecord(data.FrozenRecord);
                     return ValueTask.CompletedTask;
                 })
                 .ConfigureAwait(false);
@@ -1456,7 +1456,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     foreach (var record in stage.TakeVerifiedBoundary(cutover))
                     {
                         var frame = ZLinkCanonicalActorAcceptedJournal
-                            .Decode(record.Span, stage.NextArrivalIndex)
+                            .Decode(record.EncodeReplay(), stage.NextArrivalIndex)
                             .Frame;
                         if (stage.RemoteJoinRequest is not null)
                             stage.ActorState.Handoff.AppendPreparedImport(
@@ -3540,12 +3540,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             _acceptedFrames.Count == 0 ? 1 : checked(_acceptedFrames[^1].ArrivalIndex + 1);
         internal bool AuthorityPublished => _authorityPublication is not null;
 
-        private readonly List<ReadOnlyMemory<byte>> _relayRecords = [];
+        private readonly List<ZLinkServiceWireCodec.FrozenRecord> _relayRecords = [];
 
         internal void Append(ZLinkActorHandoffFrame frame) => _acceptedFrames.Add(frame);
 
-        internal void ReceiveRelayRecord(ReadOnlyMemory<byte> encodedFrozenRecord) =>
-            _relayRecords.Add(encodedFrozenRecord.ToArray());
+        internal void ReceiveRelayRecord(ZLinkServiceWireCodec.FrozenRecord record) =>
+            _relayRecords.Add(record);
 
         /// <summary>
         /// Relocation flow §4.4: the boundary batch is the last
@@ -3555,7 +3555,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         /// count and CRC-32C must match the cutover; the verified records are
         /// handed out once.
         /// </summary>
-        internal IReadOnlyList<ReadOnlyMemory<byte>> TakeVerifiedBoundary(
+        internal IReadOnlyList<ZLinkServiceWireCodec.FrozenRecord> TakeVerifiedBoundary(
             ZLinkServiceWireCodec.RelocationCutoverRecord cutover
         )
         {
@@ -3566,7 +3566,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 .ToArray();
             if (
                 cutover.BoundaryChecksumCrc32c
-                != ZLinkRelocationBoundaryBatch.ComputeChecksum(batch)
+                != ZLinkRelocationBoundaryBatch.ComputeChecksum(
+                    batch.Select(static record => record.Encoded)
+                )
             )
                 throw DataLost("Command 34 boundary values do not match the received relay batch.");
             _relayRecords.Clear();
