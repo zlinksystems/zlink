@@ -6,19 +6,22 @@ import {
   encodeZljrRecordV1 as encodeGeneratedZljrRecordV1
 } from '../protocol/service_wire_pilot_codec.generated';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
-import { decodeServiceWireFrozenRecord } from './service-stateful-wire-codec';
+import { decodeFrozenSavedWork, encodeFrozenSavedWork } from './service-stateful-wire-codec';
+import { CONSTANTS } from '../protocol/generated/service_wire_validator.generated';
+import {
+  encodeServiceWireMessage, parseServiceWireMessage, validateServiceWireMessage, type ServiceWireValue
+} from './service-wire-protobuf';
 const ACTOR_ID_DIGEST_MAX_BYTES = 0xffff;
 
 export const SHA256_DIGEST_BYTES = 32;
 
-const RECOVERY_PACKET_NAME = '__zlink.actor.routed_join.recovery';
 const RECOVERY_CONTENT_TYPE = 'application/x-zlink-actor-routed-join-recovery-v1';
 const MAXIMUM_METADATA_BYTES = 256 * 1024;
 const FRAMEWORK_METADATA_UPPER_BOUND_BYTES = 64 * 1024;
 const ACCEPTED_JOURNAL_UPPER_BOUND_BYTES = 16 * 1024 * 1024;
 const SNAPSHOT_APPLICATION_STATE_RESERVATION_BYTES = 64 * 1024 * 1024;
-export const RECREATE_RELOCATION_CONTENT_TYPE = 'application/vnd.zlink.actor-relocation.recreate';
-export const SNAPSHOT_RELOCATION_CONTENT_TYPE = 'application/vnd.zlink.actor-relocation.snapshot';
+export const RECREATE_RELOCATION_CONTENT_TYPE = CONSTANTS.joinRelocationRecreateContentType;
+export const SNAPSHOT_RELOCATION_CONTENT_TYPE = CONSTANTS.joinRelocationSnapshotContentType;
 
 export interface CanonicalActorJoinRecoveryRequest {
   readonly actorId: string;
@@ -120,6 +123,145 @@ export function canonicalActorJoinHandoffId(input: {
 }
 
 export function encodeCanonicalActorJoinRecoverySavedWork(
+  input: CanonicalActorJoinRecoveryRequest
+): Buffer {
+  const source = { case_1: {
+    sourceNodeRid: routingIdBytes(input.sourceNodeRid),
+    sourceNodeGeneration: input.actorNodeGeneration,
+    sourceOwnerId: input.coordinator.ownerId,
+    sourceOwnerLeaseGeneration: input.coordinator.leaseGeneration
+  } };
+  if (input.operationId === undefined) {
+    return encodeFrozenSavedWork({
+      source,
+      body: { case_1: { payloadDescriptor: {
+        packetName: CONSTANTS.joinRecoveryPacketName,
+        contentType: RECOVERY_CONTENT_TYPE
+      } } }
+    }, encodeLegacyActorJoinRecovery(input));
+  }
+  const body = {
+    joinRelocationSavedWork: {
+      relocation: recoveryId(input.relocationId),
+      handoffId: recoveryId(input.handoffId),
+      operation: input.operationId,
+      payloadDescriptor: {
+        packetName: CONSTANTS.joinRecoveryPacketName,
+        contentType: CONSTANTS.joinRecoveryContentType
+      }
+    }
+  };
+  const metadata = {
+    actorId: input.actorId,
+    actorType: input.actorType,
+    sourceSpotId: input.sourceSpotId,
+    actorGeneration: input.actorGeneration,
+    actorAuthorityOwnerGeneration: input.actorAuthorityOwnerGeneration,
+    expectedOwnerLeaseGeneration: input.expectedOwnerLeaseGeneration,
+    relocationContentType: input.relocationContentType,
+    requestContentType: input.requestContentType,
+    reservationToken: input.handoffId,
+    reservedPayloadBytes: BigInt(predictedRelocationPayloadBytes(input.request.byteLength, input.relocationContentType)),
+    targetSpotId: input.targetSpotId,
+    targetNodeRid: routingIdBytes(input.targetNodeRid),
+    targetNodeGeneration: input.targetNodeGeneration,
+    targetSpotGeneration: input.targetSpotGeneration,
+    targetAuthorityOwnerGeneration: input.targetAuthorityOwnerGeneration,
+    targetSpotAuthorityOwnerGeneration: input.targetSpotAuthorityOwnerGeneration,
+    coordinator: {
+      coordinatorOwnerId: input.coordinator.ownerId,
+      coordinatorLeaseGeneration: input.coordinator.leaseGeneration,
+      coordinatorNodeRid: routingIdBytes(input.coordinator.nodeRid),
+      coordinatorNodeGeneration: input.coordinator.nodeGeneration,
+      expectedAuthorityStoreVersion: input.coordinator.expectedAuthorityStoreVersion
+    },
+    actorNodeGeneration: input.actorNodeGeneration
+  };
+  const attachment = {
+    metadata,
+    request: input.request,
+    replyContentType: input.replyContentType,
+    reply: input.reply
+  };
+  validateServiceWireMessage('JoinRelocationSavedWorkPayload', attachment, {});
+  const record = { source, body };
+  validateServiceWireMessage('FrozenRecord', record, {});
+  return encodeFrozenSavedWork(record, encodeServiceWireMessage('JoinRelocationSavedWorkPayload', attachment));
+}
+
+function recoveryId(value: string): { readonly high: bigint; readonly low: bigint } {
+  const hex = canonicalUuid(value).replaceAll('-', '');
+  return { high: BigInt(`0x${hex.slice(0, 16)}`), low: BigInt(`0x${hex.slice(16)}`) };
+}
+
+function recoveryIdHex(value: { readonly high: bigint; readonly low: bigint }): string {
+  return value.high.toString(16).padStart(16, '0') + value.low.toString(16).padStart(16, '0');
+}
+
+export function decodeCanonicalActorJoinRecoverySavedWork(
+  encoded: Uint8Array
+): CanonicalActorJoinRecovery | undefined {
+  const { record, payload } = decodeFrozenSavedWork(encoded);
+  const body = record.body as ServiceWireValue;
+  const header = body.joinRelocationSavedWork as {
+    relocation: { high: bigint; low: bigint };
+    handoffId: { high: bigint; low: bigint };
+    operation: ZLinkActorJoinOperationId;
+  } | undefined;
+  if (header === undefined) {
+    const descriptor = (body.case_1 as ServiceWireValue | undefined)?.payloadDescriptor as ServiceWireValue | undefined;
+    return descriptor?.packetName === CONSTANTS.joinRecoveryPacketName &&
+      descriptor.contentType === RECOVERY_CONTENT_TYPE
+      ? decodeLegacyActorJoinRecovery(payload)
+      : undefined;
+  }
+  const source = (record.source as ServiceWireValue).case_1 as {
+    sourceNodeRid: Uint8Array; sourceNodeGeneration: bigint;
+    sourceOwnerId: string; sourceOwnerLeaseGeneration: bigint;
+  };
+  const bytes = Buffer.from(source.sourceNodeRid.buffer, source.sourceNodeRid.byteOffset, source.sourceNodeRid.byteLength);
+  validateServiceWireMessage('FrozenRecord', record, {});
+  const attachment = parseServiceWireMessage('JoinRelocationSavedWorkPayload', payload);
+  validateServiceWireMessage('JoinRelocationSavedWorkPayload', attachment, {});
+  const metadata = attachment.metadata as ServiceWireValue;
+  const handoffId = recoveryIdHex(header.handoffId);
+  const relocationAggregateId = canonicalUuid(recoveryIdHex(header.relocation));
+  if (canonicalUuid(handoffId) !== relocationAggregateId || metadata.reservationToken !== handoffId) {
+    throw new TypeError('Canonical Actor Join recovery reservation identity changed.');
+  }
+  return {
+    source: {
+      nodeRid: decodeRoutingId(bytes.toString('utf8'), bytes.toString('hex')),
+      nodeGeneration: source.sourceNodeGeneration,
+      ownerId: source.sourceOwnerId,
+      ownerLeaseGeneration: source.sourceOwnerLeaseGeneration
+    },
+    request: {
+      actorId: metadata.actorId as string,
+      actorType: metadata.actorType as string,
+      handoffId,
+      sourceSpotId: metadata.sourceSpotId as string,
+      sourceNodeRid: bytes,
+      actorGeneration: metadata.actorGeneration as bigint,
+      actorAuthorityOwnerGeneration: metadata.actorAuthorityOwnerGeneration as bigint,
+      relocationAggregateId,
+      requestContentType: metadata.requestContentType as string,
+      request: Buffer.from(attachment.request as Uint8Array),
+      reservationToken: metadata.reservationToken,
+      reservedPayloadBytes: metadata.reservedPayloadBytes as bigint
+    },
+    targetSpotId: metadata.targetSpotId as string,
+    targetNodeRid: Buffer.from(metadata.targetNodeRid as Uint8Array),
+    targetNodeGeneration: metadata.targetNodeGeneration as bigint,
+    targetSpotGeneration: metadata.targetSpotGeneration as bigint,
+    targetAuthorityOwnerGeneration: metadata.targetAuthorityOwnerGeneration as bigint,
+    operationId: header.operation,
+    ...(attachment.replyContentType === undefined ? {} : { replyContentType: attachment.replyContentType as string }),
+    reply: Buffer.from((attachment.reply as Uint8Array | undefined) ?? [])
+  };
+}
+
+function encodeLegacyActorJoinRecovery(
   input: CanonicalActorJoinRecoveryRequest
 ): Buffer {
   const sourceNodeRid = routingIdBytes(input.sourceNodeRid);
@@ -240,30 +382,8 @@ export function encodeCanonicalActorJoinRecoverySavedWork(
   );
 }
 
-export function decodeCanonicalActorJoinRecoverySavedWork(
-  encoded: Uint8Array
-): CanonicalActorJoinRecovery | undefined {
-  let record;
-  try {
-    record = decodeGeneratedZljrRecordV1(encoded);
-  } catch (error) {
-    let frozen;
-    try {
-      frozen = decodeServiceWireFrozenRecord(encoded);
-    } catch {
-      return undefined;
-    }
-    const payload = frozen.applicationPayload;
-    if (
-      frozen.recordKind !== 1 ||
-      frozen.sourceKind !== 1 ||
-      payload?.packetName !== RECOVERY_PACKET_NAME ||
-      payload.contentType !== RECOVERY_CONTENT_TYPE
-    ) {
-      return undefined;
-    }
-    throw error;
-  }
+function decodeLegacyActorJoinRecovery(encoded: Uint8Array): CanonicalActorJoinRecovery {
+  const record = decodeGeneratedZljrRecordV1(encoded);
   const metadataBytes = Buffer.from(record.metadata);
   const metadata = JSON.parse(quoteJsonIntegers(metadataBytes.toString('utf8'))) as Record<
     string,

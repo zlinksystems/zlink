@@ -13,6 +13,8 @@ import {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
 } from './service-wire-constants.generated';
+import { compareServiceWireText } from './service-wire-binary-primitives';
+import { RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
 
 export type ServiceNodeState =
   'preparing' | 'serving' | 'retiring' | 'draining' | 'stopped' | 'error';
@@ -22,6 +24,12 @@ export type ServiceObjectRole = 'none' | 'client' | 'server';
 export interface ServiceChannelDescriptor {
   readonly name: string;
   readonly weight: number;
+}
+
+export interface ServiceStatefulCapability {
+  readonly objectKind: 'actor' | 'user_spot' | 'instance_spot';
+  readonly stableType: string;
+  readonly policy: 'disabled' | 'recreate' | 'snapshot';
 }
 
 export interface ServiceNodeDescriptor {
@@ -36,6 +44,8 @@ export interface ServiceNodeDescriptor {
   readonly applicationVersion: bigint;
   readonly maintenanceWave?: string;
   readonly protocolCapabilities: readonly string[];
+  readonly spotTypes?: readonly string[];
+  readonly statefulCapabilities?: readonly ServiceStatefulCapability[];
   readonly objectRole: ServiceObjectRole;
   readonly placementWeight: number;
   readonly activeCapacityLimit: number;
@@ -74,7 +84,7 @@ export type PeerAdmissionResult =
 
 export type ServiceObjectPlacementStatus = 'available' | 'unsupported' | 'capacity' | 'unavailable';
 
-const REQUIRED_CAPABILITY = SERVICE_WIRE_REQUIRED_CAPABILITY;
+const [descriptorUpdateCommand] = RUNTIME_RULES['service-admission-update-integrity'];
 
 interface ServiceSelectionCacheEntry {
   readonly selection: SmoothWeightedSelection<unknown>;
@@ -159,7 +169,7 @@ export class ServiceTopologyRegistry {
         (descriptor.descriptorRevision === existing.descriptorRevision &&
           !sameServiceNodeDescriptor(existing, descriptor)) ||
         (descriptor.descriptorRevision > existing.descriptorRevision &&
-          command !== ServiceWireCommand.update)
+          command !== descriptorUpdateCommand)
       )
         return 'staleDescriptor';
       if (
@@ -167,7 +177,7 @@ export class ServiceTopologyRegistry {
         !sameImmutableDescriptor(existing, descriptor)
       )
         return 'invalidDescriptor';
-    } else if (command === ServiceWireCommand.update) {
+    } else if (command === descriptorUpdateCommand) {
       return 'staleDescriptor';
     }
     const admission: ServiceRouteAdmission = {
@@ -534,7 +544,6 @@ export class ServiceTopologyRegistry {
     readonly eligible: readonly ServiceNodeDescriptor[];
   } {
     requireText(stableType, 'stableType');
-    const capability = `object-type:${stableType}`;
     const supported = [
       this.local,
       ...[...this.peersByRid.values()].map((peer) => peer.descriptor)
@@ -542,7 +551,7 @@ export class ServiceTopologyRegistry {
       (descriptor) =>
         descriptor.state === 'serving' &&
         descriptor.objectRole === 'server' &&
-        descriptor.protocolCapabilities.includes(capability)
+        descriptor.statefulCapabilities?.some((capability) => capability.stableType === stableType) === true
     );
     if (supported.length === 0) return { status: 'unsupported', eligible: [] };
     const withCapacity = supported.filter(
@@ -561,17 +570,15 @@ export class ServiceTopologyRegistry {
   }
 
   instanceSpotPlacementTypes(): readonly string[] {
-    const prefix = 'instance-spot-type:';
     return [
       ...new Set(
         [this.local, ...this.peersCore().map((peer) => peer.descriptor)]
           .filter(
             (descriptor) => descriptor.state === 'serving' && descriptor.objectRole === 'server'
           )
-          .flatMap((descriptor) => descriptor.protocolCapabilities)
-          .filter((capability) => capability.startsWith(prefix))
-          .map((capability) => capability.slice(prefix.length))
-          .filter((stableType) => stableType.length > 0)
+          .flatMap((descriptor) => descriptor.statefulCapabilities ?? [])
+          .filter((capability) => capability.objectKind === 'instance_spot')
+          .map((capability) => capability.stableType)
       )
     ].sort();
   }
@@ -611,7 +618,7 @@ export function validateDescriptor(descriptor: ServiceNodeDescriptor): void {
   requireText(descriptor.nodeRoutingId, 'nodeRoutingId');
   requireText(descriptor.advertisedEndpoint, 'advertisedEndpoint');
   requireText(descriptor.securityIdentity, 'securityIdentity');
-  if (descriptor.lifecycleGeneration <= 0n || descriptor.descriptorRevision <= 0n) {
+  if (descriptor.lifecycleGeneration === 0n || descriptor.descriptorRevision <= 0n) {
     throw new RangeError('Lifecycle generation and descriptor revision must be non-zero.');
   }
   if (descriptor.applicationVersion < 0n) {
@@ -653,8 +660,8 @@ export function validateDescriptor(descriptor: ServiceNodeDescriptor): void {
     },
     'protocolCapabilities'
   );
-  if (!descriptor.protocolCapabilities.includes(REQUIRED_CAPABILITY)) {
-    throw new TypeError(`Descriptor requires capability '${REQUIRED_CAPABILITY}'.`);
+  if (!descriptor.protocolCapabilities.includes(SERVICE_WIRE_REQUIRED_CAPABILITY)) {
+    throw new TypeError(`Descriptor requires capability '${SERVICE_WIRE_REQUIRED_CAPABILITY}'.`);
   }
 }
 
@@ -678,7 +685,7 @@ function validateSortedUnique<T>(
   let previous: string | undefined;
   for (const value of values) {
     const current = key(value);
-    if (previous !== undefined && previous >= current) {
+    if (previous !== undefined && compareServiceWireText(previous, current) >= 0) {
       throw new TypeError(`${field} must be sorted and unique.`);
     }
     previous = current;
@@ -711,7 +718,11 @@ function cloneDescriptor(descriptor: ServiceNodeDescriptor): ServiceNodeDescript
   return {
     ...descriptor,
     channels: descriptor.channels.map((channel) => ({ ...channel })),
-    protocolCapabilities: [...descriptor.protocolCapabilities]
+    protocolCapabilities: [...descriptor.protocolCapabilities],
+    ...(descriptor.spotTypes === undefined ? {} : { spotTypes: [...descriptor.spotTypes] }),
+    ...(descriptor.statefulCapabilities === undefined
+      ? {}
+      : { statefulCapabilities: descriptor.statefulCapabilities.map((entry) => ({ ...entry })) })
   };
 }
 
@@ -728,8 +739,8 @@ export function sameServiceNodeDescriptor(
   right: ServiceNodeDescriptor
 ): boolean {
   return isDeepStrictEqual(
-    { ...left, maintenanceWave: left.maintenanceWave },
-    { ...right, maintenanceWave: right.maintenanceWave }
+    { ...left, maintenanceWave: left.maintenanceWave, spotTypes: left.spotTypes ?? [], statefulCapabilities: left.statefulCapabilities ?? [] },
+    { ...right, maintenanceWave: right.maintenanceWave, spotTypes: right.spotTypes ?? [], statefulCapabilities: right.statefulCapabilities ?? [] }
   );
 }
 
@@ -742,6 +753,8 @@ function sameImmutableDescriptor(
     left.securityIdentity === right.securityIdentity &&
     left.applicationVersion === right.applicationVersion &&
     arraysEqual(left.protocolCapabilities, right.protocolCapabilities) &&
+    arraysEqual(left.spotTypes ?? [], right.spotTypes ?? []) &&
+    isDeepStrictEqual(left.statefulCapabilities ?? [], right.statefulCapabilities ?? []) &&
     left.objectRole === right.objectRole &&
     left.activeCapacityLimit === right.activeCapacityLimit &&
     left.pendingCapacityLimit === right.pendingCapacityLimit &&

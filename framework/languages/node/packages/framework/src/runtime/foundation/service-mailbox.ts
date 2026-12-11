@@ -12,6 +12,7 @@ export interface ServiceMailboxRecord {
   receivedAt?: Date;
   readonly sourcePreparationOwner?: ServiceMailboxDispatchOwner;
   readonly ingress?: RawServiceIngressRecord;
+  readonly command?: number;
   readonly owner: string;
   readonly domain: ServiceMailboxDomain;
   parts: readonly Uint8Array[];
@@ -109,7 +110,7 @@ export class ServiceMailbox {
   tryEnqueue(record: ServiceMailboxRecord): boolean {
     if (
       record.owner.length === 0 ||
-      (record.parts.length === 0 && record.completion === undefined)
+      (record.parts.length === 0 && record.completion === undefined && record.stateful === undefined)
     ) {
       throw new TypeError('Mailbox records require an owner and retained payload.');
     }

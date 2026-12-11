@@ -1,15 +1,14 @@
 import type { RoutingId } from '../../contracts';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
-export const SERVICE_WIRE_MAJOR_OFFSET = 2;
-export const SERVICE_WIRE_COMMAND_OFFSET = SERVICE_WIRE_MAJOR_OFFSET + 1;
-export const SERVICE_WIRE_FLAGS_OFFSET = SERVICE_WIRE_COMMAND_OFFSET + 1;
-export const SERVICE_WIRE_PREFIX_SIZE = SERVICE_WIRE_FLAGS_OFFSET + 1;
-
 export const SERVICE_WIRE_TEXT8_MAX_BYTES = 255;
 
 // Fatal decoding accepts exactly the canonical UTF-8 encodings; a leading
 // U+FEFF stays part of the value.
 const CANONICAL_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+export function compareServiceWireText(left: string, right: string): number {
+  return Buffer.compare(Buffer.from(left), Buffer.from(right));
+}
 
 export type ServiceWireInvalid = (message: string) => never;
 

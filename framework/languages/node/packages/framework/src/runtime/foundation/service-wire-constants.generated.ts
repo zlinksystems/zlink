@@ -1,53 +1,51 @@
-// Generated from service-wire-v1.schema.json. Do not edit.
-export const SERVICE_WIRE_MAGIC = [90, 77] as const;
-export const SERVICE_WIRE_MAJOR = 1 as const;
+import { COMMANDS, RUNTIME_RULES } from '../protocol/generated/service_wire_validator.generated';
 export const SERVICE_WIRE_METADATA_BYTES = 1024 as const;
-export const SERVICE_WIRE_REQUIRED_CAPABILITY = "framework-service-v14" as const;
+export const [, SERVICE_WIRE_REQUIRED_CAPABILITY] = RUNTIME_RULES['transport-admission-integrity'];
 export const SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME = "ZLinkFrameworkMultipart" as const;
 export const SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE = "application/x-zlink-multipart" as const;
 export const ServiceWireCommand = {
-  hello: 1,
-  admit: 2,
-  reject: 3,
-  update: 4,
-  livenessProbe: 5,
-  livenessAck: 6,
-  nodeSend: 16,
-  nodeRequest: 17,
-  channelSend: 18,
-  channelRequest: 19,
-  reply: 20,
-  spotSend: 21,
-  spotRequest: 22,
-  logicalMulticast: 23,
-  actorSend: 24,
-  actorRequest: 25,
-  actorLookup: 26,
-  actorDestroy: 27,
-  actorJoin: 28,
-  actorLeft: 29,
-  relocationReady: 30,
-  relocationData: 31,
-  replyRelay: 33,
-  relocationCutover: 34,
-  boundSessionSend: 36,
-  actorJoined: 37,
-  boundSessionBind: 38,
-  instanceSpot: 39,
-  relocationPrepare: 40,
-  sessionRelocationSeal: 42,
-  sessionRelocationSealed: 43,
-  sessionRelocationRoute: 44,
-  replyRelayAck: 46,
-  userSpotCreate: 47,
-  userSpotClose: 48,
-  actorCreate: 49,
-  messageFollow: 50,
-  boundSessionReplaced: 51,
-  relocationState: 52,
-  relocationFailed: 53,
-  boundSessionClose: 54,
-  instanceSpotFollow: 55,
+  hello: COMMANDS.hello.id,
+  admit: COMMANDS.admit.id,
+  reject: COMMANDS.reject.id,
+  update: COMMANDS.update.id,
+  livenessProbe: COMMANDS.liveness_probe.id,
+  livenessAck: COMMANDS.liveness_ack.id,
+  nodeSend: COMMANDS.node_send.id,
+  nodeRequest: COMMANDS.node_request.id,
+  channelSend: COMMANDS.channel_send.id,
+  channelRequest: COMMANDS.channel_request.id,
+  reply: COMMANDS.reply.id,
+  spotSend: COMMANDS.spot_send.id,
+  spotRequest: COMMANDS.spot_request.id,
+  logicalMulticast: COMMANDS.logical_multicast.id,
+  actorSend: COMMANDS.actor_send.id,
+  actorRequest: COMMANDS.actor_request.id,
+  actorLookup: COMMANDS.actor_lookup.id,
+  actorDestroy: COMMANDS.actor_destroy.id,
+  actorJoin: COMMANDS.actor_join.id,
+  actorLeft: COMMANDS.actor_left.id,
+  relocationReady: COMMANDS.relocation_ready.id,
+  relocationData: COMMANDS.relocation_data.id,
+  replyRelay: COMMANDS.reply_relay.id,
+  relocationCutover: COMMANDS.relocation_cutover.id,
+  boundSessionSend: COMMANDS.bound_session_send.id,
+  actorJoined: COMMANDS.actor_joined.id,
+  boundSessionBind: COMMANDS.bound_session_bind.id,
+  instanceSpot: COMMANDS.instance_spot.id,
+  relocationPrepare: COMMANDS.relocation_prepare.id,
+  sessionRelocationSeal: COMMANDS.session_relocation_seal.id,
+  sessionRelocationSealed: COMMANDS.session_relocation_sealed.id,
+  sessionRelocationRoute: COMMANDS.session_relocation_route.id,
+  replyRelayAck: COMMANDS.reply_relay_ack.id,
+  userSpotCreate: COMMANDS.user_spot_create.id,
+  userSpotClose: COMMANDS.user_spot_close.id,
+  actorCreate: COMMANDS.actor_create.id,
+  messageFollow: COMMANDS.message_follow.id,
+  boundSessionReplaced: COMMANDS.bound_session_replaced.id,
+  relocationState: COMMANDS.relocation_state.id,
+  relocationFailed: COMMANDS.relocation_failed.id,
+  boundSessionClose: COMMANDS.bound_session_close.id,
+  instanceSpotFollow: COMMANDS.instance_spot_follow.id,
 } as const;
 export const ServiceWireFlag = {
   metadata: 1,
@@ -132,13 +130,3 @@ export const isValidServiceWireTerminalFailure = (
   }
   return ServiceWireExactTerminalByFailureCode[failureCode as keyof typeof ServiceWireExactTerminalByFailureCode] === terminal;
 };
-export function recoverRequestCorrelation(bytes: Uint8Array): bigint | undefined {
-  if (bytes.length < 13
-      || bytes[0] !== 90 || bytes[1] !== 77
-      || bytes[2] !== 1
-      || ![17, 19, 22, 25, 26, 27, 28, 38, 47, 48, 49, 54].includes(bytes[3]!)) return undefined;
-  let correlation = 0n;
-  for (let index = 5; index < 13; ++index)
-    correlation = (correlation << 8n) | BigInt(bytes[index]!);
-  return correlation === 0n ? undefined : correlation;
-}
