@@ -1,14 +1,19 @@
 package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 final class ZLinkRemoteBoundSessionCommandTest {
@@ -34,6 +39,15 @@ final class ZLinkRemoteBoundSessionCommandTest {
             } finally {
                 parts.forEach(Message::close);
             }
+        }
+    }
+
+    @Test
+    void unreliableRelayWithNoReadySessionOwnerRouteRejectsBeforeSubmission() {
+        try (var route = new ZLinkNativeSessionRouteFixture()) {
+            var failure = assertThrows(ExecutionException.class, () -> route.firstPush(255));
+            assertEquals(SubmitResult.NOT_SUPPORTED,
+                    assertInstanceOf(ZlinkSubmitException.class, failure.getCause()).getResult());
         }
     }
 
