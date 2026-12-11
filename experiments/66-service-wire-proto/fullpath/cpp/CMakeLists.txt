@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.24)
+project(service_wire_fullpath LANGUAGES CXX)
+find_package(Threads REQUIRED)
+if(LOCAL_PROTOBUF)
+  find_package(Protobuf REQUIRED)
+else()
+  find_package(protobuf 6.33.5 EXACT CONFIG REQUIRED)
+endif()
+add_executable(fullpath fullpath.cpp "${PASS4_CPP_DIR}/service-wire-v1.pb.cc")
+target_compile_features(fullpath PRIVATE cxx_std_20)
+target_include_directories(fullpath PRIVATE "${PASS4_CPP_DIR}" "${RULES_DIR}"
+  ../../../../framework/runtime/wire/generated/cpp)
+target_link_libraries(fullpath PRIVATE protobuf::libprotobuf Threads::Threads)

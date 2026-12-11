@@ -1,0 +1,3 @@
+.build/
+dotnet/bin/
+dotnet/obj/

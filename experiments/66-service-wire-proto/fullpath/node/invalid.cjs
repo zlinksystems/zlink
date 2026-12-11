@@ -1,0 +1,62 @@
+// Build deterministic invalid frames with the same generated encoder as the positives.
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const { rows, proto } = require('./fullpath.cjs');
+const negatives = [];
+function mutation(index, rule, mutate, payload = rows[index].payload !== undefined) {
+  const record = proto.ServiceRecord.decode(rows[index].pass[0]);
+  mutate(record, record[record.command]);
+  negatives.push([index, Buffer.from(proto.ServiceRecord.encode(record).finish()).toString('hex'), rule, Number(payload)]);
+}
+mutation(0, 'ServiceRecord', record => { delete record.actorSend; });
+mutation(0, 'actorSend', () => {}, false);
+negatives.push([0, rows[7].pass[0].toString('hex'), 'relocationPrepare', 1]);
+mutation(0, 'operation-id', (_, value) => { delete value.operation; });
+mutation(0, 'operation-id', (_, value) => { value.operation.low = 0; value.operation.high = 0; });
+mutation(0, 'u64', (_, value) => { delete value.operation.low; });
+mutation(0, 'u8', (_, value) => { delete value.messageFollowHopCount; });
+mutation(0, 'ActorSend', (_, value) => { value.messageFollowHopCount = 9; });
+mutation(0, 'text8', (_, value) => { value.targetActor.actorId = 'x\0y'; });
+mutation(0, 'text8', (_, value) => { value.targetActor.actorId = 'x'.repeat(256); });
+mutation(0, 'nonzero-u64', (_, value) => { value.targetActor.actorObjectGeneration = 0; });
+mutation(0, 'nonzero-u64', (_, value) => { value.targetActor.actorObjectGeneration = '18446744073709551615'; 
+  value.targetActor.actorObjectGeneration = proto.ActorRouteFence.fromObject(value.targetActor).actorObjectGeneration; });
+mutation(0, 'rid', (_, value) => { value.targetActor.targetNodeRid = Buffer.alloc(0); });
+mutation(0, 'actorSend', (_, value) => { value.boundSession = true; });
+mutation(0, 'ActorSend', (_, value) => { value.boundSession = true; value.sourceSpotId = true; });
+mutation(0, 'OptionalActorRef', (_, value) => { value.sourceActor.actorId = 'present'; });
+mutation(0, 'optional-text8', (_, value) => { delete value.sourceActor.actorId; });
+mutation(0, 'optional-actor-ref', (_, value) => { delete value.sourceActor; });
+mutation(0, 'actor-route-fence', (_, value) => { delete value.targetActor; });
+mutation(0, 'metadata-frame', (_, value) => {
+  value.metadata = { items: [{ key: 'same', value: '1' }, { key: 'same', value: '2' }] };
+});
+mutation(0, 'metadata-frame', (_, value) => {
+  value.metadata = { items: [{ key: 'big', value: 'x'.repeat(1024) }] };
+});
+mutation(0, 'metadata-value', (_, value) => { value.metadata = { items: [{ key: 'key' }] }; });
+mutation(0, 'target-node-fence', (_, value) => { value.targetActor.targetNodeGeneration = 2; });
+mutation(4, 'request-terminal-result', (_, value) => { value.terminalResult = 2; });
+mutation(4, 'framework-error-code', (_, value) => { value.failureCode = 32; });
+mutation(4, 'terminal-failure-integrity', (_, value) => { value.failureCode = 2; });
+mutation(4, 'request-specific-tail', (_, value) => { value.tail = { case_6: { closed: true } }; });
+mutation(4, 'reply-correlation', (_, value) => { value.correlation = 4; });
+mutation(4, 'reply-payload', () => {}, false);
+mutation(5, 'bool8', (_, value) => { delete value.entry; });
+mutation(5, 'spot-route-fence', (_, value) => { delete value.targetSpot; });
+mutation(5, 'admitted-source-fence', (_, value) => { value.actor.targetNodeGeneration = 4; });
+mutation(7, 'relocation-id', (_, value) => { delete value.relocation; });
+mutation(7, 'relocation-coordinator-fence', (_, value) => { delete value.coordinator; });
+mutation(7, 'relocation-target-fence', (_, value) => { delete value.target; });
+mutation(7, 'relocation-object-identity', (_, value) => { value.object = {}; });
+mutation(7, 'relocation-role', (_, value) => { value.initiatorRole = 1; });
+mutation(7, 'relocation-logical-length', (_, value) => { value.payloadTotalLength = 274877906945; });
+mutation(7, 'relocation-chunk-count', (_, value) => { value.payloadChunkCount = 4097; });
+mutation(7, 'u32', (_, value) => { delete value.payloadChecksumCrc32c; });
+mutation(7, 'application-version', (_, value) => { value.applicationVersion = -1; });
+mutation(7, 'authority-store-version', (_, value) => { value.coordinator.expectedAuthorityStoreVersion = ''; });
+const output = negatives.map(fields => fields.join('\t')).join('\n') + '\n';
+const target = path.join(__dirname, '../invalid.tsv');
+if (process.argv[2] === '--write') fs.writeFileSync(target, output);
+else assert.equal(fs.readFileSync(target, 'utf8'), output);

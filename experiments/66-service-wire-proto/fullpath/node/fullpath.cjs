@@ -1,0 +1,217 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { performance } = require('node:perf_hooks');
+const { proto, legacy, context } = require('./wire.cjs');
+
+function check(ok, rule) { if (!ok) throw new Error(rule); }
+const text = (s, min, max) => Buffer.byteLength(s) >= min &&
+  Buffer.byteLength(s) <= max && !s.includes('\0') && !s.includes('\ufffd');
+const rid = s => s.length > 0 && s.length <= 255;
+const number = value => BigInt(value.toString());
+const nz = v => number(v) > 0n && number(v) <= 9223372036854775807n;
+const small = (v, max) => v >= 0 && v <= max;
+const nonzeroPair = (a, b) => number(a) !== 0n || number(b) !== 0n;
+const logicalLength = v => number(v) <= 274877906944n;
+const applicationVersion = v => number(v) >= 0n;
+const terminalByFailure = [0, 102, 105, 107, 107, 105, 102, 107, 102, 102, 102, 102,
+  104, 105, 102, 106, 104, 105, 106, 105, 105, 107, 106];
+function terminalFailure(terminal, failure) {
+  const t = terminal - 1, f = failure - 1;
+  return [0, 101, 103, 108, 109, 110, 111, 112, 113].includes(t) ? f === 0 :
+    (f === 33 || f === 34 ? 107 : f === 35 ? 105 : terminalByFailure[f]) === t;
+}
+function validateMetadata(value) {
+  check(proto.MetadataFrame.encode(value).finish().length <= 1024 && value.items.length <= 255, 'metadata-frame');
+  const keys = new Set();
+  for (const item of value.items) {
+    check(text(item.key, 1, 255), 'text8');
+    check(Object.hasOwn(item, 'value') && text(item.value, 0, 1024), 'metadata-value');
+    check(!keys.has(item.key), 'metadata-frame');
+    keys.add(item.key);
+  }
+}
+const rules = require('../.build/node/rules.cjs')({
+  check, text, rid, nz, small, nonzeroPair, logicalLength, applicationVersion, terminalFailure, validateMetadata,
+});
+
+const commands = { 20: 'reply', 24: 'actorSend', 25: 'actorRequest', 28: 'actorJoin', 40: 'relocationPrepare' };
+const cap = name => name[0].toUpperCase() + name.slice(1);
+const unhex = hex => Buffer.from(hex, 'hex');
+const rows = fs.readFileSync(path.join(__dirname, '../fixtures.tsv'), 'utf8').trim().split('\n').map(line => {
+  const [command, variant, frames, head, id, generation] = line.split('\t');
+  const today = frames.split(',').map(unhex);
+  const payload = today.length === 1 ? undefined : today.at(-1);
+  return { command, variant, today, pass: payload === undefined ? [unhex(head)] : [unhex(head), payload],
+    payload, id: unhex(id), generation: BigInt(generation) };
+});
+
+const actorFence = (a, today) => ({
+  id: today ? a.actor.actorId : a.actorId,
+  generation: number(today ? a.actor.objectGeneration : a.actorObjectGeneration),
+  node: Buffer.from(a.targetNodeRid), nodeGeneration: number(a.targetNodeGeneration),
+  authority: number(a.expectedAuthorityOwnerGeneration), lease: number(a.expectedOwnerLeaseGeneration),
+});
+const spotFence = (a, today) => ({
+  id: today ? a.spot.spotId : a.spotId,
+  generation: number(today ? a.spot.objectGeneration : a.spotObjectGeneration),
+  node: Buffer.from(a.targetNodeRid), nodeGeneration: number(a.targetNodeGeneration),
+  authority: number(a.expectedAuthorityOwnerGeneration), lease: number(a.expectedOwnerLeaseGeneration),
+});
+
+function receive(row, peer, today, frames = today ? row.today : row.pass) {
+  const head = frames[0];
+  let command, value, payload;
+  if (today) {
+    check(head.length >= 5 && head[0] === 90 && head[1] === 77 && head[2] === 1, 'header');
+    command = commands[head[3]];
+    check(command !== undefined, 'ServiceRecord');
+    value = legacy['decode' + cap(command) + 'Command'](frames, context);
+    payload = value.payload === undefined ? undefined : frames.at(-1);
+  } else {
+    const record = proto.ServiceRecord.decode(head);
+    command = record.command;
+    check(Object.values(commands).includes(command), 'ServiceRecord');
+    check(frames.length <= 2 && (command !== 'relocationPrepare' || frames.length === 1)
+      && (!(command === 'actorSend' || command === 'actorRequest') || frames.length === 2), command);
+    value = record[command];
+    rules['validate' + cap(command)](value);
+    payload = frames[1];
+  }
+  let correlation = value.correlation === undefined ? 0n : number(value.correlation);
+  let primary, secondary, high = 0n, low = 0n, attempt = 0n;
+  const matches = (id, generation) => Buffer.from(id).equals(peer.id) && number(generation) === peer.generation;
+  switch (command) {
+    case 'actorSend':
+    case 'actorRequest':
+      primary = actorFence(value.targetActor, today);
+      check(matches(primary.node, primary.nodeGeneration), 'target-node-fence');
+      high = number(value.operation.high);
+      low = number(value.operation.low);
+      break;
+    case 'actorJoin':
+      primary = actorFence(value.actor, today);
+      secondary = spotFence(value.targetSpot, today);
+      check(matches(primary.node, primary.nodeGeneration), 'admitted-source-fence');
+      break;
+    case 'relocationPrepare': {
+      const { sourceNodeRid, sourceNodeGeneration, coordinator, target, initiatorRole } = value;
+      const source = initiatorRole === 3 || initiatorRole === 'target'
+        ? [target.targetNodeRid, target.targetNodeGeneration]
+        : initiatorRole === 4 || initiatorRole === 'coordinator'
+          ? [coordinator.coordinatorNodeRid, coordinator.coordinatorNodeGeneration]
+          : [sourceNodeRid, sourceNodeGeneration];
+      check(matches(...source), 'admitted-source-fence');
+      const object = value.object;
+      const identity = today ? object.actor ?? object.spot ?? object :
+        object.case_1 ?? object.case_2 ?? object.case_3;
+      primary = { id: identity.actorId ?? identity.spotId,
+        generation: number(identity.actorObjectGeneration ?? identity.spotObjectGeneration ?? identity.objectGeneration),
+        node: Buffer.from(target.targetNodeRid), nodeGeneration: number(target.targetNodeGeneration),
+        authority: number((today ? object : identity).expectedAuthorityOwnerGeneration ?? 0),
+        lease: number(target.targetOwnerLeaseGeneration) };
+      secondary = { id: coordinator.coordinatorOwnerId, generation: number(coordinator.coordinatorLeaseGeneration),
+        node: Buffer.from(coordinator.coordinatorNodeRid), nodeGeneration: number(coordinator.coordinatorNodeGeneration),
+        authority: 0n, lease: 0n };
+      high = number(value.relocation.high);
+      low = number(value.relocation.low);
+      attempt = number(value.targetAttemptGeneration);
+      break;
+    }
+    case 'reply': {
+      check(correlation === 3n, 'reply-correlation');
+      const success = today ? value.terminalResult === 'ok' : value.terminalResult === 1;
+      check(success === (payload !== undefined), 'reply-payload');
+      high = BigInt(today ? legacy.enumWireRequestTerminalResult(value.terminalResult) : value.terminalResult - 1);
+      low = BigInt(today ? legacy.enumWireFrameworkErrorCode(value.failureCode) : value.failureCode - 1);
+    }
+  }
+  return { command, correlation, primary, secondary, high, low, attempt, payload, connection: peer.serial };
+}
+
+function peers(row, count) {
+  return Array.from({ length: count }, (_, serial) => ({ id: row.id, generation: row.generation, serial }));
+}
+function touch(record) {
+  let hash = Number(BigInt.asUintN(32, record.correlation ^ record.high ^ record.low ^ record.attempt))
+    ^ record.connection ^ record.command.length ^ (record.payload?.length ?? 0);
+  for (const fence of [record.primary, record.secondary]) {
+    if (fence) hash ^= fence.id.length ^ fence.id.charCodeAt(0) ^ fence.node[0]
+      ^ Number(BigInt.asUintN(32, fence.generation ^ fence.nodeGeneration ^ fence.authority ^ fence.lease));
+  }
+  return hash;
+}
+
+async function mailbox(row, today, count, iterations, measure) {
+  const admitted = peers(row, count);
+  const queue = Array(256);
+  let offered = 0, consumed = 0, checksum = 0;
+  const start = measure ? performance.now() : 0;
+  await new Promise((resolve, reject) => {
+    function produce() {
+      try {
+        const end = Math.min(offered + queue.length, iterations);
+        for (; offered < end; offered++) queue[offered % queue.length] =
+          receive(row, admitted[offered % count], today);
+        queueMicrotask(drain);
+      } catch (error) { reject(error); }
+    }
+    function drain() {
+      for (; consumed < offered; consumed++) {
+        const slot = consumed % queue.length;
+        checksum = (checksum + touch(queue[slot])) | 0;
+        queue[slot] = undefined;
+      }
+      if (consumed === iterations) resolve();
+      else queueMicrotask(produce);
+    }
+    queueMicrotask(produce);
+  });
+  if (measure) {
+    const elapsed = performance.now() - start;
+    console.log(row.command, row.variant, today ? 'today' : 'pass4', count,
+      (iterations * 1000 / elapsed).toFixed(2), (elapsed * 1000 / iterations).toFixed(4), checksum);
+  }
+  return checksum;
+}
+
+async function main() {
+  const [mode, connections, iterations, order] = process.argv.slice(2);
+  if (mode === '--measure') {
+    for (const row of rows) {
+      for (const today of order === 'pass4-first' ? [false, true] : [true, false]) {
+        await mailbox(row, today, +connections, Math.min(+iterations, 10000), false);
+        await mailbox(row, today, +connections, +iterations, true);
+      }
+    }
+    return;
+  }
+  assert.equal(mode, undefined);
+  for (const row of rows) {
+    const [peer] = peers(row, 1);
+    assert.deepEqual(receive(row, peer, true), receive(row, peer, false));
+    assert.equal(receive(row, peer, false).payload, row.payload);
+    assert.equal(receive(row, peer, true).payload, row.payload);
+    const current = legacy['decode' + cap(row.command) + 'Command'](row.today, context);
+    assert.deepEqual(legacy['encode' + cap(row.command) + 'Command'](current, context).map(Buffer.from), row.today);
+    const pass = proto.ServiceRecord.decode(row.pass[0]);
+    assert.deepEqual(Buffer.from(proto.ServiceRecord.encode(pass).finish()), row.pass[0]);
+    for (const count of [1, 4]) {
+      assert.equal(await mailbox(row, true, count, 513, false), await mailbox(row, false, count, 513, false));
+    }
+    console.log('round-trip', row.command, row.variant);
+  }
+  for (const [index, hex, rule, payload] of negativeRows()) {
+    const row = rows[index];
+    const [peer] = peers(row, 1);
+    const frames = payload === '1' ? [unhex(hex), row.payload] : [unhex(hex)];
+    assert.throws(() => receive(row, peer, false, frames), { message: rule });
+    console.log('reject', rule);
+  }
+}
+function negativeRows() {
+  return fs.readFileSync(path.join(__dirname, '../invalid.tsv'), 'utf8').trim().split('\n').map(line => line.split('\t'));
+}
+
+module.exports = { rows, proto };
+if (require.main === module) main().catch(error => { process.stderr.write(error.stack + '\n'); process.exitCode = 1; });
