@@ -3,6 +3,7 @@
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
 
+#define QUIC_API_ENABLE_PREVIEW_FEATURES 1
 #include <msquic.h>
 
 #include <atomic>
@@ -44,18 +45,12 @@ struct client_t
     HQUIC stream = nullptr;
     std::atomic<bool> connected{false};
     std::atomic<bool> stopped{false};
+    QUIC_STATUS transport_error = QUIC_STATUS_SUCCESS;
+    bool close_on_connect = false;
     std::atomic<unsigned> acknowledged{0};
 
     static QUIC_STATUS QUIC_API on_connection (
-      HQUIC, void *context_, QUIC_CONNECTION_EVENT *event_)
-    {
-        auto &self = *static_cast<client_t *> (context_);
-        if (event_->Type == QUIC_CONNECTION_EVENT_CONNECTED)
-            self.connected = true;
-        if (event_->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE)
-            self.stopped = true;
-        return QUIC_STATUS_SUCCESS;
-    }
+      HQUIC handle_, void *context_, QUIC_CONNECTION_EVENT *event_);
 
     static QUIC_STATUS QUIC_API on_stream (
       HQUIC, void *context_, QUIC_STREAM_EVENT *event_)
@@ -78,6 +73,22 @@ tls_test_files_t tls_files;
 uint16_t port;
 int relay;
 
+QUIC_STATUS QUIC_API client_t::on_connection (
+  HQUIC handle_, void *context_, QUIC_CONNECTION_EVENT *event_)
+{
+    auto &self = *static_cast<client_t *> (context_);
+    if (event_->Type == QUIC_CONNECTION_EVENT_CONNECTED) {
+        self.connected = true;
+        if (self.close_on_connect)
+            quic->ConnectionShutdown (handle_, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+    }
+    if (event_->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT)
+        self.transport_error = event_->SHUTDOWN_INITIATED_BY_TRANSPORT.Status;
+    if (event_->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE)
+        self.stopped = true;
+    return QUIC_STATUS_SUCCESS;
+}
+
 void close_server ()
 {
     TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (server));
@@ -93,7 +104,8 @@ void terminate_context ()
 }
 
 void start_client (client_t &client_, const char *alpn_ = alpn,
-                   bool datagrams_ = true, uint16_t port_ = 0)
+                   bool datagrams_ = true, uint16_t port_ = 0,
+                   uint32_t version_ = 0)
 {
     auto name = protocol (alpn_);
     QUIC_SETTINGS settings = {};
@@ -105,6 +117,13 @@ void start_client (client_t &client_, const char *alpn_ = alpn,
       QUIC_STATUS_SUCCESS,
       quic->ConfigurationOpen (registration, &name, 1, &settings, sizeof settings,
                                nullptr, &client_.configuration));
+    if (version_) {
+        const QUIC_VERSION_SETTINGS versions = {
+          &version_, &version_, &version_, 1, 1, 1};
+        TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, quic->SetParam (
+          client_.configuration, QUIC_PARAM_CONFIGURATION_VERSION_SETTINGS,
+          sizeof versions, &versions));
+    }
     QUIC_CREDENTIAL_CONFIG credentials = {};
     credentials.Flags = QUIC_CREDENTIAL_FLAG_CLIENT
                         | QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION;
@@ -143,7 +162,8 @@ void bind_server (int linger_ = 0, int cap_ = 0, bool client_cert_ = false)
     zlink_socket_monitor_open_options_t options = {};
     options.events = ZLINK_EVENT_ACCEPTED | ZLINK_EVENT_CONNECTION_READY
                      | ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL
-                     | ZLINK_EVENT_HANDSHAKE_FAILED_AUTH | ZLINK_EVENT_DISCONNECTED;
+                     | ZLINK_EVENT_HANDSHAKE_FAILED_AUTH
+                     | ZLINK_EVENT_HANDSHAKE_FAILED_PROTOCOL | ZLINK_EVENT_DISCONNECTED;
     monitor = zlink_socket_monitor_open (server, &options);
     TEST_ASSERT_NOT_NULL (monitor);
     char endpoint[MAX_SOCKET_STRING];
@@ -178,9 +198,8 @@ void expect_quiet ()
     } while (clock_type::now () < deadline);
 }
 
-zlink_routing_id_t expect_ready ()
+zlink_routing_id_t expect_ready (const zlink_monitor_event_t &accepted)
 {
-    const auto accepted = expect_event (ZLINK_EVENT_ACCEPTED);
     const auto ready = expect_event (ZLINK_EVENT_CONNECTION_READY);
     TEST_ASSERT_NOT_EQUAL (0, accepted.connection_id);
     TEST_ASSERT_EQUAL_UINT64 (accepted.connection_id, ready.connection_id);
@@ -191,6 +210,11 @@ zlink_routing_id_t expect_ready ()
     TEST_ASSERT_EQUAL_MEMORY (ready.routing_id.data, accepted.routing_id.data,
                               ready.routing_id.size);
     return ready.routing_id;
+}
+
+zlink_routing_id_t expect_ready ()
+{
+    return expect_ready (expect_event (ZLINK_EVENT_ACCEPTED));
 }
 
 void expect_ready_count_zero ()
@@ -247,7 +271,50 @@ void test_alpn_mismatch ()
     start_client (clients[0], "other/1");
     wait_until ([] { return clients[0].stopped.load (); });
     TEST_ASSERT_FALSE (clients[0].connected);
-    expect_failure ();
+    expect_quiet ();
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_ALPN_NEG_FAILURE, clients[0].transport_error);
+}
+
+void test_reject_non_v1 ()
+{
+    bind_server ();
+    const uint32_t versions[] = {0x6b3343cf, 0xff00001d}; // QUIC v2 and draft-29.
+    for (size_t i = 0; i < 2; ++i) {
+        start_client (clients[i], alpn, true, 0, versions[i]);
+        wait_until ([i] { return clients[i].stopped.load () || clients[i].connected.load (); });
+        TEST_ASSERT_FALSE (clients[i].connected);
+        TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_VER_NEG_ERROR, clients[i].transport_error);
+    }
+    expect_quiet ();
+}
+
+void test_close_on_connect ()
+{
+    bind_server ();
+    clients[0].close_on_connect = true;
+    start_client (clients[0]);
+    wait_until ([] { return clients[0].stopped.load (); });
+    TEST_ASSERT_TRUE (clients[0].connected);
+
+    // A close before socket admission has no RID. Admission before close
+    // publishes the full event sequence with a single RID.
+    zlink_monitor_event_t event = {};
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (150);
+    do {
+        const auto result = zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
+        if (result == ZLINK_RECV_OK) {
+            TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_ACCEPTED, event.event);
+            const auto rid = expect_ready (event);
+            const auto disconnected = expect_event (ZLINK_EVENT_DISCONNECTED);
+            TEST_ASSERT_EQUAL_UINT (rid.size, disconnected.routing_id.size);
+            TEST_ASSERT_EQUAL_MEMORY (rid.data, disconnected.routing_id.data, rid.size);
+            expect_ready_count_zero ();
+            expect_quiet ();
+            return;
+        }
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA, result);
+        msleep (1);
+    } while (clock_type::now () < deadline);
 }
 
 void test_datagram_required ()
@@ -439,6 +506,8 @@ void tearDown ()
             quic->ConfigurationClose (client.configuration);
         client.stream = client.connection = client.configuration = nullptr;
         client.connected = client.stopped = false;
+        client.transport_error = QUIC_STATUS_SUCCESS;
+        client.close_on_connect = false;
         client.acknowledged = 0;
     }
     if (registration)
@@ -459,6 +528,8 @@ int main ()
     RUN_TEST (test_options_and_bind);
     RUN_TEST (test_ready_and_disconnect);
     RUN_TEST (test_alpn_mismatch);
+    RUN_TEST (test_reject_non_v1);
+    RUN_TEST (test_close_on_connect);
     RUN_TEST (test_datagram_required);
     RUN_TEST (test_missing_client_certificate);
     RUN_TEST (test_connection_limit);
