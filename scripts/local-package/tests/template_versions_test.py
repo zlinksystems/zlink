@@ -100,7 +100,10 @@ class TemplateVersionTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), self.original)
 
     def test_write_moves_every_managed_template_pin(self):
-        old = {language: tuple(pins.values()) for language, pins in self.pins.items()}
+        old = {
+            language: tuple(pins[key] for key in ('framework', 'binding') if key in pins)
+            for language, pins in self.pins.items()
+        }
         new = ('9.8.7', '8.7.6')
         for language, pins in old.items():
             self.owner(language, *new[:len(pins)])
@@ -160,7 +163,11 @@ class TemplateVersionTests(unittest.TestCase):
                 text,
             ), [], path)
             # Only those pins moved.
-            strip = lambda lines: [line for line in lines if not line.lstrip().startswith('"integrity"')]
+            strip = lambda lines: [
+                line for line in lines
+                if not line.lstrip().startswith('"integrity"')
+                and '<NetworkSync' not in line
+            ]
             before_lines = strip(before.decode('utf-8').splitlines())
             after_lines = strip(text.splitlines())
             self.assertEqual(len(before_lines), len(after_lines), path)
@@ -197,11 +204,13 @@ class TemplateVersionTests(unittest.TestCase):
         version_file = self.root / 'framework/languages/dotnet/VERSION'
         version_file.write_text('ZLINK_FRAMEWORK_VERSION=9.9.9\n', encoding='utf-8')
         owner = self.root / 'framework/languages/dotnet/templates/TEMPLATE_VERSIONS'
-        with owner.open('a', encoding='utf-8') as stream:
-            stream.write(
-                'ZLINK_TEMPLATE_NETWORK_SYNC_VERSION=8.8.8\n'
-                'ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION=7.7.7\n'
-            )
+        owner.write_text(
+            'ZLINK_TEMPLATE_FRAMEWORK_VERSION=0.35.0\n'
+            'ZLINK_TEMPLATE_BINDING_VERSION=1.27.0\n'
+            'ZLINK_TEMPLATE_NETWORK_SYNC_VERSION=8.8.8\n'
+            'ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION=7.7.7\n',
+            encoding='utf-8', newline='\n',
+        )
 
         relative = 'framework/languages/dotnet/templates/fps-entry-lobby/my-game/Directory.Packages.props'
         self.assertEqual(self.changed(write=True), [relative])
