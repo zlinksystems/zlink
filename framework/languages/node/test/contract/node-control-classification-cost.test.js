@@ -188,6 +188,7 @@ test(
         createHost: () => ({
           createRouter: () => ({
             setRoutingId() {},
+            setReceiveFlowState() {},
             bind() {},
             localEndpoint: () => descriptor.advertisedEndpoint,
             receive: () => malformed.shift(),
