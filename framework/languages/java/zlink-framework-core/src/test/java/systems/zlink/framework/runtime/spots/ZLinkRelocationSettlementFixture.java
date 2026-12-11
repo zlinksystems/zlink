@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -45,7 +46,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -578,8 +578,7 @@ final class ZLinkRelocationSettlementFixture {
                                             yield reply.thenApply(
                                                     encodedReply -> {
                                                         if (ZLinkCanonicalRelocationProtocolTest.command(encodedReply)
-                                                                == ServiceWireConstants
-                                                                        .COMMAND_RELOCATION_FAILED) {
+                                                                == ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER) {
                                                             failedReplies.incrementAndGet();
                                                             failedFailureCodes.add(
                                                                     ZLinkCanonicalRelocationProtocolTest.decodeFailed(
@@ -595,14 +594,12 @@ final class ZLinkRelocationSettlementFixture {
                                             int command = ZLinkCanonicalRelocationProtocolTest.command(encoded);
                                             if (!sourceSide
                                                     && command
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_FAILED) {
+                                                            == ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER) {
                                                 failedReplies.incrementAndGet();
                                             }
                                             if (sourceSide
                                                     && command
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_STATE) {
+                                                            == ServiceRecord.RELOCATION_STATE_FIELD_NUMBER) {
                                                 stateEntered.complete(null);
                                                 yield stateDelivery.thenCompose(
                                                         ignored ->
@@ -610,8 +607,7 @@ final class ZLinkRelocationSettlementFixture {
                                             }
                                             if (sourceSide
                                                     && command
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_DATA) {
+                                                            == ServiceRecord.RELOCATION_DATA_FIELD_NUMBER) {
                                                 data.add(frames);
                                                 WireRecord record =
                                                         ZLinkCanonicalRelocationProtocolTest.decodeData(frames)
@@ -628,8 +624,7 @@ final class ZLinkRelocationSettlementFixture {
                                             }
                                             if (sourceSide
                                                     && command
-                                                            == ServiceWireConstants
-                                                                    .COMMAND_RELOCATION_CUTOVER) {
+                                                            == ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER) {
                                                 cutover.set(encoded);
                                                 if (dropCutover.get()) {
                                                     if (silentlyDrop.get())

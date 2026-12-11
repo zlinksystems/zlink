@@ -11,9 +11,11 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 
 final class ZLinkServiceRelocationWireCodecTest {
     @Test
@@ -34,17 +36,20 @@ final class ZLinkServiceRelocationWireCodecTest {
                         101,
                         0);
 
-        byte[] encoded = codec.encodeReplyRelay(expected);
+        byte[] golden = golden("maintenanceReplyRelay");
+        var encoded = codec.encodeReplyRelayFrames(new ZLinkServiceRelocationWireCodec.StoredReply(
+                expected, null, null));
 
-        assertArrayEquals(golden("maintenanceReplyRelay"), encoded);
-        assertEquals(expected, codec.decodeReplyRelay(encoded));
+        assertEquals(1, encoded.size());
+        assertArrayEquals(golden, encoded.getFirst());
+        assertEquals(expected, codec.decodeReplyRelayFrames(List.of(golden)).relay());
         assertThrows(
                 IllegalArgumentException.class,
-                () -> codec.decodeReplyRelay(Arrays.copyOf(encoded, encoded.length - 1)));
+                () -> codec.decodeReplyRelayFrames(List.of(Arrays.copyOf(golden, golden.length - 1))));
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
-                        codec.encodeReplyRelay(
+                        codec.encodeReplyRelayFrames(new ZLinkServiceRelocationWireCodec.StoredReply(
                                 new ZLinkServiceRelocationWireCodec.ReplyRelay(
                                         expected.operation(),
                                         expected.replyRouteId(),
@@ -54,7 +59,7 @@ final class ZLinkServiceRelocationWireCodecTest {
                                         expected.participantId(),
                                         expected.sequence(),
                                         102,
-                                        2)));
+                                        2), null, null)));
     }
 
     @Test
@@ -75,8 +80,11 @@ final class ZLinkServiceRelocationWireCodecTest {
 
         byte[] encoded = codec.encodeReplyRelayAck(expected);
 
-        assertArrayEquals(golden("replyRelayAlreadyTerminalAck"), encoded);
-        assertEquals(expected, codec.decodeReplyRelayAck(encoded));
+        byte[] golden = golden("replyRelayAlreadyTerminalAck");
+        assertArrayEquals(golden, encoded);
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(golden));
+        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+        assertEquals(expected, codec.projectReplyRelayAck(record.getReplyRelayAck()));
         assertThrows(
                 IllegalArgumentException.class,
                 () ->

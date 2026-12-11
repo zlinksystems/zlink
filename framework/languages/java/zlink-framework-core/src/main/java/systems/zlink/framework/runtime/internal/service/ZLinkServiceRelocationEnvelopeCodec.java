@@ -3,11 +3,11 @@ package systems.zlink.framework.runtime.internal.service;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
+import com.google.protobuf.UnsafeByteOperations;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -22,15 +22,13 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
 
     /** Canonical wire bytes and the typed root from the writer or stream reader. */
     public static final class StreamPayload {
-        private final List<ByteString> chunks;
-        private final int size;
+        private final ByteString bytes;
         private final ServiceWireV1.RelocationStreamRoot root;
         private final Envelope received;
 
         private StreamPayload(
-                List<ByteString> chunks, int size, ServiceWireV1.RelocationStreamRoot root, Envelope received) {
-            this.chunks = chunks;
-            this.size = size;
+                ByteString bytes, ServiceWireV1.RelocationStreamRoot root, Envelope received) {
+            this.bytes = bytes;
             this.root = root;
             this.received = received;
         }
@@ -44,11 +42,11 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
         }
 
         public int size() {
-            return size;
+            return bytes.size();
         }
 
         public byte[] bytes() {
-            return ByteString.copyFrom(chunks).toByteArray();
+            return bytes.toByteArray();
         }
 
         public Envelope envelope() {
@@ -58,49 +56,72 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
 
         @Override
         public boolean equals(Object other) {
-            return other instanceof StreamPayload that
-                    && size == that.size
-                    && (chunks.equals(that.chunks)
-                            || ByteString.copyFrom(chunks).equals(ByteString.copyFrom(that.chunks)));
+            return this == other || other instanceof StreamPayload that && bytes.equals(that.bytes);
         }
 
         @Override
         public int hashCode() {
-            return ByteString.copyFrom(chunks).hashCode();
+            return bytes.hashCode();
         }
     }
 
     /** Projects each record as the generated stream validator finishes it. */
     public static final class StreamReader {
         private final StreamRecords records = new StreamRecords();
-        private final List<ByteString> chunks = new ArrayList<>();
-        private final long declaredBytes;
+        private final List<Integer> chunkEnds = new ArrayList<>();
         private final RelocationStreamValidator validator;
+        private ByteString completeRecords = ByteString.EMPTY;
+        private ByteString incompleteRecord = ByteString.EMPTY;
 
         public StreamReader(long declaredBytes, long expectedCrc32c) {
-            this.declaredBytes = declaredBytes;
             validator = new RelocationStreamValidator(
-                    declaredBytes, expectedCrc32c, CONTEXT, records::accept);
+                    declaredBytes, expectedCrc32c, CONTEXT, this::acceptRecord);
         }
 
         public int chunkCount() {
-            return chunks.size();
+            return chunkEnds.size();
         }
 
         public boolean matchesChunk(int ordinal, byte[] chunk) {
-            return chunks.get(ordinal).asReadOnlyByteBuffer().equals(ByteBuffer.wrap(chunk));
+            int start = ordinal == 0 ? 0 : chunkEnds.get(ordinal - 1);
+            int end = chunkEnds.get(ordinal);
+            return completeRecords.concat(incompleteRecord).substring(start, end)
+                    .equals(UnsafeByteOperations.unsafeWrap(chunk));
         }
 
         public void push(byte[] chunk) {
+            incompleteRecord = incompleteRecord.concat(UnsafeByteOperations.unsafeWrap(chunk));
             check(validator.push(chunk, 0, chunk.length));
-            chunks.add(ByteString.copyFrom(chunk));
+            int retainedBytes = Math.min(chunk.length, incompleteRecord.size());
+            if (retainedBytes != 0) {
+                incompleteRecord = incompleteRecord.substring(0, incompleteRecord.size() - retainedBytes)
+                        .concat(ByteString.copyFrom(chunk, chunk.length - retainedBytes, retainedBytes));
+            }
+            chunkEnds.add(completeRecords.size() + incompleteRecord.size());
+        }
+
+        private void acceptRecord(ServiceWireV1.RelocationRecordHeader header, byte[] bytes,
+                int offset, int length, ServiceWireV1.JoinRelocationSavedWorkPayload attachment) {
+            // The validator already parsed the header. Read its wire length only to retain the
+            // original framing and share each projected payload with the exact received stream.
+            int headerEnd;
+            var input = incompleteRecord.newCodedInput();
+            try {
+                int headerLength = input.readUInt32();
+                headerEnd = input.getTotalBytesRead() + headerLength;
+            } catch (IOException invalid) {
+                throw new IllegalStateException("Validated relocation record framing is unreadable", invalid);
+            }
+            ByteString framing = UnsafeByteOperations.unsafeWrap(
+                    incompleteRecord.substring(0, headerEnd).toByteArray());
+            ByteString payload = records.accept(header, bytes, offset, length, attachment);
+            completeRecords = completeRecords.concat(framing).concat(payload);
+            incompleteRecord = incompleteRecord.substring(headerEnd + length);
         }
 
         public StreamPayload finish() {
             check(validator.finish());
-            var verifiedChunks = List.copyOf(chunks);
-            return new StreamPayload(
-                    verifiedChunks, (int) declaredBytes, records.root, records.envelope(verifiedChunks));
+            return new StreamPayload(completeRecords, records.root, records.envelope());
         }
     }
 
@@ -151,8 +172,8 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
             var header = builder.setPayloadLength(payloadLength).build();
             check(ServiceWireValidator.validate(header, CONTEXT));
             if ((long) output.getTotalBytesWritten()
-                    + CodedOutputStream.computeUInt32SizeNoTag(header.getSerializedSize())
-                    + header.getSerializedSize() + payloadLength > ServiceWireValidator.BOUNDS.relocationEnvelopeBytes
+                    + CodedOutputStream.computeMessageSizeNoTag(header)
+                    + payloadLength > ServiceWireValidator.BOUNDS.relocationEnvelopeBytes
                     || header.getSerializedSize() > ServiceWireValidator.BOUNDS.relocationRecordHeaderBytes) {
                 throw invalid("stream bounds");
             }
@@ -161,8 +182,7 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
         }
 
         public StreamPayload finishPayload() throws IOException {
-            byte[] encoded = finish();
-            return new StreamPayload(List.of(ByteString.copyFrom(encoded)), encoded.length, root, null);
+            return new StreamPayload(UnsafeByteOperations.unsafeWrap(finish()), root, null);
         }
 
         public byte[] finish() throws IOException {
@@ -200,15 +220,16 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
         private final HashSet<Long> participants = new HashSet<>();
         private final HashSet<TimerKey> registered = new HashSet<>();
 
-        void accept(ServiceWireV1.RelocationRecordHeader header, byte[] bytes, int offset, int length,
+        ByteString accept(ServiceWireV1.RelocationRecordHeader header, byte[] bytes, int offset, int length,
                 ServiceWireV1.JoinRelocationSavedWorkPayload attachment) {
             switch (header.getRecordCase()) {
                 case ROOT -> root = header.getRoot();
                 case APPLICATION_STATE -> {
                     var state = header.getApplicationState();
-                    states.add(new ApplicationState(state.getParticipantId(), state.hasApplicationState(),
-                            ByteString.copyFrom(bytes, offset, length)));
+                    var payload = ByteString.copyFrom(bytes, offset, length);
+                    states.add(new ApplicationState(state.getParticipantId(), state.hasApplicationState(), payload));
                     participants.add(state.getParticipantId());
+                    return payload;
                 }
                 case SAVED_WORK -> {
                     var entry = header.getSavedWork();
@@ -217,12 +238,14 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
                         var payload = Arrays.copyOfRange(bytes, offset, offset + length);
                         work.add(new SavedWorkEntry(entry.getParticipantId(), entry.getOrder(),
                                 new WireRecord(entry.getRecord(), payload), null));
+                        return UnsafeByteOperations.unsafeWrap(payload);
                     } else {
                         if (!root.getObject().hasCase1()) {
                             throw invalid("Actor Join saved work requires an Actor relocation");
                         }
                         var recovery = ZLinkActorJoinRecoveryCodec.projectSavedWork(entry.getRecord(), attachment);
                         work.add(new SavedWorkEntry(entry.getParticipantId(), entry.getOrder(), null, recovery));
+                        return ByteString.copyFrom(bytes, offset, length);
                     }
                 }
                 case TIMER_REGISTRATION -> {
@@ -246,12 +269,13 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
                 case SESSION_BINDING -> sessions.add(header.getSessionBinding());
                 case RECORD_NOT_SET -> throw invalid("record is missing");
             }
+            return ByteString.EMPTY;
         }
 
-        Envelope envelope(List<ByteString> encoded) {
+        Envelope envelope() {
             return new Envelope(root.getRelocation().getHigh(), root.getRelocation().getLow(),
                     projectObject(root.getObject()), root.getApplicationVersion(), states, work, timers, pending,
-                    sessions, encoded);
+                    sessions);
         }
     }
 
@@ -264,24 +288,19 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
             List<SavedWorkEntry> savedWork,
             List<TimerRegistration> timerRegistrations,
             List<PendingTimerTick> pendingTimerTicks,
-            List<ServiceWireV1.RelocationSessionBinding> sessionBindings,
-            List<ByteString> canonicalChunks) {
+            List<ServiceWireV1.RelocationSessionBinding> sessionBindings) {
         public Envelope {
             applicationStates = List.copyOf(applicationStates);
             savedWork = List.copyOf(savedWork);
             timerRegistrations = List.copyOf(timerRegistrations);
             pendingTimerTicks = List.copyOf(pendingTimerTicks);
             sessionBindings = List.copyOf(sessionBindings);
-            canonicalChunks = List.copyOf(canonicalChunks);
         }
 
         public java.util.stream.Stream<SavedWorkEntry> journal() {
             return savedWork.stream().filter(entry -> entry.joinRecovery() == null);
         }
 
-        public byte[] canonicalBytes() {
-            return ByteString.copyFrom(canonicalChunks).toByteArray();
-        }
     }
 
     public record SavedWorkEntry(long participantId, long sequence, WireRecord frozenRecord,

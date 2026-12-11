@@ -11,10 +11,6 @@ import java.util.List;
 
 /** Canonical service-wire command 33/46 relocation reply codec. */
 public final class ZLinkServiceRelocationWireCodec {
-    public byte[] encodeReplyRelay(ReplyRelay value) {
-        return encodeReplyRelayFrames(new StoredReply(value, null, null)).getFirst();
-    }
-
     public List<byte[]> encodeReplyRelayFrames(StoredReply reply) {
         var value = reply.relay();
         var relay = ServiceWireV1.ReplyRelay.newBuilder()
@@ -36,10 +32,6 @@ public final class ZLinkServiceRelocationWireCodec {
         byte[] body = reply.payload();
         ZLinkServiceM6AWireCodec.validateRecord(record, body == null ? 1 : 2, body == null ? -1 : body.length);
         return body == null ? List.of(record.toByteArray()) : List.of(record.toByteArray(), body);
-    }
-
-    public ReplyRelay decodeReplyRelay(byte[] encoded) {
-        return decodeReplyRelayFrames(List.of(encoded)).relay();
     }
 
     public StoredReply decodeReplyRelayFrames(List<byte[]> frames) {
@@ -128,13 +120,6 @@ public final class ZLinkServiceRelocationWireCodec {
                             default -> throw invalid("unknown acknowledgement status");
                         }))
                 .build());
-    }
-
-    public ReplyRelayAck decodeReplyRelayAck(byte[] encoded) {
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
-        if (!record.hasReplyRelayAck()) throw invalid("expected command 46");
-        return projectReplyRelayAck(record.getReplyRelayAck());
     }
 
     public ReplyRelayAck projectReplyRelayAck(ServiceWireV1.ReplyRelayAck value) {

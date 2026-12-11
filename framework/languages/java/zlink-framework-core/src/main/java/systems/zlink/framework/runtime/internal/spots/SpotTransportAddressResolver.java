@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -166,10 +168,8 @@ public interface SpotTransportAddressResolver {
                         || error.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE
                         || systems.zlink.framework.runtime.internal.backend
                                         .ZLinkRequestFailureMapping.causeCode(error)
-                                == (int)
-                                        systems.zlink.framework.runtime.protocol
-                                                .ServiceWireConstants
-                                                .FRAMEWORK_ERROR_SPOT_GENERATION_STALE)
+                                == ZLinkServiceM6AWireCodec.failureCode(
+                                        FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE))
                 && ZLinkFrameworkErrorOrigin.isFramework(error);
     }
 }

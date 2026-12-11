@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkControlWireTestDecoder;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -21,7 +22,6 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.time.Duration;
 import java.util.List;
@@ -74,7 +74,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                     .get(remoteRid)
                     .submission()
                     .get(2, java.util.concurrent.TimeUnit.SECONDS);
-            assertEquals(ServiceWireConstants.COMMAND_HELLO, receive(peerPort, peer, wire));
+            assertEquals(ServiceRecord.HELLO_FIELD_NUMBER, receive(peerPort, peer, wire));
             var intents = node.connectionIntentIds();
             if (admitted) {
                 var remote = descriptor(remoteRid, 2);
@@ -83,10 +83,10 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                                 localRid,
                                 List.of(
                                         wire.encodeAdmission(
-                                                ServiceWireConstants.COMMAND_ADMIT, remote)))
+                                                ServiceRecord.ADMIT_FIELD_NUMBER, remote)))
                         .toCompletableFuture()
                         .get(2, java.util.concurrent.TimeUnit.SECONDS);
-                dispatchNext(node, port, router, ServiceWireConstants.COMMAND_ADMIT);
+                dispatchNext(node, port, router, ServiceRecord.ADMIT_FIELD_NUMBER);
                 assertEquals(1, node.readyPeerCount());
                 assertNotNull(node.livenessForTest().connection(remoteRid));
                 // A buffered REJECT from another generation cannot revoke this admission.
@@ -122,7 +122,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                                             zlink.framework.service.v1.ServiceWireV1.RejectReason.REJECT_REASON_IDENTITY_MISMATCH)))
                     .toCompletableFuture()
                     .get(2, java.util.concurrent.TimeUnit.SECONDS);
-            dispatchNext(node, port, router, ServiceWireConstants.COMMAND_REJECT);
+            dispatchNext(node, port, router, ServiceRecord.REJECT_FIELD_NUMBER);
             assertTrue(node.topology.peer(remoteRid).isEmpty(), "REJECT must remove admission");
             assertNull(
                     node.livenessForTest().connection(remoteRid),
@@ -138,17 +138,17 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
             var retry = node.helloExchanges.get(remoteRid);
             assertNotNull(retry, "REJECT must resume the existing ADMIT wait");
             retry.submission().get(2, java.util.concurrent.TimeUnit.SECONDS);
-            assertEquals(ServiceWireConstants.COMMAND_HELLO, receive(peerPort, peer, wire));
+            assertEquals(ServiceRecord.HELLO_FIELD_NUMBER, receive(peerPort, peer, wire));
             peerPort.send(
                             peer,
                             localRid,
                             List.of(
                                     wire.encodeAdmission(
-                                            ServiceWireConstants.COMMAND_ADMIT,
+                                            ServiceRecord.ADMIT_FIELD_NUMBER,
                                             descriptor(remoteRid, 2))))
                     .toCompletableFuture()
                     .get(2, java.util.concurrent.TimeUnit.SECONDS);
-            dispatchNext(node, port, router, ServiceWireConstants.COMMAND_ADMIT);
+            dispatchNext(node, port, router, ServiceRecord.ADMIT_FIELD_NUMBER);
             assertEquals(1, node.readyPeerCount(), "ADMIT after REJECT must restore readiness");
             assertNotNull(node.livenessForTest().connection(remoteRid));
         }
@@ -178,15 +178,15 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                             localRid,
                             List.of(
                                     wire.encodeAdmission(
-                                            ServiceWireConstants.COMMAND_HELLO,
+                                            ServiceRecord.HELLO_FIELD_NUMBER,
                                             descriptor(remoteRid))))
                     .toCompletableFuture()
                     .get(2, java.util.concurrent.TimeUnit.SECONDS);
-            dispatchNext(node, port, router, ServiceWireConstants.COMMAND_HELLO);
+            dispatchNext(node, port, router, ServiceRecord.HELLO_FIELD_NUMBER);
             var admit = receiveFrame(peerPort, peer);
             assertEquals(
                     descriptor(localRid),
-                    ZLinkControlWireTestDecoder.decodeAdmission(wire, admit, ServiceWireConstants.COMMAND_ADMIT, localRid));
+                    ZLinkControlWireTestDecoder.decodeAdmission(wire, admit, ServiceRecord.ADMIT_FIELD_NUMBER, localRid));
             node.descriptorStateLaneForTest()
                     .runAsync(() -> node.publishLocalDescriptor(descriptor(localRid, 2)))
                     .toCompletableFuture()
@@ -199,37 +199,37 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
             var hello = receiveAdmissionFrame(peerPort, peer, wire);
             assertEquals(
                     descriptor(localRid),
-                    ZLinkControlWireTestDecoder.decodeAdmission(wire, hello, ServiceWireConstants.COMMAND_HELLO, localRid));
+                    ZLinkControlWireTestDecoder.decodeAdmission(wire, hello, ServiceRecord.HELLO_FIELD_NUMBER, localRid));
             peerPort.send(
                             peer,
                             localRid,
                             List.of(
                                     wire.encodeAdmission(
-                                            ServiceWireConstants.COMMAND_ADMIT,
+                                            ServiceRecord.ADMIT_FIELD_NUMBER,
                                             descriptor(remoteRid))))
                     .toCompletableFuture()
                     .get(2, java.util.concurrent.TimeUnit.SECONDS);
-            dispatchNext(node, port, router, ServiceWireConstants.COMMAND_ADMIT);
+            dispatchNext(node, port, router, ServiceRecord.ADMIT_FIELD_NUMBER);
             byte[] update = receiveAdmissionFrame(peerPort, peer, wire);
             assertEquals(
                     descriptor(localRid, 2),
-                    ZLinkControlWireTestDecoder.decodeAdmission(wire, update, ServiceWireConstants.COMMAND_UPDATE, localRid));
+                    ZLinkControlWireTestDecoder.decodeAdmission(wire, update, ServiceRecord.UPDATE_FIELD_NUMBER, localRid));
             assertFalse(node.helloExchanges.containsKey(remoteRid));
             peerPort.send(
                             peer,
                             localRid,
                             List.of(
                                     wire.encodeAdmission(
-                                            ServiceWireConstants.COMMAND_HELLO,
+                                            ServiceRecord.HELLO_FIELD_NUMBER,
                                             descriptor(remoteRid))))
                     .toCompletableFuture()
                     .get(2, java.util.concurrent.TimeUnit.SECONDS);
-            dispatchNext(node, port, router, ServiceWireConstants.COMMAND_HELLO);
+            dispatchNext(node, port, router, ServiceRecord.HELLO_FIELD_NUMBER);
             assertEquals(
                     descriptor(localRid, 2),
                     ZLinkControlWireTestDecoder.decodeAdmission(wire,
                             receiveFrame(peerPort, peer),
-                            ServiceWireConstants.COMMAND_ADMIT,
+                            ServiceRecord.ADMIT_FIELD_NUMBER,
                             localRid));
             assertFalse(node.helloExchanges.containsKey(remoteRid));
             node.descriptorStateLaneForTest()
@@ -240,7 +240,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                     descriptor(localRid, 3),
                     ZLinkControlWireTestDecoder.decodeAdmission(wire,
                             receiveFrame(peerPort, peer),
-                            ServiceWireConstants.COMMAND_UPDATE,
+                            ServiceRecord.UPDATE_FIELD_NUMBER,
                             localRid));
         }
     }
@@ -318,7 +318,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                                 remoteRid,
                                 List.of(
                                         wire.encodeAdmission(
-                                                ServiceWireConstants.COMMAND_HELLO,
+                                                ServiceRecord.HELLO_FIELD_NUMBER,
                                                 localDescriptor)))
                         .toCompletableFuture()
                         .join();
@@ -328,20 +328,20 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                                 localRid,
                                 List.of(
                                         wire.encodeAdmission(
-                                                ServiceWireConstants.COMMAND_HELLO,
+                                                ServiceRecord.HELLO_FIELD_NUMBER,
                                                 remoteDescriptor)))
                         .toCompletableFuture()
                         .join();
                 long delivered =
                         dispatchNext(
-                                local, localPort, localRouter, ServiceWireConstants.COMMAND_HELLO);
+                                local, localPort, localRouter, ServiceRecord.HELLO_FIELD_NUMBER);
                 assertNotEquals(0L, delivered);
                 assertEquals(
                         ZLinkJavaRawMeshNode.routeConnectionId(delivered),
                         localTopology.peer(remoteRid).orElseThrow().connectionId());
-                dispatchNext(remote, remotePort, remoteRouter, ServiceWireConstants.COMMAND_HELLO);
-                dispatchNext(remote, remotePort, remoteRouter, ServiceWireConstants.COMMAND_ADMIT);
-                dispatchNext(local, localPort, localRouter, ServiceWireConstants.COMMAND_ADMIT);
+                dispatchNext(remote, remotePort, remoteRouter, ServiceRecord.HELLO_FIELD_NUMBER);
+                dispatchNext(remote, remotePort, remoteRouter, ServiceRecord.ADMIT_FIELD_NUMBER);
+                dispatchNext(local, localPort, localRouter, ServiceRecord.ADMIT_FIELD_NUMBER);
                 assertTrue(localTopology.isReady(remoteRid));
                 assertTrue(remoteTopology.isReady(localRid));
                 assertEquals(1, local.readyPeerCount());
@@ -372,13 +372,13 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                                 localRid,
                                 List.of(
                                         wire.encodeAdmission(
-                                                ServiceWireConstants.COMMAND_HELLO,
+                                                ServiceRecord.HELLO_FIELD_NUMBER,
                                                 remoteDescriptor)))
                         .toCompletableFuture()
                         .get(2, java.util.concurrent.TimeUnit.SECONDS);
-                dispatchNext(local, localPort, localRouter, ServiceWireConstants.COMMAND_HELLO);
+                dispatchNext(local, localPort, localRouter, ServiceRecord.HELLO_FIELD_NUMBER);
                 assertEquals(
-                        ServiceWireConstants.COMMAND_REJECT,
+                        ServiceRecord.REJECT_FIELD_NUMBER,
                         receive(remotePort, remoteRouter, wire));
                 ZLinkTelemetryTestFence.awaitIdle();
                 assertEquals(1, events.warnings.get());
@@ -428,11 +428,11 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                         .send(remoteRouter, localRid, List.of(invalid))
                         .toCompletableFuture()
                         .get(2, java.util.concurrent.TimeUnit.SECONDS);
-                dispatchNext(local, localPort, localRouter, ServiceWireConstants.COMMAND_ADMIT);
+                dispatchNext(local, localPort, localRouter, ServiceRecord.ADMIT_FIELD_NUMBER);
                 assertTrue(topology.peers().isEmpty());
                 assertTrue(local.peers().isEmpty());
                 assertEquals(
-                        ServiceWireConstants.COMMAND_REJECT,
+                        ServiceRecord.REJECT_FIELD_NUMBER,
                         ZLinkJavaRawMeshNodeTesting.observedCommand(receiveFrame(remotePort, remoteRouter)));
             }
         }
@@ -476,7 +476,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
             tick(node, now.get());
             var exchange = node.helloExchanges.get(remoteRid);
             exchange.submission().get(2, java.util.concurrent.TimeUnit.SECONDS);
-            assertEquals(ServiceWireConstants.COMMAND_HELLO, receive(peerPort, peer, wire));
+            assertEquals(ServiceRecord.HELLO_FIELD_NUMBER, receive(peerPort, peer, wire));
             int sent = 1;
             for (int period = 1; period <= 5; period++) {
                 long due = interval.toNanos() * period;
@@ -497,7 +497,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                 var next = node.helloExchanges.get(remoteRid);
                 assertNotSame(exchange, next, "the next liveness period must submit HELLO");
                 next.submission().get(2, java.util.concurrent.TimeUnit.SECONDS);
-                assertEquals(ServiceWireConstants.COMMAND_HELLO, receive(peerPort, peer, wire));
+                assertEquals(ServiceRecord.HELLO_FIELD_NUMBER, receive(peerPort, peer, wire));
                 sent++;
                 exchange = next;
             }
@@ -561,18 +561,18 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                     lane.runAsync(() -> null)
                             .toCompletableFuture()
                             .get(2, java.util.concurrent.TimeUnit.SECONDS);
-                    assertEquals(ServiceWireConstants.COMMAND_HELLO, receive(peerPort, peer, wire));
+                    assertEquals(ServiceRecord.HELLO_FIELD_NUMBER, receive(peerPort, peer, wire));
                     port.send(
                                     router,
                                     remoteRid,
                                     List.of(
                                             wire.encodeAdmission(
-                                                    ServiceWireConstants.COMMAND_UPDATE,
+                                                    ServiceRecord.UPDATE_FIELD_NUMBER,
                                                     descriptor(localRid))))
                             .toCompletableFuture()
                             .get(2, java.util.concurrent.TimeUnit.SECONDS);
                     assertEquals(
-                            ServiceWireConstants.COMMAND_UPDATE,
+                            ServiceRecord.UPDATE_FIELD_NUMBER,
                             receive(peerPort, peer, wire),
                             "a queued HELLO must not be submitted twice before its completion");
                 } finally {
@@ -587,7 +587,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                 first.submission().get(2, java.util.concurrent.TimeUnit.SECONDS);
             byte[] firstHello = receiveFrame(peerPort, peer);
             assertEquals(
-                    ServiceWireConstants.COMMAND_HELLO, ZLinkJavaRawMeshNodeTesting.observedCommand(firstHello));
+                    ServiceRecord.HELLO_FIELD_NUMBER, ZLinkJavaRawMeshNodeTesting.observedCommand(firstHello));
             // The peer is known locally, but our outbound HELLO still awaits ADMIT.
             // Publication must not overtake that exchange with a higher revision UPDATE.
             peerPort.send(
@@ -595,12 +595,12 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                             localRid,
                             List.of(
                                     wire.encodeAdmission(
-                                            ServiceWireConstants.COMMAND_HELLO,
+                                            ServiceRecord.HELLO_FIELD_NUMBER,
                                             descriptor(remoteRid, 2))))
                     .toCompletableFuture()
                     .get(2, java.util.concurrent.TimeUnit.SECONDS);
             dispatchNext(node, port, router);
-            assertEquals(ServiceWireConstants.COMMAND_ADMIT, receive(peerPort, peer, wire));
+            assertEquals(ServiceRecord.ADMIT_FIELD_NUMBER, receive(peerPort, peer, wire));
             assertEquals(
                     0,
                     node.status().admittedPeerCount(),
@@ -652,7 +652,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                             localRid,
                             List.of(
                                     wire.encodeAdmission(
-                                            ServiceWireConstants.COMMAND_HELLO,
+                                            ServiceRecord.HELLO_FIELD_NUMBER,
                                             descriptor(remoteRid, 2))))
                     .toCompletableFuture()
                     .get(2, java.util.concurrent.TimeUnit.SECONDS);
@@ -660,14 +660,14 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
             byte[] reply = receiveFrame(peerPort, peer);
             assertEquals(
                     descriptor(localRid),
-                    ZLinkControlWireTestDecoder.decodeAdmission(wire, reply, ServiceWireConstants.COMMAND_ADMIT, localRid));
+                    ZLinkControlWireTestDecoder.decodeAdmission(wire, reply, ServiceRecord.ADMIT_FIELD_NUMBER, localRid));
 
             peerPort.send(
                             peer,
                             localRid,
                             List.of(
                                     wire.encodeAdmission(
-                                            ServiceWireConstants.COMMAND_ADMIT,
+                                            ServiceRecord.ADMIT_FIELD_NUMBER,
                                             descriptor(remoteRid, 2))))
                     .toCompletableFuture()
                     .get(2, java.util.concurrent.TimeUnit.SECONDS);
@@ -683,13 +683,13 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
             byte[] update = receiveFrame(peerPort, peer);
             assertEquals(
                     descriptor(localRid, 2),
-                    ZLinkControlWireTestDecoder.decodeAdmission(wire, update, ServiceWireConstants.COMMAND_UPDATE, localRid));
+                    ZLinkControlWireTestDecoder.decodeAdmission(wire, update, ServiceRecord.UPDATE_FIELD_NUMBER, localRid));
             peerPort.send(
                             peer,
                             localRid,
                             List.of(
                                     wire.encodeAdmission(
-                                            ServiceWireConstants.COMMAND_ADMIT,
+                                            ServiceRecord.ADMIT_FIELD_NUMBER,
                                             descriptor(remoteRid, 2))))
                     .toCompletableFuture()
                     .get(2, java.util.concurrent.TimeUnit.SECONDS);
@@ -704,14 +704,14 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                         .toCompletableFuture()
                         .get(2, java.util.concurrent.TimeUnit.SECONDS);
                 assertEquals(
-                        ServiceWireConstants.COMMAND_NODE_SEND,
+                        ServiceRecord.NODE_SEND_FIELD_NUMBER,
                         receive(peerPort, peer, wire),
                         "duplicate ADMIT must not emit an UPDATE");
                 node.sendChannel("orders", null, List.of(body))
                         .toCompletableFuture()
                         .get(2, java.util.concurrent.TimeUnit.SECONDS);
                 assertEquals(
-                        ServiceWireConstants.COMMAND_CHANNEL_SEND, receive(peerPort, peer, wire));
+                        ServiceRecord.CHANNEL_SEND_FIELD_NUMBER, receive(peerPort, peer, wire));
             }
             for (int period = 0; period < 2; period++) {
                 tick(node, System.nanoTime() + Duration.ofSeconds(5L * period).toNanos());
@@ -719,8 +719,8 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                 int command;
                 do {
                     command = receive(peerPort, peer, wire);
-                    assertNotEquals(ServiceWireConstants.COMMAND_HELLO, command);
-                } while (command != ServiceWireConstants.COMMAND_LIVENESS_PROBE);
+                    assertNotEquals(ServiceRecord.HELLO_FIELD_NUMBER, command);
+                } while (command != ServiceRecord.LIVENESS_PROBE_FIELD_NUMBER);
             }
         }
     }
@@ -803,7 +803,7 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
             ZLinkJavaRawServicePort port, RouterSocket router, ZLinkServiceM6AWireCodec wire) {
         while (true) {
             byte[] frame = receiveFrame(port, router);
-            if (ZLinkJavaRawMeshNodeTesting.observedCommand(frame) != ServiceWireConstants.COMMAND_LIVENESS_PROBE)
+            if (ZLinkJavaRawMeshNodeTesting.observedCommand(frame) != ServiceRecord.LIVENESS_PROBE_FIELD_NUMBER)
                 return frame;
         }
     }

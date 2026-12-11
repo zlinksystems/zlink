@@ -15,6 +15,8 @@ import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.service.*;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
@@ -139,7 +141,7 @@ final class ZLinkInstanceActivationAuthorityTest {
                             target.enqueueRemoteInstanceSpot(
                                     owner.routingId(),
                                     header,
-                                    new byte[0],
+                                    MetadataFrame.getDefaultInstance(),
                                     List.of(Message.from(new byte[] {1})),
                                     null,
                                     reply -> reply.forEach(Message::close),

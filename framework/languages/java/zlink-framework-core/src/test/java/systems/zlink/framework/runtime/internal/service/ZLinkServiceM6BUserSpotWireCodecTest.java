@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 
 import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.Arrays;
 
 final class ZLinkServiceM6BUserSpotWireCodecTest {
@@ -100,7 +101,7 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
         assertEquals(
                 Long.MAX_VALUE,
                 codec.decodeUserSpotCreateReply(
-                                codec.encodeUserSpotCreateReply(Long.MAX_VALUE, 107, 33, null))
+                                List.of(codec.encodeUserSpotCreateReply(Long.MAX_VALUE, 107, 33, null)))
                         .correlation());
         var createWire = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(codec.encodeUserSpotCreateHeader(create)))
                 .toBuilder();
@@ -122,13 +123,13 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                 new ZLinkServiceM6BWireCodec.UserSpotCreateTerminal(
                         ZLinkServiceM6BWireCodec.UserSpotCreateResult.CREATED, "room", 31);
         var createReply =
-                codec.decodeUserSpotCreateReply(codec.encodeUserSpotCreateReply(30, 0, 0, created));
+                codec.decodeUserSpotCreateReply(List.of(codec.encodeUserSpotCreateReply(30, 0, 0, created)));
         var closeTrue =
                 codec.decodeUserSpotCloseReply(codec.encodeUserSpotCloseReply(32, 0, 0, true));
         var closeFalse =
                 codec.decodeUserSpotCloseReply(codec.encodeUserSpotCloseReply(33, 0, 0, false));
         var failed =
-                codec.decodeUserSpotCreateReply(codec.encodeUserSpotCreateReply(34, 107, 33, null));
+                codec.decodeUserSpotCreateReply(List.of(codec.encodeUserSpotCreateReply(34, 107, 33, null)));
 
         assertEquals(created, createReply.success());
         assertTrue(closeTrue.closed());
@@ -197,7 +198,7 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
         ZLinkServiceWireException failure =
                 assertThrows(
                         ZLinkServiceWireException.class,
-                        () -> codec.decodeUserSpotCreateReply(new byte[] {1}));
+                        () -> codec.decodeUserSpotCreateReply(List.of(new byte[] {1})));
         assertTrue(failure instanceof IllegalArgumentException);
     }
 
@@ -229,7 +230,7 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
         var mismatched = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(legal)).toBuilder();
         mismatched.getReplyBuilder().setFailureCodeValue(19);
         assertThrows(ZLinkServiceWireException.class,
-                () -> codec.decodeUserSpotCreateReply(mismatched.build().toByteArray()));
+                () -> codec.decodeUserSpotCreateReply(List.of(mismatched.build().toByteArray())));
     }
 
     private static ZLinkServiceM6BWireCodec.ReservationFence reservation() {

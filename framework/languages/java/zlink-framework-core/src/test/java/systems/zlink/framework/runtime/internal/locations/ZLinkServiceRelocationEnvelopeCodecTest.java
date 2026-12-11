@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import zlink.framework.service.v1.ServiceWireV1;
@@ -26,7 +27,8 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
     void sharedGoldenRoundTripsByteIdentically() throws IOException {
         var golden = golden();
         byte[] encoded = golden.bytes();
-        var envelope = golden.read(encoded);
+        var received = golden.read(encoded);
+        var envelope = received.envelope();
 
         assertEquals(0, envelope.relocationHigh());
         assertEquals(9, envelope.relocationLow());
@@ -43,7 +45,16 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
         assertEquals(1, envelope.pendingTimerTicks().size());
         assertEquals(3, envelope.pendingTimerTicks().getFirst().participantId());
         assertEquals(2, envelope.pendingTimerTicks().getFirst().sequence());
-        assertArrayEquals(encoded, envelope.canonicalBytes());
+        assertArrayEquals(encoded, received.bytes());
+        var chunked = new ZLinkServiceRelocationEnvelopeCodec.StreamReader(golden.size(), golden.crc32c());
+        for (byte value : encoded) {
+            chunked.push(new byte[] {value});
+        }
+        var separatelyReceived = chunked.finish();
+        assertArrayEquals(encoded, separatelyReceived.bytes());
+        assertEquals(received, separatelyReceived);
+        assertEquals(ByteString.copyFrom(encoded).hashCode(), received.hashCode());
+        assertEquals(ByteString.copyFrom(encoded).hashCode(), separatelyReceived.hashCode());
         var input = CodedInputStream.newInstance(encoded);
         var root = ServiceWireV1.RelocationRecordHeader.parseFrom(input.readByteArray()).getRoot();
         var writer = new ZLinkServiceRelocationEnvelopeCodec.Writer(
@@ -114,10 +125,10 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
     }
 
     private record GoldenStream(byte[] bytes, int size, long crc32c) {
-        ZLinkServiceRelocationEnvelopeCodec.Envelope read(byte[] received) {
+        ZLinkServiceRelocationEnvelopeCodec.StreamPayload read(byte[] received) {
             var reader = new ZLinkServiceRelocationEnvelopeCodec.StreamReader(size, crc32c);
             reader.push(received);
-            return reader.finish().envelope();
+            return reader.finish();
         }
     }
 

@@ -29,6 +29,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWi
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration.RouterSocketConfig;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -808,7 +810,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
             ZLinkServiceM6BWireCodec.InstanceRoute route,
             String stableType,
             String sourceSpotId,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Remote Instance Spot send is unavailable"));
@@ -1095,7 +1097,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
             ZLinkServiceM6BWireCodec.InstanceRoute route,
             String stableType,
             String sourceSpotId,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             ZLinkServiceOperationRegistry operationOwner,
             ZLinkServiceOperationRegistry.Operation<?> operation,

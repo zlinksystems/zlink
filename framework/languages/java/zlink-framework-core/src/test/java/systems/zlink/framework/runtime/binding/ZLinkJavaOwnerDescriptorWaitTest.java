@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -32,7 +33,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegi
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.InvocationTargetException;
@@ -735,7 +735,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                 assertEquals(
                                         ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
                                         topology.admit(
-                                                old, "1", ServiceWireConstants.COMMAND_ADMIT));
+                                                old, "1", ServiceRecord.ADMIT_FIELD_NUMBER));
                                 assertTrue(topology.isReady(target.routingId()));
                                 source.publishPeerObservation();
                                 return null;

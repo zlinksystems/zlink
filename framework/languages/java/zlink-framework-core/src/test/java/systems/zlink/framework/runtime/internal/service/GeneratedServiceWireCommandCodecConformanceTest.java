@@ -612,10 +612,13 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
 
     private static byte[] runtimeCommandRoundTrip(byte[] bytes) {
         var codec = new ZLinkServiceM6BWireCodec();
-        return switch (ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(bytes)).getCommandCase()) {
+        var record = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(bytes));
+        return switch (record.getCommandCase()) {
             case REPLY_RELAY -> {
                 var relocation = new ZLinkServiceRelocationWireCodec();
-                yield relocation.encodeReplyRelay(relocation.decodeReplyRelay(bytes));
+                ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+                yield relocation.encodeReplyRelayFrames(
+                        relocation.projectReplyRelay(record.getReplyRelay(), null)).getFirst();
             }
             case SESSION_RELOCATION_SEAL -> codec.encodeSessionRelocationSeal(ZLinkControlWireTestDecoder.decodeSessionRelocationSeal(codec, bytes));
             case SESSION_RELOCATION_SEALED ->
@@ -624,7 +627,8 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                     codec.encodeSessionRelocationRoute(ZLinkControlWireTestDecoder.decodeSessionRelocationRoute(codec, bytes));
             case REPLY_RELAY_ACK -> {
                 var relocation = new ZLinkServiceRelocationWireCodec();
-                yield relocation.encodeReplyRelayAck(relocation.decodeReplyRelayAck(bytes));
+                ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+                yield relocation.encodeReplyRelayAck(relocation.projectReplyRelayAck(record.getReplyRelayAck()));
             }
             case USER_SPOT_CREATE -> codec.encodeUserSpotCreateHeader(ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, bytes));
             case USER_SPOT_CLOSE -> codec.encodeUserSpotCloseHeader(ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, bytes));

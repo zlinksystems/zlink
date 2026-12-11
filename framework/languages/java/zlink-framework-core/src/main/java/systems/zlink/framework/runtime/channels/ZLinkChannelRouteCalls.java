@@ -25,6 +25,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -212,7 +214,7 @@ final class RouteSendCall
         try {
             if (node.routingId().equals(target)) {
                 return ZLinkOneWayCalls.closeAfterAdmission(
-                                submitLocal(node, target, metadata.encode(), sendParts), sendParts)
+                                submitLocal(node, target, metadata.frame(), sendParts), sendParts)
                         .thenCompose(ZLinkOneWayCalls::oneWayStatus);
             }
             Optional<Integer> classified = node.classifyNodeSendTarget(target);
@@ -221,7 +223,7 @@ final class RouteSendCall
                 return ZLinkOneWayCalls.oneWayStatus(classified.orElseThrow());
             }
             CompletionStage<Void> submission =
-                    node.sendToNode(target, metadata.encode(), sendParts);
+                    node.sendToNode(target, metadata.frame(), sendParts);
             return ZLinkOneWayCalls.adaptOneWay(
                     ZLinkOneWayCalls.closeAfterAdmission(submission, sendParts));
         } catch (RuntimeException | Error failure) {
@@ -250,7 +252,7 @@ final class RouteSendCall
     }
 
     private static CompletionStage<Integer> submitLocal(
-            ZLinkInternalSpotNode node, RoutingId target, byte[] metadata, List<Message> parts) {
+            ZLinkInternalSpotNode node, RoutingId target, MetadataFrame metadata, List<Message> parts) {
         return node.submitLocalNodeSend(target, metadata, parts)
                 .orElseGet(
                         () ->
@@ -527,7 +529,7 @@ final class RouteRequestCall implements ZLinkRequestCall, Runnable {
                     operationId,
                     node,
                     target,
-                    metadata.encode(),
+                    metadata.frame(),
                     requestParts,
                     timeout,
                     requestAdmission,
@@ -824,7 +826,7 @@ final class ChannelSendCall
                         metadata.values());
         try {
             return ZLinkOneWayCalls.closeAfterAdmission(
-                    node.sendToChannel(channelName, metadata.encode(), parts), parts);
+                    node.sendToChannel(channelName, metadata.frame(), parts), parts);
         } catch (RuntimeException | Error failure) {
             ZLinkFrameworkMultipartView.closeAll(parts);
             return CompletableFuture.failedFuture(failure);
@@ -1147,7 +1149,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                     operationId,
                     node,
                     channelName,
-                    metadata.encode(),
+                    metadata.frame(),
                     parts,
                     timeout,
                     requestAdmission,

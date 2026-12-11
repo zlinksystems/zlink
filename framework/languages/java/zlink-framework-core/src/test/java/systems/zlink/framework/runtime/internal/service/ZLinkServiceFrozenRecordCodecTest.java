@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.service;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -10,6 +11,10 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataEntry;
 
 import java.util.Map;
 
@@ -28,7 +33,9 @@ final class ZLinkServiceFrozenRecordCodecTest {
                         "source-spot",
                         new ZLinkServiceM6BWireCodec.SpotRouteFence(
                                 "target-spot", 83, targetRid, 89, 97, 101));
-        byte[] metadata = new byte[] {1, 1, 3, 'k', 'e', 'y', 0, 5, 'v', 'a', 'l', 'u', 'e'};
+        var metadata = MetadataFrame.newBuilder()
+                .addItems(MetadataEntry.newBuilder().setKey("key").setValue("value"))
+                .build();
         var encoded =
                 ZLinkServiceFrozenRecordCodec.encodeSpot(
                         fence(sourceRid, 11, "source-owner", 13),
@@ -44,7 +51,8 @@ final class ZLinkServiceFrozenRecordCodecTest {
         assertEquals(71, decoded.replyRouteId().orElseThrow());
         assertEquals("target-spot", decoded.targetSpotId());
         assertEquals("packet", decoded.packetName());
-        assertArrayEquals(metadata, decoded.metadataFrame());
+        assertEquals(metadata, decoded.metadataFrame());
+        assertSame(encoded.header().getMetadata(), decoded.metadataFrame());
         assertArrayEquals(new byte[] {1, 2, 3}, decoded.payload());
     }
 
@@ -72,7 +80,7 @@ final class ZLinkServiceFrozenRecordCodecTest {
                 fence(sourceRid, 11, "source-owner", 13),
                 fence(targetRid, 89, "target-owner", 101),
                 operation,
-                new byte[0],
+                MetadataFrame.getDefaultInstance(),
                 new ZLinkServiceM6AWireCodec.ApplicationPayload(
                         "packet", "application/json", new byte[0]));
     }

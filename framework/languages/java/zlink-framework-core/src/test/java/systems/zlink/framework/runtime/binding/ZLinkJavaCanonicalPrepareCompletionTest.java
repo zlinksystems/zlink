@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -22,7 +23,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTesting;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
@@ -213,7 +213,7 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
             topology = new ZLinkServiceTopologyRegistry(descriptor(LOCAL), port.stateLane());
             if (remote) {
                 port.openRouter(LOCAL);
-                topology.admit(descriptor(REMOTE), "1", ServiceWireConstants.COMMAND_ADMIT);
+                topology.admit(descriptor(REMOTE), "1", ServiceRecord.ADMIT_FIELD_NUMBER);
             }
             node =
                     ZLinkJavaRawMeshNodeTesting.create(

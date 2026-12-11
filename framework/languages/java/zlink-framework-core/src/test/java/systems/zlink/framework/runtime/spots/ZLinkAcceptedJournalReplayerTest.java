@@ -18,6 +18,8 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -99,7 +101,7 @@ final class ZLinkAcceptedJournalReplayerTest {
                         Optional.of(RoutingId.from("source")),
                         Optional.of("room-a"),
                         Optional.of(17L),
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         ZLinkAcceptedJournalTestRecords.spot(
                                 "room-a", "room-b", 17, "probe", Map.of(), new byte[] {1}),
                         List.of(Message.from(new byte[] {1})),

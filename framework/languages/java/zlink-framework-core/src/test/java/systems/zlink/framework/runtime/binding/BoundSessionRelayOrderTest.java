@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -18,7 +19,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicatio
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -216,7 +218,7 @@ final class BoundSessionRelayOrderTest {
             var topology = new ZLinkServiceTopologyRegistry(local);
             assertEquals(
                     ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                    topology.admit(descriptor(source), "0", ServiceWireConstants.COMMAND_ADMIT));
+                    topology.admit(descriptor(source), "0", ServiceRecord.ADMIT_FIELD_NUMBER));
             node =
                     ZLinkJavaRawMeshNodeTesting.create(
                             "relay", port, router, local, topology, Map.of(), this::execute);
@@ -276,7 +278,7 @@ final class BoundSessionRelayOrderTest {
             try (var packet = Message.from("MoveRequest");
                     var body = Message.from(Long.toString(sequence))) {
                 frames = ZLinkRouteMeshApplicationWire.messages(
-                        ZLinkRouteMeshApplicationWire.actor(header, new byte[0]), List.of(packet, body));
+                        ZLinkRouteMeshApplicationWire.actor(header, MetadataFrame.getDefaultInstance()), List.of(packet, body));
             }
             var received = new Received(source, frames.toArray(Message[]::new));
             node.dispatch(new ZLinkJavaRawServicePort.Inbound(source, null, received));

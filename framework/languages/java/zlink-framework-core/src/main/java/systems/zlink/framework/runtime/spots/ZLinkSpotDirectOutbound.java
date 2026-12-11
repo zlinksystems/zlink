@@ -114,7 +114,7 @@ final class ZLinkSpotDirectOutbound {
                             spotId,
                             spotGeneration,
                             targetNodeGeneration,
-                            metadata.encode(),
+                            metadata.frame(),
                             parts);
         } catch (RuntimeException | Error failure) {
             ZLinkFrameworkMultipartView.closeAll(parts);
@@ -193,7 +193,7 @@ final class ZLinkSpotDirectOutbound {
                             spotId,
                             spotGeneration,
                             targetNodeGeneration,
-                            metadata.encode(),
+                            metadata.frame(),
                             requestParts,
                             operations,
                             operation,
@@ -256,7 +256,7 @@ final class ZLinkSpotDirectOutbound {
                         captureOutboundFlow());
         CompletionStage<Void> result =
                 spot.publishAsync(
-                        channelName, topic, metadata.encode(), parts, SendFlags.DONT_WAIT);
+                        channelName, topic, metadata.frame(), parts, SendFlags.DONT_WAIT);
         result.whenComplete((ignored, failure) -> parts.forEach(Message::close));
         return ZLinkOneWayCalls.adaptOneWay(result);
     }

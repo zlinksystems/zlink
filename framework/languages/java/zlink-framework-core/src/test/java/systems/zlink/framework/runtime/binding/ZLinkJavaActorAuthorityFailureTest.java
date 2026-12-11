@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -28,8 +29,9 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import zlink.framework.service.v1.ServiceWireV1.MeshOperationKind;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -258,7 +260,7 @@ final class ZLinkJavaActorAuthorityFailureTest {
             var topology = new ZLinkServiceTopologyRegistry(descriptor);
             assertEquals(
                     ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                    topology.admit(descriptor(source), "1", ServiceWireConstants.COMMAND_ADMIT));
+                    topology.admit(descriptor(source), "1", ServiceRecord.ADMIT_FIELD_NUMBER));
             var port =
                     new ZLinkJavaRawServicePort(
                             context,
@@ -324,7 +326,7 @@ final class ZLinkJavaActorAuthorityFailureTest {
             List<Message> frames;
             try (var message = Message.from("{}")) {
                 frames = ZLinkRouteMeshApplicationWire.messages(
-                        ZLinkRouteMeshApplicationWire.actor(header, new byte[0]), List.of(message));
+                        ZLinkRouteMeshApplicationWire.actor(header, MetadataFrame.getDefaultInstance()), List.of(message));
             }
             var received = systems.zlink.internal.ContractAccess.received(source, frames.toArray(Message[]::new));
             ReceivedTesting.setRouteGeneration(received, 1);

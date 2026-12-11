@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,7 +29,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityDeleted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFixture.Fixture;
 
 import java.time.Duration;
@@ -542,7 +542,7 @@ final class ZLinkCanonicalRelocationSettlementTest {
                         "shutdown left the accepted target attempt nonterminal: " + result);
                 assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
                 assertEquals(1, fixture.endpoint.aborted.get());
-                ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, ServiceWireConstants.COMMAND_RELOCATION_CUTOVER,
+                ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER,
                                 fixture.cutover.get())
                         .toCompletableFuture()
                         .get(3, TimeUnit.SECONDS);
@@ -586,7 +586,7 @@ final class ZLinkCanonicalRelocationSettlementTest {
         fixture.applyDataToTarget(fixture.data.get(0));
         fixture.applyDataToTarget(fixture.data.get(1));
         fixture.applyToTarget(
-                ServiceWireConstants.COMMAND_RELOCATION_CUTOVER, fixture.cutover.get());
+                ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, fixture.cutover.get());
 
         fixture.endpoint.publishedEvent.get(3, TimeUnit.SECONDS);
         assertEquals(1, fixture.commits.get());
@@ -618,7 +618,7 @@ final class ZLinkCanonicalRelocationSettlementTest {
         fixture.endpoint.abortedEvent.get(3, TimeUnit.SECONDS);
 
         fixture.applyToTarget(
-                ServiceWireConstants.COMMAND_RELOCATION_CUTOVER, fixture.cutover.get());
+                ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, fixture.cutover.get());
         assertEquals(0, fixture.commits.get(), "a late CUTOVER does not change settled authority");
         assertEquals(0, fixture.endpoint.published.get());
     }

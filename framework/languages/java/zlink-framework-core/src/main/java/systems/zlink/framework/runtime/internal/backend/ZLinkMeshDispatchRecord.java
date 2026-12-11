@@ -4,6 +4,8 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.binding.spot.ReadyRecord;
 import systems.zlink.framework.runtime.internal.binding.spot.ReceiveRecord;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -21,7 +23,8 @@ public record ZLinkMeshDispatchRecord(
         List<Message> parts,
         Consumer<List<Message>> frameworkReply,
         Runnable terminalRelease,
-        Instant receivedAt)
+        Instant receivedAt,
+        MetadataFrame applicationMetadata)
         implements AutoCloseable {
     public ZLinkMeshDispatchRecord {
         parts = parts instanceof AutoCloseable ? parts : List.copyOf(parts);
@@ -34,7 +37,17 @@ public record ZLinkMeshDispatchRecord(
             List<Message> parts,
             Consumer<List<Message>> frameworkReply,
             Runnable terminalRelease) {
-        this(owner, receive, parts, frameworkReply, terminalRelease, Instant.now());
+        this(owner, receive, parts, frameworkReply, terminalRelease, MetadataFrame.getDefaultInstance());
+    }
+
+    public ZLinkMeshDispatchRecord(
+            ReadyRecord owner,
+            ReceiveRecord receive,
+            List<Message> parts,
+            Consumer<List<Message>> frameworkReply,
+            Runnable terminalRelease,
+            MetadataFrame applicationMetadata) {
+        this(owner, receive, parts, frameworkReply, terminalRelease, Instant.now(), applicationMetadata);
     }
 
     public ZLinkMeshDispatchRecord(ReadyRecord owner, ReceiveRecord receive, List<Message> parts) {

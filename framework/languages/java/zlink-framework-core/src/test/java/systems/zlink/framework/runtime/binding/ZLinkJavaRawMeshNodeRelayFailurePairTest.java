@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.binding;
 
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -11,7 +14,6 @@ import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 /**
  * Pins the relocation-forward relay failure classification (spec 32-framework-error-model:83-92 +
@@ -60,7 +62,7 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
                     ZLinkJavaRawMeshNode.relayedFailurePair(
                             new ZLinkFrameworkException(kinds[i], "cpp representative"));
             assertArrayEquals(cppPairs[i], actual, kinds[i].name());
-            assertTrue(ServiceWireConstants.validTerminalFailure(actual[0], actual[1]));
+            assertTrue(validTerminalFailure(actual[0], actual[1]));
             assertEquals(
                     kinds[i],
                     ZLinkBackendRequestResult.fromWireTerminal(actual[0])
@@ -82,9 +84,9 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE, "unavailable"));
         assertArrayEquals(
-                new int[] {105, (int) ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED},
+                new int[] {105, ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)},
                 pair);
-        assertTrue(ServiceWireConstants.validTerminalFailure(pair[0], pair[1]));
+        assertTrue(validTerminalFailure(pair[0], pair[1]));
         assertEquals(
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                 ZLinkBackendRequestResult.INTERNAL_ERROR.toFrameworkErrorKind(pair[1]));

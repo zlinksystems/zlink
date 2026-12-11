@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -10,7 +11,6 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.util.List;
 import java.util.Map;
@@ -39,7 +39,7 @@ final class ZLinkJavaRawMeshNodeRouteEndTest {
                         topology.admit(
                                 descriptor(peerRid),
                                 connectionId,
-                                ServiceWireConstants.COMMAND_ADMIT));
+                                ServiceRecord.ADMIT_FIELD_NUMBER));
                 var liveness = node.liveness;
                 liveness.admit(peerRid, connectionId, 0);
                 long probeId = liveness.tick(0).probes().getFirst().probeId();

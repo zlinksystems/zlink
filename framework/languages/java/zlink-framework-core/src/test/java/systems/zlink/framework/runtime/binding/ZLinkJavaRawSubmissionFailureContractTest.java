@@ -15,6 +15,8 @@ import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -177,7 +179,7 @@ final class ZLinkJavaRawSubmissionFailureContractTest {
                                                                         1,
                                                                         target
                                                                                 .lifecycleGeneration(),
-                                                                        new byte[0],
+                                                                        MetadataFrame.getDefaultInstance(),
                                                                         List.of(payload),
                                                                         source.operationRegistry(),
                                                                         operation,
@@ -185,7 +187,7 @@ final class ZLinkJavaRawSubmissionFailureContractTest {
                                                 : source.spotNode()
                                                         .requestToNode(
                                                                 targetRid,
-                                                                new byte[0],
+                                                                MetadataFrame.getDefaultInstance(),
                                                                 List.of(payload),
                                                                 Duration.ofSeconds(5),
                                                                 null,

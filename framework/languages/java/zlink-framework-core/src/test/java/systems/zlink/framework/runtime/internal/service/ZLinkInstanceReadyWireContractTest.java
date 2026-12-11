@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.ByteBuffer;
 
 final class ZLinkInstanceReadyWireContractTest {
@@ -40,7 +42,7 @@ final class ZLinkInstanceReadyWireContractTest {
                         6,
                         7,
                         8L);
-        byte[] head = ZLinkRouteMeshApplicationWire.instance(message, new byte[0]).toByteArray();
+        byte[] head = ZLinkRouteMeshApplicationWire.instance(message, MetadataFrame.getDefaultInstance()).toByteArray();
         var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
         ZLinkServiceM6AWireCodec.validateRecord(record, 2, 0);
         var route = record.getInstanceSpot().getRoute();

@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
@@ -39,8 +40,9 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWi
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelayAck;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.spots.ZLinkSpot;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -522,7 +524,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
             Supplier<CompletionStage<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>>
                     sourceAuthority,
             ZLinkServiceM6BWireCodec.InstanceSpotFollow follow,
-            byte[] metadata,
+            MetadataFrame metadata,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             Consumer<Throwable> failure) {
         var ingress = instanceIngress(follow.target());
@@ -545,7 +547,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                     ready,
                                     metadata,
                                     payload),
-                    (long) metadata.length
+                    (long) metadata.getSerializedSize()
                             + payload.payloadForCodec().remaining()
                             + ZLinkServiceFrozenRecordCodec.ACCEPTED_RECORD_OVERHEAD_BYTES,
                     null,
@@ -589,7 +591,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     public boolean handleSpot(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
@@ -613,7 +615,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     public boolean handleSpot(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
@@ -951,15 +953,11 @@ final class ZLinkUserSpotRetireTargetEndpoint
                     (int)
                             (kind == ZLinkPlacementObjectKind.ACTOR
                                     ? local
-                                            ? ServiceWireConstants
-                                                    .FRAMEWORK_ERROR_ACTOR_ROUTE_NOT_FOUND
-                                            : ServiceWireConstants
-                                                    .FRAMEWORK_ERROR_ACTOR_LOCATION_STALE
+                                            ? ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND)
+                                            : ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE)
                                     : local
-                                            ? ServiceWireConstants
-                                                    .FRAMEWORK_ERROR_SPOT_ROUTE_NOT_FOUND
-                                            : ServiceWireConstants
-                                                    .FRAMEWORK_ERROR_SPOT_GENERATION_STALE);
+                                            ? ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_ROUTE_NOT_FOUND)
+                                            : ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE));
             return ZLinkRequestFailureMapping.receivedFailure(
                     failureKind,
                     "target relocation authority does not match the request",
@@ -1182,9 +1180,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                 sourceNodeGeneration,
                                                 acceptedSequence,
                                                 RequestResult.INTERNAL_ERROR.value(),
-                                                (int)
-                                                        ServiceWireConstants
-                                                                .FRAMEWORK_ERROR_REQUEST_FAILED,
+                                                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
                                                 null)),
                         this::sendStored);
         return delivery.whenComplete(

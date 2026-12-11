@@ -27,6 +27,8 @@ import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 import systems.zlink.framework.testutil.PerCallAllocation;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -446,7 +448,7 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                         rid, 1, "room-1", MESH, "room", "version", 1);
         var header =
                 new ZLinkServiceM6BWireCodec.InstanceSpotMessage( route, true, 1, rid, "source", true, 1, 1, 1L);
-        byte[] metadata = new byte[0];
+        MetadataFrame metadata = MetadataFrame.getDefaultInstance();
         var timeout = Duration.ofSeconds(20);
         int calls = 1_000;
         try (var registry =

@@ -280,7 +280,7 @@ final class ZLinkJavaInstanceSpotFollowTest {
                                                             received.isRequest(),
                                                             header.operationHigh(),
                                                             header.operationLow(),
-                                                            ZLinkApplicationMetadata.decode(
+                                                            ZLinkApplicationMetadata.values(
                                                                     received.applicationMetadata()),
                                                             received.parts()
                                                                     .getLast()
@@ -319,7 +319,7 @@ final class ZLinkJavaInstanceSpotFollowTest {
                     var data = Message.from("payload")) {
                 var metadata = ZLinkApplicationMetadata.copyOf(Map.of("trace", "original"));
                 caller.sendInstanceSpot(
-                                route, "room", "origin", metadata.encode(), List.of(packet, data))
+                                route, "room", "origin", metadata.frame(), List.of(packet, data))
                         .toCompletableFuture()
                         .get(2, TimeUnit.SECONDS);
             }

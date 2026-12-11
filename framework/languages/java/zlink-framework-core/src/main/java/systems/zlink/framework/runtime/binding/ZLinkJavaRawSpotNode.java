@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import com.google.protobuf.ByteString;
 
@@ -52,11 +53,12 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgr
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import zlink.framework.service.v1.ServiceWireV1;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -330,7 +332,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
 
     @Override
     public Optional<CompletionStage<Integer>> submitLocalNodeSend(
-            RoutingId targetNodeRid, byte[] metadata, List<Message> parts) {
+            RoutingId targetNodeRid, MetadataFrame metadata, List<Message> parts) {
         if (!routingId().equals(targetNodeRid)) {
             return Optional.empty();
         }
@@ -360,7 +362,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
 
     @Override
     public CompletionStage<Void> sendToNode(RoutingId targetNodeRid, List<Message> parts) {
-        return sendToNode(targetNodeRid, new byte[0], parts);
+        return sendToNode(targetNodeRid, MetadataFrame.getDefaultInstance(), parts);
     }
 
     @Override
@@ -375,14 +377,14 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
 
     @Override
     public CompletionStage<Void> sendToNode(
-            RoutingId targetNodeRid, byte[] metadata, List<Message> parts) {
+            RoutingId targetNodeRid, MetadataFrame metadata, List<Message> parts) {
         return owner.inSourceTurn(() -> owner.sendNode(targetNodeRid, metadata, parts));
     }
 
     @Override
     public CompletionStage<ZLinkBackendReceived> requestToNode(
             RoutingId targetNodeRid,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             Duration timeout,
             ZLinkServiceOperationRegistry operations,
@@ -403,7 +405,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     @Override
     public CompletionStage<ZLinkBackendReceived> requestToChannel(
             String channelName,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             Duration timeout,
             ZLinkServiceOperationRegistry operations,
@@ -424,7 +426,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     @Override
     public <R> void requestToNode(
             RoutingId target,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             Duration timeout,
             ZLinkServiceOperationRegistry operations,
@@ -455,7 +457,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     @Override
     public <R> void requestToChannel(
             String channel,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             Duration timeout,
             ZLinkServiceOperationRegistry operations,
@@ -483,25 +485,25 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
 
     @Override
     public CompletionStage<Void> sendToChannel(String channelName, List<Message> parts) {
-        return sendToChannel(channelName, new byte[0], parts);
+        return sendToChannel(channelName, MetadataFrame.getDefaultInstance(), parts);
     }
 
     @Override
     public CompletionStage<Void> sendToChannel(
-            String channelName, byte[] metadata, List<Message> parts) {
+            String channelName, MetadataFrame metadata, List<Message> parts) {
         return owner.inSourceTurn(() -> owner.sendChannel(channelName, metadata, parts));
     }
 
     @Override
     public void publish(String channelName, String topic, List<Message> parts, SendFlags flags) {
-        owner.publishLogicalMulticast(null, channelName, topic, new byte[0], parts);
+        owner.publishLogicalMulticast(null, channelName, topic, MetadataFrame.getDefaultInstance(), parts);
     }
 
     @Override
     public void publish(
             String channelName,
             String topic,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             SendFlags flags) {
         owner.publishLogicalMulticast(null, channelName, topic, metadata, parts);
@@ -2013,7 +2015,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteSpot(
             RoutingId sourceNodeRid,
             ZLinkServiceM6BWireCodec.SpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             Consumer<List<Message>> reply) {
         return enqueueRemoteSpot(
@@ -2028,7 +2030,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteSpot(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             WireRecord acceptedJournalRecord,
             List<Message> parts,
             Consumer<List<Message>> reply) {
@@ -2039,7 +2041,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteSpot(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             WireRecord acceptedJournalRecord,
             List<Message> parts,
             String contentType,
@@ -2058,7 +2060,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteSpotLazy(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
@@ -2080,7 +2082,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteSpotLazy(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
@@ -2103,7 +2105,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteSpotLazy(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
@@ -2460,7 +2462,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 rejection = ZLinkRequestFailureMapping.receivedFailure(
                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                         "Actor bound-session relay binding is stale",
-                        (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE),
                         Map.of());
             } else if (!current.accept(tail.sourceSessionSequence())) {
                 rejection = new ZLinkFrameworkException(
@@ -3047,7 +3049,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             int[] unavailable =
                     ZLinkRequestFailureMapping.outgoing(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            (int) ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED);
+                            ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
             reply.accept(
                     bindReply(command.correlation(), unavailable[0], unavailable[1], null, ""));
             return CompletableFuture.completedFuture(false);
@@ -3210,7 +3212,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             int[] unavailable =
                     ZLinkRequestFailureMapping.outgoing(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            (int) ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED);
+                            ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
             reply.accept(
                     bindReply(command.correlation(), unavailable[0], unavailable[1], null, ""));
             return CompletableFuture.completedFuture(null);
@@ -3502,7 +3504,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 ZLinkRouteMeshApplicationWire.application(
                         envelope.payloadDescriptor(), envelope.payload().asReadOnlyByteBuffer());
         List<Message> parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(payload);
-        byte[] metadataFrame = ZLinkRouteMeshApplicationWire.metadata(envelope.metadata());
+        MetadataFrame metadataFrame = envelope.metadata();
         ZLinkServiceM6BWireCodec.InstanceSpotMessage header =
                 new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
                         new ZLinkServiceM6BWireCodec.InstanceColdActivation(
@@ -3594,7 +3596,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
 
     boolean enqueueStagedInstanceFollow(
             ZLinkServiceM6BWireCodec.InstanceSpotFollow follow,
-            byte[] metadata,
+            MetadataFrame metadata,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             Consumer<Throwable> failure) {
         var staging = relocationStagingIngressHandler;
@@ -3612,7 +3614,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteInstanceSpot(
             RoutingId sourceNodeRid,
             ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             InstanceReply reply) {
         return enqueueRemoteInstanceSpot(
@@ -3622,7 +3624,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteInstanceSpot(
             RoutingId sourceNodeRid,
             ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             String contentType,
             InstanceReply reply) {
@@ -3633,7 +3635,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteInstanceSpot(
             RoutingId sourceNodeRid,
             ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             String contentType,
             InstanceReply reply,
@@ -3642,7 +3644,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         if (header.route() instanceof ZLinkServiceM6BWireCodec.InstanceColdActivation cold) {
             var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts);
             envelope = recoveryEnvelope(
-                    header, cold, ZLinkRouteMeshApplicationWire.metadata(metadata),
+                    header, cold, metadata,
                     payload.descriptor(), ByteString.copyFrom(payload.payloadForCodec()));
         }
         return enqueueRemoteInstanceSpot(
@@ -3678,7 +3680,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     boolean enqueueRemoteInstanceSpot(
             RoutingId sourceNodeRid,
             ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             String contentType,
             ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
@@ -3781,7 +3783,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     private boolean enqueueRemoteInstanceSpotAdmitted(
             RoutingId sourceNodeRid,
             ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             String contentType,
             InstanceReply reply,
@@ -3827,7 +3829,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                                                         ZLinkReceiveBatchBudget
                                                                                 .bytesOf(
                                                                                         parts,
-                                                                                        metadata.length,
+                                                                                        metadata == null ? 0 : metadata.getSerializedSize(),
                                                                                         ZLinkServiceFrozenRecordCodec
                                                                                                 .instanceAcceptedRecordOverhead(
                                                                                                         route))));
@@ -4372,7 +4374,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkJavaRawSpot source,
             String channelName,
             String topic,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts) {
         owner.publishLogicalMulticast(source, channelName, topic, metadata, parts);
         return true;
@@ -4382,7 +4384,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkJavaRawSpot source,
             String channelName,
             String topic,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts) {
         return owner.publishLogicalMulticast(source, channelName, topic, metadata, parts);
     }
@@ -4392,7 +4394,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             String channelName,
             String topic,
             RoutingId sourceNodeRid,
-            byte[] metadata,
+            MetadataFrame metadata,
             String contentType,
             List<Message> parts) {
         var subscription = new ZLinkBackendSubscription(channelName, topic);
@@ -4422,7 +4424,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             String channelName,
             String topic,
             RoutingId sourceNodeRid,
-            byte[] metadata,
+            MetadataFrame metadata,
             String contentType,
             List<Message> parts) {
         target.enqueueTopic(
@@ -4430,7 +4432,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         Optional.of(sourceNodeRid),
                         channelName,
                         topic,
-                        metadata == null ? new byte[0] : metadata.clone(),
+                        metadata,
                         ZLinkJavaRawSpot.copy(parts),
                         contentType));
     }
@@ -4441,7 +4443,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             String targetSpotId,
             long targetGeneration,
             long targetNodeGeneration,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts) {
         if (!routingId().equals(targetNodeRid)) {
             return owner.sendSpot(
@@ -4507,7 +4509,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             String targetSpotId,
             long targetGeneration,
             long targetNodeGeneration,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             ZLinkServiceOperationRegistry operations,
             ZLinkServiceOperationRegistry.Operation<?> operation,
@@ -4543,7 +4545,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             String targetSpotId,
             long targetGeneration,
             long targetNodeGeneration,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             ZLinkServiceOperationRegistry.Operation<?> operation,
             CompletableFuture<Void> requestAdmission) {

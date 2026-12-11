@@ -8,6 +8,8 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import zlink.framework.service.v1.ServiceWireV1;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.ByteBuffer;
 import java.util.List;
 
@@ -20,13 +22,13 @@ final class ColdActivationDeadlineProbeTest {
         var request = new ZLinkServiceM6BWireCodec.InstanceSpotMessage( cold, true, 1, RoutingId.from("source"), null, true, 1, 1, 1L);
         try (var payload = Message.from("{}")) {
             var frames = ZLinkRouteMeshApplicationWire.bytes(
-                    ZLinkRouteMeshApplicationWire.instance(request, new byte[0]), List.of(payload));
+                    ZLinkRouteMeshApplicationWire.instance(request, MetadataFrame.getDefaultInstance()), List.of(payload));
             var record = assertDoesNotThrow(() -> read(frames.getFirst(), frames.get(1).length),
                     "target decoder must accept canonical route case 2 carrying the activation deadline");
             assertEquals(deadline, record.getInstanceSpot().getRoute().getCase2().getDeadlineUnixMs());
             var decodedRequest = ZLinkRouteMeshApplicationWire.instance(record.getInstanceSpot());
             assertArrayEquals(frames.getFirst(),
-                    ZLinkRouteMeshApplicationWire.instance(decodedRequest, new byte[0]).toByteArray());
+                    ZLinkRouteMeshApplicationWire.instance(decodedRequest, MetadataFrame.getDefaultInstance()).toByteArray());
 
             var send = record.getInstanceSpot().toBuilder()
                     .setOperationKind(ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND)

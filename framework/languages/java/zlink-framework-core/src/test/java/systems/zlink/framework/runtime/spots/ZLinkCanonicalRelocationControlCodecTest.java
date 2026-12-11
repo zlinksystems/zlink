@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import org.junit.jupiter.api.Test;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
@@ -50,6 +51,37 @@ final class ZLinkCanonicalRelocationControlCodecTest {
                     () -> reencode(frames(entry)), entry.path("name").asText());
             assertFalse(failure.getMessage().isEmpty());
         }
+    }
+
+    @Test
+    void frozenFieldPreservesReceivedProtobufFieldOrder() throws Exception {
+        var frames = frames(byName(fixture(), "relocationDataPostCaptureIngress"));
+        var golden = ServiceWireV1.ServiceRecord.parseFrom(frames.getFirst());
+        byte[] frozen = golden.getRelocationData().getRecord().toByteArray();
+        var input = CodedInputStream.newInstance(frozen);
+        input.skipField(input.readTag());
+        int firstFieldEnd = input.getTotalBytesRead();
+        int remaining = frozen.length - firstFieldEnd;
+        byte[] reordered = new byte[frozen.length];
+        System.arraycopy(frozen, firstFieldEnd, reordered, 0, remaining);
+        System.arraycopy(frozen, 0, reordered, remaining, firstFieldEnd);
+
+        var dataBytes = new ByteArrayOutputStream();
+        var data = CodedOutputStream.newInstance(dataBytes);
+        golden.getRelocationData().toBuilder().clearRecord().build().writeTo(data);
+        data.writeByteArray(ServiceWireV1.RelocationData.RECORD_FIELD_NUMBER, reordered);
+        data.flush();
+
+        var headBytes = new ByteArrayOutputStream();
+        var head = CodedOutputStream.newInstance(headBytes);
+        head.writeByteArray(ServiceWireV1.ServiceRecord.RELOCATION_DATA_FIELD_NUMBER, dataBytes.toByteArray());
+        head.flush();
+        frames.set(0, headBytes.toByteArray());
+
+        assertEquals(golden, parse(frames));
+        assertFalse(Arrays.equals(frozen, reordered));
+        assertArrayEquals(reordered, ZLinkServiceM6AWireCodec
+                .relocationFrozenField(ByteBuffer.wrap(frames.getFirst())).toByteArray());
     }
 
     @Test

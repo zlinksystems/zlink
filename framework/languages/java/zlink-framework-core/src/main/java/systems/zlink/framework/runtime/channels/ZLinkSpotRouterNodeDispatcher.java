@@ -83,7 +83,7 @@ final class ZLinkSpotRouterNodeDispatcher {
                         targetSpotId,
                         targetSpotGeneration,
                         targetNodeGeneration,
-                        new byte[0],
+                        null,
                         spotParts,
                         operations,
                         operation,

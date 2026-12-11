@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -19,7 +20,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicatio
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.util.AbstractList;
 import java.util.List;
@@ -102,11 +102,11 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
         topology.admit(
                 descriptor(SOURCE, 1),
                 admittedRoute ? "0" : "1",
-                ServiceWireConstants.COMMAND_HELLO);
+                ServiceRecord.HELLO_FIELD_NUMBER);
         byte[] update =
                 new ZLinkServiceM6AWireCodec()
                         .encodeAdmission(
-                                ServiceWireConstants.COMMAND_UPDATE, descriptor(SOURCE, 2));
+                                ServiceRecord.UPDATE_FIELD_NUMBER, descriptor(SOURCE, 2));
         try (var context = Zlink.createContext();
                 var node = node(context, local, topology);
                 var record = new Record(update)) {
@@ -141,7 +141,7 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
                     systems.zlink.framework.runtime.internal.service
                             .ZLinkServiceTopologyRegistryTesting.create(
                             local, port.stateLane(), readiness);
-            topology.admit(original, "0", ServiceWireConstants.COMMAND_ADMIT);
+            topology.admit(original, "0", ServiceRecord.ADMIT_FIELD_NUMBER);
             try (var node =
                             ZLinkJavaRawMeshNodeTesting.create(
                                     "header",
@@ -155,7 +155,7 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
                             new Record(
                                     new ZLinkServiceM6AWireCodec()
                                             .encodeAdmission(
-                                                    ServiceWireConstants.COMMAND_UPDATE,
+                                                    ServiceRecord.UPDATE_FIELD_NUMBER,
                                                     descriptor(SOURCE, 2)))) {
                 fault.set(true);
                 node.dispatch(record.inbound);

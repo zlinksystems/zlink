@@ -1,7 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_NONE;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -410,13 +410,13 @@ final class ZLinkSpotRelocationReplyRoutes {
                                     || route.replyRouteId != relay.replyRouteId()
                                     || relay.hopCount() < 0
                                     || relay.hopCount()
-                                            > ZLinkServiceMessageFollowWireCodec.MAX_HOP_COUNT) {
+                                            > ServiceWireValidator.BOUNDS.messageFollowHopCount) {
                                 return RouteSelection.notAcknowledged();
                             }
                             return claimTerminal(route);
                         });
         return deliverTerminal(
-                selection, relay.parts(), RequestResult.OK.value(), (int) FRAMEWORK_ERROR_NONE);
+                selection, relay.parts(), RequestResult.OK.value(), 0);
     }
 
     private RouteSelection claimTerminal(Route route) {

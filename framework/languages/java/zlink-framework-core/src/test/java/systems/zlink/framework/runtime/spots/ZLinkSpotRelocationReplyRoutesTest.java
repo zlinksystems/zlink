@@ -15,6 +15,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -46,7 +48,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
                             Optional.of(RoutingId.from("journal-node")),
                             Optional.of("room-1"),
                             Optional.of(requestId),
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
                             accepted,
                             List.of(),
                             parts -> {
@@ -101,7 +103,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
                         Optional.of(RoutingId.from("journal-node")),
                         Optional.of("room-1"),
                         Optional.of(41L),
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         accepted,
                         List.of(),
                         parts -> {
@@ -156,7 +158,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
                         Optional.of(RoutingId.from("journal-node")),
                         Optional.of("room-1"),
                         Optional.of(41L),
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         accepted,
                         List.of(),
                         parts -> parts.forEach(Message::close),
@@ -201,7 +203,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
                         Optional.of(RoutingId.from("journal-node")),
                         Optional.of("room-1"),
                         Optional.of(41L),
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         accepted,
                         List.of(),
                         parts -> replies.incrementAndGet(),

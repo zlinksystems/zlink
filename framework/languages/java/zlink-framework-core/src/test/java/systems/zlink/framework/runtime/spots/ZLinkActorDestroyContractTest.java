@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import static systems.zlink.framework.runtime.spots.ZLinkRemoteSpotRequestFixture.intercept;
@@ -47,7 +48,6 @@ import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorSendHandler;
@@ -306,7 +306,7 @@ final class ZLinkActorDestroyContractTest {
                     assertTrue(unadmittedPeer.recv(inbound, RecvFlags.DONT_WAIT));
                 } while (inbound.parts().getFirst().isEmpty());
                 assertEquals(
-                        ServiceWireConstants.COMMAND_HELLO,
+                        ServiceRecord.HELLO_FIELD_NUMBER,
                         ZLinkJavaRawMeshNodeTesting.observedCommand(inbound.parts().getFirst().toByteArray()));
                 assertEquals(0, caller.routeMeshRuntime().snapshot(MESH).readyPeerCount());
 
@@ -327,7 +327,7 @@ final class ZLinkActorDestroyContractTest {
                     var header = inbound.parts().getFirst();
                     if (!header.isEmpty()
                             && ZLinkJavaRawMeshNodeTesting.observedCommand(header.toByteArray())
-                                    == ServiceWireConstants.COMMAND_ACTOR_DESTROY) {
+                                    == ServiceRecord.ACTOR_DESTROY_FIELD_NUMBER) {
                         sent++;
                     }
                 }

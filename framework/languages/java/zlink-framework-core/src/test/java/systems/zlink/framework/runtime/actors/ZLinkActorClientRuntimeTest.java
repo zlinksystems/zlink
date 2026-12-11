@@ -63,6 +63,8 @@ import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -1574,7 +1576,7 @@ final class ZLinkActorClientRuntimeTest {
                         systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived>
                 requestToNode(
                         systems.zlink.contracts.core.RoutingId targetNodeRid,
-                        byte[] metadata,
+                        MetadataFrame metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
                         java.time.Duration timeout,
                         systems.zlink.framework.runtime.internal.service
@@ -1594,7 +1596,7 @@ final class ZLinkActorClientRuntimeTest {
                         systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived>
                 requestToChannel(
                         String channelName,
-                        byte[] metadata,
+                        MetadataFrame metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
                         java.time.Duration timeout,
                         systems.zlink.framework.runtime.internal.service

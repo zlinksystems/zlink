@@ -9,7 +9,6 @@ import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import zlink.framework.service.v1.ServiceWireV1;
 
@@ -305,10 +304,6 @@ public final class ZLinkServiceM6BWireCodec {
                         .build();
         return encodeControlReply(correlation, terminalResult, failureCode, tail, application,
                 ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CREATE_VALUE);
-    }
-
-    public UserSpotCreateReply decodeUserSpotCreateReply(byte[] frame) {
-        return decodeUserSpotCreateReply(List.of(frame));
     }
 
     public UserSpotCreateReply decodeUserSpotCreateReply(List<byte[]> frames) {

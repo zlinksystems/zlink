@@ -11,6 +11,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -33,7 +35,7 @@ final class ZLinkMessageContextReceivedAtTest {
                         Optional.empty(),
                         Optional.of("spot-a"),
                         Optional.of(3L),
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         null,
                         List.of(Message.from(new byte[0])),
                         null,

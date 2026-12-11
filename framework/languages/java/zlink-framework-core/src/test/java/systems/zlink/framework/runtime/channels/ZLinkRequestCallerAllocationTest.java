@@ -30,6 +30,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceSendHeaderAl
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.testsupport.ChildJvm;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
@@ -340,7 +342,7 @@ public final class ZLinkRequestCallerAllocationTest {
                     Optional.empty(),
                     Optional.empty(),
                     Optional.empty(),
-                    new byte[0],
+                    MetadataFrame.getDefaultInstance(),
                     null,
                     List.of(Message.from(replyBody)),
                     null,

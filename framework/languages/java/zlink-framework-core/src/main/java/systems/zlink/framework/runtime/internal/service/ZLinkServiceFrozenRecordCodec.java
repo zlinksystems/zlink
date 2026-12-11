@@ -4,7 +4,9 @@ import com.google.protobuf.ByteString;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import zlink.framework.service.v1.ServiceWireV1;
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -95,7 +97,7 @@ public final class ZLinkServiceFrozenRecordCodec {
                 source.nodeRid(), source.nodeGeneration(), source.ownerId(),
                 source.ownerLeaseGeneration(), source.spotId(), id.getHigh(), id.getLow(),
                 replyRoute(header.getReplyRoute()),
-                ZLinkRouteMeshApplicationWire.metadata(header.getMetadata()),
+                header.getMetadata(),
                 descriptor.getPacketName(), descriptor.getContentType(), record.payload(),
                 spotId, generation);
     }
@@ -130,7 +132,7 @@ public final class ZLinkServiceFrozenRecordCodec {
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkInternalMeshNode.PeerAuthorityFence targetOwner,
             ZLinkServiceM6BWireCodec.SpotMessage operation,
-            byte[] metadata,
+            MetadataFrame metadata,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         var target = operation.target();
         var route = ServiceWireV1.SpotRouteFence.newBuilder()
@@ -141,7 +143,7 @@ public final class ZLinkServiceFrozenRecordCodec {
                 .setExpectedAuthorityOwnerGeneration(target.authorityOwnerGeneration())
                 .setExpectedOwnerLeaseGeneration(targetOwner.ownerLeaseGeneration());
         var header = header(sourceIdentity(source, operation.sourceSpotId(), null, null),
-                ZLinkRouteMeshApplicationWire.metadata(metadata),
+                metadata,
                 operation.operationHigh(), operation.operationLow());
         var body = ServiceWireV1.FrozenRecordBody.newBuilder();
         if (operation.request()) {
@@ -171,7 +173,7 @@ public final class ZLinkServiceFrozenRecordCodec {
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.InstanceSpotMessage operation,
             ZLinkServiceM6BWireCodec.InstanceRouteFence target,
-            byte[] metadata,
+            MetadataFrame metadata,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         var route = ServiceWireV1.InstanceRouteV1.newBuilder()
                 .setCase1(ServiceWireV1.InstanceRouteV1.Case1.newBuilder()
@@ -186,7 +188,7 @@ public final class ZLinkServiceFrozenRecordCodec {
                                 .setLeaseGeneration(target.leaseGeneration())
                                 .setStoreVersion(target.storeVersion())));
         var header = header(sourceIdentity(source, operation.sourceSpotId(), null, null),
-                ZLinkRouteMeshApplicationWire.metadata(metadata),
+                metadata,
                 operation.operationHigh(), operation.operationLow());
         if (operation.replyRouteId() != null) {
             header.setReplyRoute(ServiceWireV1.FrozenReplyRoute.newBuilder()
@@ -255,7 +257,7 @@ public final class ZLinkServiceFrozenRecordCodec {
         var metadata = actorMetadata(record.header());
         removeActorMessageFollowHopCount(metadata);
         var updated = actorMetadata(metadata, hop);
-        requireValid(ServiceWireValidator.validate(updated));
+        if (updated.getItemsCount() != 0) requireValid(ServiceWireValidator.validate(updated));
         setMetadata(header, updated);
         return new WireRecord(header.build(), record.payload());
     }
@@ -280,7 +282,7 @@ public final class ZLinkServiceFrozenRecordCodec {
     }
 
     private static void requireActorMessageFollowHopCount(int hop) {
-        if (hop < 0 || hop > ZLinkServiceMessageFollowWireCodec.MAX_HOP_COUNT) {
+        if (hop < 0 || hop > ServiceWireValidator.BOUNDS.messageFollowHopCount) {
             throw new IllegalArgumentException("invalid frozen Actor Message Follow hop count");
         }
     }
@@ -290,10 +292,10 @@ public final class ZLinkServiceFrozenRecordCodec {
         if (metadata.containsKey(MESSAGE_FOLLOW_HOP_METADATA_KEY)) {
             throw new IllegalArgumentException("reserved frozen Actor Message Follow metadata key");
         }
-        if (hop == 0) return ZLinkRouteMeshApplicationWire.metadata(metadata);
+        if (hop == 0) return ZLinkApplicationMetadata.frameOf(metadata);
         var values = new LinkedHashMap<>(metadata);
         values.put(MESSAGE_FOLLOW_HOP_METADATA_KEY, Integer.toString(hop));
-        return ZLinkRouteMeshApplicationWire.metadata(values);
+        return ZLinkApplicationMetadata.frameOf(values);
     }
 
     private static ServiceWireV1.FrozenRecord.Builder header(
@@ -310,7 +312,7 @@ public final class ZLinkServiceFrozenRecordCodec {
 
     private static void setMetadata(
             ServiceWireV1.FrozenRecord.Builder header, ServiceWireV1.MetadataFrame metadata) {
-        if (metadata.getItemsCount() == 0) header.clearMetadata();
+        if (metadata == null || metadata.getItemsCount() == 0) header.clearMetadata();
         else header.setMetadata(metadata);
     }
 
@@ -416,14 +418,13 @@ public final class ZLinkServiceFrozenRecordCodec {
             long operationHigh,
             long operationLow,
             Optional<Long> replyRouteId,
-            byte[] metadataFrame,
+            MetadataFrame metadataFrame,
             String packetName,
             String contentType,
             byte[] payload,
             String targetSpotId,
             long objectGeneration) {
         public DecodedSpot {
-            metadataFrame = metadataFrame.clone();
             payload = payload.clone();
         }
     }

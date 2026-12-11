@@ -33,6 +33,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.time.Instant;
 import java.util.List;
@@ -339,7 +341,7 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
                                 route,
                         String stableType,
                         String sourceSpotId,
-                        byte[] metadata,
+                        MetadataFrame metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
                         ZLinkServiceOperationRegistry operationOwner,
                         ZLinkServiceOperationRegistry.Operation<?> operation,

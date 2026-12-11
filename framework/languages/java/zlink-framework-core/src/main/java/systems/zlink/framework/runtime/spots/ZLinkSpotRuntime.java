@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 
@@ -118,6 +120,8 @@ import systems.zlink.framework.spots.ZLinkSpotPublisherClient;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import zlink.framework.service.v1.ServiceWireV1;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -1144,9 +1148,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             return ZLinkFrameworkErrorOrigin.framework(
                     ZLinkFrameworkErrorKind.INVALID_OPERATION,
                     "Instance Spot is behind the requested generation",
-                    (int)
-                            systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                    .FRAMEWORK_ERROR_SPOT_GENERATION_STALE);
+                    ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE));
         }
         if (!current.targetNodeRid().equals(requested.targetNodeRid())
                 || current.targetNodeGeneration() != requested.targetNodeGeneration()
@@ -2629,7 +2631,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                     systems.zlink.framework.runtime.messaging
                                                             .ZLinkApplicationMetadata.copyOf(
                                                                     metadata)
-                                                            .encode(),
+                                                            .frame(),
                                                     parts)
                                             .thenAccept(ignored -> {})
                                             .whenComplete(
@@ -2667,10 +2669,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 long deadlineUnixMs =
                         System.currentTimeMillis()
                                 + operationOwner.remainingTimeout(operation.id()).toMillis();
-                byte[] applicationMetadata =
+                MetadataFrame applicationMetadata =
                         systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata.copyOf(
                                         metadata)
-                                .encode();
+                                .frame();
                 List<Message> parts =
                         routeMessages.encodeRequest(
                                 "",
@@ -2703,7 +2705,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     String meshName,
                     systems.zlink.framework.runtime.internal.spots.SpotTransportAddress readyRoute,
                     SpotTransportAddressResolver resolver,
-                    byte[] applicationMetadata,
+                    MetadataFrame applicationMetadata,
                     List<Message> parts,
                     long deadlineUnixMs,
                     ZLinkServiceOperationRegistry operationOwner,
@@ -2809,16 +2811,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     private static boolean isInstanceSpotAuthorityRefusal(Throwable failure) {
-        return switch (ZLinkRequestFailureMapping.causeCode(failure)) {
-            case (int)
-                            systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                    .FRAMEWORK_ERROR_SPOT_MOVING,
-                    (int)
-                            systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                    .FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
-                    (int)
-                            systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                    .FRAMEWORK_ERROR_SPOT_GENERATION_STALE ->
+        return switch (ZLinkServiceM6AWireCodec.protobufFailureOrUnspecified(
+                ZLinkRequestFailureMapping.causeCode(failure))) {
+            case FRAMEWORK_ERROR_CODE_SPOT_MOVING,
+                    FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE,
+                    FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE ->
                     true;
             default -> false;
         };

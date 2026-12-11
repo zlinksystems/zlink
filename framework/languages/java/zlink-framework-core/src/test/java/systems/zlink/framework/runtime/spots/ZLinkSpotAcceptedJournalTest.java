@@ -10,6 +10,8 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -24,7 +26,7 @@ final class ZLinkSpotAcceptedJournalTest {
                         Optional.of(RoutingId.from("journal-node")),
                         Optional.of("source-spot"),
                         Optional.of(17L),
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         ZLinkAcceptedJournalTestRecords.spot(
                                 "source-spot",
                                 "target-spot",
@@ -43,7 +45,7 @@ final class ZLinkSpotAcceptedJournalTest {
         assertEquals(received.routingId(), record.routingId());
         assertEquals(received.spotId(), record.spotId());
         assertEquals(received.requestSeq(), record.requestSequence());
-        assertArrayEquals(new byte[0], record.applicationMetadata());
+        assertEquals(MetadataFrame.getDefaultInstance(), record.applicationMetadata());
         assertArrayEquals("packet".getBytes(StandardCharsets.UTF_8), record.parts().get(0));
         assertArrayEquals(new byte[] {6, 7}, record.parts().get(1));
         received.close();

@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CompletionException;
+import java.util.zip.CRC32C;
 
 final class ZLinkRelocationPayloadTransferTest {
     private static final byte[] STATE = {1, 2, 3, 4};
@@ -23,7 +24,9 @@ final class ZLinkRelocationPayloadTransferTest {
         var manifest = ZLinkRelocationPayloadTransfer.manifest(payload, chunkLimit);
         assertEquals(payload.length, manifest.totalLength());
         assertEquals(4, manifest.chunkCount());
-        assertEquals(ZLinkRelocationPayloadTransfer.crc32c(payload), manifest.checksumCrc32c());
+        var expectedChecksum = new CRC32C();
+        expectedChecksum.update(payload);
+        assertEquals(expectedChecksum.getValue(), manifest.checksumCrc32c());
 
         var chunks = ZLinkRelocationPayloadTransfer.chunks(payload, chunkLimit);
         assertEquals(List.of(chunkLimit, chunkLimit, chunkLimit, payload.length - 3 * chunkLimit),
@@ -40,8 +43,10 @@ final class ZLinkRelocationPayloadTransferTest {
     @Test
     void assemblerRejectsManifestChecksumMismatchWithoutReturningPartialPayload() throws IOException {
         byte[] payload = relocationStream();
+        var expectedChecksum = new CRC32C();
+        expectedChecksum.update(payload);
         var manifest = new ZLinkCanonicalRelocationProtocol.Manifest(
-                payload.length, 1, ZLinkRelocationPayloadTransfer.crc32c(payload) ^ 1);
+                payload.length, 1, expectedChecksum.getValue() ^ 1);
         var assembly = new ZLinkRelocationPayloadTransfer.Assembler(manifest);
 
         assembly.accept(0, payload);

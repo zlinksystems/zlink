@@ -21,6 +21,8 @@ import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -198,7 +200,7 @@ final class ZLinkChannelCallRuntime {
             UUID id,
             ZLinkInternalSpotNode node,
             String channelName,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> requestParts,
             Duration timeout,
             CompletableFuture<Void> admission,
@@ -223,7 +225,7 @@ final class ZLinkChannelCallRuntime {
             UUID id,
             ZLinkInternalSpotNode node,
             RoutingId target,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> requestParts,
             Duration timeout,
             CompletableFuture<Void> admission,
