@@ -205,7 +205,7 @@ public sealed class PostgresqlFailoverTests
 
     private sealed class FailoverCluster(string control, string name) : IAsyncDisposable
     {
-        private const string ClusterPrefix = "start-pgfx3-";
+        private const string ClusterPrefix = "zlink-pgfo-";
         private static readonly TimeSpan ControlTimeout = TimeSpan.FromMinutes(1);
         internal string Primary { get; private set; } = null!;
         internal string Standby { get; private set; } = null!;

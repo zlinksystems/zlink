@@ -8,7 +8,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        name="start-pgfx3-test-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${RANDOM}"
+        name="zlink-test-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${RANDOM}"
         # 128 covers Npgsql's 100-connection pool plus admin and fixture connections; 200 actors share that pool.
         docker run -d --name "${name}" -e POSTGRES_PASSWORD=postgres -p 127.0.0.1::5432 postgres:18 -c max_connections=128
         echo "ZLINK_TEST_POSTGRES_CONTAINER=${name}" >> "${GITHUB_ENV}"

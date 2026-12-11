@@ -374,7 +374,7 @@ def dotnet(temp, selected, results):
             results["dotnet"] = "fail"
         return
     if "dotnet" in selected:
-        ok = job.run(*tests)
+        ok = job.run("Build native UDP issuer and test reader", *tests)
     else:
         ok = job.run(*contracts)
     if all(job.outcomes.get(name) is True for name in contracts):
