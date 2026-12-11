@@ -1441,18 +1441,39 @@ task_t<relocation_prepare_response_t> raw_mesh_node_owner_t::request_relocation_
     }
     if (!_operations->register_operation (
           id, deadline,
-          [completion] (auto terminal, auto packed) {
+          [completion] (auto terminal, auto frame) {
               completion->complete (
-                result_t<completion_t>::success ({terminal, std::move (packed.value ())}));
+                result_t<completion_t>::success ({terminal, std::move (frame.value ())}));
           },
           target_routing_id, {}, {}, detail::current_wait_owner ()))
         co_return relocation_prepare_response_t{};
+    auto observe = [operations = _operations,
+                    id] (result_t<detail::backend::raw_request_completion_t> settled) {
+        if (!settled) {
+            (void) operations->fail (id, foundation::operation_terminal_t::transport_failed);
+            return;
+        }
+        auto &completion = settled.value ();
+        if (completion.terminal != zlink::request_result_t::ok) {
+            const auto terminal = messaging::request_failure_mapper_t{}
+                                    .transport_terminal (completion.terminal)
+                                    .value_or (foundation::operation_terminal_t::transport_failed);
+            (void) operations->fail (id, terminal);
+            return;
+        }
+        auto &frames = completion.parts;
+        if (frames.size () != 1) {
+            (void) operations->fail (id, foundation::operation_terminal_t::protocol_error);
+            return;
+        }
+        (void) operations->complete (id, std::move (frames.front ()));
+    };
     detail::backend::raw_message_t parts{protocol::encode_relocation_service_record (prepare)};
     (void) co_await submit_registered_request (
       std::move (port), observe_request_peer (target_routing_id), _operations, id, std::nullopt,
-      target_routing_id, std::move (parts), protocol::pack_infrastructure_reply, deadline,
-      completion->task (), {}, {}, {}, prepare.target.target_node_generation);
-    const auto [terminal, packed] = co_await pending;
+      target_routing_id, std::move (parts), {}, deadline, completion->task (), {},
+      std::move (observe), {}, prepare.target.target_node_generation);
+    const auto [terminal, frame] = co_await pending;
     if (terminal != foundation::operation_terminal_t::completed)
         co_return relocation_prepare_response_t{};
     // Exact-identity fencing (spec 15 §4.2 / spec 28): a reply whose
@@ -1469,10 +1490,8 @@ task_t<relocation_prepare_response_t> raw_mesh_node_owner_t::request_relocation_
       };
     relocation_prepare_response_t response;
     try {
-        const auto parts = protocol::unpack_infrastructure_reply (protocol::message_bytes (packed));
-        if (parts.empty ())
-            co_return response;
-        const auto control = protocol::decode_relocation_service_reply (parts.front (), parts.size ());
+        const auto control =
+          protocol::decode_relocation_service_reply (protocol::message_bytes (frame), 1);
         if (const auto *ready = std::get_if<protocol::relocation_ready_t> (&control)) {
             if (identity_matches (ready->relocation, ready->target_attempt_generation,
                                   ready->coordinator, ready->target, ready->object))
