@@ -1117,12 +1117,10 @@ std::pair<reply_relay_t, std::optional<application_payload_t>>
 decode_relocation_completion_reply (std::span<const std::byte> bytes, bool capture_flow);
 std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &record);
 reply_relay_ack_t decode_reply_relay_ack (std::span<const std::uint8_t> bytes);
-std::vector<std::uint8_t> encode_relocation_control (const relocation_control_t &record);
 std::vector<std::uint8_t> encode_relocation_service_record (const relocation_control_t &control);
 std::vector<std::vector<std::uint8_t>> encode_relocation_service_frames (const relocation_control_t &control);
 relocation_control_t decode_relocation_service_reply (std::span<const std::uint8_t> head,
                                                        std::size_t frame_count = 1);
-relocation_control_t decode_relocation_control (std::span<const std::uint8_t> bytes);
 /* CRC-32C (Castagnoli): poly 0x1EDC6F41, init 0xFFFFFFFF, reflected
  * input/output, xorout 0xFFFFFFFF, check("123456789") = 0xE3069283.
  * Shared checksum for relocation payload manifests and cutover boundaries. */
@@ -1133,8 +1131,6 @@ frozen_record_t encode_frozen_application_record (frozen_application_record_t re
 // bytes. The relocation owner encodes those bytes only when a snapshot is
 // actually retained or transmitted.
 frozen_record_t summarize_frozen_application_record (frozen_application_record_t record);
-/* capture_flow=false (flow-correlation §4): embedded application payload
- * flow pairs are skipped structurally instead of validated/materialized. */
 frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &record);
 user_spot_create_header_t decode_user_spot_create_header (std::span<const std::uint8_t> bytes);
