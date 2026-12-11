@@ -52,9 +52,7 @@ export function encodeRemoteBoundSessionSendPayload(input: {
   readonly actorGeneration?: string;
   readonly actorOwnershipGeneration?: string;
   readonly relocationSealId?: string;
-  readonly message: unknown;
-  readonly boundPacketName?: string;
-  readonly metadata: ReadonlyMap<string, string>;
+  readonly frame: Uint8Array;
   readonly flowId?: string;
   readonly flowOrigin?: import('../../contracts').ZLinkFlowOrigin;
   readonly actorPacketTarget?: unknown;
@@ -62,7 +60,7 @@ export function encodeRemoteBoundSessionSendPayload(input: {
   return {
     packetName: ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET,
     ...input,
-    metadata: Object.fromEntries(input.metadata),
+    frame: encodeFrame(input.frame),
     // Spec 27 §3: the wire representation of flow_origin is lowercase
     // (`inbound|timer|application|lifecycle`); the capitalized value is the
     // internal TypeScript union only.
@@ -84,9 +82,13 @@ export function encodeRemoteBoundSessionResponsePayload(input: {
   return {
     packetName: ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET,
     actorId: input.actorId,
-    frame: Buffer.from(input.frame.buffer, input.frame.byteOffset, input.frame.byteLength).toString('base64'),
+    frame: encodeFrame(input.frame),
     actorPacketTarget: input.actorPacketTarget
   };
+}
+
+function encodeFrame(frame: Uint8Array): string {
+  return Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64');
 }
 
 export function encodeRemoteBoundSessionErrorPayload(input: {
@@ -117,9 +119,7 @@ export function decodeRemoteBoundSessionSendPayload(payload: unknown): {
   readonly actorGeneration?: string;
   readonly actorOwnershipGeneration?: string;
   readonly relocationSealId?: string;
-  readonly message: unknown;
-  readonly boundPacketName?: string;
-  readonly metadata?: Record<string, string>;
+  readonly frame: Buffer;
   readonly flowId?: string;
   readonly flowOrigin?: import('../../contracts').ZLinkFlowOrigin;
   readonly actorPacketTarget?: unknown;
@@ -128,7 +128,8 @@ export function decodeRemoteBoundSessionSendPayload(payload: unknown): {
     typeof payload !== 'object' ||
     payload === null ||
     (payload as { packetName?: unknown }).packetName !== ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET ||
-    typeof (payload as { actorId?: unknown }).actorId !== 'string'
+    typeof (payload as { actorId?: unknown }).actorId !== 'string' ||
+    typeof (payload as { frame?: unknown }).frame !== 'string'
   ) {
     throw new Error('Remote bound session send payload is invalid.');
   }
@@ -140,9 +141,7 @@ export function decodeRemoteBoundSessionSendPayload(payload: unknown): {
     actorGeneration: optionalString(payload, 'actorGeneration'),
     actorOwnershipGeneration: optionalString(payload, 'actorOwnershipGeneration'),
     relocationSealId: optionalString(payload, 'relocationSealId'),
-    message: (payload as { message?: unknown }).message,
-    boundPacketName: optionalString(payload, 'boundPacketName'),
-    metadata: metadataRecordOf((payload as { metadata?: unknown }).metadata),
+    frame: Buffer.from((payload as { frame: string }).frame, 'base64'),
     flowId: optionalString(payload, 'flowId'),
     flowOrigin: optionalFlowOrigin(payload),
     actorPacketTarget: (payload as { actorPacketTarget?: unknown }).actorPacketTarget

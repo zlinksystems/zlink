@@ -852,8 +852,8 @@ export class ZLinkStreamBindingRuntime {
     );
   }
 
-  async sendLocalBoundSessionResponseFrame(actorId: string, frame: Buffer): Promise<boolean> {
-    return await this.boundSessions.sendLocalBoundSessionResponseFrame(actorId, frame);
+  async sendLocalBoundSessionFrame(actorId: string, frame: Buffer): Promise<boolean> {
+    return await this.boundSessions.sendLocalBoundSessionFrame(actorId, frame);
   }
 
   async sendLocalBoundSessionError(

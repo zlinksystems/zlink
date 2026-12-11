@@ -15,9 +15,7 @@ interface ZLinkSpotRoutedBoundSessionDispatchOptions {
   readonly channelCodecs: () => ZLinkChannelEnvelopeCodecRegistry | undefined;
   readonly routedBoundSessionReceiver?: (
     actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>,
+    frame: Buffer,
     actorRef?: ActorRef,
     actorPacketTarget?: unknown,
     signal?: AbortSignal
@@ -55,9 +53,7 @@ export class ZLinkSpotRoutedBoundSessionDispatch {
         () =>
           this.options.routedBoundSessionReceiver?.(
             boundSessionSend.actorId,
-            boundSessionSend.message,
-            boundSessionSend.packetName,
-            boundSessionSend.metadata,
+            boundSessionSend.frame,
             boundSessionSend.actorRef,
             boundSessionSend.actorPacketTarget
           )

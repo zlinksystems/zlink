@@ -87,18 +87,12 @@ export interface ZLinkSessionBindingIdentity {
 
 export interface ZLinkRemoteBoundSessionPort extends ZLinkStreamActorLifecyclePort {
   createJsonFrameMessage: ZLinkStreamFrameMessageFactory['createJsonFrameMessage'];
-  sendLocalBoundSessionResponseFrame(actorId: string, frame: Buffer): Promise<boolean>;
+  sendLocalBoundSessionFrame(actorId: string, frame: Buffer): Promise<boolean>;
   closeSessionBinding(
     actorId: string,
     expected: ZLinkSessionBindingIdentity,
     signal?: AbortSignal
   ): Promise<void>;
-  sendLocalBoundSession(
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>
-  ): Promise<boolean>;
   sendLocalBoundSessionResponse(
     actorId: string,
     packetName: string,
@@ -143,12 +137,7 @@ export interface ZLinkNativeFallbackBoundSessionPort {
     signal?: AbortSignal
   ): Promise<void>;
   disconnectBoundSession(actorId: string, signal?: AbortSignal): Promise<void>;
-  sendLocalBoundSession(
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>
-  ): Promise<boolean>;
+  createJsonFrameMessage: ZLinkStreamFrameMessageFactory['createJsonFrameMessage'];
   submitLocalBoundSession(
     actorId: string,
     message: unknown,

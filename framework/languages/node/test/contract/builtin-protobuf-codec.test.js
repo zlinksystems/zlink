@@ -485,11 +485,13 @@ test('a failed Writer probe warns once per class across repeated selections and 
   ]);
 });
 
-test('remote Actor replies preserve generated Protobuf across two MeshNodes', { timeout: 30000 }, async (t) => {
-  const { Probe } = require(createPbjsFixture(t)('remote-reply.js', ['--no-convert'])).zlink.codec.generated;
+test('remote Actor replies and pushes preserve generated Protobuf across two MeshNodes', { timeout: 30000 }, async (t) => {
+  const { Probe } = require(createPbjsFixture(t)('remote-reply.js', ['--no-convert', '--root', 'remote_bound_session'])).zlink.codec.generated;
   const framework = require('../../packages/framework/dist/internal');
   const { ZLinkBoundSessionRelay } =
     require('../../packages/framework/dist/runtime/host/bound-session-relay');
+  const { ZLinkNativeFallbackBoundSession } =
+    require('../../packages/framework/dist/runtime/streams/native-fallback-bound-session');
   const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
   const {
     decodeStreamFrame, decodeStreamHeader, ZLinkStreamCodec, ZLinkStreamMessageKind
@@ -507,8 +509,10 @@ test('remote Actor replies preserve generated Protobuf across two MeshNodes', { 
       builder.addRouteMesh(meshName).listen('tcp://127.0.0.1:0').routingId(nodeRid);
     });
     let relay;
+    let routedTransport;
     const host = new framework.ZLinkFrameworkRuntimeHost({ registration }, {
       createBoundSessionRelay(options) {
+        routedTransport = options.routeTransport;
         relay = new ZLinkBoundSessionRelay(options);
         return relay;
       }
@@ -517,7 +521,7 @@ test('remote Actor replies preserve generated Protobuf across two MeshNodes', { 
     await host.start();
     await finishFixedRidHostStartup(host, clock, framework.ZLinkFrameworkRuntimeState.Preparing);
     assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
-    return { host, node: host.requirePrimaryMeshNode(), relay };
+    return { host, node: host.requirePrimaryMeshNode(), relay, routedTransport };
   }
 
   const sessionOwner = await start('session-owner');
@@ -530,6 +534,15 @@ test('remote Actor replies preserve generated Protobuf across two MeshNodes', { 
     AbortSignal.timeout(readinessBudget)
   );
 
+  const expected = [];
+  const actorRuntime = actorOwner.host.streamBindingRuntime;
+  const createFrame = actorRuntime.createJsonFrameMessage.bind(actorRuntime);
+  t.mock.method(actorRuntime, 'createJsonFrameMessage', (...args) => {
+    const frame = createFrame(...args);
+    expected.push(Buffer.from(frame.data()));
+    return frame;
+  });
+  const submitted = [];
   let receive;
   const received = new Promise((resolve) => {
     receive = resolve;
@@ -539,12 +552,26 @@ test('remote Actor replies preserve generated Protobuf across two MeshNodes', { 
     sessionId: 'protobuf-session',
     routingId: 'protobuf-session',
     async submitRaw(message) {
-      receive(Buffer.from(message.data()));
+      submitted.push(Buffer.from(message.data()));
+      if (submitted.length === 3) receive();
       return { status: 'submitted' };
     }
   });
   await streamRuntime.routes.bind(context, { actorId }, 'protobuf-binding');
 
+  const target = { routerChannelId: meshName, targetNodeRid: 'session-owner', spotId: 'session-owner' };
+  const boundSession = new ZLinkNativeFallbackBoundSession({
+    runtime: actorRuntime,
+    routedTransport: actorOwner.routedTransport,
+    targetProvider: () => ({ remoteTarget: target }),
+    nativeActorNodeProvider: () => undefined,
+    remoteActorPacketTargetProvider: () => undefined,
+    actorId,
+    reportError: assert.fail
+  });
+  const first = new Probe({ text: 'first push' });
+  const last = new Probe();
+  await boundSession.send(first).packetName('ProbeNotify').metadata('push-index', 'first').submit();
   const response = new Probe({ text: 'remote reply', number: 7 });
   await actorOwner.relay.boundSessions.sendActorResponse(
     { context: { actorId } },
@@ -552,14 +579,28 @@ test('remote Actor replies preserve generated Protobuf across two MeshNodes', { 
     73n,
     response,
     { metadata: new Map([['reply-origin', 'actor-owner']]), compressPayload: false },
-    { routerChannelId: meshName, targetNodeRid: 'session-owner', spotId: 'session-owner' }
+    target
   );
+  await boundSession.send(last).packetName('ProbeNotify').metadata('push-index', 'last').submit();
 
-  const frame = decodeStreamFrame(await received);
-  const header = decodeStreamHeader(frame.header);
+  await received;
+  const [firstPush, reply, lastPush] = submitted.map(decodeStreamFrame);
+  const header = decodeStreamHeader(reply.header);
   assert.equal(header.kind, ZLinkStreamMessageKind.Response);
   assert.equal(header.requestSeq, 73n);
   assert.equal(header.metadata.get('reply-origin'), 'actor-owner');
   assert.equal(header.codec, ZLinkStreamCodec.Protobuf);
-  assert.deepEqual([...frame.payload], [...Probe.encode(response).finish()]);
+  assert.deepEqual([...reply.payload], [...Probe.encode(response).finish()]);
+  for (const [push, value, index] of [[firstPush, first, 'first'], [lastPush, last, 'last']]) {
+    const pushHeader = decodeStreamHeader(push.header);
+    assert.equal(pushHeader.kind, ZLinkStreamMessageKind.Send);
+    assert.equal(pushHeader.name, 'ProbeNotify');
+    assert.equal(pushHeader.metadata.get('push-index'), index);
+    assert.equal(pushHeader.codec, ZLinkStreamCodec.Protobuf);
+    assert.deepEqual([...push.payload], [...Probe.encode(value).finish()]);
+    assert.equal(Probe.decode(push.payload).number, 0);
+  }
+  assert.equal(lastPush.payload.length, 0);
+  assert.equal(Probe.decode(lastPush.payload).text, '');
+  assert.deepEqual(submitted, expected);
 });

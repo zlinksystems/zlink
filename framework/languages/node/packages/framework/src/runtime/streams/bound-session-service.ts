@@ -210,13 +210,13 @@ export class ZLinkBoundSessionService {
     );
   }
 
-  async sendLocalBoundSessionResponseFrame(actorId: string, bytes: Buffer): Promise<boolean> {
+  async sendLocalBoundSessionFrame(actorId: string, bytes: Buffer): Promise<boolean> {
     const route = await this.routes.route(actorId);
     if (route === undefined) return false;
     const frame = ZLinkBindingMessage.fromOwned(
       route.actorSlot === undefined ? bytes : streamFrameWithActorSlot(bytes, route.actorSlot)
     );
-    return await this.submitLocalBoundSessionFrame(actorId, route, frame, 'response');
+    return await this.submitLocalBoundSessionFrame(actorId, route, frame, 'relay frame');
   }
 
   async sendLocalBoundSessionError(

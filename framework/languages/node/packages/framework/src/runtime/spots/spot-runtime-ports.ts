@@ -78,9 +78,7 @@ export interface ZLinkSpotActorTransferRuntime {
 export interface ZLinkSpotBoundSessionRuntime {
   receiveRoutedBoundSession(
     actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>,
+    frame: Buffer,
     actorRef?: ActorRef,
     actorPacketTarget?: unknown,
     signal?: AbortSignal

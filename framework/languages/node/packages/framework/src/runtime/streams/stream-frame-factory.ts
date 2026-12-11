@@ -176,7 +176,7 @@ export class ZLinkStreamFrameMessageFactory {
     packetName: string,
     direction: 'Request' | 'Response' | 'Error' | 'Send'
   ): { codec: ZLinkStreamCodec; payload: Uint8Array } {
-    if (direction === 'Response') {
+    if (direction === 'Response' || direction === 'Send') {
       const typedMessage = isZLinkMessage(payload) && !payload.isEncoded() ? payload : undefined;
       const value = typedMessage === undefined ? payload : typedMessage.decode();
       const selected = selectSerializerWithContentType(

@@ -209,7 +209,6 @@ import {
   DefaultZLinkBoundSessionFactory,
   ZLinkStreamBindingRuntime,
   ZLinkStreamRuntimeManager,
-  type DefaultZLinkBoundSession,
   type ZLinkStreamPayloadCodec
 } from '../streams';
 import { ZLinkActorPlacementCoordinator } from './actor-placement-coordinator';
@@ -807,14 +806,7 @@ export class ZLinkFrameworkRuntimeHost
       authorityStore: () => this.locationOwner.currentStores?.locationStore,
       flowCreationEnabled: () => this.flowCreationEnabled(),
       destroyedActorRefs: this.destroyedActorRefs,
-      errorSink: () => this.errorSink ?? this.preStartErrorSink,
-      boundSessionFactory: (actorId) => {
-        const factory = this.createActorManagerOptions().boundSessionFactory;
-        if (factory === undefined) {
-          throw new Error('Bound session factory is not configured.');
-        }
-        return factory(actorId) as DefaultZLinkBoundSession;
-      }
+      errorSink: () => this.errorSink ?? this.preStartErrorSink
     });
     this.entryActorRuntime = new ZLinkEntryActorRuntimeService({
       actorManager: () => this.actorManager,

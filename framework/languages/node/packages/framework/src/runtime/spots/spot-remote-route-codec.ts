@@ -22,9 +22,7 @@ import { decodeRemoteActorPacketRelayPayload } from '../actors/actor-packet-rela
 
 export interface ZLinkRemoteBoundSessionSend {
   readonly actorId: string;
-  readonly message: unknown;
-  readonly packetName?: string;
-  readonly metadata: ReadonlyMap<string, string>;
+  readonly frame: Buffer;
   readonly actorRef?: ActorRef;
   readonly envelope?: ReturnType<typeof decodeChannelEnvelope>;
   readonly flowId?: string;
@@ -65,9 +63,7 @@ export function decodeRemoteBoundSessionSend(
     const send = decodeRemoteBoundSessionSendPayload(decoded.payload);
     return {
       actorId: send.actorId,
-      message: send.message,
-      packetName: send.boundPacketName,
-      metadata: metadataOf(send.metadata),
+      frame: send.frame,
       actorRef: decodeActorRef({
         actorId: send.actorId,
         actorMeshName: send.actorMeshName,
