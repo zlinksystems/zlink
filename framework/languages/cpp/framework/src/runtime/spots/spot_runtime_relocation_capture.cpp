@@ -181,8 +181,17 @@ capture_spot_relocation_state_async (std::shared_ptr<spot_node_builder_state_t> 
         return capture_relocation_payload (std::move (owned_payload), capture,
                                            std::move (owned_context), cancellation);
     };
-    const auto barrier =
-      co_await state->lane.run_task ([&] { return context->relocation_ready_barrier; });
+    // The lane value decides: only a source registration carries the barrier. Any other
+    // state of an application-signaled Spot aborts the attempt through the capture failure
+    // path, which restores the source and ends in Continued; it never captures without one.
+    const auto ready = co_await state->lane.run_task ([&] { return context->relocation_ready; });
+    if (context->uses_application_readiness ()
+        && ready.phase != relocation_ready_phase_t::source_registered) {
+        throw framework_exception_t (
+          framework_error_kind_t::invalid_operation,
+          "Spot relocation readiness is not registered for this attempt");
+    }
+    const auto barrier = ready.barrier;
     const auto capture_task = [work, weak_context = std::weak_ptr (context)] {
         const auto owned_context = weak_context.lock ();
         if (!owned_context)
@@ -324,7 +333,7 @@ spot_node_runtime_t::restore_spot_relocation_state (runtime::stateful::frozen_ob
                 if (state->serial_queue)
                     state->serial_queue->invalidate_execution_ready ();
                 state->relocation_boundary_active = true;
-                state->relocation_ready_deferred = true;
+                state->relocation_ready.phase = relocation_ready_phase_t::target_pending;
             });
         }
         const auto completed_reservation = co_await state->lane.run_task ([&] {
