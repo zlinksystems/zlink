@@ -101,11 +101,12 @@ for (const ready of [false, true]) {
   }
 }
 
-for (const [source, expectedKind] of [
-  ['native', 'NotFound'],
-  ['wire', 'ProtocolError']
+for (const [source, resultName, expectedKind] of [
+  ['native', 'NotFound', 'NotFound'],
+  ['wire', 'NotFound', 'ProtocolError'],
+  ['native', 'Backpressured', 'Unavailable']
 ]) {
-  test(`cold Instance Spot classifies a ${source} 102/0 terminal as ${expectedKind}`, async () => {
+  test(`cold Instance Spot classifies a ${source} ${resultName}/0 terminal as ${expectedKind}`, async () => {
     const {
       constants: { errno: { ENOENT } }
     } = require('node:os');
@@ -134,9 +135,9 @@ for (const [source, expectedKind] of [
         ) {
           queueMicrotask(() => {
             if (source === 'native') {
-              operation.replyFailure(new RequestError(RequestResult.NotFound, ENOENT));
+              operation.replyFailure(new RequestError(RequestResult[resultName], ENOENT));
             } else {
-              operation.reply({ terminalResult: RequestResult.NotFound, failureCode: 0 });
+              operation.reply({ terminalResult: RequestResult[resultName], failureCode: 0 });
             }
           });
           return operation;
