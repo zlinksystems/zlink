@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 
@@ -371,7 +373,7 @@ public final class ZLinkServiceM6BWireCodec {
     public byte[] encodeCreationOperationTerminal(ActorCreationTerminal terminal) {
         var value = ServiceWireV1.CreationOperationTerminalV2.newBuilder()
                 .setTerminalResult(ZLinkServiceM6AWireCodec.protobufTerminal(terminal.terminalResult()));
-        if (terminal.failureCode() != 0) {
+        if (terminal.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
             value.setFailureCode(ZLinkServiceM6AWireCodec.protobufFailure(terminal.failureCode()));
         }
         if (terminal.creation() != null) value.setCreation(protobufCreation(terminal.creation()));
@@ -403,7 +405,7 @@ public final class ZLinkServiceM6BWireCodec {
                 : null;
         return new ActorCreationTerminal(
                 ZLinkServiceM6AWireCodec.terminalResult(terminal.getTerminalResult()),
-                terminal.hasFailureCode() ? ZLinkServiceM6AWireCodec.failureCode(terminal.getFailureCode()) : 0,
+                terminal.hasFailureCode() ? ZLinkServiceM6AWireCodec.failureCode(terminal.getFailureCode()) : FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                 terminal.hasCreation() ? projectCreation(terminal.getCreation(), targetMeshName, targetNodeRid) : null,
                 application);
     }

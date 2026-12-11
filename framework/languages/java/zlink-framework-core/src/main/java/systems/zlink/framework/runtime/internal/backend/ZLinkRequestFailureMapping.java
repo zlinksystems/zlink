@@ -45,7 +45,7 @@ public final class ZLinkRequestFailureMapping {
         new Row(
                 SHUTTING_DOWN,
                 RequestResult.TERMINATED.value(),
-                0,
+                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                 ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED),
                 true),
         row(PROTOCOL_ERROR, RequestResult.PROTOCOL_ERROR, FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR),
@@ -53,7 +53,7 @@ public final class ZLinkRequestFailureMapping {
         new Row(
                 INVALID_OPERATION,
                 RequestResult.INVALID_STATE.value(),
-                0,
+                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                 ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
                 true),
         row(INVALID_OPERATION, RequestResult.NOT_FOUND, FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND),
@@ -119,16 +119,16 @@ public final class ZLinkRequestFailureMapping {
     public static int causeCode(Throwable failure) {
         for (Throwable current = failure; current != null; current = current.getCause()) {
             if (current instanceof ReceivedFailure received
-                    && received.failureCode != 0) {
+                    && received.failureCode != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
                 return received.failureCode;
             }
             if (current.getCause() == current) break;
         }
-        return 0;
+        return FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
     }
 
     public static int[] outgoing(ZLinkFrameworkErrorKind kind) {
-        return outgoing(kind, 0);
+        return outgoing(kind, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
     }
 
     /** Maps the cause before Actor creation writes or replies with a failed terminal. */
@@ -139,7 +139,7 @@ public final class ZLinkRequestFailureMapping {
         }
         ZLinkFrameworkErrorKind kind = framework.kind();
         int code = causeCode(framework);
-        if (kind == UNAVAILABLE && code == 0) {
+        if (kind == UNAVAILABLE && code == FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
             // RouteNotConnected explicitly asks creation placement to exclude this target.
             code = ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE);
         }
@@ -178,17 +178,17 @@ public final class ZLinkRequestFailureMapping {
         Row representative = null;
         for (Row row : ROWS) {
             if (row.kind() == kind) {
-                if (causeCode == 0) return row;
+                if (causeCode == FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) return row;
                 if (representative == null) representative = row;
-                if (causeCode != 0 && row.code() == causeCode) return row;
+                if (row.code() == causeCode) return row;
             }
         }
-        return representative != null ? representative : outgoingRow(INTERNAL_FAILURE, 0);
+        return representative != null ? representative : outgoingRow(INTERNAL_FAILURE, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
     }
 
     /** Code absence is resolved by the caller's terminal result. */
     public static ZLinkFrameworkErrorKind incoming(int code) {
-        if (code == 0) return null;
+        if (code == FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) return null;
         for (Row row : ROWS) {
             if (row.receive() && row.code() == code) return row.kind();
         }

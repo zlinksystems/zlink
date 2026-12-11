@@ -3649,7 +3649,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             var wireReply = readApplicationReplyBytes(correlation, replyFrames,
                     ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST_VALUE);
             var header = ZLinkServiceM6AWireCodec.replyStatus(wireReply);
-            if (header.terminalResult() != 0 || header.failureCode() != 0) {
+            if (header.terminalResult() != 0 || header.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
                 //  Spec 51-internal-service-wire-protocol:97 — a
                 //  failed reply carries exactly the header frame; an
                 //  attached tail is rejected as a protocol error
@@ -4120,7 +4120,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         throw new IllegalArgumentException(
                                 "bound session binding reply correlation");
                     }
-                    if (reply.terminalResult() != 0 || reply.failureCode() != 0) {
+                    if (reply.terminalResult() != 0 || reply.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
                         throw ZLinkRequestFailureMapping.receivedFailure(
                                 ZLinkBackendRequestResult.fromWireTerminal(reply.terminalResult())
                                         .toFrameworkErrorKind(reply.failureCode()),
@@ -5183,7 +5183,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                         "remote User Spot create correlation mismatch");
             }
-            if (reply.terminalResult() != 0 || reply.failureCode() != 0) {
+            if (reply.terminalResult() != 0 || reply.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
                 //  Classify the carried terminal + fine failure code via the
                 //  authoritative ownership-aware translator instead of
                 //  collapsing to a generic rejection
@@ -5284,7 +5284,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                         "remote User Spot close correlation mismatch");
             }
-            if (reply.terminalResult() != 0 || reply.failureCode() != 0) {
+            if (reply.terminalResult() != 0 || reply.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
                 //  Classify the carried terminal + fine failure code via the
                 //  authoritative ownership-aware translator instead of
                 //  collapsing to a generic rejection
@@ -7589,17 +7589,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                 command.deadlineUnixMs()))),
                         command.deadlineUnixMs());
         if (admission.fingerprintMismatch()) {
-            replyUserSpotCreateFailure(inbound, command, RequestResult.INVALID_ARGUMENT.value(), 0);
+            replyUserSpotCreateFailure(inbound, command, RequestResult.INVALID_ARGUMENT.value(), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
             return;
         }
         if (admission.expiredNew()) {
             replyUserSpotCreateFailure(inbound, command,
-                    RequestResult.TIMED_OUT.value(), 0);
+                    RequestResult.TIMED_OUT.value(), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
             return;
         }
         if (admission.slot() == null) {
             replyUserSpotCreateFailure(inbound, command,
-                    RequestResult.BUSY.value(), 0);
+                    RequestResult.BUSY.value(), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
             return;
         }
         if (!admission.owner()) {
@@ -7771,17 +7771,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                 command.deadlineUnixMs()))),
                         command.deadlineUnixMs());
         if (admission.fingerprintMismatch()) {
-            replyUserSpotCloseFailure(inbound, command, RequestResult.INVALID_ARGUMENT.value(), 0);
+            replyUserSpotCloseFailure(inbound, command, RequestResult.INVALID_ARGUMENT.value(), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
             return;
         }
         if (admission.expiredNew()) {
             replyUserSpotCloseFailure(inbound, command,
-                    RequestResult.TIMED_OUT.value(), 0);
+                    RequestResult.TIMED_OUT.value(), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
             return;
         }
         if (admission.slot() == null) {
             replyUserSpotCloseFailure(inbound, command,
-                    RequestResult.BUSY.value(), 0);
+                    RequestResult.BUSY.value(), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
             return;
         }
         if (!admission.owner()) {
@@ -7822,7 +7822,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         return;
                     }
                     UserSpotTerminalReply reply =
-                            new UserSpotTerminalReply(0, 0, null, result.closed(), null);
+                            new UserSpotTerminalReply(RequestResult.OK.value(), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, null, result.closed(), null);
                     admission.slot().terminal.complete(reply);
                     sendUserSpotCloseTerminal(inbound, command, reply);
                 });

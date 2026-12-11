@@ -2915,7 +2915,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 });
         return result.thenCompose(
                 reply -> {
-                    if (reply.terminalResult() != 0 || reply.failureCode() != 0) {
+                    if (reply.terminalResult() != 0 || reply.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
                         throw ZLinkRequestFailureMapping.receivedFailure(
                                 ZLinkBackendRequestResult.fromWireTerminal(reply.terminalResult())
                                         .toFrameworkErrorKind(reply.failureCode()),
@@ -3217,7 +3217,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                     bindReply(command.correlation(), unavailable[0], unavailable[1], null, ""));
             return CompletableFuture.completedFuture(null);
         }
-        reply.accept(bindReply(command.correlation(), RequestResult.OK.value(), 0, accepted, ""));
+        reply.accept(bindReply(command.correlation(), RequestResult.OK.value(), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, accepted, ""));
         if (accepted == candidate) installActorBinding(accepted);
         return CompletableFuture.completedFuture(accepted);
     }
