@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
+#include "stream_quic_build_info.hpp"
+
 #include <zlink.h>
 #include <msquic.h>
 #include <openssl/err.h>
@@ -35,6 +37,14 @@ namespace
 using clock_type = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
+// The control timeout must also allow the other role's fill deadline.
+constexpr auto fill_timeout = 90s;
+// Allow over 2 KiB of charge per event for 3 events on 10,000 routes.
+constexpr uint64_t monitor_hwm_bytes = 64 * 1024 * 1024;
+// Core does not expose its listener's MsQuic configuration handle.
+constexpr uint64_t server_receive_window_copy = 128 * 1024;
+constexpr uint64_t quic_fixed_bytes = 21 * 1024;
+
 [[noreturn]] void fail (const char *what)
 {
     std::fprintf (stderr, "%s (errno=%d, zlink_errno=%d)\n", what, errno, zlink_errno ());
@@ -69,7 +79,7 @@ struct options
     int cycles = 1;
     int seed = 85;
     int timeout_ms = 120000;
-    int fill_ms = 3000;
+    int tls_socket_buffer = 0;
     int frame = 16384;
     int sndhwm = 65536;
     int rcvhwm = 65536;
@@ -124,7 +134,7 @@ options parse (int argc, char **argv)
         else if (name == "--cycles") o.cycles = positive (value);
         else if (name == "--seed") o.seed = positive (value);
         else if (name == "--timeout-ms") o.timeout_ms = positive (value);
-        else if (name == "--fill-ms") o.fill_ms = positive (value);
+        else if (name == "--tls-socket-buffer") o.tls_socket_buffer = positive (value);
         else if (name == "--frame") o.frame = positive (value);
         else if (name == "--sndhwm") o.sndhwm = positive (value);
         else if (name == "--rcvhwm") o.rcvhwm = positive (value);
@@ -135,11 +145,12 @@ options parse (int argc, char **argv)
     if (!o.control_port)
         o.control_port = o.port + 1;
     check (o.port < 65536 && o.control_port < 65536 && o.port != o.control_port, "invalid ports");
-    check (o.connections <= 10000 && (o.scenario != "churn" || o.connections >= 2)
+    check (o.connections <= 10000 && ((o.scenario != "churn" && o.scenario != "handshake") || o.connections >= 2)
              && o.frame >= 10 && o.frame <= 65536 && o.frame <= o.sndhwm
              && o.frame <= o.rcvhwm && (o.scenario == "cycles" || o.cycles == 1),
            "invalid connection count, cycle count, or frame/HWM");
     check (!o.tls || o.pressure (), "TLS is available for V9");
+    check (o.tls || !o.tls_socket_buffer, "--tls-socket-buffer requires TLS");
     check ((!o.server && !o.tls) || !o.cert.empty (), "missing --cert");
     check (!o.server || !o.key.empty (), "missing --key");
     return o;
@@ -220,14 +231,24 @@ struct control
 };
 
 template <typename Step>
-void until (const options &o, const char *label, Step step)
+bool wait_until (const options &o, Step step)
 {
     const auto deadline = clock_type::now () + std::chrono::milliseconds (o.timeout_ms);
     while (!step ()) {
-        check (clock_type::now () < deadline, label);
+        if (clock_type::now () >= deadline)
+            return false;
         std::this_thread::sleep_for (1ms);
     }
+    return true;
 }
+
+template <typename Step>
+void until (const options &o, const char *label, Step step)
+{
+    check (wait_until (o, step), label);
+}
+
+unsigned long long ull (uint64_t value) { return static_cast<unsigned long long> (value); }
 
 struct totals
 {
@@ -246,9 +267,6 @@ struct route
     zlink_routing_id_t rid = {};
     bool live = true;
     zlink_completion_id_t waiting = 0;
-    uint64_t submitted = 0;
-
-    bool blocked = false;
 };
 
 std::string key_for (const zlink_routing_id_t &rid)
@@ -279,6 +297,10 @@ struct core_socket
         set (ZLINK_OPT_LINGER, &linger, sizeof linger);
         set (ZLINK_OPT_SNDHWM, &shwm, sizeof shwm);
         set (ZLINK_OPT_RCVHWM, &rhwm, sizeof rhwm);
+        if (o.tls_socket_buffer) {
+            set (ZLINK_OPT_SNDBUF, &o.tls_socket_buffer, sizeof o.tls_socket_buffer);
+            set (ZLINK_OPT_RCVBUF, &o.tls_socket_buffer, sizeof o.tls_socket_buffer);
+        }
         set (ZLINK_OPT_TLS_CERT, o.cert.data (), o.cert.size ());
         set (ZLINK_OPT_TLS_KEY, o.key.data (), o.key.size ());
         if (!o.tls)
@@ -286,6 +308,7 @@ struct core_socket
                                             &o.connections, sizeof o.connections)
                      == ZLINK_CONFIG_OK, "UDP_MAX_CONNECTIONS");
         zlink_socket_monitor_open_options_t m = {};
+        m.monitor_hwm_bytes = monitor_hwm_bytes;
         m.events = ZLINK_EVENT_ACCEPTED | ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED;
         monitor = zlink_socket_monitor_open (socket, &m);
         check (monitor != nullptr, "zlink_socket_monitor_open");
@@ -357,6 +380,16 @@ struct core_socket
         }
     }
 
+    void print_monitor_counts (int cycle, size_t expected_ready, size_t expected_disconnected) const
+    {
+        std::printf ("monitor_counts,%d,%llu,%zu,%zu,%llu,%llu,%llu,%llu\n", cycle,
+                     ull (monitor_hwm_bytes), expected_ready,
+                     expected_disconnected, ull (accepted),
+                     ull (ready),
+                     ull (disconnected),
+                     ull (unmatched));
+    }
+
     void drain (bool opening = false)
     {
         // Bound one pass so a busy receiver cannot starve completions.
@@ -425,10 +458,6 @@ struct core_socket
         } else if (rc == ZLINK_SUBMIT_BACKPRESSURED && err == EAGAIN) {
             check (r.waiting != 0, "missing WRITABLE token");
             ++stats.eagain;
-            if (!r.blocked) {
-                r.blocked = true;
-                ++stats.blocked_routes;
-            }
         } else if (rc != ZLINK_SUBMIT_NOT_CONNECTED && rc != ZLINK_SUBMIT_NOT_FOUND) {
             ++stats.send_errors;
         }
@@ -462,6 +491,7 @@ struct quic_peer
     std::atomic<unsigned> outstanding{0};
     std::atomic<uint64_t> received{0}, canceled{0};
     bool blocked = false;
+    uint64_t flow_blocked_us = 0;
 
     static QUIC_STATUS QUIC_API on_connection (HQUIC, void *context, QUIC_CONNECTION_EVENT *e)
     {
@@ -515,8 +545,18 @@ struct quic_client
         settings.IsSet.ConnFlowControlWindow = TRUE;
         settings.ConnFlowControlWindow = o.rcvhwm;
         uint8_t name_bytes[] = "zlink-stream/1";
-        const QUIC_BUFFER alpn = {sizeof name_bytes - 1, name_bytes};
-        quic_check (api->ConfigurationOpen (registration, &alpn, 1, &settings, sizeof settings,
+        // Additional ALPNs make the handshake ClientHello span datagrams.
+        // Only zlink-stream/1 is shared with the listener.
+        std::array<std::array<uint8_t, QUIC_MAX_ALPN_LENGTH>, 6> padding = {};
+        std::vector<QUIC_BUFFER> alpns{{sizeof name_bytes - 1, name_bytes}};
+        if (o.scenario == "handshake") {
+            for (size_t i = 0; i < padding.size (); ++i) {
+                padding[i].fill (static_cast<uint8_t> ('a' + i));
+                alpns.push_back ({static_cast<uint32_t> (padding[i].size ()), padding[i].data ()});
+            }
+        }
+        quic_check (api->ConfigurationOpen (registration, alpns.data (), alpns.size (),
+                                            &settings, sizeof settings,
                                             nullptr, &config), "ConfigurationOpen");
         QUIC_CREDENTIAL_CONFIG credentials = {};
         credentials.Flags = QUIC_CREDENTIAL_FLAG_CLIENT | QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION;
@@ -548,7 +588,7 @@ struct quic_client
 
     void shutdown (quic_peer &p)
     {
-        if (!p.stopped && !p.closing.exchange (true))
+        if (!p.closing.exchange (true))
             api->ConnectionShutdown (p.connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
     }
 
@@ -589,7 +629,7 @@ struct quic_client
         uint32_t size = sizeof stats;
         quic_check (api->GetParam (p.stream, QUIC_PARAM_STREAM_STATISTICS, &size, &stats),
                     "QUIC_PARAM_STREAM_STATISTICS");
-        return stats.StreamBlockedByFlowControlUs;
+        return stats.StreamBlockedByFlowControlUs + stats.ConnBlockedByFlowControlUs;
     }
 };
 
@@ -619,17 +659,17 @@ size_t fd_count ()
     return count - 1;
 }
 
-uint64_t rss_kib ()
+uint64_t proc_kib (const char *path, const char *field)
 {
-    std::ifstream in ("/proc/self/smaps_rollup");
+    std::ifstream in (path);
     for (std::string name, rest; in >> name; std::getline (in, rest)) {
-        if (name == "Rss:") {
+        if (name == field) {
             uint64_t value;
             check (static_cast<bool> (in >> value), "Rss value");
             return value;
         }
     }
-    fail ("Rss in /proc/self/smaps_rollup");
+    fail (field);
 }
 
 uint64_t elapsed_ms (clock_type::time_point from)
@@ -648,14 +688,17 @@ struct sampler
     {
         const auto c = quic_counters (api);
         const uint64_t proposed = uint64_t (o.connections) * (65536 + 65536 + 21 * 1024);
-        const uint64_t configured = uint64_t (o.connections) * (128 * 1024 + uint64_t (o.sndhwm) + 21 * 1024);
-        std::printf ("sample,%d,%s,%llu,%zu,%zu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
-                     cycle, phase, ull (elapsed_ms (start)), in_use, fd_count (), ull (rss_kib ()),
+        const uint64_t configured = uint64_t (o.connections)
+          * (server_receive_window_copy + o.rcvhwm + o.sndhwm + quic_fixed_bytes);
+        std::printf ("sample,%d,%s,%llu,%zu,%zu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+                     cycle, phase, ull (elapsed_ms (start)), in_use, fd_count (),
+                     ull (proc_kib ("/proc/self/smaps_rollup", "Rss:")),
+                     ull (proc_kib ("/proc/self/status", "VmHWM:")),
                      ull (c[QUIC_PERF_COUNTER_CONN_ACTIVE]), ull (c[QUIC_PERF_COUNTER_CONN_CONNECTED]),
                      ull (c[QUIC_PERF_COUNTER_STRM_ACTIVE]), ull (c[QUIC_PERF_COUNTER_CONN_APP_REJECT]),
                      ull (c[QUIC_PERF_COUNTER_CONN_HANDSHAKE_FAIL]),
                      ull (o.pressure () && !o.tls ? proposed : 0),
-                     ull (o.pressure () && !o.tls ? configured : 0));
+                     ull (o.server && o.pressure () && !o.tls ? configured : 0));
         next = clock_type::now () + 1s;
     }
 
@@ -665,13 +708,11 @@ struct sampler
             sample (phase, cycle, in_use);
     }
 
-    static unsigned long long ull (uint64_t value) { return static_cast<unsigned long long> (value); }
 };
 
 void print_totals (int cycle, const char *direction, const totals &t, uint64_t resumed,
                    uint64_t canceled = 0)
 {
-    const auto ull = sampler::ull;
     std::printf ("traffic,%d,%s,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
                  cycle, direction, ull (t.sent), ull (t.received - resumed), ull (resumed),
                  ull (t.eagain), ull (t.writable), ull (t.cap_stalls), ull (t.blocked_us),
@@ -689,20 +730,38 @@ std::vector<int> close_order (const options &o)
     return order;
 }
 
+size_t shared_closes (size_t count)
+{
+    return std::max (size_t (1), count / 10);
+}
+
 template <typename Fill, typename BeforeResume, typename Drain, typename InUse>
 void phase_fill (const options &o, const control &ctl, const char *role, int cycle, sampler &samples,
-                 totals &t, const Fill &fill, const BeforeResume &before_resume,
+                 totals &t, bool sends, const Fill &fill, const BeforeResume &before_resume,
                  const Drain &drain, const InUse &in_use)
 {
     samples.sample ("fill_start", cycle, in_use ());
-    const auto start = clock_type::now ();
-    do {
+    const size_t expected = sends ? o.connections : 0;
+    const auto deadline = clock_type::now () + fill_timeout;
+    for (;;) {
         fill ();
         samples.tick ("fill", cycle, in_use ());
+        if (t.blocked_routes == expected || clock_type::now () >= deadline)
+            break;
         std::this_thread::sleep_for (1ms);
-    } while (elapsed_ms (start) < uint64_t (o.fill_ms));
+    }
+    const bool complete = t.blocked_routes == expected;
+    std::printf ("fill,%d,%s,%llu,%zu,%s\n", cycle, role, ull (t.blocked_routes),
+                 expected, complete ? "complete" : "timeout");
+    ctl.write (complete ? "fill-complete" : "fill-timeout");
+    const auto peer = ctl.read ();
+    // The byte exchange keeps both receivers paused through fill_end on both hosts.
     before_resume ();
     samples.sample ("fill_end", cycle, in_use ());
+    if (!complete || peer != "fill-complete") {
+        print_totals (cycle, role, t, 0);
+        fail ("V9 fill did not block every sending route");
+    }
     const auto wanted = ctl.exchange_bytes (t.sent);
     const auto before = t.received;
     until (o, "V9 drain did not match admitted bytes", [&] {
@@ -713,6 +772,41 @@ void phase_fill (const options &o, const control &ctl, const char *role, int cyc
     });
     print_totals (cycle, role, t, t.received - before);
     check (t.send_errors == 0, "V9 send errors");
+}
+
+void print_tls_buffers (const char *role, size_t index, int fd)
+{
+    int send_bytes = 0, receive_bytes = 0;
+    socklen_t size = sizeof send_bytes;
+    check (getsockopt (fd, SOL_SOCKET, SO_SNDBUF, &send_bytes, &size) == 0, "SO_SNDBUF query");
+    size = sizeof receive_bytes;
+    check (getsockopt (fd, SOL_SOCKET, SO_RCVBUF, &receive_bytes, &size) == 0, "SO_RCVBUF query");
+    std::printf ("tls_buffers,%s,%zu,%d,%d\n", role, index, send_bytes, receive_bytes);
+}
+
+void print_server_tls_buffers (const options &o)
+{
+    // Core owns the TLS sockets. Inspect this process's connected TCP sockets
+    // on the data port using Linux descriptors and getsockopt.
+    DIR *dir = opendir ("/proc/self/fd");
+    check (dir != nullptr, "/proc/self/fd");
+    size_t count = 0;
+    while (const auto *entry = readdir (dir)) {
+        char *end = nullptr;
+        const long fd = std::strtol (entry->d_name, &end, 10);
+        if (*end)
+            continue;
+        sockaddr_in local = {}, remote = {};
+        socklen_t size = sizeof local;
+        if (getsockname (fd, reinterpret_cast<sockaddr *> (&local), &size) != 0
+            || local.sin_family != AF_INET || ntohs (local.sin_port) != o.port)
+            continue;
+        size = sizeof remote;
+        if (getpeername (fd, reinterpret_cast<sockaddr *> (&remote), &size) == 0)
+            print_tls_buffers ("server", count++, fd);
+    }
+    closedir (dir);
+    check (count == size_t (o.connections), "could not observe all server TLS socket buffers");
 }
 
 uint64_t shutdown_context (const options &o, core_socket &server, void *ctx, bool live)
@@ -754,150 +848,207 @@ void run_server (const options &o, const control &ctl, sampler &samples)
     core_socket server (ctx, o);
     check (zlink_bind (server.socket, o.endpoint ().c_str ()) == ZLINK_BIND_OK, "zlink_bind");
     const auto frame = packet (o.frame);
-    const auto count = static_cast<size_t> (o.connections);
+    const bool handshake = o.scenario == "handshake";
+    const bool churn = o.scenario == "churn";
+    const auto count = static_cast<size_t> (o.connections - handshake);
+    const auto order = churn ? close_order (o) : std::vector<int> ();
     uint64_t close_ms = 0;
     for (int cycle = 1; cycle <= o.cycles; ++cycle) {
         samples.sample ("idle", cycle, server.by_rid.size ());
         ctl.write ("go");
-        if (o.scenario == "handshake") {
-            ctl.expect ("server-flight-held");
+        const bool opened = wait_until (o, [&] {
             server.events ();
+            server.drain (true);
+            samples.tick ("opening", cycle, server.by_rid.size ());
+            return server.bootstrap.size () == count && server.by_rid.size () == count;
+        });
+        server.events ();
+        if (!opened || server.accepted != count || server.ready != count
+            || server.unmatched != 0) {
+            samples.sample ("open_failed", cycle, server.by_rid.size ());
+            server.print_monitor_counts (cycle, count, 0);
+            std::fprintf (stderr, "opening evidence incomplete: bootstrap=%zu expected=%zu\n",
+                          server.bootstrap.size (), count);
+            fail ("could not verify opening connections and monitor events");
+        }
+        std::vector<size_t> by_index (count, SIZE_MAX);
+        for (size_t i = 0; i < server.routes.size (); ++i) {
+            const auto it = server.bootstrap.find (key_for (server.routes[i].rid));
+            check (it != server.bootstrap.end () && it->second < count
+                     && by_index[it->second] == SIZE_MAX, "invalid bootstrap index");
+            by_index[it->second] = i;
+        }
+        server.stats = {};
+        samples.sample ("open", cycle, count);
+        const auto rejects = quic_counters (samples.api)[QUIC_PERF_COUNTER_CONN_APP_REJECT];
+        ctl.write ("open");
+        auto close_start = clock_type::now ();
+        const auto churn_transfer = [&] {
+            server.events ();
+            server.drain ();
+            server.completions ();
+            for (auto &r : server.routes)
+                server.send_frame (r, frame);
+            samples.tick ("churn", cycle, server.by_rid.size ());
+        };
+        if (handshake) {
+            ctl.expect ("server-flight-held");
+            until (o, "held connection not visible at server", [&] {
+                server.events ();
+                return quic_counters (samples.api)[QUIC_PERF_COUNTER_CONN_ACTIVE]
+                       == size_t (o.connections);
+            });
             samples.sample ("handshake_held", cycle, server.by_rid.size ());
-            check (quic_counters (samples.api)[QUIC_PERF_COUNTER_CONN_ACTIVE] > 0
-                     && server.ready == 0, "handshake was not in flight");
+            check (server.ready == count && server.by_rid.size () == count,
+                   "READY changed while server flight was held");
             close_ms = shutdown_context (o, server, ctx, false);
             ctx = nullptr;
             ctl.write ("listener-stopped");
-            ctl.expect ("closed");
-        } else {
-            until (o, "server bootstrap incomplete", [&] {
-                server.events ();
-                server.drain (true);
-                samples.tick ("opening", cycle, server.by_rid.size ());
-                return server.bootstrap.size () == count && server.by_rid.size () == count;
+        } else if (o.scenario == "limit") {
+            ctl.expect ("overflow-closed");
+            server.events ();
+            check (server.ready == count && server.accepted == count
+                     && quic_counters (samples.api)[QUIC_PERF_COUNTER_CONN_APP_REJECT] == rejects + 1,
+                   "cap did not reject exactly one excess connection");
+            ctl.write ("close");
+        } else if (churn) {
+            until (o, "no client traffic before churn", [&] {
+                churn_transfer ();
+                return server.stats.received > 0;
             });
-            std::vector<route *> by_index (count);
-            for (auto &r : server.routes) {
-                const auto it = server.bootstrap.find (key_for (r.rid));
-                check (it != server.bootstrap.end () && it->second < count
-                         && !by_index[it->second], "invalid bootstrap index");
-                by_index[it->second] = &r;
-            }
-            server.stats = {};
-            samples.sample ("open", cycle, count);
-            const auto rejects = quic_counters (samples.api)[QUIC_PERF_COUNTER_CONN_APP_REJECT];
-            ctl.write ("open");
-            if (o.scenario == "limit") {
-                ctl.expect ("overflow-closed");
-                server.events ();
-                check (server.ready == count && server.accepted == count
-                         && quic_counters (samples.api)[QUIC_PERF_COUNTER_CONN_APP_REJECT] == rejects + 1,
-                       "cap did not reject exactly one excess connection");
-                ctl.write ("close");
-            } else if (o.scenario == "churn") {
-                const auto order = close_order (o);
-                const auto transfer = [&] {
-                    server.events ();
-                    server.drain ();
-                    server.completions ();
-                    for (auto &r : server.routes)
+            ctl.write ("churn-close");
+            ctl.expect ("churn-close");
+            close_start = clock_type::now ();
+            const size_t shared = shared_closes (count);
+            size_t shared_already_closed = 0;
+            const auto disconnect = [&](route &r, bool overlap) {
+                const auto rc = zlink_disconnect_rid (server.socket, &r.rid);
+                check (rc == ZLINK_CONNECT_OK || (overlap && rc == ZLINK_CONNECT_NOT_FOUND),
+                       "server RID disconnect");
+                shared_already_closed += rc == ZLINK_CONNECT_NOT_FOUND;
+                r.live = false;
+            };
+            for (size_t i = 0; i < shared; ++i)
+                disconnect (server.routes[by_index[order[i]]], true);
+            const size_t end = (count + shared) / 2;
+            size_t next = shared;
+            until (o, "server churn incomplete", [&] {
+                churn_transfer ();
+                const size_t due = std::min (end, shared + size_t (elapsed_ms (close_start) / 5 + 1) * o.batch);
+                for (; next < due; ++next) {
+                    auto &r = server.routes[by_index[order[next]]];
+                    check (r.live, "server-owned churn connection closed early");
+                    disconnect (r, false);
+                }
+                return next == end;
+            });
+            std::printf ("churn_shared,%d,%zu,%zu\n", cycle, shared, shared_already_closed);
+        } else if (o.scenario == "term") {
+            close_ms = shutdown_context (o, server, ctx, true);
+            ctx = nullptr;
+        } else if (o.pressure ()) {
+            const bool sends = o.scenario != "pause-server";
+            const auto fill = [&] {
+                server.completions ();
+                if (sends) {
+                    server.stats.blocked_routes = 0;
+                    for (auto &r : server.routes) {
+                        server.stats.blocked_routes += r.waiting != 0;
                         server.send_frame (r, frame);
-                    samples.tick ("churn", cycle, server.by_rid.size ());
-                };
-                until (o, "no client traffic before churn", [&] {
-                    transfer ();
-                    return server.stats.received > 0;
-                });
-                ctl.write ("churn-close");
-                ctl.expect ("churn-close");
-                size_t next = 0;
-                const auto start = clock_type::now ();
-                until (o, "server churn incomplete", [&] {
-                    transfer ();
-                    const size_t due = std::min (count / 2, size_t (elapsed_ms (start) / 5 + 1) * o.batch);
-                    for (; next < due; ++next) {
-                        auto &r = *by_index[order[next]];
-                        check (r.live && zlink_disconnect_rid (server.socket, &r.rid) == ZLINK_CONNECT_OK,
-                               "server RID disconnect");
-                        r.live = false;
                     }
-                    return next == count / 2 && server.by_rid.empty ();
-                });
-                close_ms = elapsed_ms (start);
+                }
+            };
+            const auto observe_receive_queue = [&] {
+                if (o.scenario != "pause-client") {
+                    zlink_monitor_status_t status = {};
+                    check (zlink_monitor_status (server.monitor, &status) == ZLINK_CONFIG_OK,
+                           "Core STREAM monitor status");
+                    std::printf ("server_receive_queue,%d,%llu,%llu,per_route_unavailable\n",
+                                 cycle, ull (status.rcv_bytes_in_flight),
+                                 ull (status.auto_hwm_applied_rcvhwm_bytes));
+                }
+                if (o.tls)
+                    print_server_tls_buffers (o);
+            };
+            const auto drain = [&] {
+                server.events ();
+                server.drain ();
+                server.completions ();
+            };
+            ctl.expect ("fill-ready");
+            ctl.write ("fill");
+            phase_fill (o, ctl, "server", cycle, samples, server.stats, sends, fill, observe_receive_queue, drain,
+                        [&] { return server.by_rid.size (); });
+            // In the outbound-only case the byte drain is empty. Wait for
+            // the paused peer to receive its admitted bytes before closing.
+            ctl.expect ("drained");
+            until (o, "outbound WRITABLE not delivered after resume", [&] {
+                server.completions ();
+                return server.stats.writable == server.stats.eagain;
+            });
+            std::printf ("resume,%d,server,%llu\n", cycle, ull (server.stats.writable));
+            check (!sends || (server.stats.sent > 0 && server.stats.eagain > 0),
+                   "outbound fill needs both accepted data and EAGAIN");
+            ctl.write ("close");
+        }
+        if (ctx) {
+            if (!churn)
+                close_start = clock_type::now ();
+            bool client_closed = false;
+            const bool closed = wait_until (o, [&] {
+                if (!client_closed && readable (ctl.fd, 0)) {
+                    ctl.expect ("closed");
+                    client_closed = true;
+                }
+                if (churn && !server.by_rid.empty ())
+                    churn_transfer ();
+                else
+                    server.events ();
+                samples.tick ("closing", cycle, server.by_rid.size ());
+                const auto c = quic_counters (samples.api);
+                return client_closed && c[QUIC_PERF_COUNTER_CONN_ACTIVE] == 0
+                       && c[QUIC_PERF_COUNTER_STRM_ACTIVE] == 0 && server.by_rid.empty ();
+            });
+            if (!closed) {
+                samples.sample ("close_failed", cycle, server.by_rid.size ());
+                server.print_monitor_counts (cycle, count, count);
+                std::fprintf (stderr, "closing evidence incomplete: client_closed=%d remaining_rids=%zu\n",
+                              client_closed, server.by_rid.size ());
+                fail ("could not verify closed connections and monitor events");
+            }
+            close_ms = elapsed_ms (close_start);
+            if (churn) {
                 print_totals (cycle, "server", server.stats, 0);
                 check (server.stats.sent > 0 && server.stats.received > 0
                          && server.stats.send_errors == 0, "server churn traffic failed");
-            } else if (o.scenario == "term") {
-                close_ms = shutdown_context (o, server, ctx, true);
-                ctx = nullptr;
-            } else if (o.pressure ()) {
-                const bool sends = o.scenario != "pause-server";
-                const auto fill = [&] {
-                    server.completions ();
-                    if (sends)
-                        for (auto &r : server.routes)
-                            server.send_frame (r, frame);
-                };
-                const auto drain = [&] {
-                    server.events ();
-                    server.drain ();
-                    server.completions ();
-                };
-                ctl.expect ("fill-ready");
-                ctl.write ("fill");
-                phase_fill (o, ctl, "server", cycle, samples, server.stats, fill, [] {}, drain,
-                            [&] { return server.by_rid.size (); });
-                // In the outbound-only case the byte drain is empty. Wait for
-                // the paused peer to receive its admitted bytes before closing.
-                ctl.expect ("drained");
-                until (o, "outbound WRITABLE not delivered after resume", [&] {
-                    server.completions ();
-                    return server.stats.writable == server.stats.eagain;
-                });
-                std::printf ("resume,%d,server,%llu\n", cycle, sampler::ull (server.stats.writable));
-                check (!sends || (server.stats.sent > 0 && server.stats.eagain > 0),
-                       "outbound fill needs both accepted data and EAGAIN");
-                ctl.write ("close");
+                for (size_t i = 0; i < shared_closes (count); ++i)
+                    check (zlink_disconnect_rid (server.socket, &server.routes[by_index[order[i]]].rid)
+                             == ZLINK_CONNECT_NOT_FOUND, "shared churn RID still present");
             }
-            if (ctx) {
-                const auto start = clock_type::now ();
-                bool client_closed = false;
-                until (o, "server or client connections still active", [&] {
-                    if (!client_closed && readable (ctl.fd, 0)) {
-                        ctl.expect ("closed");
-                        client_closed = true;
-                    }
-                    server.events ();
-                    samples.tick ("closing", cycle, server.by_rid.size ());
-                    const auto c = quic_counters (samples.api);
-                    return client_closed && server.by_rid.empty ()
-                           && c[QUIC_PERF_COUNTER_CONN_ACTIVE] == 0
-                           && c[QUIC_PERF_COUNTER_STRM_ACTIVE] == 0;
-                });
-                if (o.scenario != "churn")
-                    close_ms = elapsed_ms (start);
-            } else {
-                ctl.expect ("closed");
-            }
+        } else {
+            ctl.expect ("closed");
         }
-        const bool events_closed = o.scenario != "term";
-        const uint64_t expected = o.scenario == "handshake" ? 0 : count;
+        const bool events_closed = o.scenario != "term" && !handshake;
+        const uint64_t expected = count;
         const auto unpaired = std::count_if (server.pending.begin (), server.pending.end (),
                                              [](const auto &entry) { return entry.second == SIZE_MAX; });
-        const uint64_t failures = (server.ready != expected) + (server.unmatched != 0)
+        const uint64_t failures = (server.accepted != expected) + (server.ready != expected)
+          + (server.unmatched != 0) + (unpaired != 0)
           + (events_closed && server.disconnected != expected)
-          + (events_closed && !server.by_rid.empty ()) + (unpaired != 0);
+          + (events_closed && (!server.by_rid.empty () || !server.pending.empty ()));
+        server.print_monitor_counts (cycle, expected, events_closed ? expected : 0);
         const size_t observed_routes = events_closed ? server.by_rid.size () : 0;
         const auto c = quic_counters (samples.api);
         samples.sample ("closed", cycle, observed_routes);
         std::printf ("lifetime,%d,%llu,%llu,%llu,%llu,%llu,%llu,%zu,%llu,%llu\n", cycle,
-                     sampler::ull (std::min (expected, server.ready)),
-                     sampler::ull (failures), sampler::ull (server.accepted),
-                     sampler::ull (server.ready), sampler::ull (server.disconnected),
-                     sampler::ull (server.unmatched), observed_routes,
-                     sampler::ull (close_ms), sampler::ull (unpaired));
+                     ull (std::min (expected, server.ready)),
+                     ull (failures), ull (server.accepted),
+                     ull (server.ready), ull (server.disconnected),
+                     ull (server.unmatched), observed_routes,
+                     ull (close_ms), ull (unpaired));
         check (failures == 0 && c[QUIC_PERF_COUNTER_CONN_ACTIVE] == 0
-                 && c[QUIC_PERF_COUNTER_STRM_ACTIVE] == 0, "V8 lifetime mismatch");
+                 && c[QUIC_PERF_COUNTER_STRM_ACTIVE] == 0,
+               "lifetime evidence incomplete or inconsistent; inspect monitor_counts and QUIC counters");
         server.routes.clear ();
         server.by_rid.clear ();
         server.pending.clear ();
@@ -906,15 +1057,15 @@ void run_server (const options &o, const control &ctl, sampler &samples)
         server.accepted = server.ready = server.disconnected = server.unmatched = 0;
     }
     if (ctx)
-        std::printf ("shutdown,server,%llu\n", sampler::ull (shutdown_context (o, server, ctx, false)));
+        std::printf ("shutdown,server,%llu\n", ull (shutdown_context (o, server, ctx, false)));
     samples.sample ("terminated", o.cycles, 0);
     ctl.write ("done");
 }
 
 void handshake_client (const options &o, const control &ctl, quic_client &client)
 {
-    // The relay forwards one Initial and holds the first server flight. Its
-    // two sockets let the same procedure run on separate hosts.
+    // Forward client datagrams and hold all server replies. A ClientHello
+    // split across Initial datagrams has to reach the listener in full.
     const int local = socket_at (address ("127.0.0.1", 0), SOCK_DGRAM, true);
     const int remote = socket_at (address (o.host, o.port), SOCK_DGRAM, false);
     sockaddr_in local_addr = {};
@@ -923,11 +1074,24 @@ void handshake_client (const options &o, const control &ctl, quic_client &client
     quic_peer peer;
     client.open (peer, "127.0.0.1", ntohs (local_addr.sin_port));
     char buffer[65536];
-    check (readable (local, o.timeout_ms), "relay Initial timeout");
-    const auto initial = recv (local, buffer, sizeof buffer, 0);
-    check (initial > 0 && send (remote, buffer, initial, 0) == initial, "forward Initial");
-    check (readable (remote, o.timeout_ms) && recv (remote, buffer, sizeof buffer, 0) > 0,
-           "relay server flight timeout");
+    size_t forwarded = 0, held = 0;
+    std::array<ssize_t, 2> initial_sizes = {};
+    until (o, "relay timed out waiting for split Initial and server flight", [&] {
+        while (readable (local, 0)) {
+            const auto n = recv (local, buffer, sizeof buffer, 0);
+            check (n > 0 && send (remote, buffer, n, 0) == n, "forward client datagram");
+            if (forwarded < initial_sizes.size ())
+                initial_sizes[forwarded] = n;
+            ++forwarded;
+        }
+        while (readable (remote, 0)) {
+            check (recv (remote, buffer, sizeof buffer, 0) > 0, "hold server datagram");
+            ++held;
+        }
+        return forwarded >= 2 && held > 0;
+    });
+    std::printf ("handshake_relay,%zu,%zu,%zd,%zd\n", forwarded, held,
+                 initial_sizes[0], initial_sizes[1]);
     ctl.write ("server-flight-held");
     ctl.expect ("listener-stopped");
     check (!peer.connected, "handshake unexpectedly completed");
@@ -936,22 +1100,16 @@ void handshake_client (const options &o, const control &ctl, quic_client &client
     client.close_peer (peer);
     close (local);
     close (remote);
-    ctl.write ("closed");
 }
 
 void run_quic_client (const options &o, const control &ctl)
 {
     quic_client client (o);
     sampler samples{client.api, o};
-    if (o.scenario == "handshake") {
-        ctl.expect ("go");
-        handshake_client (o, ctl, client);
-        samples.sample ("closed", 1, 0);
-        return;
-    }
+    const bool handshake = o.scenario == "handshake";
     auto data = packet (o.frame);
     QUIC_BUFFER buffer = {static_cast<uint32_t> (data.size ()), data.data ()};
-    const size_t count = o.connections;
+    const size_t count = o.connections - handshake;
     for (int cycle = 1; cycle <= o.cycles; ++cycle) {
         ctl.expect ("go");
         std::unique_ptr<quic_peer[]> peers (new quic_peer[count]);
@@ -995,7 +1153,9 @@ void run_quic_client (const options &o, const control &ctl)
         stats = {};
         samples.sample ("open", cycle, count);
         const auto start = clock_type::now ();
-        if (o.scenario == "limit") {
+        if (handshake) {
+            handshake_client (o, ctl, client);
+        } else if (o.scenario == "limit") {
             quic_peer rejected;
             client.open (rejected, o.host, o.port);
             until (o, "expected cap rejection", [&] {
@@ -1023,11 +1183,16 @@ void run_quic_client (const options &o, const control &ctl)
             });
             ctl.expect ("churn-close");
             ctl.write ("churn-close");
+            const size_t shared = shared_closes (count);
+            for (size_t i = 0; i < shared; ++i)
+                client.shutdown (peers[order[i]]);
+            std::printf ("churn_shared,%d,%zu\n", cycle, shared);
             const auto race_start = clock_type::now ();
-            size_t next = count / 2;
+            const size_t first = (count + shared) / 2;
+            size_t next = first;
             until (o, "client churn incomplete", [&] {
                 transfer ();
-                const size_t due = std::min (count, count / 2 + size_t (elapsed_ms (race_start) / 5 + 1) * o.batch);
+                const size_t due = std::min (count, first + size_t (elapsed_ms (race_start) / 5 + 1) * o.batch);
                 for (; next < due; ++next) {
                     auto &p = peers[order[next]];
                     check (!p.stopped, "client-owned churn connection closed early");
@@ -1048,18 +1213,18 @@ void run_quic_client (const options &o, const control &ctl)
                     stats.received += peers[i].received.load ();
             };
             const auto fill = [&] {
-                if (sends)
-                    for (size_t i = 0; i < count; ++i)
-                        client.send_frame (peers[i], buffer, depth, stats);
-                read_bytes ();
-            };
-            const auto before_resume = [&] {
-                if (sends)
+                if (sends) {
+                    stats.blocked_us = stats.blocked_routes = 0;
                     for (size_t i = 0; i < count; ++i) {
-                        const auto blocked = client.blocked_us (peers[i]);
+                        auto &peer = peers[i];
+                        client.send_frame (peer, buffer, depth, stats);
+                        const auto blocked = client.blocked_us (peer);
+                        stats.blocked_routes += blocked > peer.flow_blocked_us && peer.outstanding > 0;
                         stats.blocked_us += blocked;
-                        stats.blocked_routes += blocked > 0;
+                        peer.flow_blocked_us = blocked;
                     }
+                }
+                read_bytes ();
             };
             bool resumed = false;
             const auto drain = [&] {
@@ -1072,9 +1237,8 @@ void run_quic_client (const options &o, const control &ctl)
             };
             ctl.write ("fill-ready");
             ctl.expect ("fill");
-            phase_fill (o, ctl, "client", cycle, samples, stats, fill, before_resume, drain,
+            phase_fill (o, ctl, "client", cycle, samples, stats, sends, fill, [] {}, drain,
                         [&] { return count; });
-            check (!sends || stats.blocked_routes > 0, "inbound fill never reached flow control");
             ctl.write ("drained");
             ctl.expect ("close");
         }
@@ -1110,7 +1274,7 @@ void run_quic_client (const options &o, const control &ctl)
             return c[QUIC_PERF_COUNTER_CONN_ACTIVE] == 0 && c[QUIC_PERF_COUNTER_STRM_ACTIVE] == 0;
         });
         samples.sample ("closed", cycle, 0);
-        std::printf ("shutdown,client,%llu\n", sampler::ull (elapsed_ms (start)));
+        std::printf ("shutdown,client,%llu\n", ull (elapsed_ms (start)));
         ctl.write ("closed");
     }
 }
@@ -1122,7 +1286,6 @@ struct tls_peer
     bool connected = false;
     bool bootstrap_sent = false;
     bool blocked = false;
-    bool counted_block = false;
     short write_interest = POLLOUT;
 
     ~tls_peer ()
@@ -1135,7 +1298,17 @@ struct tls_peer
 
     void open (SSL_CTX *ctx, const options &o)
     {
-        fd = socket_at (address (o.host, o.port), SOCK_STREAM, false);
+        fd = socket (AF_INET, SOCK_STREAM, 0);
+        check (fd >= 0, "socket TLS client");
+        if (o.tls_socket_buffer) {
+            check (setsockopt (fd, SOL_SOCKET, SO_SNDBUF, &o.tls_socket_buffer,
+                               sizeof o.tls_socket_buffer) == 0, "set SO_SNDBUF");
+            check (setsockopt (fd, SOL_SOCKET, SO_RCVBUF, &o.tls_socket_buffer,
+                               sizeof o.tls_socket_buffer) == 0, "set SO_RCVBUF");
+        }
+        const auto addr = address (o.host, o.port);
+        check (connect (fd, reinterpret_cast<const sockaddr *> (&addr), sizeof addr) == 0,
+               "connect TLS client");
         const auto flags = fcntl (fd, F_GETFL);
         check (flags >= 0 && fcntl (fd, F_SETFL, flags | O_NONBLOCK) == 0, "nonblocking TLS socket");
         ssl = SSL_new (ctx);
@@ -1192,10 +1365,6 @@ struct tls_peer
         write_interest = wait_error (rc, "SSL_write_ex") == SSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN;
         ++stats.eagain;
         blocked = true;
-        if (!counted_block) {
-            counted_block = true;
-            ++stats.blocked_routes;
-        }
         return false;
     }
 
@@ -1252,27 +1421,33 @@ void run_tls_client (const options &o, const control &ctl)
     const bool paused = o.scenario != "pause-server";
     const auto frame = packet (o.frame);
     stats = {};
-    for (size_t i = 0; i < count; ++i)
-        peers[i].counted_block = false;
     const auto drain = [&] {
         for (size_t i = 0; i < count; ++i)
             peers[i].drain (stats);
     };
     const auto fill = [&] {
-        if (sends)
-            for (size_t i = 0; i < count; ++i)
+        if (sends) {
+            stats.blocked_routes = 0;
+            for (size_t i = 0; i < count; ++i) {
                 peers[i].send_frame (frame, stats);
+                stats.blocked_routes += peers[i].blocked;
+            }
+        }
         if (!paused)
             drain ();
     };
     ctl.write ("fill-ready");
     ctl.expect ("fill");
-    phase_fill (o, ctl, "client", 1, samples, stats, fill, [] {}, drain, [&] { return count; });
+    const auto buffers = [&] {
+        for (size_t i = 0; i < count; ++i)
+            print_tls_buffers ("client", i, peers[i].fd);
+    };
+    phase_fill (o, ctl, "client", 1, samples, stats, sends, fill, buffers, drain, [&] { return count; });
     ctl.write ("drained");
     ctl.expect ("close");
     for (size_t i = 0; i < count; ++i)
         peers[i].observe_credit (stats);
-    std::printf ("resume,1,client,%llu\n", sampler::ull (stats.writable));
+    std::printf ("resume,1,client,%llu\n", ull (stats.writable));
     peers.reset ();
     samples.sample ("closed", 1, 0);
     ctl.write ("closed");
@@ -1281,7 +1456,13 @@ void run_tls_client (const options &o, const control &ctl)
 
 int main (int argc, char **argv)
 {
+    if (argc == 2 && std::strcmp (argv[1], "--build-info") == 0) {
+        std::printf ("build_sha=%s\nbuild_dirty=%s\n", STREAM_QUIC_BUILD_SHA,
+                     STREAM_QUIC_BUILD_DIRTY);
+        return 0;
+    }
     std::setvbuf (stdout, nullptr, _IOLBF, 0);
+    std::puts (STREAM_QUIC_BUILD_SHA);
     std::signal (SIGPIPE, SIG_IGN);
     const auto o = parse (argc, argv);
     const auto addr = address (o.host, o.control_port);
@@ -1295,7 +1476,9 @@ int main (int argc, char **argv)
     check (ctl.fd >= 0, "accept control");
     if (o.server)
         close (listener);
-    const timeval timeout = {o.timeout_ms / 1000, o.timeout_ms % 1000 * 1000};
+    const auto control_ms = o.timeout_ms
+      + std::chrono::milliseconds (o.pressure () ? fill_timeout : 0s).count ();
+    const timeval timeout = {control_ms / 1000, control_ms % 1000 * 1000};
     check (setsockopt (ctl.fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) == 0,
            "SO_RCVTIMEO control");
     check (setsockopt (ctl.fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) == 0,
@@ -1303,12 +1486,19 @@ int main (int argc, char **argv)
     const std::string settings = o.scenario + (o.tls ? ",tls," : ",quic,")
       + std::to_string (o.connections) + "," + std::to_string (o.cycles) + ","
       + std::to_string (o.sndhwm) + "," + std::to_string (o.rcvhwm) + ","
-      + std::to_string (o.frame) + "," + std::to_string (o.fill_ms) + "," + std::to_string (o.seed);
+      + std::to_string (o.frame) + "," + std::to_string (o.tls_socket_buffer) + "," + std::to_string (o.seed);
     ctl.write (settings);
     check (ctl.read () == settings, "server and client options differ");
     std::printf ("config,%s,%s,%d,%d\n", o.server ? "server" : "client", settings.c_str (),
                  o.batch, o.io_threads);
-    std::puts ("sample,cycle,phase,elapsed_ms,ready_routes,fd_count,rss_kib,quic_conn_active,quic_conn_connected,quic_stream_active,quic_app_reject,quic_handshake_fail,proposed_budget_bytes,configured_budget_bytes");
+    if (o.server && o.pressure () && !o.tls)
+        std::printf ("quic_receive_window,%llu,constant_copy,core/src/runtime/transports/udp/quic_listener.cpp:28\n",
+                     ull (server_receive_window_copy));
+    std::puts ("fill,cycle,role,blocked_routes,expected_blocked_routes,result");
+    std::puts ("server_receive_queue,cycle,aggregate_pending_bytes,applied_rcvhwm,route_observation");
+    std::puts ("tls_buffers,role,socket_index,kernel_sndbuf_bytes,kernel_rcvbuf_bytes");
+    std::puts ("monitor_counts,cycle,hwm_bytes,expected_accepted_ready,expected_disconnected,accepted,ready,disconnected,mismatches");
+    std::puts ("sample,cycle,phase,elapsed_ms,ready_routes,fd_count,rss_kib,vmhwm_kib,quic_conn_active,quic_conn_connected,quic_stream_active,quic_app_reject,quic_handshake_fail,proposed_budget_bytes,configured_budget_bytes");
     std::puts ("traffic,cycle,sender,accepted_tx_bytes,rx_before_resume,rx_after_resume,eagain,writable,client_cap_stalls,flow_blocked_us,blocked_routes,send_errors,canceled_sends");
     std::puts ("lifetime,cycle,ready_success,failed_checks,accepted,ready,disconnected,event_mismatches,remaining_ready_routes,close_ms,unpaired_accepted");
     if (o.server) {

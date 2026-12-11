@@ -1382,6 +1382,15 @@ endif()
 
 if(ZLINK_WITH_QUIC_SERVER AND ZLINK_HAVE_ASIO_SSL AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(stream_quic_bench EXCLUDE_FROM_ALL perf/stream_quic_bench.cpp)
+  set(stream_quic_build_header "${CMAKE_CURRENT_BINARY_DIR}/stream_quic_build_info.hpp")
+  add_custom_target(stream_quic_build_info
+    COMMAND ${CMAKE_COMMAND} "-Dsource_dir=${CMAKE_CURRENT_SOURCE_DIR}"
+      "-Doutput=${stream_quic_build_header}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/perf/stream_quic_build_info.cmake"
+    BYPRODUCTS "${stream_quic_build_header}"
+    VERBATIM)
+  add_dependencies(stream_quic_bench stream_quic_build_info)
+  target_include_directories(stream_quic_bench PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_include_directories(stream_quic_bench SYSTEM PRIVATE
     "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
   # Link the production objects before the distribution link hides MsQuic.
