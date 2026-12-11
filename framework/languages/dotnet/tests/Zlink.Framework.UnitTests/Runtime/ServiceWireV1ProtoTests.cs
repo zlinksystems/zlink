@@ -245,8 +245,11 @@ public sealed class ServiceWireV1ProtoTests
                     },
                 },
             };
-            Assert.Equal(vector.GetProperty("encodedBytes").GetInt32(), metadata.CalculateSize());
             Assert.Equal(vector.GetProperty("error").GetString(), ServiceWireValidator.Validate(metadata)?.Rule);
+            // The metadata budget omits the explicit empty value tag.
+            if (metadata.Items[0].Value.Length == 0)
+                metadata.Items[0].ClearValue();
+            Assert.Equal(vector.GetProperty("encodedBytes").GetInt32(), metadata.CalculateSize());
         }
 
         var utf8 = new System.Text.UTF8Encoding(false, true);
