@@ -508,7 +508,7 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
       : turn.application_record
         ? protocol::summarize_frozen_application_record (std::move (*turn.application_record))
       : turn.frozen_record ? std::move (*turn.frozen_record)
-                           : protocol::decode_frozen_record (turn.payload, capture_flow ());
+                           : protocol::decode_frozen_record (turn.payload);
     const auto previous_hop = turn.instance_follow
                                 ? turn.instance_follow->header.message_follow_hop_count
                                 : application.message_follow_hop_count;
@@ -1301,12 +1301,11 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
     turn.accepted_owner.reset ();
     protocol::frozen_record_t frozen;
     try {
-        /* flow-correlation §4: the frozen application flow pair is
-         * observation-only — skip validation/materialization at Off. */
         frozen =
           turn.application_record
             ? protocol::summarize_frozen_application_record (std::move (*turn.application_record))
-            : protocol::decode_frozen_record (turn.payload, capture_flow ());
+            : turn.frozen_record ? std::move (*turn.frozen_record)
+                                 : protocol::decode_frozen_record (turn.payload);
         turn.application_record.reset ();
         if (!frozen.application)
             co_return stateful_error_t::invalid;

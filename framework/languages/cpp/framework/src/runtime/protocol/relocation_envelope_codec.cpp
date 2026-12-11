@@ -517,6 +517,56 @@ frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
     return record;
 }
 
+std::vector<std::uint8_t> encode_frozen_record (const frozen_record_t &record)
+{
+    // A standalone turn uses the same record framing as one saved-work stream entry.
+    pb::RelocationRecordHeader header;
+    auto &work = *header.mutable_saved_work ();
+    work.set_participant_id (1);
+    work.set_order (1);
+    const auto payload = write_frozen_service_record (record, *work.mutable_record ());
+    header.set_payload_length (payload.size ());
+    service_wire::RelocationAttachment attachment;
+    require_valid (service_wire::validate_relocation_record_payload (
+      header, std::as_bytes (std::span (payload)), attachment));
+    std::vector<std::uint8_t> bytes;
+    append_record (bytes, header, payload);
+    return bytes;
+}
+
+frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes)
+{
+    if (bytes.size () > service_wire::BOUNDS.relocationEnvelopeBytes)
+        throw service_wire_error_t ("relocation-stream-envelope-size");
+    const auto record_bytes = bytes;
+    const auto prefix = bytes.first (std::min<std::size_t> (bytes.size (), 10));
+    google::protobuf::io::CodedInputStream input (prefix.data (), static_cast<int> (prefix.size ()));
+    std::uint64_t size = 0;
+    if (!input.ReadVarint64 (&size) || size > service_wire::BOUNDS.relocationRecordHeaderBytes
+        || size > bytes.size () - input.CurrentPosition ())
+        throw service_wire_error_t ("invalid saved turn header length");
+    bytes = bytes.subspan (input.CurrentPosition ());
+    pb::RelocationRecordHeader header;
+    if (!header.ParseFromArray (bytes.data (), static_cast<int> (size)) || !header.has_saved_work ())
+        throw service_wire_error_t ("expected saved turn header");
+    const auto payload = bytes.subspan (size);
+    service_wire::RelocationAttachment attachment;
+    require_valid (service_wire::validate_relocation_record_payload (
+      header, std::as_bytes (payload), attachment));
+    auto record = read_frozen_service_record (
+      header.saved_work ().record (), payload,
+      std::get_if<pb::JoinRelocationSavedWorkPayload> (&attachment));
+    record.canonical_bytes.assign (record_bytes.begin (), record_bytes.end ());
+    return record;
+}
+
+frozen_record_t encode_frozen_application_record (frozen_application_record_t record)
+{
+    auto frozen = summarize_frozen_application_record (std::move (record));
+    frozen.canonical_bytes = encode_frozen_record (frozen);
+    return frozen;
+}
+
 std::string frozen_service_record_checksum_bytes (const frozen_record_t &record)
 {
     pb::FrozenRecord wire;
