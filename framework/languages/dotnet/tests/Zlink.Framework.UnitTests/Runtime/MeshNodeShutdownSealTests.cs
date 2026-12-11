@@ -1342,6 +1342,63 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Canonical_prepare_ignores_one_way_relocation_terminals(bool failed)
+    {
+        await using var fixture = new CanonicalPhysicalRequest();
+        await fixture.MakeReadyAsync();
+        await fixture.AdmitTransportPeerAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        using var monitor = fixture.Node.OpenMonitor();
+        using var cancellation = new CancellationTokenSource();
+        var request = fixture.Request(cancellation.Token, TimeSpan.FromSeconds(30));
+        using var received = await fixture
+            .ReceivePrepareAndChunksAsync()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        var prepare = fixture.Prepare;
+        var ready = new ZLinkServiceWireCodec.RelocationReadyRecord(
+            prepare.RelocationId,
+            prepare.TargetAttemptGeneration,
+            prepare.Coordinator,
+            prepare.Target,
+            prepare.Object,
+            2
+        );
+        var failure = new ZLinkServiceWireCodec.RelocationFailedRecord(
+            prepare.RelocationId,
+            prepare.TargetAttemptGeneration,
+            prepare.Coordinator,
+            prepare.Target,
+            prepare.Object,
+            2,
+            ServiceWireConstants.FrameworkErrorCode.RelocationDataLost
+        );
+        var protocolErrors = monitor.Status().ProtocolErrors;
+        using var rawTerminal = Message.From(
+            failed
+                ? ZLinkServiceWireCodec.EncodeRelocationFailed(failure)
+                : ZLinkServiceWireCodec.EncodeRelocationReady(ready)
+        );
+        fixture.SendOneWay(rawTerminal);
+        await ObserveTerminalAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(request.IsCompleted);
+        Assert.Equal(protocolErrors + 1, monitor.Status().ProtocolErrors);
+
+        using var nativeTerminal = Message.From(ZLinkServiceWireCodec.EncodeRelocationReady(ready));
+        received.Reply().Message(nativeTerminal).Submit();
+        Assert.Equal(ready, await request.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, fixture.Node.PendingOperationCount);
+        Assert.Equal(0, fixture.Node.PendingCanonicalRelocationPrepareCount);
+        Assert.Equal(1, fixture.Context.NativeRequests);
+
+        async Task ObserveTerminalAsync()
+        {
+            while (!request.IsCompleted && monitor.Status().ProtocolErrors == protocolErrors)
+                await Task.Yield();
+        }
+    }
+
     private sealed class CanonicalPrepareResponder : IDisposable
     {
         private readonly ManualResetEventSlim _started = new(false);
@@ -1637,6 +1694,27 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                     ordinal++;
                 }
             }
+        }
+
+        internal void SendOneWay(Message payload) =>
+            _server.Send(Node.RoutingId).Message(payload).Submit();
+
+        internal async Task AdmitTransportPeerAsync()
+        {
+            using var head = Message.From(
+                ZLinkServiceWireCodec.EncodeRouteAdmission(
+                    ServiceWireConstants.Command.Admit,
+                    MeshName,
+                    "inproc://late-physical-target",
+                    lifecycleGeneration: 1,
+                    descriptorRevision: 1,
+                    new Dictionary<string, uint>(),
+                    objectRole: (byte)ZLinkMeshNodeObjectRole.Server
+                )
+            );
+            SendOneWay(head);
+            while (_peer.Admission is null)
+                await Task.Yield();
         }
 
         public async ValueTask DisposeAsync()
