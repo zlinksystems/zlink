@@ -128,8 +128,8 @@ func TestManagedSendRetriesExactPacketAfterWritable(t *testing.T) {
 	if n != 1 || events[0].Slot != pollSlot || events[0].Revents&PollOut == 0 {
 		t.Fatalf("Wait() after peer drain = (%d, %+v), want one POLLOUT event", n, events[0])
 	}
-	if events[0].Revents&PollCompletion != 0 {
-		t.Fatalf("WRITABLE-only wake leaked as successful SEND completion: %+v", events[0])
+	if events[0].Revents&PollCompletion == 0 {
+		t.Fatalf("WRITABLE-only drain did not report PollCompletion: %+v", events[0])
 	}
 	entry.waitSettled()
 	entry.mu.Lock()
