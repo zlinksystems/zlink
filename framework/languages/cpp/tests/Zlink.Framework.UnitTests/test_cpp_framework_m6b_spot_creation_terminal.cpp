@@ -21,6 +21,7 @@
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Messaging/message.hpp>
 #include <nlohmann/json.hpp>
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cstdint>
@@ -180,6 +181,10 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     auto target = std::make_shared<host::public_host_runtime_t> (std::move (target_options));
     std::size_t materialize_count = 0;
     std::size_t exceptional_callback_count = 0;
+    task_completion_source_t<void> late_spot_release;
+    std::promise<bool> late_spot_settlement;
+    auto late_spot_settled = late_spot_settlement.get_future ();
+    std::atomic_bool late_spot_staged{false};
     target->configure_user_spot_operations (
       store,
       [&] (const stateful::object_ref_t &object, const std::string &stable_type,
@@ -201,6 +206,16 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
               ++exceptional_callback_count;
               co_return host::user_spot_materialize_result_t{
                 false, protocol::application_payload_t{"room", "application/octet-stream", {0x52}}};
+          }
+          if (object.key == "callback-accepts-after-deadline") {
+              late_spot_staged.store (true);
+              co_await late_spot_release.task ();
+              co_return host::user_spot_materialize_result_t{
+                true, std::nullopt, [&] (bool ready) -> task_t<void> {
+                    late_spot_staged.store (ready);
+                    late_spot_settlement.set_value (ready);
+                    co_return;
+                }};
           }
           ++materialize_count;
           co_return host::user_spot_materialize_result_t{true, std::nullopt};
@@ -1098,11 +1113,13 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
        static_cast<std::uint64_t> (reservation->fence.target.owner.lease_generation),
        reservation->fence.capacity_bundle.spot_slots},
       unix_deadline};
-    const auto send_create_and_wait = [&] (const protocol::user_spot_create_header_t &request) {
+    const auto send_create_to = [&] (const std::shared_ptr<host::public_host_runtime_t> &sender,
+                                     const std::shared_ptr<host::public_host_runtime_t> &receiver,
+                                     const protocol::user_spot_create_header_t &request) {
         std::optional<protocol::user_spot_create_reply_t> reply;
-        assert (source
+        assert (sender
                   ->create_user_spot_remote (
-                    target->status ().routing_id (), request, 5s,
+                    receiver->status ().routing_id (), request, 5s,
                     [&] (foundation::operation_terminal_t terminal,
                          result_t<protocol::user_spot_create_reply_t> completion_reply,
                          std::optional<protocol::application_payload_t>) {
@@ -1114,12 +1131,15 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                   .value ());
         const auto wait_deadline = std::chrono::steady_clock::now () + 5s;
         while (!reply && std::chrono::steady_clock::now () < wait_deadline) {
-            (void) target->dispatch_ready (dispatch);
-            (void) source->dispatch_ready (dispatch);
+            (void) receiver->dispatch_ready (dispatch);
+            (void) sender->dispatch_ready (dispatch);
             std::this_thread::sleep_for (1ms);
         }
         assert (reply);
         return std::move (*reply);
+    };
+    const auto send_create_and_wait = [&] (const protocol::user_spot_create_header_t &request) {
+        return send_create_to (source, target, request);
     };
     enum class invalid_record_t
     {
@@ -1280,9 +1300,52 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                                     .count ());
     const auto timed_out = send_create_and_wait (expired);
     assert (timed_out.header.terminal_result
-            == static_cast<std::uint32_t> (protocol::request_terminal_result::timedOut));
+            == static_cast<std::uint32_t> (protocol::request_terminal_result::internalError));
+    assert (timed_out.header.failure_code
+            == static_cast<std::uint32_t> (protocol::framework_error_code::workerTimedOut));
     assert (!read_terminal (expired));
     check_released (expired, expired_reservation);
+
+    const auto [store_error, store_error_reservation] = prepare_create ("creation-store-error", 6);
+    store->creation_request_read_fault =
+      [id = store_error_reservation.fence.reservation_id] (const auto &reservation_id, auto &) {
+          if (reservation_id == id)
+              throw std::runtime_error ("creation request Store read failed");
+      };
+    const auto store_error_reply = send_create_and_wait (store_error);
+    store->creation_request_read_fault = {};
+    assert (store_error_reply.header.terminal_result
+            == static_cast<std::uint32_t> (protocol::request_terminal_result::internalError));
+    assert (store_error_reply.header.failure_code
+            == static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed));
+    assert (!read_terminal (store_error));
+    check_released (store_error, store_error_reservation);
+
+    auto [late_spot, late_spot_reservation] = prepare_create ("callback-accepts-after-deadline", 7);
+    late_spot.deadline_unix_ms =
+      static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                    std::chrono::system_clock::now ().time_since_epoch () + 1s)
+                                    .count ());
+    assert (late_spot_reservation.creating.pending_creation);
+    assert (store->read_creation_request (*late_spot_reservation.creating.pending_creation)
+              .result ()
+              .value ()
+              .has_value ());
+    const auto late_spot_reply = send_create_and_wait (late_spot);
+    assert (late_spot_reply.header.failure_code
+            == static_cast<std::uint32_t> (protocol::framework_error_code::workerTimedOut));
+    assert (late_spot_staged.load ());
+    check_released (late_spot, late_spot_reservation);
+    late_spot_release.complete (result_t<void>::success ());
+    assert (late_spot_settled.wait_for (5s) == std::future_status::ready);
+    assert (!late_spot_settled.get ());
+    assert (!late_spot_staged.load ());
+    assert (!target->objects ()
+               .find_async (stateful::object_kind_t::user_spot, late_spot.spot_id)
+               .result ()
+               .value ());
+    check_released (late_spot, late_spot_reservation);
+    assert (!read_terminal (late_spot));
 
     auto [fenced, unchanged_reservation] = prepare_create ("wrong-reservation", 5);
     fenced.reservation.reservation_id += "-stale";
@@ -1471,6 +1534,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
 
     auto distinct_create = create;
     distinct_create.operation = {99, 3};
+    ++distinct_create.reservation.object_generation;
     std::optional<protocol::user_spot_create_reply_t> distinct_reply;
     assert (source
               ->create_user_spot_remote (
@@ -1498,6 +1562,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     std::this_thread::sleep_for (200ms);
     auto expired_create = create;
     expired_create.operation = {99, 4};
+    ++expired_create.reservation.object_generation;
     expired_create.deadline_unix_ms =
       static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
                                     std::chrono::system_clock::now ().time_since_epoch () - 1ms)
@@ -1527,6 +1592,44 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (expired_reply->header.failure_code
             == static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
     assert (materialize_count == 1);
+
+    assert (!read_terminal (create));
+    auto replay_source = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{test::runtime_failure_options (
+        mesh::raw_mesh_node_options_t{.descriptor = descriptor ("user-source")})});
+    auto replay_target = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{test::runtime_failure_options (
+        mesh::raw_mesh_node_options_t{.descriptor = descriptor ("user-target")})});
+    std::atomic_size_t replay_factory_calls{0};
+    replay_target->configure_user_spot_operations (
+      store,
+      [&] (const auto &, const auto &,
+           const auto &) -> task_t<host::user_spot_materialize_result_t> {
+          ++replay_factory_calls;
+          co_return host::user_spot_materialize_result_t{true, std::nullopt};
+      });
+    replay_source->start ();
+    replay_target->start ();
+    assert (replay_source->connect_peer (replay_target->status ().local_endpoint (),
+                                         replay_target->status ().routing_id ()));
+    const auto replay_connect_deadline = std::chrono::steady_clock::now () + 5s;
+    while ((!ready_peer (replay_source->transport ().topology (),
+                         replay_target->status ().routing_id ().to_bytes ())
+            || !ready_peer (replay_target->transport ().topology (),
+                            replay_source->status ().routing_id ().to_bytes ()))
+           && std::chrono::steady_clock::now () < replay_connect_deadline) {
+        (void) replay_source->dispatch_ready (dispatch);
+        (void) replay_target->dispatch_ready (dispatch);
+        std::this_thread::sleep_for (1ms);
+    }
+    const auto ready_replay = send_create_to (replay_source, replay_target, create);
+    assert (ready_replay.header.terminal_result == 0 && ready_replay.header.failure_code == 0);
+    assert (ready_replay.result == protocol::user_spot_create_result_t::created);
+    assert (ready_replay.spot_id == create.spot_id);
+    assert (ready_replay.object_generation == create.reservation.object_generation);
+    assert (replay_factory_calls.load () == 0);
+    replay_source->close ();
+    replay_target->close ();
 
     const auto authority =
       store->read_authority (zlink::framework::runtime::spot_authority_key (spot_id))

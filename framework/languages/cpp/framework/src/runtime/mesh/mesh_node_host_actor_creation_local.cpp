@@ -39,12 +39,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
   std::chrono::system_clock::time_point operation_deadline)
 {
     const auto abort = [&] { return _location_store->abort ({reserve_key, fence}); };
-    const auto cancel = [&] (protocol::request_terminal_result result) {
-        return result_t<actor_create_result_t>::failure (
-          result == protocol::request_terminal_result::timedOut
-            ? framework_error_kind_t::deadline_exceeded
-            : framework_error_kind_t::shutting_down,
-          "Actor creation was interrupted");
+    const auto cancel = [] (framework_error_kind_t kind) {
+        return result_t<actor_create_result_t>::failure (kind, "Actor creation was interrupted");
     };
     if (const auto interrupted =
           mesh_node_host_service_detail::creation_interruption (operation_deadline)) {
@@ -94,14 +90,14 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
     catch (const framework_exception_t &error) {
         admission_error = error;
     }
-    if (admission_error) {
-        (void) co_await await_result (abort ());
-        co_return detail::result_access_t::failure<actor_create_result_t> (*admission_error);
-    }
     if (const auto interrupted =
           mesh_node_host_service_detail::creation_interruption (operation_deadline)) {
         (void) co_await await_result (abort ());
         co_return cancel (*interrupted);
+    }
+    if (admission_error) {
+        (void) co_await await_result (abort ());
+        co_return detail::result_access_t::failure<actor_create_result_t> (*admission_error);
     }
     const auto created = co_await await_result (node->create_application_actor_async (
       stable_type, std::string (actor_id.value ()), fence.object_generation,
@@ -134,8 +130,13 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
           joining->complete (std::move (reply));
       }));
     if (!submitted || !submitted.value ()) {
+        const auto failure = submitted ? submitted.value ().exception () : submitted.exception ();
+        const auto interrupted =
+          mesh_node_host_service_detail::creation_interruption (operation_deadline, failure);
         (void) co_await await_result (abort ());
         node->settle_application_actor_creation (created.value (), false);
+        if (interrupted)
+            co_return cancel (*interrupted);
         if (!submitted)
             co_return detail::propagate_failure<actor_create_result_t> (
               submitted, "Initial Entry membership submission failed");

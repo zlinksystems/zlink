@@ -277,9 +277,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
         ++count;
         activation_terminal_t preparation_terminal;
         std::optional<std::pair<std::uint32_t, std::uint32_t>> dispatch_failure;
+        const messaging::request_failure_mapper_t failure_mapper;
+        std::optional<protocol::command> kind;
         try {
-            const auto kind =
-              ready_input ? protocol::command::instanceSpot : original->service_header ().kind;
+            kind = ready_input ? protocol::command::instanceSpot : original->service_header ().kind;
             if (kind == protocol::command::instanceSpot
                 || kind == protocol::command::instanceSpotFollow) {
                 const auto header = protocol::message_bytes (parts.front ());
@@ -1003,10 +1004,11 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   protocol::message_bytes (mailbox_record.parts ().front ()));
                 if (!actor_create_target) {
                     actor_create_operation_result_t result;
-                    result.reply.header.correlation = request.correlation;
-                    result.reply.header.terminal_result = 105u;
-                    result.reply.header.failure_code = static_cast<std::uint32_t> (
-                      protocol::framework_error_code::routeNotConnected);
+                    const auto failure =
+                      failure_mapper.target_failure_reply (framework_error_kind_t::unavailable)
+                        .value ();
+                    result.reply.header = {request.correlation, failure.terminal_result,
+                                           failure.failure_code};
                     (void) _transport->reply_actor_create (mailbox_record, result.reply,
                                                            std::move (result.application_reply));
                 } else {
@@ -1134,29 +1136,37 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     zlink::routing_id_t::from (request.source_node_routing_id).to_string ()),
                   request.source_node_generation,
                   {request.operation.high, request.operation.low}};
-                if (store) {
-                    const auto retained = co_await store->read_creation_terminal (operation);
+                using wire_terminal = protocol::request_terminal_result;
+                using wire_code = protocol::framework_error_code;
+                const auto reply_wire_failure = [&] (messaging::request_wire_failure_t failure) {
+                    protocol::user_spot_create_reply_t reply{
+                      {request.correlation, failure.terminal_result, failure.failure_code},
+                      protocol::user_spot_create_result_t::rejected,
+                      {},
+                      0};
+                    (void) _transport->reply_user_spot_create (mailbox_record, reply, std::nullopt);
+                };
+                const auto reply_failure = [&] (wire_terminal result, wire_code failure) {
+                    reply_wire_failure (
+                      {static_cast<std::uint32_t> (result), static_cast<std::uint32_t> (failure)});
+                };
+                if (!store) {
+                    reply_wire_failure (
+                      failure_mapper.target_failure_reply (framework_error_kind_t::unavailable)
+                        .value ());
+                    continue;
+                }
+                const auto retained = co_await store->read_creation_terminal (operation);
+                if (retained) {
                     const auto decoded =
-                      retained ? mesh_node_host_service_detail::decode_user_spot_creation_terminal (
-                                   retained->terminal_envelope, request)
-                               : std::nullopt;
+                      mesh_node_host_service_detail::decode_user_spot_creation_terminal (
+                        retained->terminal_envelope, request);
                     if (decoded) {
                         (void) _transport->reply_user_spot_create (mailbox_record, decoded->reply,
                                                                    decoded->application_reply);
                         continue;
                     }
                 }
-                using wire_terminal = protocol::request_terminal_result;
-                using wire_code = protocol::framework_error_code;
-                const auto reply_failure = [&] (wire_terminal result, wire_code failure) {
-                    protocol::user_spot_create_reply_t reply{
-                      {request.correlation, static_cast<std::uint32_t> (result),
-                       static_cast<std::uint32_t> (failure)},
-                      protocol::user_spot_create_result_t::rejected,
-                      {},
-                      0};
-                    (void) _transport->reply_user_spot_create (mailbox_record, reply, std::nullopt);
-                };
                 const auto terminal =
                   [&] (std::uint32_t terminal_result, std::uint32_t failure_code,
                        protocol::user_spot_create_result_t result, const std::string &spot,
@@ -1184,14 +1194,22 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   };
                 const auto operation_deadline =
                   messaging::request_deadline_utc_from_unix_ms (request.deadline_unix_ms);
-                if (!store) {
-                    reply_failure (wire_terminal::internalError, wire_code::routeNotConnected);
-                    continue;
-                }
                 const auto &global_id = request.spot_id;
                 const auto read = co_await store->read_authority (spot_authority_key (global_id));
                 const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
                 const auto &reservation = request.reservation;
+                if (!retained && snapshot
+                    && snapshot->allocation.object_kind == placement_object_kind_t::user_spot
+                    && snapshot->allocation.state == placement_allocation_state_t::active
+                    && snapshot->object_generation == reservation.object_generation) {
+                    const protocol::user_spot_create_reply_t reply{
+                      {request.correlation, 0, 0},
+                      protocol::user_spot_create_result_t::created,
+                      global_id,
+                      reservation.object_generation};
+                    (void) _transport->reply_user_spot_create (mailbox_record, reply, std::nullopt);
+                    continue;
+                }
                 const auto exact =
                   snapshot && snapshot->store_version == reservation.expected_store_version
                   && snapshot->object_generation == reservation.object_generation
@@ -1234,9 +1252,13 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 const auto fence = public_fence (reservation, snapshot->allocation.target.mesh_name,
                                                  request.stable_type);
                 const object_creation_key_t key{placement_object_kind_t::user_spot, global_id};
-                const auto abort = [&] (wire_terminal result, wire_code failure) -> task_t<void> {
+                const auto abort_wire =
+                  [&] (messaging::request_wire_failure_t failure) -> task_t<void> {
                     (void) co_await store->abort ({key, fence});
-                    reply_failure (result, failure);
+                    reply_wire_failure (failure);
+                };
+                const auto abort = [&] (auto failure) {
+                    return abort_wire (failure_mapper.target_failure_reply (failure).value ());
                 };
                 const auto publish =
                   [&] (bool rejected, const std::optional<protocol::application_payload_t> &reply,
@@ -1244,7 +1266,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     if (const auto interrupted =
                           mesh_node_host_service_detail::creation_interruption (
                             operation_deadline)) {
-                        co_await abort (*interrupted, wire_code::none);
+                        co_await abort (*interrupted);
                         co_return;
                     }
                     const auto published =
@@ -1254,8 +1276,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         const auto interrupted =
                           mesh_node_host_service_detail::creation_interruption (
                             operation_deadline, published.exception ());
-                        co_await abort (interrupted.value_or (wire_terminal::internalError),
-                                        interrupted ? wire_code::none : wire_code::requestFailed);
+                        if (interrupted)
+                            co_await abort (*interrupted);
+                        else
+                            co_await abort (published.exception ());
                         co_return;
                     }
                     if (const auto &stored = published.value ())
@@ -1269,8 +1293,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         reply_failure (wire_terminal::conflict, wire_code::spotMoving);
                 };
                 if (interruption || !materializer) {
-                    co_await abort (interruption.value_or (wire_terminal::internalError),
-                                    interruption ? wire_code::none : wire_code::routeNotConnected);
+                    co_await abort (interruption.value_or (framework_error_kind_t::not_configured));
                     continue;
                 }
                 const auto reading = co_await await_result (
@@ -1278,10 +1301,12 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 const auto read_interruption =
                   mesh_node_host_service_detail::creation_interruption (operation_deadline,
                                                                         reading.exception ());
-                if (read_interruption || !reading) {
-                    co_await abort (read_interruption.value_or (wire_terminal::internalError),
-                                    read_interruption ? wire_code::none
-                                                      : wire_code::routeNotConnected);
+                if (read_interruption) {
+                    co_await abort (*read_interruption);
+                    continue;
+                }
+                if (!reading) {
+                    co_await abort (reading.exception ());
                     continue;
                 }
                 const auto &stored_request = reading.value ();
@@ -1300,30 +1325,24 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   reservation.authority_owner_generation,
                   snapshot->allocation.target.mesh_name,
                   std::string (snapshot->allocation.target.node_rid.value ())};
-                if (snapshot->allocation.state == placement_allocation_state_t::active) {
-                    const auto existing = co_await _objects.find_async (
-                      stateful::object_kind_t::user_spot, exact_ref.key);
-                    if (!existing || *existing != exact_ref) {
-                        terminal (static_cast<std::uint32_t> (
-                                    protocol::request_terminal_result::internalError),
-                                  static_cast<std::uint32_t> (
-                                    protocol::framework_error_code::requestFailed),
-                                  protocol::user_spot_create_result_t::rejected, {}, 0);
-                        continue;
-                    }
-                    terminal (static_cast<std::uint32_t> (protocol::request_terminal_result::ok), 0,
-                              protocol::user_spot_create_result_t::existing, request.spot_id,
-                              exact_ref.object_generation);
-                    continue;
-                }
-                auto local = co_await _objects.begin_reserved_object_async (
-                  exact_ref, request.stable_type, [&] {
+                auto preparing = co_await await_result (
+                  _objects.begin_reserved_object_async (exact_ref, request.stable_type, [&] {
                       std::vector<std::uint8_t> bytes;
                       bytes.reserve (creation_payload->size ());
                       for (const auto value : *creation_payload)
                           bytes.push_back (std::to_integer<std::uint8_t> (value));
                       return bytes;
-                  }());
+                  }()));
+                if (!preparing) {
+                    if (const auto interrupted =
+                          mesh_node_host_service_detail::creation_interruption (
+                            operation_deadline, preparing.exception ()))
+                        co_await abort (*interrupted);
+                    else
+                        co_await abort (preparing.exception ());
+                    continue;
+                }
+                const auto &local = preparing.value ();
                 if (local.status == stateful::create_status_t::existing) {
                     terminal (static_cast<std::uint32_t> (protocol::request_terminal_result::ok), 0,
                               protocol::user_spot_create_result_t::existing, request.spot_id,
@@ -1334,17 +1353,15 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     const auto [classified_terminal, classified_code] =
                       stateful_failure_pair (local.error);
                     if (local.status != stateful::create_status_t::joined)
-                        co_await abort (static_cast<wire_terminal> (classified_terminal),
-                                        static_cast<wire_code> (classified_code));
+                        co_await abort_wire ({classified_terminal, classified_code});
                     else
-                        reply_failure (static_cast<wire_terminal> (classified_terminal),
-                                       static_cast<wire_code> (classified_code));
+                        reply_wire_failure ({classified_terminal, classified_code});
                     continue;
                 }
                 if (const auto interrupted =
                       mesh_node_host_service_detail::creation_interruption (operation_deadline)) {
                     (void) _objects.abort_create (local.attempt);
-                    co_await abort (*interrupted, wire_code::none);
+                    co_await abort (*interrupted);
                     continue;
                 }
                 auto materialization = co_await observe_until (
@@ -1362,7 +1379,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       operation_deadline, materialization.exception ())) {
                     co_await preparation_terminal.finish (false);
                     (void) _objects.abort_create (local.attempt);
-                    co_await abort (*interrupted, wire_code::none);
+                    co_await abort (*interrupted);
                     continue;
                 }
                 if (!materialization) {
@@ -1370,7 +1387,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     if (materialization.error ()
                         && detail::error_origin (*materialization.error ())
                              == detail::error_origin_t::framework)
-                        co_await abort (wire_terminal::internalError, wire_code::routeNotConnected);
+                        co_await abort (materialization.exception ());
                     else
                         co_await publish (false, std::nullopt, materialization.exception ());
                     continue;
@@ -1393,8 +1410,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     (void) _objects.abort_create (local.attempt);
                     const auto interrupted = mesh_node_host_service_detail::creation_interruption (
                       operation_deadline, committed.exception ());
-                    co_await abort (interrupted.value_or (wire_terminal::internalError),
-                                    interrupted ? wire_code::none : wire_code::requestFailed);
+                    if (interrupted)
+                        co_await abort (*interrupted);
+                    else
+                        co_await abort (committed.exception ());
                     continue;
                 }
                 const auto *ready = std::get_if<object_committed_t> (&committed.value ());
@@ -1567,21 +1586,24 @@ public_host_runtime_t::dispatch_user_spot_batch (
             dispatch_failure = {104, static_cast<std::uint32_t> (
                                        protocol::framework_error_code::requestProtocolError)};
         }
-        catch (const std::exception &) {
-            const auto failure = detail::current_exception_result<void> ();
-            const auto *error = failure.error ();
-            dispatch_failure =
-              error && error->kind () == framework_error_kind_t::deadline_exceeded
-                ? std::pair{static_cast<std::uint32_t> (
-                              protocol::request_terminal_result::timedOut),
-                            static_cast<std::uint32_t> (protocol::framework_error_code::none)}
-                : std::pair{
-                    static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed)};
-        }
         catch (...) {
-            dispatch_failure = {
-              105, static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed)};
+            const auto error = detail::current_exception_result<void> ();
+            if (kind == protocol::command::userSpotCreate
+                || kind == protocol::command::actorCreate) {
+                const auto failure =
+                  failure_mapper.target_failure_reply (error.exception ()).value ();
+                dispatch_failure = {failure.terminal_result, failure.failure_code};
+            } else if (error.error ()
+                       && error.error ()->kind () == framework_error_kind_t::deadline_exceeded) {
+                dispatch_failure = {
+                  static_cast<std::uint32_t> (protocol::request_terminal_result::timedOut),
+                  static_cast<std::uint32_t> (protocol::framework_error_code::none)};
+            } else {
+                const auto failure =
+                  failure_mapper.target_failure_reply (framework_error_kind_t::internal_failure)
+                    .value ();
+                dispatch_failure = {failure.terminal_result, failure.failure_code};
+            }
         }
         if (dispatch_failure) {
             const auto cleanup = co_await await_result (preparation_terminal.finish (false));

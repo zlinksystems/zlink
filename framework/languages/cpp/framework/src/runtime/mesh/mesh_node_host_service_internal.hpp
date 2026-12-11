@@ -71,7 +71,7 @@ task_t<std::optional<pending_object_creation_t>>
 read_actor_creation_reservation (location_repository_t &store,
                                  const protocol::actor_create_header_t &request);
 
-std::optional<protocol::request_terminal_result>
+std::optional<framework_error_kind_t>
 creation_interruption (std::chrono::system_clock::time_point deadline,
                        std::exception_ptr failure = {});
 

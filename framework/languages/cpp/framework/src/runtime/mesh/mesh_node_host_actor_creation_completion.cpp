@@ -22,8 +22,8 @@ namespace zlink::framework::runtime
 
 using mesh_node_host_service_detail::actor_result_from_terminal;
 using mesh_node_host_service_detail::actor_terminal_envelope;
-using mesh_node_host_service_detail::creation_failed_envelope;
 using mesh_node_host_service_detail::complete_actor_creation;
+using mesh_node_host_service_detail::creation_failed_envelope;
 using mesh_node_host_service_detail::target_actor_authority_payload;
 
 namespace
@@ -106,11 +106,11 @@ read_actor_creation_reservation (location_repository_t &store,
     co_return snapshot->pending_creation;
 }
 
-std::optional<protocol::request_terminal_result>
+std::optional<framework_error_kind_t>
 creation_interruption (std::chrono::system_clock::time_point deadline, std::exception_ptr failure)
 {
     if (std::chrono::system_clock::now () >= deadline)
-        return protocol::request_terminal_result::timedOut;
+        return framework_error_kind_t::deadline_exceeded;
     if (!failure)
         return std::nullopt;
     try {
@@ -118,13 +118,13 @@ creation_interruption (std::chrono::system_clock::time_point deadline, std::exce
     }
     catch (const framework_exception_t &error) {
         if (error.kind () == framework_error_kind_t::deadline_exceeded)
-            return protocol::request_terminal_result::timedOut;
+            return framework_error_kind_t::deadline_exceeded;
         if (error.kind () == framework_error_kind_t::shutting_down)
-            return protocol::request_terminal_result::terminated;
+            return framework_error_kind_t::shutting_down;
     }
     catch (const std::exception &error) {
         if (detail::is_cancellation_exception (error))
-            return protocol::request_terminal_result::terminated;
+            return framework_error_kind_t::shutting_down;
     }
     catch (...) {
         // An application exception of another type is handled by creation completion.
@@ -381,11 +381,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
     if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
           operation_deadline, joined.exception ())) {
         (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
-        co_return result_t<actor_create_result_t>::failure (
-          *interrupted == protocol::request_terminal_result::timedOut
-            ? framework_error_kind_t::deadline_exceeded
-            : framework_error_kind_t::shutting_down,
-          "Actor creation was interrupted");
+        co_return result_t<actor_create_result_t>::failure (*interrupted,
+                                                            "Actor creation was interrupted");
     }
     if (!joined) {
         if (joined.error ()
