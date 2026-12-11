@@ -127,6 +127,10 @@ void test_datagram_peer_limit ()
       connection, QUIC_PARAM_CONN_TEST_TRANSPORT_PARAMETER, sizeof parameter, &parameter));
 
     const auto rid = start (0, 0, false);
+    // Enable local receive processing after the handshake sends the test parameter.
+    settings.DatagramReceiveEnabled = TRUE;
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->SetParam (
+      connection, QUIC_PARAM_CONN_SETTINGS, sizeof settings, &settings));
     TEST_ASSERT_EQUAL_MESSAGE (ZLINK_SUBMIT_OK, submit (rid, bytes_t (55, 0xA5)),
                                "The peer advertisement must not reject submission");
     // Use the next channel so the smaller submission cannot replace the first.
