@@ -108,5 +108,15 @@ int main ()
             rejected &= reject (spot_row, description + " ZLAU checksum");
         }
     }
+    auto closing_row = valid;
+    closing_row["allocation"]["objectKind"] = "instanceSpot";
+    closing_row["allocation"]["capacity"]["spotType"]["objectKind"] = "instanceSpot";
+    auto legacy_closing = encode_instance_closing_state ({"room", "spot", 1, 2});
+    closing_row["payload"] = base64_encode (legacy_closing);
+    if (read (closing_row).payload != legacy_closing)
+        return 2;
+    legacy_closing.push_back (std::byte{'x'});
+    closing_row["payload"] = base64_encode (legacy_closing);
+    rejected &= reject (closing_row, "legacy Instance Spot Closing with a malformed generation");
     return rejected ? 0 : 1;
 }

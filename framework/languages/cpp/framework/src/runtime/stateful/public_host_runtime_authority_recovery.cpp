@@ -79,7 +79,7 @@ task_t<std::size_t> public_host_runtime_t::recover_instance_spot_activations ()
                       entry.snapshot.pending_creation->request_content_reference);
                 continue;
             }
-            if (const auto closing = decode_instance_closing_state (entry.snapshot.payload);
+            if (const auto closing = decode_instance_closing_state (entry.snapshot);
                 closing
                 && entry.snapshot.allocation.object_kind == placement_object_kind_t::instance_spot
                 && entry.snapshot.allocation.state == placement_allocation_state_t::active

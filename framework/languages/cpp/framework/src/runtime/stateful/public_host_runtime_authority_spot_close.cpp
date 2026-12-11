@@ -267,7 +267,7 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
 
           // A Close that committed Closing for this owner and generation
           // resumes from its remaining steps (Spot address messaging §7).
-          if (const auto closing = decode_instance_closing_state (snapshot->payload);
+          if (const auto closing = decode_instance_closing_state (*snapshot);
               closing && closing->stable_type == stable_type && closing->spot_id == spot_id
               && closing->object_generation == object_generation
               && closing->authority_owner_generation == authority_owner_generation) {
@@ -302,11 +302,12 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
               complete_close_step (completion, {});
               return;
           }
+          auto closing_payload = *ready;
+          closing_payload.state = instance_spot_authority_state_t::closing;
           after_close_step (
             store->compare_exchange_authority (
               authority_key, snapshot->store_version,
-              authority_put_t{encode_instance_closing_state (instance_closing_state_t{
-                stable_type, spot_id, object_generation, authority_owner_generation})}),
+              authority_put_t{encode_instance_spot_authority_payload (closing_payload)}),
             {},
             [self, completion, store, spot_id, ready_payload = std::move (application.payload),
              authority_key,

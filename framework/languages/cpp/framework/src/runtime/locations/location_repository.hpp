@@ -131,6 +131,17 @@ struct authority_snapshot_t
     }
 };
 
+inline std::optional<instance_closing_state_t>
+decode_instance_closing_state (const authority_snapshot_t &snapshot)
+{
+    if (const auto instance = decode_instance_spot_authority_payload (snapshot.payload);
+        instance && instance->state == instance_spot_authority_state_t::closing)
+        return instance_closing_state_t{instance->stable_type, instance->spot_id,
+                                       snapshot.object_generation,
+                                       snapshot.authority_owner_generation};
+    return decode_instance_closing_state (snapshot.payload);
+}
+
 struct authority_missing_t
 {
     std::chrono::system_clock::time_point store_now;

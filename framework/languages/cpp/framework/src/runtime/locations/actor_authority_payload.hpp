@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -1036,16 +1037,21 @@ decode_instance_closing_state (const std::vector<std::byte> &payload)
     }
     if (fields.size () != 4 || fields[0].empty () || fields[1].empty ())
         return std::nullopt;
-    try {
-        const auto object_generation = std::stoull (fields[2]);
-        const auto owner_generation = std::stoull (fields[3]);
-        if (object_generation == 0 || owner_generation == 0)
+    const auto generation = [] (const std::string &field) -> std::optional<std::uint64_t> {
+        std::uint64_t result = 0;
+        const auto *end = field.data () + field.size ();
+        const auto parsed = std::from_chars (field.data (), end, result);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || field.front () == '0'
+            || result > std::uint64_t{std::numeric_limits<std::int64_t>::max ()})
             return std::nullopt;
-        return instance_closing_state_t{fields[0], fields[1], object_generation, owner_generation};
-    }
-    catch (...) {
+        return result;
+    };
+    const auto object_generation = generation (fields[2]);
+    const auto owner_generation = generation (fields[3]);
+    if (!object_generation || !owner_generation)
         return std::nullopt;
-    }
+    return instance_closing_state_t{std::move (fields[0]), std::move (fields[1]),
+                                    *object_generation, *owner_generation};
 }
 
 } // namespace zlink::framework::runtime

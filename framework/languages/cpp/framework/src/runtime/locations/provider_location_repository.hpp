@@ -591,6 +591,8 @@ class provider_location_repository_t final : public location_repository_t
                                                   std::string provider_version,
                                                   std::chrono::system_clock::time_point store_now);
 
+    static framework_exception_t authority_data_loss (const store_key_t &key,
+                                                       const char *reason);
     static std::pair<json_t, authority_snapshot_t> decode_authority_row (const store_key_t &key,
                                                                          const store_found_t &row);
 
