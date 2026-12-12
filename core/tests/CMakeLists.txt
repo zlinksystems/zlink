@@ -1450,6 +1450,12 @@ endfunction()
 if(ZLINK_WITH_QUIC_SERVER AND ZLINK_QUIC_TEST_CLIENT_LIBRARY)
   add_quic_client_interop_test(test_zlink_quic_client_interop test_zlink_quic_client_interop.cpp "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}")
   add_quic_client_interop_test(test_zlink_quic_client_lifetime test_zlink_quic_client_lifetime.cpp "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}")
+  # 100 connections, each waiting up to the 30 s handshake deadline under sanitizers.
+  set_tests_properties(test_zlink_quic_client_lifetime PROPERTIES TIMEOUT 120)
+  # Receive-window and unreliable-slot bounds (exact event counts), and unpolled status events.
+  add_test(NAME test_zlink_quic_client_receive_bounds COMMAND test_zlink_quic_client_interop --rss)
+  add_test(NAME test_zlink_quic_client_unpolled_status COMMAND test_zlink_quic_client_interop --status-rss)
+  set_tests_properties(test_zlink_quic_client_receive_bounds test_zlink_quic_client_unpolled_status PROPERTIES TIMEOUT 45)
 endif()
 if(ZLINK_WITH_QUIC_SERVER AND ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY)
   add_quic_client_interop_test(test_zlink_quic_client_datagram_seams test_zlink_quic_client_interop.cpp "${ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY}")

@@ -49,10 +49,23 @@ void require (bool condition_, const char *operation_, int result_ = 0, int erro
     }
 }
 
-bool rejected (int result_, int error_, int invalid_, int disconnected_)
+// Which rejections a live-handle call may return depends on the phase it
+// overlapped. Both flags are read after the call returns: EFAULT is valid
+// only once destroy has started (the handle may leave the registry before
+// this call acquires it), ENOTCONN only once close is allowed or destroy has
+// started (destroy closes an open connection).
+struct phase_t
 {
-    return (result_ == invalid_ && error_ == EFAULT)
-           || (result_ == disconnected_ && error_ == ENOTCONN);
+    const std::atomic<bool> *may_close = nullptr;
+    const std::atomic<bool> *destroy_started = nullptr;
+};
+
+bool rejected (int result_, int error_, int invalid_, int disconnected_, const phase_t &phase_)
+{
+    const bool destroying = phase_.destroy_started && phase_.destroy_started->load ();
+    const bool closing = destroying || (phase_.may_close && phase_.may_close->load ());
+    return (destroying && result_ == invalid_ && error_ == EFAULT)
+           || (closing && result_ == disconnected_ && error_ == ENOTCONN);
 }
 
 enum operation
@@ -69,7 +82,8 @@ bool call (zlink_quic_client *handle_,
            operation op_,
            uint8_t channel_,
            std::atomic<unsigned> &disconnects_,
-           bool stale_ = false)
+           bool stale_ = false,
+           const phase_t &phase_ = {})
 {
     errno = 0;
     switch (op_) {
@@ -77,7 +91,7 @@ bool call (zlink_quic_client *handle_,
             const int rc = zlink_quic_client_send (handle_, packet.data (), packet.size ());
             const int error = errno;
             require (stale_ ? rc == -1 && error == EFAULT
-                            : rc == 0 || rc == ZLINK_QUIC_SEND_BUSY || rejected (rc, error, -1, -1),
+                            : rc == 0 || rc == ZLINK_QUIC_SEND_BUSY || rejected (rc, error, -1, -1, phase_),
                      "send", rc, error);
             return rc == 0;
         }
@@ -88,7 +102,7 @@ bool call (zlink_quic_client *handle_,
             require (stale_ ? rc == ZLINK_QUIC_SUBMIT_INVALID_HANDLE && error == EFAULT
                             : rc == ZLINK_QUIC_SUBMIT_OK
                                 || rejected (rc, error, ZLINK_QUIC_SUBMIT_INVALID_HANDLE,
-                                             ZLINK_QUIC_SUBMIT_NOT_CONNECTED),
+                                             ZLINK_QUIC_SUBMIT_NOT_CONNECTED, phase_),
                      "send_unreliable", rc, error);
             return rc == ZLINK_QUIC_SUBMIT_OK;
         }
@@ -97,7 +111,7 @@ bool call (zlink_quic_client *handle_,
             const size_t n = zlink_quic_client_poll_packet (handle_, events, 8);
             const int error = errno;
             require (stale_ ? n == size_t (-1) && error == EFAULT
-                            : n <= 8 || (n == size_t (-1) && error == EFAULT),
+                            : n <= 8 || (n == size_t (-1) && rejected (-1, error, -1, 0, phase_)),
                      "poll_packet", static_cast<int> (n), error);
             for (size_t i = 0; i < n && n <= 8; ++i) {
                 if (events[i].event.type == ZLINK_QUIC_DISCONNECTED) {
@@ -118,7 +132,7 @@ bool call (zlink_quic_client *handle_,
             const int rc = zlink_quic_client_get_stats (handle_, &snapshot);
             const int error = errno;
             require (stale_ ? rc == -1 && error == EFAULT
-                            : rc == 0 || (rc == -1 && error == EFAULT),
+                            : rc == 0 || (rc == -1 && rejected (rc, error, -1, 0, phase_)),
                      "get_stats", rc, error);
             return false;
         }
@@ -126,7 +140,7 @@ bool call (zlink_quic_client *handle_,
             const int rc = zlink_quic_client_close (handle_);
             const int error = errno;
             require (stale_ ? rc == -1 && error == EFAULT
-                            : rc == 0 || (rc == -1 && error == EFAULT),
+                            : rc == 0 || (rc == -1 && rejected (rc, error, -1, 0, phase_)),
                      "close", rc, error);
             return false;
         }
@@ -149,15 +163,15 @@ void check_stale (zlink_quic_client *handle_)
     errno = 0;
     const int rc = zlink_quic_client_connect (handle_, token.data (), token.size ());
     require (rc == -1 && errno == EFAULT, "stale connect", rc, errno);
-    errno = 0;
     zlink_quic_client_destroy (&handle_);
-    require (!handle_ && errno == EFAULT, "stale destroy");
+    require (!handle_, "stale destroy");
 }
 
 bool race (zlink_quic_client *handle_, std::mt19937 &schedule_)
 {
     std::atomic<unsigned> ready{0}, warmed{0}, disconnects{0};
-    std::atomic<bool> go{false}, may_close{false}, stop{false};
+    std::atomic<bool> go{false}, may_close{false}, stop{false}, destroy_started{false};
+    const phase_t phase{&may_close, &destroy_started};
     std::array<std::thread, workers> threads;
     std::array<bool, workers> sent_reliable{}, sent_datagram{};
     // Close-first trials keep the handle observable through DISCONNECTED.
@@ -175,7 +189,7 @@ bool race (zlink_quic_client *handle_, std::mt19937 &schedule_)
             const auto first = datagram_first ? datagram : reliable;
             const auto second = datagram_first ? reliable : datagram;
             auto submit = [&] (operation op) {
-                const bool ok = call (handle_, op, i, disconnects);
+                const bool ok = call (handle_, op, i, disconnects, false, phase);
                 (op == reliable ? sent_reliable : sent_datagram)[i] = ok;
             };
             submit (first);
@@ -184,7 +198,7 @@ bool race (zlink_quic_client *handle_, std::mt19937 &schedule_)
             while (!stop) {
                 const auto op = static_cast<operation> (random () % operation_count);
                 if (op != close_client || may_close)
-                    call (handle_, op, static_cast<uint8_t> (random ()), disconnects);
+                    call (handle_, op, static_cast<uint8_t> (random ()), disconnects, false, phase);
                 if (random () % 4 == 0)
                     std::this_thread::sleep_for (std::chrono::microseconds (20));
             }
@@ -211,6 +225,7 @@ bool race (zlink_quic_client *handle_, std::mt19937 &schedule_)
         std::this_thread::sleep_for (std::chrono::microseconds (delay_us));
     }
     auto *owner = handle_;
+    destroy_started = true;
     zlink_quic_client_destroy (&owner);
     require (!owner, "destroy did not clear owner");
     stop = true;

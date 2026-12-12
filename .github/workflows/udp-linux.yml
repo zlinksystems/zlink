@@ -153,4 +153,4 @@ jobs:
             test_zlink_quic_client_interop test_zlink_quic_client_datagram_seams test_zlink_quic_client_lifetime
       - name: Run client interop against S1 Core
         run: |
-          ctest --test-dir build-quic-interop --no-tests=error --output-on-failure -R '^test_zlink_quic_client_(interop|datagram_seams|lifetime)$'
+          ctest --test-dir build-quic-interop --no-tests=error --output-on-failure -R '^test_zlink_quic_client_(interop|datagram_seams|lifetime|receive_bounds|unpolled_status)$'
