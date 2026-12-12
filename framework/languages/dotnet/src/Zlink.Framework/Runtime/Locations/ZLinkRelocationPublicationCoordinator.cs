@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Text;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;

@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -121,7 +120,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                     Matches(
                         current,
                         root.AggregateId,
-                        phase: (byte)ServiceWireCodec.RelocationPhase.Captured,
+                        phase: ZLinkServiceWireCodec.ToPersistedRelocationPhase(Pb.RelocationPhase.Captured),
                         preparing,
                         target: null,
                         attempt: 0
@@ -865,7 +864,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             prepare.Coordinator.LeaseGeneration,
             prepare.Coordinator.NodeRid.ToHex(),
             prepare.Coordinator.NodeGeneration,
-            (byte)ServiceWireCodec.RelocationPhase.Captured,
+            ZLinkServiceWireCodec.ToPersistedRelocationPhase(Pb.RelocationPhase.Captured),
             checked((long)prepare.ApplicationVersion)
         )
         {
@@ -881,7 +880,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             0,
             string.Empty,
             0,
-            (byte)ServiceWireCodec.RelocationPhase.Captured,
+            ZLinkServiceWireCodec.ToPersistedRelocationPhase(Pb.RelocationPhase.Captured),
             string.Empty,
             0,
             checked((long)prepare.ApplicationVersion),
