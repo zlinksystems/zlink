@@ -1,6 +1,7 @@
 #include <clang/AST/DeclCXX.h>
 #include <clang/AST/DeclFriend.h>
 #include <clang/AST/DeclTemplate.h>
+#include <clang/AST/ExprConcepts.h>
 #include <clang/AST/Stmt.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Sema/Lookup.h>
@@ -311,6 +312,69 @@ class surface_t final : public ASTConsumer
                 inspect (*it, dependent);
     }
 
+    bool invocable_constraint (const Expr *expr, QualType parameter)
+    {
+        if (const auto *concept_use = dyn_cast<ConceptSpecializationExpr> (expr->IgnoreParenImpCasts ())) {
+            const auto name = concept_use->getNamedConcept ()->getQualifiedNameAsString ();
+            const auto arguments = concept_use->getTemplateArguments ();
+            return (name == "std::invocable" || name == "std::regular_invocable")
+                   && !arguments.empty () && arguments.front ().getKind () == TemplateArgument::Type
+                   && sema ().getASTContext ().hasSameType (
+                     arguments.front ().getAsType ().getNonReferenceType ().getUnqualifiedType (), parameter);
+        }
+        if (const auto *binary = dyn_cast<BinaryOperator> (expr->IgnoreParenImpCasts ()))
+            return binary->getOpcode () == BO_LAnd
+                   && (invocable_constraint (binary->getLHS (), parameter)
+                       || invocable_constraint (binary->getRHS (), parameter));
+        return false;
+    }
+
+    bool callable_parameter (const ParmVarDecl *parameter, const CXXMethodDecl *method)
+    {
+        const auto type = parameter->getType ().getNonReferenceType ().getUnqualifiedType ();
+        if (type->isFunctionPointerType () || type->isFunctionType ())
+            return true;
+        if (const auto *specialization = type->getAs<TemplateSpecializationType> ()) {
+            if (const auto *decl = specialization->getTemplateName ().getAsTemplateDecl ()) {
+                if (decl->getQualifiedNameAsString () == "std::function")
+                    return true;
+            }
+        }
+        if (const auto *record = type->getAsCXXRecordDecl ()) {
+            const auto *definition = record->getDefinition ();
+            if (!definition)
+                return false;
+            const auto name = sema ().getASTContext ().DeclarationNames.getCXXOperatorName (OO_Call);
+            LookupResult lookup (sema (), name, parameter->getLocation (), Sema::LookupOrdinaryName);
+            lookup.suppressDiagnostics ();
+            sema ().LookupQualifiedName (lookup, const_cast<CXXRecordDecl *> (definition));
+            return !lookup.isAmbiguous () && std::any_of (lookup.begin (), lookup.end (), [] (auto it) {
+                const auto *call = dyn_cast<CXXMethodDecl> (unwrap (it));
+                return call && call->getAccess () == AS_public && !call->isDeleted ();
+            });
+        }
+        const auto *templ = method->getDescribedFunctionTemplate ();
+        if (!templ)
+            return false;
+        // The two HTTP builders accept an unconstrained forwarding callback in their published API.
+        const auto owner = method->getParent ()->getQualifiedNameAsString ();
+        if ((owner == "zlink::http_client::request_builder_t"
+             || owner == "zlink::http_client::server_request_builder_t")
+            && method->getName () == "async" && method->getNumParams () == 1
+            && templ->getTemplateParameters ()->size () == 2
+            && parameter->getType ()->isRValueReferenceType ()) {
+            const auto *callback = dyn_cast<TemplateTypeParmDecl> (templ->getTemplateParameters ()->getParam (1));
+            if (callback && callback->getName () == "TCallback"
+                && sema ().getASTContext ().hasSameType (type, QualType (callback->getTypeForDecl (), 0)))
+                return true;
+        }
+        llvm::SmallVector<const Expr *, 4> constraints;
+        templ->getAssociatedConstraints (constraints);
+        return llvm::any_of (constraints, [&] (const Expr *constraint) {
+            return invocable_constraint (constraint, type);
+        });
+    }
+
     void scan_record (const CXXRecordDecl *record,
                       const std::string &visible,
                       const Decl *declaration,
@@ -351,8 +415,8 @@ class surface_t final : public ASTConsumer
               name.isIdentifier ()
               && llvm::is_contained (checked_names, name.getAsIdentifierInfo ()->getName ());
             bool exposed = false;
-            bool completes = false;
-            bool callback = false;
+            unsigned completes = 0;
+            unsigned callbacks_count = 0;
             lookup_public_members (
               record, name, declaration, visible, checked,
               [&] (const NamedDecl *member, bool dependent) {
@@ -384,14 +448,16 @@ class surface_t final : public ASTConsumer
                               fail (visible, "static or fluent terminator " + name.getAsString ()
                                                + " at " + source (member));
                           if (!fluent && !function->isStatic ()) {
-                              if (checked && return_type->isVoidType ()
-                                  && function->getNumParams () > 0)
-                                  callback = true;
+                              if (checked && name.getAsString () != "defer"
+                                  && llvm::any_of (function->parameters (), [&] (const auto *parameter) {
+                                      return callable_parameter (parameter, function);
+                                  }))
+                                  ++callbacks_count;
                               else
-                                  completes = true;
+                                  ++completes;
                           }
                       } else {
-                          completes = true;
+                          ++completes;
                       }
                   } else if ((checked && isa<UnresolvedUsingValueDecl> (target))
                              || isa<UnresolvedUsingTypenameDecl> (target)) {
@@ -403,9 +469,9 @@ class surface_t final : public ASTConsumer
               });
             if (exposed && checked)
                 methods.emplace_back (name.getAsString ());
-            if (completes)
+            for (unsigned index = 0; index < completes; ++index)
                 completion.emplace_back (name.getAsString ());
-            if (callback)
+            for (unsigned index = 0; index < callbacks_count; ++index)
                 callbacks.emplace_back (name.getAsString ());
         }
         if (expand_nested)

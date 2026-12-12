@@ -1,5 +1,6 @@
 """Compare the installed C++ header surface with the repository's §16 inventory."""
 
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -14,6 +15,11 @@ SPEC = (
     / "01-submit-and-completion"
 )
 CPP = ROOT / "framework/languages/cpp"
+FRAMEWORK_ROOTS = ["common/include", "framework/include"]
+EXCLUDED_PACKAGES = [{
+    "name": "connector/engines/unreal/Source/ZLinkStreamConnector/Public",
+    "reason": "The Unreal public headers require the Unreal Engine SDK.",
+}]
 FILTER = {
     "namespacePrefix": "zlink::framework",
     "nameSuffix": "_call_t",
@@ -143,6 +149,29 @@ def read_methods(row, field):
     return set(values)
 
 
+def installed_header_roots():
+    roots = set()
+    for cmake in (CPP / "CMakeLists.txt", CPP / "connector/CMakeLists.txt"):
+        source = re.sub(r"(?m)^\s*#.*$", "", cmake.read_text(encoding="utf-8"))
+        for rule in re.findall(r"(?mi)^\s*install\s*\(\s*DIRECTORY\s+([^)]*)\)", source):
+            args = [quoted or bare for quoted, bare in re.findall(r'"([^"]*)"|([^\s"]+)', rule)]
+            destination = args.index("DESTINATION")
+            dest = args[destination + 1]
+            if not (dest == "include" or dest.startswith(("include/", "${CMAKE_INSTALL_INCLUDEDIR}"))):
+                continue
+            for source_dir in args[:destination]:
+                if source_dir in (
+                    "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX}/include/",
+                    "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/include/",
+                ):
+                    # Core and binding dependencies have separate release packages.
+                    continue
+                path = source_dir.replace("${ZLINK_FRAMEWORK_CPP_DIR}/", str(CPP) + "/")
+                require("$" not in path, f"{cmake}: unresolved installed header root {source_dir}")
+                roots.add(str((cmake.parent / path).resolve().relative_to(CPP)))
+    return roots
+
+
 def check(scanner, clang, *includes):
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
     cpp = manifest["languages"]["C++"]
@@ -153,11 +182,18 @@ def check(scanner, clang, *includes):
 
     # Scan the CMake install roots together so aliases and return types can cross components.
     # The common headers are installed by both Framework and StreamConnector.
-    roots = ["common/include", "framework/include"]
+    roots = list(FRAMEWORK_ROOTS)
     inventories = {}
     for package, rule in PACKAGE_FILTERS.items():
         inventories[package] = manifest["packages"][package]["languages"]["C++"]
         roots.extend(rule["includeRoots"])
+    require(cpp["includeRoots"] == FRAMEWORK_ROOTS, "C++ framework include roots differ from the fixed scan")
+    require(cpp["excludedPackages"] == EXCLUDED_PACKAGES, "C++ excluded header roots differ from fixed exclusions")
+    fixed = set(roots) | {item["name"] for item in EXCLUDED_PACKAGES}
+    installed = installed_header_roots()
+    require(fixed == installed,
+            f"C++ installed header roots differ from the fixed scan: installed only {sorted(installed - fixed)}, "
+            f"fixed only {sorted(fixed - installed)}")
     inventories["framework"] = cpp
     filters = {**PACKAGE_FILTERS, "framework": FILTER}
     empty = {"framework": EMPTY_TYPES, "streamConnector": set(LIFECYCLE)}
@@ -231,7 +267,7 @@ def check(scanner, clang, *includes):
         if visible == name:
             path, line = row["source"].rsplit(":", 1)
             path = Path(path).relative_to(ROOT)
-            package_roots = filters[package].get("includeRoots", ["framework/include", "common/include"])
+            package_roots = filters[package].get("includeRoots", FRAMEWORK_ROOTS)
             if not any((ROOT / path).is_relative_to(CPP / root) for root in package_roots):
                 failures.append(f"{name}: {path} is outside the {package} installed header roots")
             match = re.fullmatch(r"(.+):([1-9][0-9]*)", expected["source"])
@@ -240,7 +276,11 @@ def check(scanner, clang, *includes):
             elif line != match[2]:
                 print(f"NOTE {name}: manifest line {match[2]}, declaration line {line}")
         if package == "framework":
-            observed = {"terminators": methods, "otherMethods": set(row["methods"]) & {"defer"}}
+            observed = {
+                "terminators": set(row["completion"]) & section_names,
+                "otherMethods": set(row["methods"]) & {"defer"},
+                "callbackTerminators": set(row["callbacks"]),
+            }
         else:
             completions = set(row["completion"])
             observed = {
@@ -248,6 +288,18 @@ def check(scanner, clang, *includes):
                 "otherMethods": (completions - section_names) | (completions & LIFECYCLE.get(name, set())),
                 "callbackTerminators": set(row["callbacks"]),
             }
+        regular = Counter(row["completion"])
+        callback = Counter(row["callbacks"])
+        overloads = {
+            method: {"regular": regular[method], "callback": callback[method]}
+            for method in sorted(section_names)
+            if regular[method] > 1 or callback[method] > 1
+        }
+        recorded = expected.get("overloadCounts", {})
+        for method in sorted(overloads.keys() | recorded.keys()):
+            if overloads.get(method) != recorded.get(method):
+                failures.append(f"{visible}.{method}: overload counts public "
+                                f"{json.dumps(overloads.get(method))}, manifest {json.dumps(recorded.get(method))}")
         for field, observed_names in observed.items():
             if observed_names != read_methods(expected, field):
                 failures.append(f"{visible}: {field} header {sorted(observed_names)}, manifest {expected.get(field, [])}")

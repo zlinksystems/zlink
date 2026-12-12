@@ -488,6 +488,10 @@
       ]
     },
     "C++": {
+      "includeRoots": ["common/include", "framework/include"],
+      "excludedPackages": [
+        {"name": "connector/engines/unreal/Source/ZLinkStreamConnector/Public", "reason": "The Unreal public headers require the Unreal Engine SDK."}
+      ],
       "callTypeFilter": {
         "namespacePrefix": "zlink::framework",
         "nameSuffix": "_call_t",
