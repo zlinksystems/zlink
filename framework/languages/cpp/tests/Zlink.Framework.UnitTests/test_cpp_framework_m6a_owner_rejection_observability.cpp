@@ -425,7 +425,26 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
       request_record.parts ().back ().size (), true, request_ingress);
     assert (request_ingress.reply && request_ingress.reply->first == protocol::service_command_t::kNodeRequest
             && request_ingress.reply->second == *request_record.correlation);
-    assert (second.reply (request_record, {"RequestReply", "application/json", bytes ("reply")}));
+    const auto application_reply = [] (std::string_view packet_name) {
+        const runtime::messaging::envelope_header_t header{
+          .kind = runtime::messaging::message_kind_t::response,
+          .channel_name = "node",
+          .message_name = packet_name,
+          .content_type = "application/json",
+          .correlation_id = "1"};
+        return runtime::messaging::envelope_codec_t{}
+          .encode_raw_body_parts (header, zlink::message_t::from ("reply"))
+          .take_application_payload ();
+    };
+    const auto assert_application_reply = [] (zlink::message_t native, std::string_view packet_name) {
+        runtime::messaging::message_parts_t parts (
+          protocol::decode_service_multipart (std::move (native)));
+        const auto header = runtime::messaging::envelope_codec_t{}.decode_header (parts, false);
+        assert (header && header.value ().message_name == packet_name);
+        assert (header.value ().content_type == "application/json");
+        assert (parts[1].to_string () == "reply");
+    };
+    assert (second.reply (request_record, application_reply ("RequestReply")));
     assert (second.mailbox ().release (*request_claim));
     const auto request_deadline = mesh::service_liveness_registry_t::clock_t::now () + 2s;
     // Reply/error completion is pre-classified on the binding completion
@@ -441,9 +460,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     assert (request_future.wait_for (0ms) == std::future_status::ready);
     auto request_result = request_future.get ();
     assert (request_result.first == foundation::operation_terminal_t::completed);
-    const protocol::application_payload_t expected_reply{"RequestReply", "application/json",
-                                                         bytes ("reply")};
-    assert (protocol::decode_application_payload (request_result.second) == expected_reply);
+    assert_application_reply (zlink::message_t::from (request_result.second), "RequestReply");
     assert (first.unregister_local_operation (*local_operation));
     assert (local_operation_callbacks.load (std::memory_order_acquire) == 0);
 
@@ -624,10 +641,15 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     const auto verify_retained_payloads =
       [] (const zlink::framework::test::mailbox_claim_t &claim) {
           for (const auto &record : claim.records) {
-              const auto payload = protocol::decode_application_payload (
-                protocol::message_bytes (record->parts ().back ()), false);
-              assert (payload.packet_name () == "SaturatedControl");
-              const auto &body = payload.payload_bytes ();
+              const auto &parts = record->parts ();
+              protocol::route_mesh_ingress_t ingress;
+              protocol::read_route_mesh_ingress (
+                protocol::message_bytes (parts.front ()), parts.size (), parts.back ().size (),
+                false, ingress);
+              assert (ingress.record.has_node_send ());
+              assert (ingress.record.node_send ().payload_descriptor ().packet_name ()
+                      == "SaturatedControl");
+              const auto body = protocol::message_bytes (parts.back ());
               assert (body.size () == 512u * 1024u);
               assert (
                 std::all_of (body.begin (), body.end (), [] (auto byte) { return byte == 0x5a; }));
@@ -715,8 +737,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     constexpr std::size_t request_count = 4'200;
     const protocol::application_payload_t request_payload{"ConcurrentRequest", "application/json",
                                                           bytes ("payload")};
-    const protocol::application_payload_t expected_concurrent_reply{
-      "ConcurrentReply", "application/json", bytes ("reply")};
+    const auto concurrent_reply = application_reply ("ConcurrentReply");
     std::atomic_size_t completed_requests{0};
     std::vector<std::shared_ptr<zlink::framework::task_t<bool>>> requests;
     requests.reserve (request_count);
@@ -727,10 +748,8 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
             [&] (foundation::operation_terminal_t terminal,
                  ::zlink::framework::result_t<zlink::message_t> completion_payload) {
                 auto native_payload = std::move (completion_payload.value ());
-                auto payload = native_payload.to_bytes ();
                 assert (terminal == foundation::operation_terminal_t::completed);
-                assert (protocol::decode_application_payload (payload)
-                        == expected_concurrent_reply);
+                assert_application_reply (std::move (native_payload), "ConcurrentReply");
                 completed_requests.fetch_add (1, std::memory_order_release);
             })));
     }
@@ -752,7 +771,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
                 const auto &record = *slot;
                 assert (record.reply_token ());
                 assert (
-                  second.reply (record, {"ConcurrentReply", "application/json", bytes ("reply")}));
+                  second.reply (record, concurrent_reply));
             }
             assert (second.mailbox ().release (*claim));
         }

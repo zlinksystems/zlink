@@ -105,8 +105,8 @@ void verify_node_request_submit_cost ()
             assert (submission->result () && !submission->result ().value ());
             std::optional<zlink::message_t> encoded;
             const auto encode_allocations = count_allocations (
-              [&] { encoded.emplace (protocol::encode_application_payload_message (payload)); });
-            assert (encoded && encoded->size () != 0);
+              [&] { encoded.emplace (protocol::encode_service_payload_frame (payload)); });
+            assert (encoded && encoded->valid () && encoded->size () == 0);
             const auto full_allocations = count_allocations ([&] {
                 submission.emplace (source.request_to_node (
                   target, payload, 1s, [&] (auto, auto) { callback_called = true; }));
