@@ -4360,7 +4360,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         };
         if (unreliableChannel is { } channel)
             send.Channel = channel;
-        return [ZLinkServiceWireCodec.EncodeApplicationRecord(new() { BoundSessionSend = send }, payload.Length), payload];
+        return ZLinkServiceWireCodec.EncodeApplicationFrames(new() { BoundSessionSend = send }, payload);
     }
 
     internal ValueTask<ZLinkSessionContext?> GetSessionActorContextAsync(
