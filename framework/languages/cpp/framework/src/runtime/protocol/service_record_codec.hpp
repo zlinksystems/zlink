@@ -27,6 +27,7 @@ const service_wire::command_info_t &service_record_command (const service::v1::S
 service_wire::command_transfer service_record_transfer (const service::v1::ServiceRecord &record,
                                                        const service_wire::command_info_t &info);
 
+bool unsupported_service_hello_version (const service::v1::ServiceRecord &record) noexcept;
 bool parse_service_record_head (std::span<const std::uint8_t> head,
                                 service::v1::ServiceRecord &record);
 void validate_service_record (const service::v1::ServiceRecord &record, std::size_t frame_count,

@@ -696,10 +696,8 @@ claimed_ingress_t claimed_ingress_t::prepare (mesh::service_mailbox_record_t &or
             const auto body = protocol::message_bytes (original.parts ()[1]);
             if (query.application_route) {
                 const auto &route = *query.application_route;
-                query.body_bytes = route.packet_name == protocol::framework_multipart_packet_name
-                                     && route.content_type == protocol::framework_multipart_content_type
-                                   ? protocol::service_multipart_hwm_bytes (body)
-                                   : body.size ();
+                query.body_bytes =
+                  protocol::application_payload_hwm_bytes (route.packet_name, route.content_type, body);
             }
         }
         catch (...) {
