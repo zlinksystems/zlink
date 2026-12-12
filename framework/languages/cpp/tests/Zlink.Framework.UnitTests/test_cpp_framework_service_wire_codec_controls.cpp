@@ -6,6 +6,7 @@
 
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/protocol/actor_join_recovery_record.hpp"
+#include "service_wire_validator.generated.hpp"
 
 #include <service_wire_codec.hpp>
 

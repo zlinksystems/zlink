@@ -15,6 +15,7 @@
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/relocation_transfer.hpp"
 #include "channel-header-v1.pb.h"
+#include "service_wire_validator.generated.hpp"
 
 #include <service_wire_codec.hpp>
 
