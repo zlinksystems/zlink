@@ -3191,7 +3191,7 @@ export function requestFailureResult(error: unknown): RawServiceRequestResult {
         failure.operation === 'request'
           ? failure.result
           : submitToRequestResult(failure.result, failure.phase),
-      failureCode: 0
+      failureCode: ServiceWireFrameworkErrorCode.none
     };
   }
   //  requestProtocolError(16): the schema terminal-failure-integrity rule
@@ -3206,10 +3206,10 @@ export function requestFailureResult(error: unknown): RawServiceRequestResult {
     return internalFrameworkWireReply(failure);
   }
   if (failure instanceof OperationTimeoutError) {
-    return { terminalResult: RequestResult.TimedOut, failureCode: 0 };
+    return { terminalResult: RequestResult.TimedOut, failureCode: ServiceWireFrameworkErrorCode.none };
   }
   if (failure instanceof OperationCancelledError) {
-    return { terminalResult: RequestResult.NotConnected, failureCode: 0 };
+    return { terminalResult: RequestResult.NotConnected, failureCode: ServiceWireFrameworkErrorCode.none };
   }
   return {
     terminalResult: RequestResult.InternalError,

@@ -1,35 +1,32 @@
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import {
   type RoutingId,
-  ZLinkSpotKind,
-  zlinkSpotKindFromWire,
-  zlinkSpotKindToWire
+  ZLinkSpotKind
 } from '../../contracts';
 
 import { ZLINK_MAX_ROUTING_ID_BYTES } from '../../contracts/Common/CoreTypes';
 import { AUTHORITY_ENVELOPE_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
 import { crc32c } from '../foundation/service-relocation-runtime';
 import { SERVICE_WIRE_TEXT8_MAX_BYTES } from '../foundation/service-wire-binary-primitives';
+import { Zlau } from '../protocol/generated/zlau-enums.generated';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 
 const AUTHORITY_MAGIC = Buffer.from([0x5a, 0x4c, 0x41, 0x55]);
 const AUTHORITY_VERSION = 1;
 const AUTHORITY_FLAGS = 0;
 const AUTHORITY_MINIMUM_BYTES = 15;
-const ENTRY_SPOT_WIRE_KIND = zlinkSpotKindToWire(ZLinkSpotKind.Entry);
-const USER_SPOT_WIRE_KIND = zlinkSpotKindToWire(ZLinkSpotKind.User);
+// Two absent sections, each with a presence octet and a u32 byte length.
+const ABSENT_AUTHORITY_SECTIONS = Buffer.alloc(2 * (1 + 4));
 const FATAL_UTF8 = new TextDecoder('utf-8', { fatal: true });
 
-const ACTOR_AUTHORITY_STATE_WIRE = {
-  creating: { state: 0, operation: 1 },
-  ready: { state: 1, operation: 0 },
-  closing: { state: 2, operation: 3 }
-} as const;
-
-export type ZLinkActorAuthorityState = keyof typeof ACTOR_AUTHORITY_STATE_WIRE;
-const ACTOR_AUTHORITY_STATES = Object.keys(
-  ACTOR_AUTHORITY_STATE_WIRE
-) as ZLinkActorAuthorityState[];
+export type ZLinkActorAuthorityState = keyof typeof Zlau.actorState;
+const ACTOR_AUTHORITY_STATES = Object.keys(Zlau.actorState) as ZLinkActorAuthorityState[];
+const operationByActorState = {
+  creating: Zlau.operationKind.coldActivation,
+  ready: Zlau.operationKind.steady,
+  closing: Zlau.operationKind.close
+} satisfies Record<ZLinkActorAuthorityState, number>;
+const ACTOR_SPOT_KINDS = [ZLinkSpotKind.Entry, ZLinkSpotKind.User] as const;
 
 export interface ZLinkActorAuthorityPayload {
   readonly state: ZLinkActorAuthorityState;
@@ -98,22 +95,20 @@ export function decodeCanonicalAuthorityPayload(
 
 /** Byte-exact Node counterpart of .NET ZLinkActorAuthorityPayloadCodec.Encode. */
 export function encodeActorAuthorityPayload(value: ZLinkActorAuthorityPayload): Buffer {
-  const spotKind = zlinkSpotKindToWire(value.currentSpotKind);
-  if (spotKind !== ENTRY_SPOT_WIRE_KIND && spotKind !== USER_SPOT_WIRE_KIND) {
+  if (!ACTOR_SPOT_KINDS.includes(value.currentSpotKind)) {
     throw new RangeError('Actor currentSpotKind must be Entry or User.');
   }
-  const wire = ACTOR_AUTHORITY_STATE_WIRE[value.state];
   const actor = concat(
     text8(value.stableType, 'stableType'),
     text8(value.actorId, 'actorId'),
-    Buffer.of(wire.state),
+    Buffer.of(Zlau.actorState[value.state]),
     text8(value.currentSpotId, 'currentSpotId'),
     nonzeroU64be(value.currentSpotGeneration, 'currentSpotGeneration'),
-    Buffer.of(spotKind)
+    Buffer.of(Zlau.actorSpotKind[value.currentSpotKind])
   );
   const body = concat(
-    Buffer.of(wire.operation),
-    Buffer.of(1),
+    Buffer.of(operationByActorState[value.state]),
+    Buffer.of(Zlau.objectKind.actor),
     u16be(actor.byteLength),
     actor,
     text8(value.ownerId, 'ownerId'),
@@ -121,10 +116,7 @@ export function encodeActorAuthorityPayload(value: ZLinkActorAuthorityPayload): 
     text8(value.meshName, 'meshName'),
     rid(value.nodeRid, 'nodeRid'),
     nonzeroU64be(value.nodeGeneration, 'nodeGeneration'),
-    Buffer.of(0),
-    u32be(0),
-    Buffer.of(0),
-    u32be(0)
+    ABSENT_AUTHORITY_SECTIONS
   );
   return encodeCanonicalAuthorityPayload({ body });
 }
@@ -138,33 +130,26 @@ export function decodeActorAuthorityPayload(
     if (decoded === undefined) return undefined;
     const body = new BigEndianReader(decoded.body);
     const operation = body.u8();
-    if (body.u8() !== 1) return undefined;
+    if (body.u8() !== Zlau.objectKind.actor) return undefined;
     const actor = body.reader(body.u16());
     const stableType = actor.text8();
     const actorId = actor.text8();
     const stateValue = actor.u8();
     const currentSpotId = actor.text8();
     const currentSpotGeneration = actor.nonzeroU64();
-    const currentSpotKind = zlinkSpotKindFromWire(actor.u8());
-    const state = ACTOR_AUTHORITY_STATES.find((name) => {
-      const wire = ACTOR_AUTHORITY_STATE_WIRE[name];
-      return wire.state === stateValue && wire.operation === operation;
-    });
-    if (
-      !actor.done ||
-      state === undefined ||
-      (currentSpotKind !== ZLinkSpotKind.Entry && currentSpotKind !== ZLinkSpotKind.User)
-    ) {
-      return undefined;
-    }
+    const spotKind = actor.u8();
+    const currentSpotKind = ACTOR_SPOT_KINDS.find((kind) => Zlau.actorSpotKind[kind] === spotKind);
+    const state = ACTOR_AUTHORITY_STATES.find(
+      (name) => Zlau.actorState[name] === stateValue && operationByActorState[name] === operation
+    );
+    if (!actor.done || state === undefined || currentSpotKind === undefined) return undefined;
     const ownerId = body.text8();
     const ownerLeaseGeneration = body.nonzeroU64();
     const meshName = body.text8();
     const nodeRid = body.rid();
     const nodeGeneration = body.nonzeroU64();
-    if (body.u8() !== 0 || body.u32() !== 0 || body.u8() !== 0 || body.u32() !== 0 || !body.done) {
-      return undefined;
-    }
+    body.expect(ABSENT_AUTHORITY_SECTIONS);
+    if (!body.done) return undefined;
     return {
       state,
       stableType,

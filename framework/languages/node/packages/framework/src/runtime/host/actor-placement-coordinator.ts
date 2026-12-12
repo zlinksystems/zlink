@@ -316,7 +316,7 @@ export class ZLinkActorPlacementCoordinator {
           excludedHostRuns.set(encodeRoutingIdStorageHex(target.nodeRid), target.nodeGeneration);
           continue;
         }
-        if (remote.terminalResult !== RequestResult.Ok || remote.failureCode !== 0) {
+        if (remote.terminalResult !== RequestResult.Ok || remote.failureCode !== ServiceWireFrameworkErrorCode.none) {
           //  Classify the (terminal, fine failure code) pair via the shared
           //  ownership-aware translator instead of collapsing every non-OK
           //  remote create to InternalFailure (spec 32-framework-error-model:
@@ -673,7 +673,7 @@ function actorResult(
 ): ServiceUserSpotOperationResult {
   return {
     terminalResult: RequestResult.Ok,
-    failureCode: 0,
+    failureCode: ServiceWireFrameworkErrorCode.none,
     tail: {
       kind: 'actorCreate',
       createResult,
@@ -702,7 +702,7 @@ function actorResult(
 function isCompletedActorCreate(result: ServiceUserSpotOperationResult): boolean {
   return (
     result.terminalResult === RequestResult.Ok &&
-    result.failureCode === 0 &&
+    result.failureCode === ServiceWireFrameworkErrorCode.none &&
     result.tail?.kind === 'actorCreate'
   );
 }
