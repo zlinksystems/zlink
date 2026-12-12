@@ -505,6 +505,7 @@ maintenance_runtime_t::build_boundary_records (
                 records.push_back ({context.relocation, context.target_attempt_generation,
                                     context.coordinator, protocol::relocation_role_t::source,
                                     object, std::move (record)});
+                protocol::prepare_relocation_data (records.back ());
             }
         }
     }
@@ -1218,7 +1219,8 @@ maintenance_runtime_t::relocate_cutover (std::shared_ptr<relocation_terminal_sta
       state->context.relocation, state->context.target_attempt_generation,
       state->context.coordinator, protocol::relocation_role_t::source, object};
     cutover.boundary_record_count = state->records->size ();
-    cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (*state->records);
+    cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (
+      *state->records, &protocol::relocation_data_t::frozen_wire_bytes);
     const auto cutover_result = co_await await_result (submit_cutover (state->context, cutover));
     const auto terminal_now = std::chrono::steady_clock::now ();
     state->cutover_terminal_at = terminal_now;
@@ -1456,7 +1458,8 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
       {to_wire_object_kind (root.owner.kind), root.stable_type, root.owner.key,
        root.owner.object_generation, root.owner.authority_owner_generation}};
     cutover.boundary_record_count = records->size ();
-    cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (*records);
+    cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (
+      *records, &protocol::relocation_data_t::frozen_wire_bytes);
     const auto cutover_result = co_await await_result (submit_cutover (state->context, cutover));
     state->cutover_terminal_at = std::chrono::steady_clock::now ();
     if (_metrics)
@@ -1691,15 +1694,6 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
     catch (...) {
         return {};
     }
-}
-
-std::optional<protocol::relocation_envelope_t>
-maintenance_runtime_t::decode_envelope (const std::vector<std::uint8_t> &payload) noexcept
-try {
-    return protocol::decode_relocation_envelope (payload);
-}
-catch (...) {
-    return std::nullopt;
 }
 
 std::optional<std::vector<frozen_object_state_t>> maintenance_runtime_t::materialize_envelope (

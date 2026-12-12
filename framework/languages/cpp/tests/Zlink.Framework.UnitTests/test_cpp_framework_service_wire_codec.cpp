@@ -1436,12 +1436,12 @@ int main (int argc, char **argv)
           .expected_owner_lease_generation = 7,
           .application = {"Packet", "application/json", {0x7b, 0x7d}}};
         for (const auto &[kind, operation_kind] :
-             std::array{std::pair{protocol::frozen_record_kind_t::spot_send, 0u},
-                        std::pair{protocol::frozen_record_kind_t::spot_request, 3u}}) {
+             std::array{std::pair{protocol::frozen_record_kind_t::spot_send, ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED},
+                        std::pair{protocol::frozen_record_kind_t::spot_request, ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST}}) {
             typed.kind = kind;
             typed.operation_kind = operation_kind;
             typed.reply_route_id =
-              operation_kind == 3 ? std::make_optional<std::uint64_t> (44) : std::nullopt;
+              operation_kind == ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST ? std::make_optional<std::uint64_t> (44) : std::nullopt;
             const auto encoded = ::zlink::framework::tests::make_saved_application_fixture (typed);
             assert (encoded.kind == kind);
             assert (encoded.canonical_bytes == ::zlink::framework::tests::encode_saved_turn_fixture (encoded));
@@ -1461,12 +1461,12 @@ int main (int argc, char **argv)
                      .owner_lease_generation = 7},
           .application = {"Packet", "application/json", {0x7b, 0x7d}}};
         for (const auto &[kind, operation_kind] :
-             std::array{std::pair{protocol::frozen_record_kind_t::actor_send, 0u},
-                        std::pair{protocol::frozen_record_kind_t::actor_request, 4u}}) {
+             std::array{std::pair{protocol::frozen_record_kind_t::actor_send, ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED},
+                        std::pair{protocol::frozen_record_kind_t::actor_request, ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST}}) {
             typed.kind = kind;
             typed.operation_kind = operation_kind;
             typed.reply_route_id =
-              operation_kind == 4 ? std::make_optional<std::uint64_t> (45) : std::nullopt;
+              operation_kind == ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST ? std::make_optional<std::uint64_t> (45) : std::nullopt;
             const auto encoded = ::zlink::framework::tests::make_saved_application_fixture (typed);
             assert (encoded.kind == kind);
             assert (protocol::decode_frozen_record (encoded.canonical_bytes) == encoded);
@@ -1478,7 +1478,7 @@ int main (int argc, char **argv)
         }
 
         typed.kind = protocol::frozen_record_kind_t::actor_request;
-        typed.operation_kind = 4;
+        typed.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST;
         typed.reply_route_id.reset ();
         bool missing_reply_rejected = false;
         try {
@@ -1501,7 +1501,7 @@ int main (int argc, char **argv)
     }
     {
         auto mismatched = protocol::decode_frozen_record (frozen_records[1]);
-        mismatched.operation_kind = 2;
+        mismatched.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_CHANNEL_REQUEST;
         bool rejected = false;
         try {
             static_cast<void> (::zlink::framework::tests::encode_saved_turn_fixture (mismatched));
@@ -1625,10 +1625,10 @@ int main (int argc, char **argv)
         const auto received = std::get<protocol::relocation_data_t> (
           protocol::relocation_service_record (parsed, head, &payload));
         assert (received.record == data.record);
-        const auto received_bytes = fixture::fixture_byte_view (received.received_frozen_bytes);
+        const auto received_bytes = fixture::fixture_byte_view (received.frozen_wire_bytes);
         assert (received_bytes == fixture::received_frozen_record (head));
         zlink::framework::runtime::stateful::relocation_boundary_checksum_t crc;
-        crc.add (received.received_frozen_bytes);
+        crc.add (received.frozen_wire_bytes);
         assert (crc.value () == fixture::reference_boundary_crc32c (received_bytes));
         assert (crc.value () != fixture::reference_boundary_crc32c (
                                   fixture::received_frozen_record (encoded.front ())));

@@ -1364,6 +1364,9 @@ task_t<bool>
 raw_mesh_node_owner_t::send_relocation_control (const std::vector<std::uint8_t> &target_routing_id,
                                                 const protocol::relocation_control_t &control)
 {
+    if (const auto *data = std::get_if<protocol::relocation_data_t> (&control);
+        data && data->outbound_frames)
+        co_return co_await send_control (target_routing_id, *data->outbound_frames);
     co_return co_await send_control (target_routing_id,
                                      protocol::encode_relocation_service_frames (control));
 }
