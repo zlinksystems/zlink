@@ -1482,13 +1482,16 @@ int main (int argc, char **argv)
             typed.reply_route_id =
               operation_kind == frozen_pb::MESH_OPERATION_KIND_SPOT_REQUEST ? std::make_optional<std::uint64_t> (44) : std::nullopt;
             auto wire = expected_header (operation_kind, 44);
-            auto &body = kind == protocol::frozen_record_kind_t::spot_send
-                           ? *wire.mutable_body ()->mutable_case_5 ()
-                           : *wire.mutable_body ()->mutable_case_6 ();
-            auto &target = *body.mutable_target_spot ();
-            target.set_spot_id ("target-spot");
-            target.set_spot_object_generation (4);
-            expected_body (body, target);
+            const auto write_body = [&] (auto &body) {
+                auto &target = *body.mutable_target_spot ();
+                target.set_spot_id ("target-spot");
+                target.set_spot_object_generation (4);
+                expected_body (body, target);
+            };
+            if (kind == protocol::frozen_record_kind_t::spot_send)
+                write_body (*wire.mutable_body ()->mutable_case_5 ());
+            else
+                write_body (*wire.mutable_body ()->mutable_case_6 ());
             const auto bytes = fixture::frame_saved_turn (wire, expected_payload);
             const auto encoded = fixture::encode_saved_turn_fixture (typed);
             const auto expected = protocol::decode_frozen_record (bytes);
@@ -1513,13 +1516,16 @@ int main (int argc, char **argv)
             typed.reply_route_id =
               operation_kind == frozen_pb::MESH_OPERATION_KIND_ACTOR_REQUEST ? std::make_optional<std::uint64_t> (45) : std::nullopt;
             auto wire = expected_header (operation_kind, 45);
-            auto &body = kind == protocol::frozen_record_kind_t::actor_send
-                           ? *wire.mutable_body ()->mutable_case_9 ()
-                           : *wire.mutable_body ()->mutable_case_10 ();
-            auto &target = *body.mutable_target_actor ();
-            target.set_actor_id ("target-actor");
-            target.set_actor_object_generation (4);
-            expected_body (body, target);
+            const auto write_body = [&] (auto &body) {
+                auto &target = *body.mutable_target_actor ();
+                target.set_actor_id ("target-actor");
+                target.set_actor_object_generation (4);
+                expected_body (body, target);
+            };
+            if (kind == protocol::frozen_record_kind_t::actor_send)
+                write_body (*wire.mutable_body ()->mutable_case_9 ());
+            else
+                write_body (*wire.mutable_body ()->mutable_case_10 ());
             const auto bytes = fixture::frame_saved_turn (wire, expected_payload);
             const auto encoded = fixture::encode_saved_turn_fixture (typed);
             const auto expected = protocol::decode_frozen_record (bytes);
