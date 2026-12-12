@@ -58,7 +58,7 @@ void public_host_runtime_t::complete_relocation_assembly (
           });
     };
     try {
-        const auto envelope = pending.assembly.take_envelope ();
+        auto envelope = pending.assembly.take_envelope ();
         if (!envelope) {
             trace_mesh_host ("relocation-assembly-failed", "stage=decode");
             reply_failure ();
