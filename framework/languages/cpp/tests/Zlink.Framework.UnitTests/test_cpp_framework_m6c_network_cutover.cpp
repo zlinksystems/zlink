@@ -178,7 +178,7 @@ void test_cutover_replays_over_selected_network_route (test_context_t &test)
                           assert (std::ranges::equal (
                             std::as_bytes (std::span (frozen)),
                             std::as_bytes (std::span (
-                              std::get<protocol::relocation_data_t> (control).received_frozen_bytes))));
+                              std::get<protocol::relocation_data_t> (control).frozen_wire_bytes))));
                           received_batch += frozen;
                           ++records;
                       } else {
