@@ -365,8 +365,10 @@ final class PerfMultiSocketReqRep {
             }
             long epoch = System.nanoTime();
             long pacedEnd = completions.startPaced(epoch);
-            var schedule = new PerfMultiPacing.Schedule(epoch,
-                PerfMultiPacing.targetRate(completedActive, config.durationSeconds()));
+            double targetRate = heavy == null
+                ? PerfMultiPacing.targetRate(completedActive, config.durationSeconds())
+                : HeavyContinuation.OFFERED_REQUESTS_PER_SECOND;
+            var schedule = new PerfMultiPacing.Schedule(epoch, targetRate);
             PacedAdmissions pacedAdmissions = new PacedAdmissions();
             int nextSender = 0;
             long pacedSubmitted = 0;
@@ -492,6 +494,9 @@ final class PerfMultiSocketReqRep {
     }
 
     private static final class HeavyContinuation {
+        // Keep the offered load identical across bindings in the two-client
+        // heavy-continuation comparison.
+        private static final int OFFERED_REQUESTS_PER_SECOND = 400;
         private final long cpuNanos;
         private final ThreadMXBean clock = ManagementFactory.getThreadMXBean();
         // Keep one hot request in flight so the strand never accumulates a
@@ -529,9 +534,9 @@ final class PerfMultiSocketReqRep {
         void report(PerfUtil.Config config, PerfUtil.Metrics metrics) {
             double[] percentiles = metrics.latencyPercentilesNanos(0.50, 0.99);
             System.out.printf(Locale.ROOT,
-                "REQREP_OTHER_LATENCY,size=%d,cpu_ms=%d,samples=%d,p50_ms=%.6f,p99_ms=%.6f%n",
+                "REQREP_OTHER_LATENCY,size=%d,cpu_ms=%d,offered_req_s=%d,samples=%d,p50_ms=%.6f,p99_ms=%.6f%n",
                 config.size(), TimeUnit.NANOSECONDS.toMillis(cpuNanos),
-                metrics.latencySampleCount(), percentiles[0] / NS_PER_MS,
+                OFFERED_REQUESTS_PER_SECOND, metrics.latencySampleCount(), percentiles[0] / NS_PER_MS,
                 percentiles[1] / NS_PER_MS);
         }
     }
