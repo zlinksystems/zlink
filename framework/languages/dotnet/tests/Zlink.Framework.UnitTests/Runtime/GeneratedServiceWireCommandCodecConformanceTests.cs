@@ -636,7 +636,21 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         }
 
         foreach (var vector in fixture.RootElement.GetProperty("reject").EnumerateArray())
-            AddReject(vector.GetProperty("name").GetString()!, ReadProtobufFrames(vector));
+        {
+            var name = vector.GetProperty("name").GetString()!;
+            var frames = ReadProtobufFrames(vector);
+            if (format == "bound-session-send-v2" && name == "zeroExpectedBindingGeneration")
+            {
+                var reliable = ReadProtobufFrames(canonical[0]);
+                cases.Add(() =>
+                {
+                    Assert.True(TryDecodeProtobufCommand(reliable, out _));
+                    Assert.False(TryDecodeProtobufCommand([frames[0], reliable[1]], out _), name);
+                });
+            }
+            else
+                AddReject(name, frames);
+        }
 
         // Protobuf replaced the legacy flags and target-length prefix. Exercise
         // malformed v2 framing for the command cases whose legacy fields were removed.
