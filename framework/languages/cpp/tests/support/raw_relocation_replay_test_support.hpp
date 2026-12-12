@@ -31,7 +31,9 @@ process_one_relocation_replay (runtime::mesh::raw_mesh_node_owner_t &node,
     auto result = runtime::stateful::raw_relocation_replay_result_t::no_data;
     if (record)
         result = co_await coordinator.process (*record);
-    assert (node.mailbox ().release (*claim));
+    const bool released = node.mailbox ().release (*claim);
+    assert (released && "the replay mailbox claim must be released");
+    (void) released;
     co_return result;
 }
 } // namespace zlink::framework::tests
