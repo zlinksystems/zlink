@@ -132,7 +132,7 @@ bool verify_remote_actor_create_target_owns_completion ()
 
     auto &actors = source_services.get_required<zlink::framework::actor_manager_t> ();
     const auto created =
-      actors.get_or_create (zlink::framework::actor_id_t ("actor-canonical"), "remote-create-actor")
+      actors.get_or_create (zlink::framework::actor_id_t ("actor-a"), "remote-create-actor")
         .timeout (std::chrono::seconds (5))
         .async ()
         .result ();
@@ -144,7 +144,7 @@ bool verify_remote_actor_create_target_owns_completion ()
       source_services.get_required<zlink::framework::location_repository_t> ();
     const auto authority =
       location_repository
-        .read_authority (zlink::framework::runtime::actor_authority_key ("actor-canonical"))
+        .read_authority (zlink::framework::runtime::actor_authority_key ("actor-a"))
         .result ()
         .value ();
     const auto *authority_snapshot =
@@ -159,9 +159,8 @@ bool verify_remote_actor_create_target_owns_completion ()
     // mean it tried to complete the target-owned reservation after the reply.
     const auto source_terminal_reads =
       source_location_store->terminal_reads.load (std::memory_order_acquire);
-    const auto node_terminal =
-      bytes_from_hex ("01000000250000000000000000010200180f6163746f722d63616e6f6e6963616c"
-                      "000000000000000100");
+    // creation-operation-terminal-v2.json, creationTerminalEmpty.
+    const auto node_terminal = bytes_from_hex ("08011a0d120b0a076163746f722d611001");
     bool cpp_schema_encoded = false;
     {
         std::lock_guard lock (target_location_store->terminal_mutex);
@@ -169,7 +168,7 @@ bool verify_remote_actor_create_target_owns_completion ()
     }
     source_location_store->terminal_override = node_terminal;
     const auto node_terminal_replay =
-      actors.get_or_create (zlink::framework::actor_id_t ("actor-canonical"), "remote-create-actor")
+      actors.get_or_create (zlink::framework::actor_id_t ("actor-a"), "remote-create-actor")
         .timeout (std::chrono::seconds (5))
         .async ()
         .result ();
@@ -178,7 +177,7 @@ bool verify_remote_actor_create_target_owns_completion ()
         ? std::get_if<zlink::framework::actor_create_created_t> (&node_terminal_replay.value ())
         : nullptr;
     const bool node_schema_decoded =
-      node_created && node_created->actor.actor_id ().value () == "actor-canonical"
+      node_created && node_created->actor.actor_id ().value () == "actor-a"
       && node_created->actor.node_rid ().value () == "host-remote-create-target"
       && node_created->actor.object_generation () == 1;
 
