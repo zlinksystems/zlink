@@ -16,6 +16,7 @@ namespace zlink
 {
 size_t test_large_content_reuse_hits ();
 size_t test_large_content_reuse_bytes ();
+size_t test_large_content_reuse_max_search ();
 }
 
 namespace
@@ -191,6 +192,68 @@ void test_large_content_stays_with_closing_thread ()
     TEST_ASSERT_EQUAL_UINT64 (hits_before, zlink::test_large_content_reuse_hits ());
     TEST_ASSERT_TRUE (first_address != second_address);
     TEST_ASSERT_EQUAL_UINT64 (1, worker_hits);
+}
+
+void test_large_content_reuses_mixed_size_batches ()
+{
+    const size_t sizes[] = {64, 1024, large_payload_size};
+    const size_t count = sizeof (sizes) / sizeof (sizes[0]);
+    zlink::msg_t batch[count];
+    for (size_t i = 0; i < count; ++i)
+        TEST_ASSERT_EQUAL_INT (0, batch[i].init_size (sizes[i]));
+    for (size_t i = 0; i < count; ++i)
+        TEST_ASSERT_EQUAL_INT (0, batch[i].close ());
+    const size_t cached_bytes = zlink::test_large_content_reuse_bytes ();
+
+    for (size_t round = 0; round < 8; ++round) {
+        for (size_t i = 0; i < count; ++i) {
+            const size_t hits = zlink::test_large_content_reuse_hits ();
+            TEST_ASSERT_EQUAL_INT (0, batch[i].init_size (sizes[i]));
+            TEST_ASSERT_EQUAL_UINT64 (hits + 1, zlink::test_large_content_reuse_hits ());
+        }
+        for (size_t i = 0; i < count; ++i)
+            TEST_ASSERT_EQUAL_INT (0, batch[i].close ());
+        TEST_ASSERT_EQUAL_UINT64 (cached_bytes, zlink::test_large_content_reuse_bytes ());
+        TEST_ASSERT_TRUE (cached_bytes <= large_reuse_budget);
+    }
+}
+
+void test_large_content_bounds_search_for_conflicting_sizes ()
+{
+    const size_t header_size = sizeof (zlink::msg_t::content_t);
+    const size_t first_block_size = 512;
+    const size_t seed_count = 64;
+    const size_t distinct_sizes = 256;
+    const size_t bytes_before = zlink::test_large_content_reuse_bytes ();
+    zlink::msg_t seed[seed_count];
+    for (size_t i = 0; i < seed_count; ++i)
+        TEST_ASSERT_EQUAL_INT (0, seed[i].init_size (first_block_size - header_size));
+    for (size_t i = 0; i < seed_count; ++i)
+        TEST_ASSERT_EQUAL_INT (0, seed[i].close ());
+    TEST_ASSERT_EQUAL_UINT64 (bytes_before + seed_count * first_block_size,
+                              zlink::test_large_content_reuse_bytes ());
+
+    const size_t hits_before = zlink::test_large_content_reuse_hits ();
+    size_t first_replacement_bytes = 0;
+    for (size_t i = 1; i <= distinct_sizes; ++i) {
+        //  Every full block size stays in [512, 1024).
+        const size_t payload_size = first_block_size + i - header_size;
+        zlink::msg_t msg;
+        TEST_ASSERT_EQUAL_INT (0, msg.init_size (payload_size));
+        TEST_ASSERT_EQUAL_INT (0, msg.close ());
+        if (i == 1)
+            first_replacement_bytes = zlink::test_large_content_reuse_bytes ();
+        TEST_ASSERT_EQUAL_INT (0, msg.init_size (payload_size));
+        TEST_ASSERT_EQUAL_INT (0, msg.close ());
+    }
+
+    const size_t max_search = zlink::test_large_content_reuse_max_search ();
+    TEST_ASSERT_EQUAL_UINT64 (1, max_search);
+    TEST_ASSERT_EQUAL_UINT64 (hits_before + distinct_sizes,
+                              zlink::test_large_content_reuse_hits ());
+    TEST_ASSERT_EQUAL_UINT64 (bytes_before + first_block_size + 1, first_replacement_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (bytes_before + first_block_size + distinct_sizes,
+                              zlink::test_large_content_reuse_bytes ());
 }
 
 void test_init_view_lmsg_shares_storage ()
@@ -473,6 +536,9 @@ int main (void)
     RUN_TEST (test_nested_view_last_reference_callback);
     RUN_TEST (test_command_body_size_for_well_formed_commands);
     RUN_TEST (test_command_body_size_clamps_malformed_commands);
+    //  Run each case with a fresh thread-local pool and its own Unity scope.
+    std::thread ([] { RUN_TEST (test_large_content_reuses_mixed_size_batches); }).join ();
+    std::thread ([] { RUN_TEST (test_large_content_bounds_search_for_conflicting_sizes); }).join ();
 
     zlink::shutdown_network ();
     return UNITY_END ();

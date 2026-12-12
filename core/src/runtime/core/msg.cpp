@@ -7,6 +7,8 @@
 
 #include <string.h>
 #include <stdlib.h>
+#include <algorithm>
+#include <limits>
 #include <new>
 
 #include "utils/stdint.hpp"
@@ -22,25 +24,50 @@ typedef char zlink_msg_size_check[2 * ((sizeof (zlink::msg_t) == sizeof (zlink_m
 namespace
 {
 const size_t large_content_reuse_bytes_per_thread = 4 * 1024 * 1024;
+const size_t large_content_class_count = std::numeric_limits<size_t>::digits;
 thread_local bool large_content_pool_closed = false;
+
+//  block_size_ is nonzero, including the content header.
+size_t large_content_size_class (size_t block_size_)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return std::numeric_limits<unsigned long long>::digits - 1
+           - __builtin_clzll (block_size_);
+#else
+    size_t index = 0;
+    while (block_size_ > 1) {
+        block_size_ >>= 1;
+        ++index;
+    }
+    return index;
+#endif
+}
 
 struct large_content_pool_t
 {
     ~large_content_pool_t ()
     {
         large_content_pool_closed = true;
-        while (head) {
-            zlink::msg_t::content_t *content = static_cast<zlink::msg_t::content_t *> (head);
-            head = content->hint;
+        for (size_t i = 0; i < large_content_class_count; ++i)
+            clear (heads[i]);
+    }
+
+    void clear (zlink::msg_t::content_t *&head_)
+    {
+        while (head_) {
+            zlink::msg_t::content_t *content = head_;
+            head_ = static_cast<zlink::msg_t::content_t *> (content->hint);
+            bytes -= sizeof (*content) + content->size;
             std::free (content);
         }
     }
 
-    //  Cached blocks retain their payload size and use hint as the next link.
-    void *head = NULL;
+    //  Each list holds one exact size. Cached blocks use hint as the next link.
+    zlink::msg_t::content_t *heads[large_content_class_count] = {};
     size_t bytes = 0;
 #ifdef ZLINK_BUILD_TESTS
     size_t reuse_hits = 0;
+    size_t max_search = 0;
 #endif
 };
 
@@ -60,33 +87,47 @@ zlink::msg_t::content_t *acquire_large_content (size_t block_size_)
     if (!pool || block_size_ > pool->bytes)
         return NULL;
 
-    const size_t payload_size = block_size_ - sizeof (content_t);
-    for (void **link = &pool->head; *link;) {
-        content_t *content = static_cast<content_t *> (*link);
-        if (content->size == payload_size) {
-            *link = content->hint;
+    content_t *&head = pool->heads[large_content_size_class (block_size_)];
+    content_t *content = NULL;
+#ifdef ZLINK_BUILD_TESTS
+    size_t compared = 0;
+#endif
+    if (head) {
+#ifdef ZLINK_BUILD_TESTS
+        ++compared;
+#endif
+        if (head->size == block_size_ - sizeof (content_t)) {
+            content = head;
+            head = static_cast<content_t *> (content->hint);
             pool->bytes -= block_size_;
 #ifdef ZLINK_BUILD_TESTS
             ++pool->reuse_hits;
 #endif
-            return content;
         }
-        link = &content->hint;
     }
-    return NULL;
+#ifdef ZLINK_BUILD_TESTS
+    pool->max_search = std::max (pool->max_search, compared);
+#endif
+    return content;
 }
 
 void release_large_content (zlink::msg_t::content_t *content_)
 {
     const size_t block_size = sizeof (*content_) + content_->size;
     large_content_pool_t *pool = large_content_pool ();
-    if (pool && block_size <= large_content_reuse_bytes_per_thread - pool->bytes) {
-        content_->hint = pool->head;
-        pool->head = content_;
-        pool->bytes += block_size;
-    } else {
-        std::free (content_);
+    if (pool && block_size <= large_content_reuse_bytes_per_thread) {
+        zlink::msg_t::content_t *&head = pool->heads[large_content_size_class (block_size)];
+        if (head && head->size != content_->size)
+            pool->clear (head);
+
+        if (block_size <= large_content_reuse_bytes_per_thread - pool->bytes) {
+            content_->hint = head;
+            head = content_;
+            pool->bytes += block_size;
+            return;
+        }
     }
+    std::free (content_);
 }
 
 const uintptr_t slice_lmsg_flag = static_cast<uintptr_t> (1);
@@ -167,6 +208,12 @@ size_t test_large_content_reuse_bytes ()
 {
     const large_content_pool_t *pool = large_content_pool ();
     return pool ? pool->bytes : 0;
+}
+
+size_t test_large_content_reuse_max_search ()
+{
+    const large_content_pool_t *pool = large_content_pool ();
+    return pool ? pool->max_search : 0;
 }
 }
 #endif
