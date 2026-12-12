@@ -16,8 +16,8 @@ import {
   actorSessionBindingRuntimeOwner,
   actorSessionBindingRuntimeOwnerIfRegistered
 } from '../streams/actor-session-binding-runtime-owner';
+import { ZLinkStreamMessageKind, messageToBytes } from '../streams/protocol';
 import { ZLinkSubmitStatus } from '../messaging/submission-result';
-import type { DefaultZLinkBoundSession } from '../streams/session-context';
 import type { ZLinkActorResponseOptions } from '../spots/spot-actor-packet-dispatch';
 import {
   decodeRemoteBoundSessionErrorPayload,
@@ -54,7 +54,6 @@ export interface ZLinkRemoteBoundSessionRelayOptions {
   readonly meshRouters: MeshRouterResolver;
   readonly actorSessionNode?: (actorId: string) => ZLinkBackendActorSessionNode | undefined;
   readonly destroyedActorRefs: ReadonlyMap<string, ActorRef>;
-  readonly boundSessionFactory: (actorId: string) => DefaultZLinkBoundSession;
   readonly updateRemoteActorPacketTarget: (actorId: string, value: unknown) => Promise<void>;
   readonly actorPacketTargetForState: (actorId: string) => ZLinkRemoteActorPacketTarget | undefined;
   readonly reportOwnershipRefreshError?: (actorId: string, error: unknown) => void;
@@ -68,8 +67,6 @@ interface ActiveServiceWireSessionRelocation {
   terminal?: boolean;
 }
 
-type RemoteBoundSessionSend = ReturnType<typeof decodeRemoteBoundSessionSendPayload>;
-
 export class ZLinkRemoteBoundSessionRelay {
   private readonly actorOwnershipGenerations = new Map<string, bigint>();
   private readonly activeServiceWireRelocations = new Map<
@@ -81,9 +78,7 @@ export class ZLinkRemoteBoundSessionRelay {
 
   async receiveRoutedBoundSession(
     actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>,
+    frame: Buffer,
     actorRef?: ActorRef,
     actorPacketTarget?: unknown
   ): Promise<void> {
@@ -113,49 +108,24 @@ export class ZLinkRemoteBoundSessionRelay {
       this.actorOwnershipGenerations.get(actorId) !== ownershipGeneration
     )
       return;
-    const sent = await this.options
-      .streamBindingRuntime()
-      .sendLocalBoundSession(actorId, message, packetName, metadata);
-    if (sent) {
-      return;
-    }
-    if (
-      ownershipGeneration !== undefined &&
-      this.actorOwnershipGenerations.get(actorId) !== ownershipGeneration
-    )
-      return;
-    if (this.options.actorManager()?.getState(actorId)?.remoteBoundSessionTarget === undefined) {
-      return;
-    }
-    const call = this.options.boundSessionFactory(actorId).send(message);
-    if (packetName !== undefined) {
-      call.packetName(packetName);
-    }
-    for (const [key, value] of metadata) {
-      call.metadata(key, value);
-    }
-    await call.submit();
+    await this.options.streamBindingRuntime().sendLocalBoundSessionFrame(actorId, frame);
   }
 
   async receiveRoutedBoundSessionResponse(
-    actorId: string,
-    packetName: string,
-    requestSeq: bigint,
-    message: unknown,
-    replyOptions: ZLinkActorResponseOptions,
-    actorPacketTarget?: unknown
-  ): Promise<void> {
-    await this.options.updateRemoteActorPacketTarget(actorId, actorPacketTarget);
-    await this.options
+    response: ReturnType<typeof decodeRemoteBoundSessionResponsePayload>
+  ): Promise<boolean> {
+    return await this.receiveBoundSessionFrame(response);
+  }
+
+  private async receiveBoundSessionFrame(input: {
+    readonly actorId: string;
+    readonly frame: Buffer;
+    readonly actorPacketTarget?: unknown;
+  }): Promise<boolean> {
+    await this.options.updateRemoteActorPacketTarget(input.actorId, input.actorPacketTarget);
+    return await this.options
       .streamBindingRuntime()
-      .sendLocalBoundSessionResponse(
-        actorId,
-        packetName,
-        requestSeq,
-        message,
-        replyOptions.metadata,
-        replyOptions.compressPayload
-      );
+      .sendLocalBoundSessionFrame(input.actorId, input.frame);
   }
 
   async receiveRoutedBoundSessionError(
@@ -173,50 +143,13 @@ export class ZLinkRemoteBoundSessionRelay {
   }
 
   async receiveRemoteBoundSessionSend(payload: unknown): Promise<{ readonly ok: boolean }> {
-    const send = decodeRemoteBoundSessionSendPayload(payload);
-    await this.options.updateRemoteActorPacketTarget(send.actorId, send.actorPacketTarget);
-    return { ok: await this.deliverRemoteBoundSessionSend(send) };
-  }
-
-  private async deliverRemoteBoundSessionSend(send: RemoteBoundSessionSend): Promise<boolean> {
-    const metadata = new Map(Object.entries(send.metadata ?? {}));
-    if (
-      await this.options
-        .streamBindingRuntime()
-        .sendLocalBoundSession(send.actorId, send.message, send.boundPacketName, metadata)
-    ) {
-      return true;
-    }
-    if (
-      this.options.actorManager()?.getState(send.actorId)?.remoteBoundSessionTarget === undefined
-    ) {
-      return false;
-    }
-    const call = this.options.boundSessionFactory(send.actorId).send(send.message);
-    if (send.boundPacketName !== undefined) {
-      call.packetName(send.boundPacketName);
-    }
-    for (const [key, value] of metadata) {
-      call.metadata(key, value);
-    }
-    await call.submit();
-    return true;
+    return { ok: await this.receiveBoundSessionFrame(decodeRemoteBoundSessionSendPayload(payload)) };
   }
 
   async receiveRemoteBoundSessionResponse(payload: unknown): Promise<{ readonly ok: boolean }> {
-    const response = decodeRemoteBoundSessionResponsePayload(payload);
-    await this.options.updateRemoteActorPacketTarget(response.actorId, response.actorPacketTarget);
-    const sent = await this.options
-      .streamBindingRuntime()
-      .sendLocalBoundSessionResponse(
-        response.actorId,
-        response.boundPacketName,
-        response.requestSeq,
-        response.message,
-        new Map(Object.entries(response.metadata ?? {})),
-        response.compressPayload
-      );
-    return { ok: sent };
+    return {
+      ok: await this.receiveBoundSessionFrame(decodeRemoteBoundSessionResponsePayload(payload))
+    };
   }
 
   async receiveRemoteBoundSessionError(payload: unknown): Promise<{ readonly ok: boolean }> {
@@ -587,21 +520,28 @@ export class ZLinkRemoteBoundSessionRelay {
     message: unknown,
     replyOptions: ZLinkActorResponseOptions
   ): Promise<void> {
-    const actorPacketTarget = encodeRemoteActorPacketTarget(
-      this.options.actorPacketTargetForState(actorId)
+    const frame = this.options.streamBindingRuntime().createJsonFrameMessage(
+      ZLinkStreamMessageKind.Response,
+      packetName,
+      replyOptions.metadata,
+      replyOptions.compressPayload,
+      requestSeq,
+      message
     );
-    await this.sendRemoteBoundSessionControl(
-      target,
-      encodeRemoteBoundSessionResponsePayload({
-        actorId,
-        boundPacketName: packetName,
-        requestSeq,
-        message,
-        metadata: replyOptions.metadata,
-        compressPayload: replyOptions.compressPayload,
-        actorPacketTarget
-      })
-    );
+    try {
+      await this.sendRemoteBoundSessionControl(
+        target,
+        encodeRemoteBoundSessionResponsePayload({
+          actorId,
+          frame: messageToBytes(frame),
+          actorPacketTarget: encodeRemoteActorPacketTarget(
+            this.options.actorPacketTargetForState(actorId)
+          )
+        })
+      );
+    } finally {
+      frame.close();
+    }
   }
 
   private async sendRemoteBoundSessionError(

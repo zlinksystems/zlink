@@ -26,7 +26,6 @@ const channelProtocol = require('../../packages/framework/dist/runtime/channels/
 const connector = require('../../packages/stream-connector/dist');
 const json = connector;
 const msgpack = require('../../packages/framework-codec-msgpack/dist/server/framework.cjs');
-const protobuf = require('../../packages/framework-codec-protobuf/dist/server/framework.cjs');
 const flowContext = require('../../packages/framework/dist/runtime/diagnostics/flow-context');
 const { ZLinkSpotActivationRegistry } = require(
   '../../packages/framework/dist/runtime/spots/spot-activation-registry'
@@ -2108,8 +2107,7 @@ test('ZLinkSpotManager preserves binary serializer content type through onCreate
 
 test('ZLinkSpotManager create request uses binary codec extensions without raw request code', async () => {
   const cases = [
-    ['messagepack', msgpack.createMessagePackSerializer()],
-    ['protobuf', protobuf.createProtobufMessageSerializer()]
+    ['messagepack', msgpack.createMessagePackSerializer()]
   ];
 
   for (const [name, serializer] of cases) {

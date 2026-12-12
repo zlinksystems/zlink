@@ -36,7 +36,8 @@ need them.
     | Optional target | When to add |
     |---|---|
     | `zlink::framework_locations_redis` | Using a Redis location store |
-    | `zlink::framework_codec_protobuf` · `zlink::framework_codec_messagepack` | In place of the default JSON codec |
+    | `zlink::framework_codec_messagepack` | Using the MessagePack serializer |
+    | `zlink::framework_codec_protobuf` | Using Protobuf payloads with the Stream Connector. Server Framework includes Protobuf |
     | `zlink::stream_connector_throwing` | Receiving errors as exceptions |
     | `zlink::stream_e2e_client` | Writing e2e and performance scenario clients |
 
@@ -50,7 +51,7 @@ need them.
     | `openssl` | Stream Connector TLS | `-DZLINK_STREAM_CONNECTOR_WITH_TLS=OFF` |
     | `nlohmann_json` | Default JSON serializer | Cannot be turned off |
     | `opentelemetry-cpp` | Observation | Cannot be turned off |
-    | `protobuf` | Protobuf codec | Only when that target is linked |
+    | `protobuf` | Built-in C++ Framework Protobuf codec | Cannot be turned off |
     | `redis-plus-plus` · `libuv` | Redis location store | Only when that target is linked |
 
     Both compression options default to `ON`, and while they are on the build runs
@@ -100,7 +101,7 @@ need them.
     |---|---|
     | `Zlink.Framework.Locations.Redis` | Using a Redis location store |
     | `Zlink.Framework.Locations.Postgresql` | Using a PostgreSQL location store |
-    | `Zlink.Framework.Codecs.Protobuf` · `Zlink.Framework.Codecs.MessagePack` | In place of the default JSON codec |
+    | `Zlink.Framework.Codecs.MessagePack` | In place of the default JSON codec |
 
     A host that is not ASP.NET Core installs `Zlink.Framework` and starts the host in code. The
     runtime requires .NET 8 or later, and the path to a first run is covered by the
@@ -125,7 +126,7 @@ need them.
     | Optional artifact | When to add |
     |---|---|
     | `zlink-framework-locations-redis` | Using a Redis location store |
-    | `zlink-framework-codec-protobuf` · `zlink-framework-codec-msgpack` | In place of the default JSON codec |
+    | `zlink-framework-codec-msgpack` | To use MessagePack payloads on the server |
     | `zlink-stream-connector` | When the server is also a STREAM client |
     | `zlink-framework-testkit` | Starting the runtime inside tests |
 
@@ -158,7 +159,7 @@ need them.
     | Optional artifact | When to add |
     |---|---|
     | `zlink-framework-locations-redis` | Using a Redis location store |
-    | `zlink-framework-codec-protobuf` · `zlink-framework-codec-msgpack` | In place of the default JSON codec |
+    | `zlink-framework-codec-msgpack` | To use MessagePack payloads on the server |
     | `zlink-framework-testkit` | Starting the runtime inside tests |
     | `zlink-http-client-kotlin` | Calling the HTTP client from coroutines |
 
@@ -184,7 +185,7 @@ need them.
     | Optional package | When to add |
     |---|---|
     | `@zlink-systems/framework-locations-redis` | Using a Redis location store |
-    | `@zlink-systems/framework-codec-protobuf` · `@zlink-systems/framework-codec-msgpack` | In place of the default JSON codec |
+    | `@zlink-systems/framework-codec-msgpack` | In place of the default JSON codec |
     | `@zlink-systems/stream-connector` | When the server is also a STREAM client |
 
     A server that does not use NestJS, Express for instance, installs

@@ -39,6 +39,16 @@ const EMPTY_STREAM_METADATA: ReadonlyMap<string, string> = new Map();
 
 export { ZlinkStreamCodec as ZLinkStreamCodec } from '@zlink-systems/stream-wire';
 
+export function streamFrameWithActorSlot(frame: Uint8Array, actorSlot: number): Buffer {
+  const decoded = decodeStreamWireFrame(frame);
+  const header = decodeStreamWireHeader(decoded.header);
+  const encoded = encodeStreamWireFrame(
+    encodeStreamWireHeader({ ...header, actorSlot }),
+    decoded.payload
+  );
+  return Buffer.from(encoded.buffer, encoded.byteOffset, encoded.byteLength);
+}
+
 export function streamCodecContentType(codec: ZLinkStreamCodec): string {
   return wireCodecContentType(codec);
 }

@@ -43,6 +43,8 @@ class PlayerActor implements ZLinkActor {
   packetName: 'DeliverPlayerJoinedMsg'
 })
 class PlayerJoinedNotificationHandler {
+  static readonly messageType = () => DeliverPlayerJoinedMsg;
+
   async handle(
     _spot: BingoRoomSpot,
     actor: PlayerActor,
@@ -59,6 +61,8 @@ class PlayerJoinedNotificationHandler {
   packetName: 'DeliverBingoGameStartedMsg'
 })
 class BingoGameStartedNotificationHandler {
+  static readonly messageType = () => DeliverBingoGameStartedMsg;
+
   async handle(
     _spot: BingoRoomSpot,
     actor: PlayerActor,
@@ -75,6 +79,8 @@ class BingoGameStartedNotificationHandler {
   packetName: 'DeliverBingoNumberDrawnMsg'
 })
 class BingoNumberDrawnNotificationHandler {
+  static readonly messageType = () => DeliverBingoNumberDrawnMsg;
+
   async handle(
     _spot: BingoRoomSpot,
     actor: PlayerActor,
@@ -91,6 +97,8 @@ class BingoNumberDrawnNotificationHandler {
   packetName: 'DeliverBingoGameEndedMsg'
 })
 class BingoGameEndedNotificationHandler {
+  static readonly messageType = () => DeliverBingoGameEndedMsg;
+
   async handle(
     _spot: BingoRoomSpot,
     actor: PlayerActor,
@@ -107,6 +115,8 @@ class BingoGameEndedNotificationHandler {
   packetName: 'DeliverBingoRewardAnnouncedMsg'
 })
 class BingoRewardAnnouncedNotificationHandler {
+  static readonly messageType = () => DeliverBingoRewardAnnouncedMsg;
+
   async handle(
     _spot: BingoRoomSpot,
     actor: PlayerActor,

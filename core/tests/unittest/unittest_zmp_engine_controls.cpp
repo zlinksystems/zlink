@@ -70,6 +70,13 @@ zlink::pipe_t *application_pipe (contract_zmp_engine_t &engine_, bool ready_)
     const uint64_t generation = engine_.session->transport_pair_generation ();
     TEST_ASSERT_TRUE (pair != 0);
     TEST_ASSERT_TRUE (generation != 0);
+    //  The pair bind and READY are applied by the socket command executor, not
+    //  inside the call that queued them; observe the applied state before
+    //  judging it (the bind may land later than the call on any platform).
+    engine_.wait_applied ([&] {
+        return engine_.core->test_pair_pipe (pair, generation, false) != NULL
+               && (!ready_ || engine_.core->test_pair_is_ready (pair, generation));
+    });
     TEST_ASSERT_EQUAL_INT (ready_, engine_.core->test_pair_is_ready (pair, generation));
     zlink::pipe_t *pipe = engine_.core->test_pair_pipe (pair, generation, false);
     TEST_ASSERT_NOT_NULL (pipe);
@@ -336,7 +343,7 @@ void test_pending_error_closes_when_output_is_aborted ()
         const zlink::i_asio_transport::completion_handler_t completion =
           application.state->writes.front ().first;
         application.state->writes.pop_front ();
-        boost::asio::post (application.io.get_io_context (),
+        boost::asio::post (application.io->get_io_context (),
                            [completion] { completion (boost::asio::error::operation_aborted, 0); });
         application.pump ();
         TEST_ASSERT_FALSE (application.state->opened);
@@ -395,6 +402,7 @@ void test_raw_wire_peer_weight_waits_for_exact_pair_readiness ()
           std::vector<unsigned char> (valid, valid + sizeof (valid))));
         zlink::pipe_t *pipe = application_pipe (application, false);
         uint32_t cached_weight = 0;
+        application.wait_applied ([&] { return pipe->peer_weight (&cached_weight); });
         TEST_ASSERT_TRUE (pipe->peer_weight (&cached_weight));
         TEST_ASSERT_EQUAL_UINT32 (41, cached_weight);
         zlink::router_t *owner = static_cast<zlink::router_t *> (application.core);
@@ -405,11 +413,17 @@ void test_raw_wire_peer_weight_waits_for_exact_pair_readiness ()
         completion.handshake (test_zmp_wire::socket_router, "raw-weight-gated-router", 2, 1);
         assert_ready_reply (completion);
         application.pump ();
+        application.wait_applied ([&] {
+            return application.core->test_pair_is_ready (
+                     application.session->transport_pair_id (),
+                     application.session->transport_pair_generation ())
+                   && owner->test_peer_weight (pipe) == 41;
+        });
         TEST_ASSERT_EQUAL_PTR (pipe, application_pipe (application, true));
         TEST_ASSERT_EQUAL_UINT32 (41, owner->test_peer_weight (pipe));
         //  Applying the cached value at readiness is the actual change
         //  (ROUTER §5 rule 3, D-137): exactly one event, then nothing more.
-        TEST_ASSERT_TRUE (monitor.next (&record));
+        TEST_ASSERT_TRUE (application.wait_applied ([&] { return monitor.next (&record); }));
         TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_PEER_WEIGHT_CHANGED, record.event);
         TEST_ASSERT_EQUAL_UINT64 (41, record.values[0]);
         TEST_ASSERT_FALSE (monitor.next (&record));

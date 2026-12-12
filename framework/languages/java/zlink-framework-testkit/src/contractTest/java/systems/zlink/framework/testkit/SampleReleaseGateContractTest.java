@@ -3268,14 +3268,17 @@ final class SampleReleaseGateContractTest {
                 apiHostSource.contains("@SpringBootApplication")
                         && apiHostSource.contains("SampleApplication.start")
                         && apiHostSource.contains("ZLinkFrameworkConfigurer")
+                        && !apiHostSource.contains("ZLinkProtobufCodec")
                         && !apiHostSource.contains("ZLinkFramework.start")
                         && playHostSource.contains("@SpringBootApplication")
                         && playHostSource.contains("SampleApplication.start")
                         && playHostSource.contains("ZLinkFrameworkConfigurer")
+                        && !playHostSource.contains("ZLinkProtobufCodec")
                         && !playHostSource.contains("ZLinkFramework.start")
                         && sessionHostSource.contains("@SpringBootApplication")
                         && sessionHostSource.contains("SampleApplication.start")
                         && sessionHostSource.contains("ZLinkFrameworkConfigurer")
+                        && !sessionHostSource.contains("ZLinkProtobufCodec")
                         && !sessionHostSource.contains("ZLinkFramework.start"),
                 "Bingo server roles must run ZLink through Spring Boot lifecycle beans");
         assertFalse(
@@ -3622,14 +3625,17 @@ final class SampleReleaseGateContractTest {
                 apiHostSource.contains("@SpringBootApplication")
                         && apiHostSource.contains("SpringApplicationBuilder")
                         && apiHostSource.contains("ZLinkFrameworkConfigurer")
+                        && !apiHostSource.contains("ZLinkProtobufCodec")
                         && !apiHostSource.contains("ZLinkFramework.start")
                         && playHostSource.contains("@SpringBootApplication")
                         && playHostSource.contains("SpringApplicationBuilder")
                         && playHostSource.contains("ZLinkFrameworkConfigurer")
+                        && !playHostSource.contains("ZLinkProtobufCodec")
                         && !playHostSource.contains("ZLinkFramework.start")
                         && sessionHostSource.contains("@SpringBootApplication")
                         && sessionHostSource.contains("SpringApplicationBuilder")
                         && sessionHostSource.contains("ZLinkFrameworkConfigurer")
+                        && !sessionHostSource.contains("ZLinkProtobufCodec")
                         && !sessionHostSource.contains("ZLinkFramework.start"),
                 "Kotlin Bingo server roles must run ZLink through Spring Boot lifecycle beans");
         assertFalse(
