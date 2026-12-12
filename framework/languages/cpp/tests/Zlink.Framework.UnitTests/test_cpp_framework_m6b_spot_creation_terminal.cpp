@@ -355,7 +355,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             }
             return task_t<host::instance_spot_activation_result_t> (
               result_t<host::instance_spot_activation_result_t>::success (
-                {0, 0,
+                {wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
                  protocol::application_payload_t{"quest.reply", "application/json", {'{', '}'}},
                  std::move (accepted_turn_terminal)}));
         }});
