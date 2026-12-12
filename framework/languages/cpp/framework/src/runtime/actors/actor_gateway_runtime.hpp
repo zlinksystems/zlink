@@ -484,7 +484,8 @@ class actor_gateway_runtime_t
       const zlink::routing_id_t *direct_source_node_rid,
       const zlink::routing_id_t &session_rid,
       std::uint64_t binding_generation,
-      std::uint64_t session_sequence);
+      std::uint64_t session_sequence,
+      const runtime::protocol::actor_route_fence_t *target = nullptr);
     result_t<void> retire_bound_session_route (const actor_ref_t &actor_ref,
                                                const zlink::routing_id_t &session_owner_node,
                                                const zlink::routing_id_t &session_rid,
