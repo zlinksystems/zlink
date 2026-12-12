@@ -1080,41 +1080,6 @@ application_payload_t decode_application_payload (std::span<const std::uint8_t> 
       });
 }
 
-namespace
-{
-template <typename CreatePart,
-          typename Allocator =
-            std::allocator<std::invoke_result_t<CreatePart, std::span<const std::uint8_t>>>>
-auto decode_application_parts_with (std::span<const std::uint8_t> bytes,
-                                    bool capture_flow,
-                                    CreatePart create_part,
-                                    Allocator allocator = {})
-{
-    return decode_application_payload_bytes (
-      bytes, capture_flow,
-      [create_part, allocator] (auto packet_name, auto content_type, auto body, auto, auto) {
-          if (!framework_multipart_profile (packet_name, content_type))
-              throw service_wire_error_t ("framework application payload profile is unsupported");
-          return decode_application_parts_bytes (body, create_part, allocator);
-      });
-}
-} // namespace
-
-std::vector<std::span<const std::byte>>
-decode_application_part_views (std::span<const std::uint8_t> bytes, bool capture_flow)
-{
-    return decode_application_parts_with (bytes, capture_flow,
-                                          [] (auto part) { return std::as_bytes (part); });
-}
-
-std::pmr::vector<std::span<const std::byte>> decode_application_part_views (
-  std::span<const std::uint8_t> bytes, bool capture_flow, std::pmr::memory_resource *storage)
-{
-    return decode_application_parts_with (
-      bytes, capture_flow, [] (auto part) { return std::as_bytes (part); },
-      std::pmr::polymorphic_allocator<std::span<const std::byte>> (storage));
-}
-
 std::pmr::vector<std::span<const std::byte>> decode_service_multipart_views (
   std::span<const std::uint8_t> bytes, std::pmr::memory_resource *resource)
 {
