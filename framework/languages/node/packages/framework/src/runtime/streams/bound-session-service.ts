@@ -170,15 +170,11 @@ export class ZLinkBoundSessionService {
       metadata,
       message
     );
-    return this.routes
-      .submitCurrent(actorId, route.bindingToken, (current) => {
-        throwIfAborted(signal);
-        const { stream } = current.context;
-        const submit = (payload: typeof frame) =>
-          stream.submitUnreliableFrame(payload, channel, current);
-        return (stream.captureBoundActorSubmission?.(actorId, submit) ?? submit)(frame);
-      })
-      .then((result) => result ?? { status: ZLinkSubmitStatus.RouteNotConnected });
+    return this.submitCurrentBoundSession(actorId, route, signal, (current) => {
+      const { stream } = current.context;
+      const submit = (payload: typeof frame) => stream.submitUnreliableFrame(payload, channel, current);
+      return (stream.captureBoundActorSubmission?.(actorId, submit) ?? submit)(frame);
+    });
   }
 
   private async submitLocalReliableBoundSession(
@@ -201,15 +197,25 @@ export class ZLinkBoundSessionService {
       this.actorSlot(route)
     );
     try {
-      return (
-        (await this.routes.submitCurrent(actorId, route.bindingToken, (current) => {
-          throwIfAborted(signal);
-          return captureBoundSessionSubmission(current.context, actorId)(frame);
-        })) ?? { status: ZLinkSubmitStatus.RouteNotConnected }
+      return await this.submitCurrentBoundSession(actorId, route, signal, (current) =>
+        captureBoundSessionSubmission(current.context, actorId)(frame)
       );
     } finally {
       frame.close();
     }
+  }
+
+  private async submitCurrentBoundSession(
+    actorId: string,
+    route: ZLinkStreamActorSessionRoute,
+    signal: AbortSignal | undefined,
+    submit: (route: ZLinkStreamActorSessionRoute) => Promise<ZLinkSubmitResult>
+  ): Promise<ZLinkSubmitResult> {
+    const result = await this.routes.submitCurrent(actorId, route.bindingToken, (current) => {
+      throwIfAborted(signal);
+      return submit(current);
+    });
+    return result ?? { status: ZLinkSubmitStatus.RouteNotConnected };
   }
 
   async submitRemoteUnreliableInTurn(

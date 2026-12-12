@@ -291,7 +291,7 @@ test('unbound native fallback does not attempt a native bound-session send', asy
   const session = new ZLinkNativeFallbackBoundSession({
     runtime: {
       async submitLocalBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
+        return undefined;
       },
       async sendNativeBoundSession() {
         nativeSubmits += 1;

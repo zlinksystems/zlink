@@ -395,6 +395,38 @@ test('a reliable STREAM submit that reaches Core does not fall back after NotFou
   assert.equal(nativeSubmit.mock.callCount(), 0);
 });
 
+test('same-node native binding without a Session delivery reports Unavailable', async t => {
+  const descriptor = serviceNodeDescriptor(actor.nodeRid, { lifecycleGeneration: 2n });
+  const { runtime } = rawMeshFixture({ descriptor });
+  const stateful = new ServiceStatefulRuntime(runtime, actor.nodeRid, 2n);
+  t.after(() => { stateful.close(); runtime.close(); });
+  const spot = stateful.entrySpot().ref;
+  const local = stateful.restoreActorAuthority(
+    actor.actorId, 'Actor', actor.generation, 3n, spot.spotId, spot.generation, 1n
+  );
+  stateful.restoreActorSessionBinding(local.ref, actor.nodeRid, 'unpublished', expectedBindingGeneration);
+  const mesh = new ZLinkNodeRawMeshBackend(
+    'mesh', actor.nodeRid, {}, undefined, undefined, undefined, undefined, { stateful }
+  );
+  const node = meshActorSessionNodeAdapter(mesh);
+  const nativeSubmit = t.mock.method(node, 'sendActorBoundSession');
+  const bound = new ZLinkNativeFallbackBoundSession({
+    runtime: new framework.ZLinkStreamBindingRuntime(),
+    targetProvider: () => ({
+      actorRef: { ...actor, objectGeneration: actor.generation, bindingGeneration: expectedBindingGeneration },
+      remoteTarget: { sessionNodeRid: actor.nodeRid, targetNodeRid: actor.nodeRid }
+    }),
+    nativeActorNodeProvider: () => node,
+    localActorProvider: () => true,
+    actorId: actor.actorId
+  });
+  const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+  const send = () => bound.send({}).packetName('Push');
+  await assert.rejects(send().submit(), { kind: ZLinkFrameworkErrorKind.Unavailable });
+  await assert.rejects(send().unreliable(0).submit(), { kind: ZLinkFrameworkErrorKind.Unavailable });
+  assert.equal(nativeSubmit.mock.callCount(), 1);
+});
+
 async function boundReceiver(t, socket, session = receiver(t), sessionRid = 'session') {
   t.mock.method(session.runtime, 'requestService', async (_target, [request]) => {
     const bind = statefulWire.decodeStatefulHeader(request);

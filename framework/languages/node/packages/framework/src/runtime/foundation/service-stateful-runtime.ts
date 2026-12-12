@@ -362,7 +362,7 @@ export interface ServiceSessionDelivery {
     sessionRid: string,
     payload: Uint8Array,
     unreliableChannel?: number
-  ) => Promise<number>;
+  ) => Promise<number | undefined>;
   readonly close?: () => Promise<void>;
   /** Enqueues the replacement lifecycle callback on the owning STREAM session. */
   readonly onBindingReplaced?: (
@@ -4749,10 +4749,11 @@ export class ServiceStatefulRuntime {
     let result: number;
     let failure: unknown;
     try {
-      result = await this.enqueueSessionDelivery(delivery, () => {
+      const submitted = await this.enqueueSessionDelivery(delivery, () => {
         job?.releaseBeforeHandler();
         return delivery.deliver(sessionRid, payload, channel);
       });
+      result = submitted ?? SubmitResult.NotConnected;
     } catch (error) {
       failure = error;
       if (isZLinkBackendResultError(error) && error.operation === 'submit') {

@@ -2593,9 +2593,9 @@ class RawStreamSessionService implements StreamSessionService {
     actorId: string,
     payload: Uint8Array,
     unreliableChannel?: number
-  ): Promise<SubmitResultValue> {
+  ): Promise<SubmitResultValue | undefined> {
     const target = this.sessionTargets.get(sessionRid);
-    if (target === undefined) return SubmitResult.NotConnected;
+    if (target === undefined) return undefined;
     const parts = decodeMultipartParts(payload, borrowMultipartPart);
     if (parts.length !== 1)
       throw new ServiceWireProtocolError('A bound Session push requires one STREAM frame.');
@@ -2623,11 +2623,11 @@ class RawStreamSessionService implements StreamSessionService {
             return SubmitResult.Terminated;
           case undefined:
           case ZLinkSubmitStatus.RouteNotConnected:
-            return SubmitResult.NotConnected;
+            return undefined;
         }
       }
       const actorSlot = await ingress?.actorSlot(actorId, target);
-      if (actorSlot === undefined) return SubmitResult.NotConnected;
+      if (actorSlot === undefined) return undefined;
       const operation = this.stream.send(target as unknown as BindingRoutingId);
       await operation.message(streamFrameWithActorSlot(frame, actorSlot)).submit().admitted;
       return SubmitResult.Ok;
