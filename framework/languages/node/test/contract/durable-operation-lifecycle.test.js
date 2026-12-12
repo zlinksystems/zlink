@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { ServiceWireProtocolError: WireProtocolError } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
@@ -119,7 +120,7 @@ function fixture(request, disconnectOnFailure = true) {
       return [wire.encodeStatefulReply(
         attempt.record.correlation,
         RequestResult.Rejected,
-        15,
+        code.requestRejected,
         tail
       )];
     },

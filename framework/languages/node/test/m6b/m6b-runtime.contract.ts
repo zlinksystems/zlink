@@ -1616,10 +1616,10 @@ test('stateful replies preserve operation-specific tails', async () => {
 test('stateful reply decoder rejects a non-canonical terminal and failure pair', async () => {
   const malformedPairs = [
     [RequestResult.NotFound, 0],
-    [RequestResult.TimedOut, 21],
-    [RequestResult.NotConnected, 21],
-    [RequestResult.Conflict, 14],
-    [RequestResult.InternalError, 14]
+    [RequestResult.TimedOut, code.actorLocationStale],
+    [RequestResult.NotConnected, code.actorLocationStale],
+    [RequestResult.Conflict, code.requestTargetNotFound],
+    [RequestResult.InternalError, code.requestTargetNotFound]
   ] as const;
   for (const [terminalResult, failureCode] of malformedPairs) {
     const malformed = encodeStatefulReply(19n, terminalResult, failureCode);

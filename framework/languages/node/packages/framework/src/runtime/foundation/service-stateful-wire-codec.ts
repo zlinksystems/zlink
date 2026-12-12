@@ -1850,7 +1850,17 @@ export function decodeStatefulReply(
   };
 }
 
-const createResults = ['existing', 'created', 'rejected'] as const;
+const { UserSpotCreateResult } = zlink.framework.service.v1;
+const userSpotCreateResultToWire = {
+  existing: UserSpotCreateResult.USER_SPOT_CREATE_RESULT_EXISTING,
+  created: UserSpotCreateResult.USER_SPOT_CREATE_RESULT_CREATED,
+  rejected: UserSpotCreateResult.USER_SPOT_CREATE_RESULT_REJECTED
+} as const;
+type UserSpotCreateResultName = keyof typeof userSpotCreateResultToWire;
+const userSpotCreateResultFromWire = new Map<number, UserSpotCreateResultName>(
+  (Object.keys(userSpotCreateResultToWire) as UserSpotCreateResultName[])
+    .map((name) => [userSpotCreateResultToWire[name], name])
+);
 
 function decodeReplyTail(body: ServiceWireValue, targetNodeRid: string): ServiceStatefulReplyTail | undefined {
   const selectedCase = body.selectedCase as string;
@@ -1895,7 +1905,7 @@ function decodeReplyTail(body: ServiceWireValue, targetNodeRid: string): Service
     case 'case_5':
       return {
         kind: 'userSpotCreate',
-        createResult: createResults[(tail.createResult as number) - 2]!,
+        createResult: userSpotCreateResultFromWire.get(tail.createResult as number)!,
         spotId: tail.spotId as string,
         objectGeneration: tail.spotObjectGeneration as bigint
       };
@@ -1976,7 +1986,7 @@ function encodeReplyTail(tail: ServiceStatefulReplyTail | undefined): ServiceWir
       return { case_4: { rejectionMessage: tail.rejectionMessage } };
     case 'userSpotCreate':
       return { case_5: {
-        createResult: createResults.indexOf(tail.createResult) + 2,
+        createResult: userSpotCreateResultToWire[tail.createResult],
         spotId: tail.spotId,
         spotObjectGeneration: tail.objectGeneration
       } };

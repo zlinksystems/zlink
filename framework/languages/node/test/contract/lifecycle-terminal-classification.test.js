@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 const {
   ZLinkFrameworkErrorKind
@@ -48,15 +49,15 @@ test('coarse lifecycle terminals classify by ownership (finding 3)', () => {
 test('fine failure codes refine the coarse terminal (finding 1)', () => {
   //  failureErrno is authoritative when present; the terminal is ignored.
   const cases = [
-    [18, ZLinkFrameworkErrorKind.Unavailable],       // workerQueueFull (remote queue)
-    [19, ZLinkFrameworkErrorKind.DeadlineExceeded],  // workerTimedOut
-    [20, ZLinkFrameworkErrorKind.InternalFailure],   // workerFailed
-    [33, ZLinkFrameworkErrorKind.InvalidOperation],  // spotGenerationStale
-    [34, ZLinkFrameworkErrorKind.Unavailable],       // spotMoving
-    [35, ZLinkFrameworkErrorKind.DataLost],          // relocationDataLost
-    [3, ZLinkFrameworkErrorKind.AlreadyExists],      // actorAlreadyExists
-    [4, ZLinkFrameworkErrorKind.TypeMismatch],       // actorTypeMismatch
-    [8, ZLinkFrameworkErrorKind.InvalidOperation]    // actorSessionNotBound
+    [code.workerQueueFull, ZLinkFrameworkErrorKind.Unavailable],       // workerQueueFull (remote queue)
+    [code.workerTimedOut, ZLinkFrameworkErrorKind.DeadlineExceeded],  // workerTimedOut
+    [code.workerFailed, ZLinkFrameworkErrorKind.InternalFailure],   // workerFailed
+    [code.spotGenerationStale, ZLinkFrameworkErrorKind.InvalidOperation],  // spotGenerationStale
+    [code.spotMoving, ZLinkFrameworkErrorKind.Unavailable],       // spotMoving
+    [code.relocationDataLost, ZLinkFrameworkErrorKind.DataLost],          // relocationDataLost
+    [code.actorAlreadyExists, ZLinkFrameworkErrorKind.AlreadyExists],      // actorAlreadyExists
+    [code.actorTypeMismatch, ZLinkFrameworkErrorKind.TypeMismatch],       // actorTypeMismatch
+    [code.actorSessionNotBound, ZLinkFrameworkErrorKind.InvalidOperation]    // actorSessionNotBound
   ];
   for (const [errno, expected] of cases) {
     const error = wireReplyFailureException(105, errno, 'lifecycle failure');
@@ -78,7 +79,7 @@ test('remote Actor create classifies by ownership, not InternalFailure (round-10
     //  No node able to host placement is Unavailable.
     [RequestResult.Backpressured, 0, ZLinkFrameworkErrorKind.Unavailable],
     //  A protocol-level fine code refines the terminal.
-    [RequestResult.Conflict, 16, ZLinkFrameworkErrorKind.ProtocolError]
+    [RequestResult.Conflict, code.requestProtocolError, ZLinkFrameworkErrorKind.ProtocolError]
   ];
   for (const [terminal, errno, expected] of cases) {
     const error = wireReplyFailureException(terminal, errno, 'remote create failure');
@@ -96,11 +97,11 @@ test('Actor destroy classifies the completion pair, not NotFound (round-10 findi
   //  ActorRouteNotFound; only genuine route/target-not-found causes stay
   //  NotFound.
   const cases = [
-    [105, 18, ZLinkFrameworkErrorKind.Unavailable],       // workerQueueFull
-    [105, 19, ZLinkFrameworkErrorKind.DeadlineExceeded],  // workerTimedOut
+    [105, code.workerQueueFull, ZLinkFrameworkErrorKind.Unavailable],       // workerQueueFull
+    [105, code.workerTimedOut, ZLinkFrameworkErrorKind.DeadlineExceeded],  // workerTimedOut
     [RequestResult.Terminated, 0, ZLinkFrameworkErrorKind.ShuttingDown],
-    [105, 9, ZLinkFrameworkErrorKind.NotFound],           // routeHandlerNotFound
-    [105, 14, ZLinkFrameworkErrorKind.NotFound],          // requestTargetNotFound
+    [105, code.handlerNotFound, ZLinkFrameworkErrorKind.NotFound],           // routeHandlerNotFound
+    [105, code.requestTargetNotFound, ZLinkFrameworkErrorKind.NotFound],          // requestTargetNotFound
     [RequestResult.NotFound, 0, ZLinkFrameworkErrorKind.NotFound]
   ];
   for (const [terminal, errno, expected] of cases) {

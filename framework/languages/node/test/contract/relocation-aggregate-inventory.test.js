@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { readRelocationStream } = require('./helpers/relocation-stream');
 const { goldenPath, schemaPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
@@ -328,7 +329,7 @@ for (const damaged of [false, true]) {
     const result = receiver.handlePrepareControl('mesh', 'attempt', prepare, 'source');
     if (damaged) {
       await assert.rejects(result, (error) => {
-        assert.equal(relocationFailedFailureCode(error), 35);
+        assert.equal(relocationFailedFailureCode(error), code.relocationDataLost);
         return /inventory participant checksum/.test(error.message);
       });
       assert.deepEqual(events, []);

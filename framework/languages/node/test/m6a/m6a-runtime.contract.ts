@@ -2418,10 +2418,10 @@ test('a channel request validates NotFound wire pairs after handling local no-me
   const empty = meshRequestFailure('game', 102, 0);
   assert.equal(empty.kind, ZLinkFrameworkErrorKind.NotFound);
 
-  const namedMissing = meshRequestFailure('game', 102, 14);
+  const namedMissing = meshRequestFailure('game', 102, code.requestTargetNotFound);
   assert.equal(namedMissing.kind, ZLinkFrameworkErrorKind.NotFound);
 
-  const invalid = meshRequestFailure('game', 102, 18);
+  const invalid = meshRequestFailure('game', 102, code.workerQueueFull);
   assert.equal(invalid.kind, ZLinkFrameworkErrorKind.ProtocolError);
 });
 
