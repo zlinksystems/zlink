@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 using detail::actor_request_dedup_prefix;
@@ -193,7 +191,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                     if (context == _state->spot_contexts_by_id.end () || !context->second._state)
                         return false;
                     if (const auto node = _state->native_node.lock ()) {
-                        auto native = std::make_shared<service::spot_t> (
+                        auto native = std::make_shared<runtime::host::spot_t> (
                           node->bind_relocation_spot (authority->target));
                         _state->native_spots_by_id.insert_or_assign (key, native);
                         context->second._state->native_spot = native;

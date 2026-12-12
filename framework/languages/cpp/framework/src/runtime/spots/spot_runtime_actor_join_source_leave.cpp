@@ -71,8 +71,6 @@
 namespace zlink::framework::detail
 {
 
-namespace service = runtime::host;
-
 using namespace spot_actor_join_detail;
 
 task_t<void>
@@ -272,7 +270,7 @@ task_t<result_t<bool>> spot_node_runtime_t::submit_remote_actor_leave_async (
         struct source_leave_projection_t
         {
             std::shared_ptr<spot_context_state_t> state;
-            std::shared_ptr<service::spot_t> native_spot;
+            std::shared_ptr<runtime::host::spot_t> native_spot;
             std::uint64_t source_spot_generation = 0;
             std::shared_ptr<lane_completion_waiter_t> source_cleanup;
         };
