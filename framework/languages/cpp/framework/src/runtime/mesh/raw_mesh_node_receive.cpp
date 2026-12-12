@@ -540,7 +540,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             return enqueue_received (std::move (mailbox_record), raw_mesh_pump_result_t::application);
         }
     }
-    catch (const protocol::service_wire_error_t &) {
+    catch (const protocol::service_wire_validation_error_t &) {
         if (protocol::unsupported_service_hello_version (service_ingress.record) && reply_source) {
             const auto source = reply_source->to_bytes ();
             const auto generation = received->route_generation ();
@@ -552,6 +552,9 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 }
             });
         }
+        return reject ();
+    }
+    catch (const protocol::service_wire_error_t &) {
         return reject ();
     }
 }
