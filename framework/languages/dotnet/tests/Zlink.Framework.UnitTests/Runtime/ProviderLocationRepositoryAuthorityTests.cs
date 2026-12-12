@@ -8872,6 +8872,56 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
+    public async Task SharedOpaqueProvider_StartupRecoveryIsolatesCorruptParticipantAuthority()
+    {
+        var fixture = await PrepareInventoryFixtureAsync(2);
+        var fence = fixture.Prepared.Fence;
+        var prefix = InventoryPrefix(AggregatePrefix(fence));
+        var inventory = new List<ZLinkStoreMutation>();
+        foreach (var name in await ScanKeysAsync(fixture.Provider, prefix))
+        {
+            var key = new ZLinkStoreKey(name);
+            var row = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(key));
+            inventory.Add(new ZLinkStoreMutation.Put(key, row.Value.Bytes, null));
+        }
+        Assert.Equal(
+            ZLinkAggregateCommitResult.Committed,
+            await fixture.Repository.CommitAggregateAsync(fence)
+        );
+        var participantKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            fixture.Request.Participants[0].Key
+        );
+        var original = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(participantKey)
+        );
+        var corruptBytes = "{"u8.ToArray();
+        inventory.Add(new ZLinkStoreMutation.Put(participantKey, corruptBytes, null));
+        var corrupt = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await fixture.Provider.WriteAsync(
+                new([new ZLinkStoreCondition.Version(participantKey, original.Value.Version)], inventory)
+            )
+        );
+        var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
+        var next = fixture.Request with
+        {
+            AggregateId = Guid.NewGuid(),
+            Participants = [],
+            Capacity = new ZLinkCapacityVector(0, 0, null),
+        };
+
+        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(await recovering.PrepareAggregateAsync(next));
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await recovering.PrepareAggregateAsync(fixture.Request)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DataLost, failure.Kind);
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(participantKey)
+        );
+        Assert.Equal(corrupt.PutVersions[participantKey], retained.Value.Version);
+        Assert.Equal(corruptBytes, retained.Value.Bytes.ToArray());
+    }
+
+    [Fact]
     public async Task SharedOpaqueProvider_StartupRecoveryKeepsCorruptTerminalInventory()
     {
         var fixture = await PrepareInventoryFixtureAsync(2);
