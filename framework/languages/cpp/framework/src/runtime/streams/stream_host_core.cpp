@@ -801,6 +801,8 @@ void stream_host_service_t::listener_t::begin_core_session_close (
     current->liveness_timer.reset ();
     track_retiring_session (retirement_id, current, current->stream);
     unregister_active_stream (current->stream);
+    // These local close labels include server_shutdown, which has no
+    // stream_close_reason_t wire value.
     const std::string_view label = close_reason;
     const auto stop_reason = label == "server_shutdown" || label == "server_drain"
                                ? detail::bound_session_stop_reason_t::shutdown

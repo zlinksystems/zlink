@@ -24,6 +24,8 @@
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/scope_exit.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/streams/stream_host_service.hpp"
+#include "../support/loopback_tcp_endpoint.hpp"
 #include "../support/cpp_source_root.hpp"
 
 #include <algorithm>
@@ -2486,6 +2488,119 @@ TEST (RoutePayloadOwnership, BoundSessionPushWithoutBindingIsInvalidOperation)
                framework_error_kind_t::invalid_operation);
     EXPECT_EQ (session.send (42).unreliable (3).async ().result ().error_kind (),
                framework_error_kind_t::invalid_operation);
+}
+
+namespace
+{
+class core_close_session_t final : public packet_stream_session_t
+{
+  public:
+    core_close_session_t (session_actor_manager_t manager,
+                          std::promise<std::pair<stream_t, session_actor_manager_t>> &connected) :
+        _manager (std::move (manager)), _connected (connected)
+    {
+    }
+
+    task_t<void> on_connected (stream_t &stream) override
+    {
+        _connected.set_value ({stream, _manager});
+        co_return;
+    }
+
+    task_t<void> on_disconnected (stream_t &) override { co_return; }
+    task_t<void> on_error (stream_t &, const stream_error_t &) override { co_return; }
+
+  private:
+    session_actor_manager_t _manager;
+    std::promise<std::pair<stream_t, session_actor_manager_t>> &_connected;
+};
+
+void expect_core_close_push (bool expired, framework_error_kind_t kind)
+{
+    detail::configure_stream_dispatch_executor ();
+    test::scope_exit_t stop_dispatch ([] { detail::shutdown_stream_dispatch_executor (); });
+    serializer_registry_t serializers;
+    handler_registry_t handlers;
+    service_collection_t services;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    std::promise<std::pair<stream_t, session_actor_manager_t>> connected;
+    services.add_factory<session_actor_manager_t> (
+      [&] (service_provider_t &) {
+          return std::make_unique<session_actor_manager_t> (gateway.manager ());
+      },
+      service_lifetime_t::scoped);
+    services.add_factory<core_close_session_t> (
+      [&] (service_provider_t &scope) {
+          return std::make_unique<core_close_session_t> (
+            scope.get_required<session_actor_manager_t> (), connected);
+      },
+      service_lifetime_t::scoped);
+    auto builder = test::runtime_failure_builder ();
+    zlink_framework_options_t options (services, handlers, serializers, builder);
+    options.add_stream_node ("core-close")
+      .bind (zlink::framework::tests::loopback_tcp_any_port)
+      .register_session ("core-close-session");
+    options.apply ();
+    auto provider = services.build_provider ();
+    auto streams = detail::stream_runtime_t::from (builder);
+    runtime::stream_host_service_t host (
+      std::make_shared<runtime::runtime_failure_collector_t> (), streams, streams.snapshots (),
+      {{"core-close-session",
+        [] (service_provider_t &scope) -> packet_stream_session_t & {
+            return scope.get_required<core_close_session_t> ();
+        }}},
+      std::chrono::seconds (30));
+    ASSERT_TRUE (host.start (provider).result ());
+    const auto rid = zlink::routing_id_t::from (std::uint32_t{1});
+    runtime::stream_host_service_test_access_t::create_core_sessions (host, {rid});
+    auto connection = connected.get_future ();
+    ASSERT_EQ (connection.wait_for (std::chrono::seconds (5)), std::future_status::ready);
+    auto [stream, manager] = connection.get();
+
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto release_writer = release.get_future ();
+    streams.attach_transport_writer (
+      stream, [&] (const detail::stream_header_t &header, const zlink::message_t &) {
+          if (header.kind () == detail::stream_message_kind_t::send && !header.unreliable) {
+              entered.set_value ();
+              release_writer.wait ();
+          }
+          return task_t<void> (result_t<void>::success ());
+      });
+    const auto actor = detail::actor_ref_access_t::make (
+      node_rid_t::from_string ("actor-node"), "player", "core-close-actor", 1);
+    ASSERT_TRUE (manager.bind (actor).async ().result ());
+    auto session = gateway.actor_context (actor).bound_session ();
+    auto held = std::async (std::launch::async, [&] { return session.send (42).async ().result (); });
+    test::scope_exit_t unblock_writer ([&] { release.set_value (); });
+    ASSERT_EQ (entered.get_future ().wait_for (std::chrono::seconds (5)), std::future_status::ready);
+    auto queued = session.send (43).unreliable (3).async ();
+    ASSERT_FALSE (queued.await_ready ());
+    if (expired) {
+        runtime::stream_host_service_test_access_t::expire_core_sessions (host, {rid});
+    } else {
+        zlink::monitor_event_t disconnected{};
+        disconnected.event = zlink::monitor_event::disconnected;
+        disconnected.routing_id = rid;
+        runtime::stream_host_service_test_access_t::deliver_core_monitor_event (host, disconnected);
+    }
+    const auto result = queued.result_for (std::chrono::seconds (5));
+    ASSERT_TRUE (result);
+    ASSERT_FALSE (*result);
+    EXPECT_EQ (result->error_kind (), kind);
+}
+} // namespace
+
+TEST (RoutePayloadOwnership, CoreStreamExpirationStopsQueuedPushAsShuttingDown)
+{
+    expect_core_close_push (true, framework_error_kind_t::shutting_down);
+}
+
+TEST (RoutePayloadOwnership, CoreStreamMonitorDisconnectStopsQueuedPushAsUnavailable)
+{
+    expect_core_close_push (false, framework_error_kind_t::unavailable);
 }
 
 TEST (RoutePayloadOwnership, BoundSessionStateDestructionCompletesUnclaimedPushExactlyOnce)
