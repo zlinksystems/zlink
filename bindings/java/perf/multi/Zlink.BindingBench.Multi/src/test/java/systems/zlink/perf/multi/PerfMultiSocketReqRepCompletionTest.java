@@ -27,13 +27,30 @@ class PerfMultiSocketReqRepCompletionTest {
             ACTIVE_END, WINDOW_NS);
 
     @Test
-    void activeReplyCountsOneEventAndNoLatencySample() {
+    void activeAndPacedRepliesShareLatencySamples() {
         complete(PHASE_ACTIVE, ACTIVE_END - 4_000, ACTIVE_END - 2_000);
         assertEquals(1, metrics.eventCount(), "active event count");
-        assertEquals(0, metrics.latencySampleCount(), "active replies must not add samples");
+        assertEquals(1, metrics.latencySampleCount(), "active latency sample count");
+        assertEquals(1_000.0, metrics.latencyPercentilesNanos(0.99)[0]);
 
         complete(PHASE_ACTIVE, ACTIVE_END - 1, ACTIVE_END);
         assertEquals(1, metrics.eventCount(), "active deadline is exclusive");
+
+        completions.startPaced(EPOCH);
+        complete(PHASE_LATENCY, SAMPLE_START, SAMPLE_START + 6_000);
+        assertEquals(1, metrics.eventCount());
+        assertEquals(2, metrics.latencySampleCount());
+        assertEquals(2_000.0, metrics.latencyPercentilesNanos(0.50)[0]);
+    }
+
+    @Test
+    void heavySocketActiveReplyCountsOneEventAndNoLatencySample() {
+        try (Message payload = PerfUtil.payloadTemplate(CONFIG.size())) {
+            PerfUtil.writePayload(payload, payload.size(), (byte) PHASE_ACTIVE, ACTIVE_END - 4_000);
+            completions.recordCompletion(payload, ACTIVE_END - 2_000, false);
+        }
+        assertEquals(1, metrics.eventCount(), "active event count");
+        assertEquals(0, metrics.latencySampleCount(), "heavy active replies must not add samples");
     }
 
     @Test
