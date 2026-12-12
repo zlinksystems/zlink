@@ -226,13 +226,13 @@ task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_sta
                   else if (const auto *record = packet.application_record
                                                   ? packet.application_record->identity ()
                                                   : nullptr) {
-                      if (record->application_record || record->frozen_record) {
-                          const auto source = record->application_record
-                            ? record->application_record->source
-                            : runtime::protocol::project_saved_record (*record->frozen_record).source;
-                          if (!source.node_routing_id.empty ())
-                              event.source_rid = zlink::routing_id_t::from (source.node_routing_id).to_hex ();
-                      }
+                      std::span<const std::uint8_t> rid;
+                      if (record->application_record)
+                          rid = record->application_record->source.node_routing_id;
+                      else if (record->frozen_record)
+                          rid = runtime::protocol::frozen_source_node_rid (record->frozen_record->record);
+                      if (!rid.empty ())
+                          event.source_rid = zlink::routing_id_t::from (rid).to_hex ();
                   }
                   if (const auto corr = packet.metadata.find (actor_request_id_key);
                       corr != packet.metadata.end ())

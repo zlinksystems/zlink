@@ -525,6 +525,7 @@ struct stored_frozen_record_t
 
 stored_frozen_record_t freeze_saved_record (const frozen_record_t &record);
 stored_frozen_record_t decode_saved_record (std::span<const std::uint8_t> bytes);
+std::span<const std::uint8_t> frozen_source_node_rid (const service::v1::FrozenRecord &record);
 frozen_record_t project_saved_record (const stored_frozen_record_t &record);
 
 struct frozen_spot_application_body_t
