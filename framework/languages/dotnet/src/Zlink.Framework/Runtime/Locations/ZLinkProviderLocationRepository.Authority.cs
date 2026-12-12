@@ -2175,11 +2175,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     )
     {
         var root = ZLinkAggregateInventory.RootKey(Prefix, fence);
-        if (
-            await _provider.ReadAsync(root, cancellationToken).ConfigureAwait(false)
-            is not ZLinkStoreReadResult.Found rootRow
-        )
-            return null;
+        var rootRead = await _provider.ReadAsync(root, cancellationToken).ConfigureAwait(false);
         try
         {
             return await ReadInventoryEntriesAsync(fence, aggregate, cancellationToken)
@@ -2187,8 +2183,8 @@ internal sealed partial class ZLinkProviderLocationRepository
         }
         catch (ZLinkRelocationDataLostException error) when (error.IsMissingInventoryRecord)
         {
-            // An incomplete tree leaves surviving children unauthenticated. Finalize
-            // only a root left on its own after all authority markers are gone.
+            // Missing records indicate finished cleanup only when no children or
+            // authority markers remain. A lone root can then be removed by version.
             var prefix = ZLinkAggregateInventory.KeyPrefix(Prefix, fence);
             var scan = await _provider.ScanAsync(new(prefix, null, 2), cancellationToken)
                 .ConfigureAwait(false);
@@ -2199,6 +2195,8 @@ internal sealed partial class ZLinkProviderLocationRepository
             )
                 throw;
 
+            if (rootRead is not ZLinkStoreReadResult.Found rootRow)
+                return null;
             var key = AggregateKey(Prefix, fence);
             var terminal = await ReadAggregateAsync(key, cancellationToken).ConfigureAwait(false);
             if (terminal?.Record.State is "aborted" or "committed")
@@ -2414,9 +2412,8 @@ internal sealed partial class ZLinkProviderLocationRepository
                 : (await ReadAggregateAsync(key, cancellationToken).ConfigureAwait(false))?.Record;
         if (aborted?.State != "aborted")
             return false;
-        await ReleaseAggregateParticipantFencesAsync(fence, aborted, cancellationToken)
+        await CleanupAbortedAggregateAsync(fence, aborted, cancellationToken)
             .ConfigureAwait(false);
-        await CleanupAggregateChildrenAsync(fence, cancellationToken).ConfigureAwait(false);
         return result is ZLinkStoreWriteResult.Applied;
     }
 
@@ -2456,13 +2453,11 @@ internal sealed partial class ZLinkProviderLocationRepository
 
                 if (aggregate.Record.State == "aborted")
                 {
-                    await ReleaseAggregateParticipantFencesAsync(
+                    await CleanupAbortedAggregateAsync(
                             fence,
                             aggregate.Record,
                             cancellationToken
                         )
-                        .ConfigureAwait(false);
-                    await CleanupAggregateChildrenAsync(fence, cancellationToken)
                         .ConfigureAwait(false);
                     return new ZLinkAggregatePrepareResult.Conflict();
                 }
@@ -2504,7 +2499,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         return null;
     }
 
-    private async ValueTask ReleaseAggregateParticipantFencesAsync(
+    private async ValueTask CleanupAbortedAggregateAsync(
         ZLinkAggregateFence fence,
         Aggregate aggregate,
         CancellationToken cancellationToken
@@ -2569,6 +2564,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 }
             )
             .ConfigureAwait(false);
+        await CleanupAggregateChildrenAsync(fence, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask EnsureAggregateStagingRecoveryAsync(CancellationToken cancellationToken)
@@ -3166,9 +3162,8 @@ internal sealed partial class ZLinkProviderLocationRepository
             return ZLinkAggregateAbortResult.Stale;
         if (aggregate.Record.State == "aborted")
         {
-            await ReleaseAggregateParticipantFencesAsync(fence, aggregate.Record, cancellationToken)
+            await CleanupAbortedAggregateAsync(fence, aggregate.Record, cancellationToken)
                 .ConfigureAwait(false);
-            await CleanupAggregateChildrenAsync(fence, cancellationToken).ConfigureAwait(false);
             return ZLinkAggregateAbortResult.AlreadyAborted;
         }
         if (aggregate.Record.State == "preparing")
@@ -3193,9 +3188,8 @@ internal sealed partial class ZLinkProviderLocationRepository
             .ConfigureAwait(false);
         if (result is not ZLinkStoreWriteResult.Applied)
             return ZLinkAggregateAbortResult.Stale;
-        await ReleaseAggregateParticipantFencesAsync(fence, aggregate.Record, cancellationToken)
+        await CleanupAbortedAggregateAsync(fence, aggregate.Record, cancellationToken)
             .ConfigureAwait(false);
-        await CleanupAggregateChildrenAsync(fence, cancellationToken).ConfigureAwait(false);
         return ZLinkAggregateAbortResult.Aborted;
     }
 
