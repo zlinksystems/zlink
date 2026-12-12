@@ -603,7 +603,7 @@ struct relocation_data_t
     relocation_object_t object;
     stored_frozen_record_t record;
     std::vector<std::uint8_t> frozen_wire_bytes;
-    std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> outbound_frames;
+    std::shared_ptr<const std::vector<zlink::message_t>> outbound_frames;
     friend bool operator== (const relocation_data_t &, const relocation_data_t &) = default;
 };
 
@@ -947,7 +947,7 @@ std::pair<reply_relay_t, std::optional<application_payload_t>>
 decode_relocation_completion_reply (std::span<const std::byte> bytes);
 std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &record);
 std::vector<std::uint8_t> encode_relocation_service_record (const relocation_control_t &control);
-std::vector<std::vector<std::uint8_t>> encode_relocation_service_frames (const relocation_control_t &control);
+std::vector<zlink::message_t> encode_relocation_data_parts (const relocation_data_t &source);
 void prepare_relocation_data (relocation_data_t &record);
 relocation_control_t decode_relocation_service_reply (std::span<const std::uint8_t> head,
                                                        std::size_t frame_count = 1);

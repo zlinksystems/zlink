@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/service_control_fixture.hpp"
 
 #include "../support/service_wire_codec_test_support.hpp"
@@ -75,7 +76,7 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
                 case record_t::kRelocationPrepare:
                 case record_t::kRelocationState:
                 case record_t::kRelocationFailed:
-                    assert (protocol::encode_relocation_service_frames (
+                    assert (zlink::framework::tests::relocation_frame_bytes (
                               protocol::relocation_service_record (parsed, bytes,
                                                                    payload ? &*payload : nullptr))
                             == frames);
