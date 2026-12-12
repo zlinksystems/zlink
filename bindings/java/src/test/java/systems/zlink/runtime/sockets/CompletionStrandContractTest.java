@@ -79,29 +79,33 @@ class CompletionStrandContractTest {
             Object strand = strand(fixture.a);
             var measured = new FutureTask<>(() -> {
                 fixture.waitFor(1);
-                // Exercise the next Java drain directly because the native
-                // poller can still report the closed registration.
-                long deadline = System.nanoTime() + OTHER_DRAIN_BUDGET.toNanos();
+                var events = new PollEvents(2);
+                long deadline = System.nanoTime() + TIMEOUT.toNanos();
                 do {
-                    if (owner(fixture.b).drain() != 0)
-                        return System.nanoTime();
-                    Thread.onSpinWait();
+                    fixture.poller.wait(events,
+                        Duration.ofNanos(Math.max(0, deadline - System.nanoTime())));
+                    for (int i = 0; i < events.readyCount(); i++) {
+                        if (events.slot(i) == 2
+                                && events.hasEvent(i, PollEventFlags.POLLCOMPLETION))
+                            return System.nanoTime();
+                    }
                 } while (System.nanoTime() < deadline);
-                throw new AssertionError("B had no native completion");
+                throw new AssertionError("B did not report POLLCOMPLETION");
             });
             long start;
             try {
                 fixture.echo("late");
                 var other = request(fixture.b, "other").thenAccept(Message::closeAll);
+                Thread poller;
                 synchronized (strand) {
-                    Thread poller = Thread.ofPlatform().daemon().start(measured);
+                    poller = Thread.ofPlatform().daemon().start(measured);
                     // Pause the poller after native capture and before strand handoff.
                     TestSupport.awaitCondition(() -> poller.getState() == Thread.State.BLOCKED
                         && java.util.Arrays.stream(poller.getStackTrace()).anyMatch(frame ->
                             frame.getClassName().equals(CompletionOwner.class.getName())
                                 && frame.getMethodName().equals("drain")));
-                    fixture.a.close();
                     fixture.echo("other");
+                    fixture.a.close();
                     start = System.nanoTime();
                 }
                 long finished;
@@ -109,7 +113,8 @@ class CompletionStrandContractTest {
                     finished = measured.get(OTHER_DRAIN_BUDGET.toNanos(), TimeUnit.NANOSECONDS);
                 } catch (java.util.concurrent.TimeoutException failure) {
                     throw new AssertionError("B drain exceeded " + OTHER_DRAIN_BUDGET.toMillis()
-                        + " ms while the closed socket had an active runner", failure);
+                        + " ms while the closed socket had an active runner: "
+                        + java.util.Arrays.toString(poller.getStackTrace()), failure);
                 }
                 assertTrue(finished - start < OTHER_DRAIN_BUDGET.toNanos(),
                     "B drain exceeded its budget during closed socket handoff");
