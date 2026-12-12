@@ -300,7 +300,7 @@ test('record 36 rejects a reliable push with more than one STREAM frame', async 
   assert.equal(write.mock.callCount(), 0);
 });
 
-for (const exit of ['runtime close', 'STREAM close', 'unbind']) {
+for (const exit of ['runtime close', 'STREAM close', 'unbind', 'binding replacement']) {
   test(`a queued unreliable bound push settles on ${exit} while the active write is pending`, async t => {
     const session = receiver(t);
     const write = t.mock.fn(() => true);
@@ -313,7 +313,12 @@ for (const exit of ['runtime close', 'STREAM close', 'unbind']) {
     const capture = session.stateful.captureSessionSubmission(binding);
     let release;
     const blocked = new Promise(resolve => { release = resolve; });
-    const active = capture(() => blocked);
+    const activeEntered = Promise.withResolvers();
+    const active = capture(() => {
+      activeEntered.resolve();
+      return blocked;
+    });
+    await activeEntered.promise;
     let enqueued;
     const queued = new Promise(resolve => { enqueued = resolve; });
     const enqueue = session.stateful.enqueueSessionDelivery.bind(session.stateful);
@@ -334,12 +339,24 @@ for (const exit of ['runtime close', 'STREAM close', 'unbind']) {
       await queued;
       if (exit === 'runtime close') session.stateful.close();
       else if (exit === 'STREAM close') service.close();
-      else await session.stateful.unbindSession('session', actor, binding.bindingGeneration, 1000).promise;
+      else if (exit === 'unbind') {
+        const result = await session.stateful.unbindSession('session', actor, binding.bindingGeneration, 1000).promise;
+        assert.equal(result.terminalResult, RequestResult.Ok);
+      } else {
+        const result = await session.stateful.bindSession(
+          'replacement', actor, 1000, async () => SubmitResult.Ok
+        ).promise;
+        assert.equal(result.terminalResult, RequestResult.Ok);
+        assert.equal(session.stateful.captureSessionSubmission(binding), undefined);
+      }
       const outcome = await Promise.race([terminal, new Promise(resolve => {
         timer = setTimeout(() => resolve('timed out waiting for queued completion'), 250);
       })]);
       const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
-      assert.equal(outcome, ZLinkFrameworkErrorKind.ShuttingDown);
+      const closing = exit === 'runtime close' || exit === 'STREAM close';
+      assert.equal(outcome, closing
+        ? ZLinkFrameworkErrorKind.ShuttingDown
+        : ZLinkFrameworkErrorKind.Unavailable);
       assert.equal(settlements, 1);
       assert.equal(write.mock.callCount(), 0);
     } finally {

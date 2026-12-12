@@ -34,7 +34,6 @@ import { shouldCompactBackingArray } from '../admission';
 import {
   RequestResult,
   SubmitResult,
-  ZLinkBackendResultError,
   isZLinkBackendResultError
 } from '../backend/runtime-values';
 import type { ZLinkDispatchErrorReporter } from '../channels/dispatch-error-reporter';
@@ -2373,7 +2372,16 @@ export class ServiceStatefulRuntime {
   }
 
   private retireSessionDelivery(delivery: ServiceSessionDelivery): void {
-    delivery.egress.discardPending(new ZLinkBackendResultError('submit', SubmitResult.Terminated));
+    const shutdown = this.closed || delivery.streamOwner?.aborted === true;
+    delivery.egress.discardPending(() =>
+      createInternalFrameworkException(
+        shutdown
+          ? ZLinkFrameworkInternalErrorKind.RuntimeShutdown
+          : ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        shutdown ? 'Session egress is shutting down.' : 'Session binding is no longer current.',
+        true
+      )
+    );
   }
 
   private enqueueSessionDelivery<T>(
@@ -4759,8 +4767,21 @@ export class ServiceStatefulRuntime {
       );
       result = SubmitResult.NotFound;
     } catch (error) {
-      if (!isZLinkBackendResultError(error) || error.operation !== 'submit') throw error;
-      result = error.result;
+      if (isZLinkBackendResultError(error) && error.operation === 'submit') {
+        result = error.result;
+      } else if (
+        error instanceof ZLinkFrameworkException &&
+        error.kind === ZLinkFrameworkErrorKind.ShuttingDown
+      ) {
+        result = SubmitResult.Terminated;
+      } else if (
+        error instanceof ZLinkFrameworkException &&
+        error.kind === ZLinkFrameworkErrorKind.Unavailable
+      ) {
+        result = SubmitResult.NotConnected;
+      } else {
+        throw error;
+      }
       this.traceRejectedBoundSessionSend(
         actor.actorId,
         sourceRid,

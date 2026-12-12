@@ -42,7 +42,7 @@ export class ZLinkStateLane {
   private readonly mailbox: ZLinkStateLaneEntry[] = [];
   private draining = false;
   private drainPromise: Promise<void> | undefined;
-  private closed?: { readonly reason: unknown };
+  private closeReason?: () => unknown;
 
   static get current(): ZLinkStateLane | undefined {
     return currentLaneStorage.getStore();
@@ -55,9 +55,7 @@ export class ZLinkStateLane {
   /** Runs work on the lane and resolves with its result. */
   run<T>(work: ZLinkStateLaneWork<T>): Promise<T> {
     this.throwIfReentrant();
-    if (this.closed !== undefined) {
-      throw this.closed.reason;
-    }
+    if (this.closeReason !== undefined) throw this.closeReason();
 
     let resolve!: (value: T) => void;
     let reject!: (reason: unknown) => void;
@@ -78,15 +76,14 @@ export class ZLinkStateLane {
     return completion;
   }
 
-  /** Queues work without waiting for its result. */
-  tryPost(work: ZLinkStateLaneWork<void>): boolean {
-    if (this.closed !== undefined) {
-      return false;
-    }
-
-    this.mailbox.push(async () => {
+  /** Queues work without waiting. An accepted post can observe a later discard. */
+  tryPost(work: ZLinkStateLaneWork<void>, onDiscard?: (reason: unknown) => void): boolean {
+    if (this.closeReason !== undefined) return false;
+    const entry: ZLinkStateLaneEntry = async () => {
       await work();
-    });
+    };
+    if (onDiscard !== undefined) entry.reject = onDiscard;
+    this.mailbox.push(entry);
     this.scheduleDrain();
     return true;
   }
@@ -103,20 +100,24 @@ export class ZLinkStateLane {
 
   /** Closes admission and waits for work already in the mailbox. */
   async dispose(): Promise<void> {
-    if (this.closed !== undefined) {
-      return;
+    if (this.closeReason === undefined) {
+      this.closeReason = () => new Error('ZLink state lane is closed.');
+      this.scheduleDrain();
     }
-
-    this.closed = { reason: new Error('ZLink state lane is closed.') };
-    this.scheduleDrain();
     await this.drainPromise;
   }
 
-  /** Closes admission and rejects queued work. The owner of the active turn settles it. */
-  discardPending(reason: unknown): void {
-    if (this.closed !== undefined) return;
-    this.closed = { reason };
-    for (const entry of this.mailbox.splice(0)) entry.reject?.(reason);
+  /** Closes admission and settles queued work with a fresh reason for each caller. */
+  discardPending(createReason: () => unknown): void {
+    if (this.closeReason !== undefined) return;
+    this.closeReason = createReason;
+    for (const entry of this.mailbox.splice(0)) {
+      try {
+        entry.reject?.(createReason());
+      } catch {
+        // One posted callback must not prevent notification of later callers.
+      }
+    }
   }
 
   private scheduleDrain(): void {
@@ -190,22 +191,30 @@ if (isStructuralGuardEnabled()) {
   const tryPost = ZLinkStateLane.prototype.tryPost;
   ZLinkStateLane.prototype.tryPost = function (
     this: ZLinkStateLane,
-    work: ZLinkStateLaneWork<void>
+    work: ZLinkStateLaneWork<void>,
+    onDiscard?: (reason: unknown) => void
   ): boolean {
     const release = registerDiagnosticWork(
       `${diagnosticLaneName(this)} post ${diagnosticWorkName(work)}`
     );
-    const accepted = tryPost.call(this, () => {
-      try {
-        const result = runDiagnosticTurn(this, work, release.description);
-        if (result instanceof Promise) return result.finally(release);
+    const accepted = tryPost.call(
+      this,
+      () => {
+        try {
+          const result = runDiagnosticTurn(this, work, release.description);
+          if (result instanceof Promise) return result.finally(release);
+          release();
+          return result;
+        } catch (error) {
+          release();
+          throw error;
+        }
+      },
+      (reason) => {
         release();
-        return result;
-      } catch (error) {
-        release();
-        throw error;
+        onDiscard?.(reason);
       }
-    });
+    );
     if (!accepted) release();
     return accepted;
   };

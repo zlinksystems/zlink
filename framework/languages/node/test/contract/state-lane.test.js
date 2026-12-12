@@ -122,3 +122,29 @@ test('dispose is idempotent', async () => {
   await lane.dispose();
   await lane.dispose();
 });
+
+test('discard notifies queued runs and posts independently, and dispose waits for the active turn', async () => {
+  const lane = new ZLinkStateLane();
+  const { promise, resolve } = Promise.withResolvers();
+  const active = lane.run(() => promise);
+  const discarded = () => assert.fail('discarded lane work ran');
+  const posted = [];
+  assert.equal(lane.tryPost(discarded, (error) => posted.push(error)), true);
+  const first = lane.run(discarded).catch((error) => error);
+  const second = lane.run(discarded).catch((error) => error);
+  lane.discardPending(() => new Error('route retired'));
+  let disposed = false;
+  const disposal = lane.dispose().then(() => { disposed = true; });
+  try {
+    const [one, two] = await Promise.all([first, second]);
+    assert.equal(disposed, false);
+    assert.deepEqual([one, two, ...posted].map((error) => error.message), Array(3).fill('route retired'));
+    assert.equal(new Set([one, two, ...posted]).size, 3);
+    assert.throws(() => lane.run(discarded), /route retired/);
+  } finally {
+    resolve(42);
+    assert.equal(await active, 42);
+    await disposal;
+  }
+  assert.equal(disposed, true);
+});
