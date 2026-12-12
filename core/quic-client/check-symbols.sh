@@ -9,7 +9,8 @@ nm_tool=$1
 archive=$2
 shared_library=$3
 openssl_ssl=$4
-allowed='zlink_quic_client_create zlink_quic_client_connect zlink_quic_client_close zlink_quic_client_destroy zlink_quic_client_poll zlink_quic_event_release'
+# Disconnect reasons are enum constants. Only the C ABI functions are exported.
+allowed='zlink_quic_client_close zlink_quic_client_connect zlink_quic_client_create zlink_quic_client_destroy zlink_quic_client_poll zlink_quic_client_poll_packet zlink_quic_client_send zlink_quic_event_release'
 check_allowlist() {
   local artifact=$1
   local names full_names openssl_names candidate

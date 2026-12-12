@@ -27,6 +27,11 @@
 enum {
     PACKET_PREFIX_SIZE = 6,
     TOKEN_FRAME_SIZE = PACKET_PREFIX_SIZE + ZLINK_QUIC_CONNECT_TOKEN_BYTES,
+    /* Match ZLINK_HWM_BYTES_DFLT in core/include/zlink/socket/api.h. */
+    RELIABLE_SEND_BUDGET = 4096000,
+    RECEIVE_WINDOW = 8192000,
+    /* Bound one read pass so a busy UDP socket cannot starve expiry or writes. */
+    UDP_READ_BATCH = 64,
     /* Match the Core STREAM HANDSHAKE_IVL default (options.cpp). */
     HANDSHAKE_SECONDS = 30,
     /* Match the msquic default used by the Core STREAM server. */
@@ -41,6 +46,20 @@ typedef struct event_node {
     zlink_quic_event event;
     struct event_node *next;
 } event_node;
+
+typedef struct send_frame {
+    struct send_frame *next;
+    uint64_t end;
+    size_t size;
+    uint8_t data[];
+} send_frame;
+
+typedef enum client_phase {
+    CLIENT_IDLE,
+    CLIENT_CONNECTING,
+    CLIENT_CONNECTED,
+    CLIENT_CLOSING
+} client_phase;
 
 typedef struct client_state {
     /* Registry mutex. */
@@ -58,14 +77,20 @@ typedef struct client_state {
     /* Client mutex. The worker owns the frame after taking the connect command. */
     pthread_mutex_t mutex;
     bool connect_pending;
-    bool close_pending;
     bool stopping;
-    bool active;
+    client_phase phase;
     uint8_t frame[TOKEN_FRAME_SIZE];
+    send_frame *send_head;
+    send_frame *send_tail;
+    send_frame *send_next;
+    size_t send_bytes;
+    uint64_t send_end;
     event_node *connected_event;
     event_node *disconnected_event;
     event_node *events_head;
     event_node *events_tail;
+    size_t receive_bytes;
+    size_t receive_credit;
 } client_state;
 
 typedef struct handle_node {
@@ -79,8 +104,9 @@ static handle_node registry[HANDLE_LEVELS];
 static uintptr_t next_handle = 1;
 
 #ifdef ZLINK_QUIC_CLIENT_TEST
-void zlink_quic_test_poll_acquired(void);
+void zlink_quic_test_call_acquired(void);
 void zlink_quic_test_destroy_waiting(void);
+void zlink_quic_test_event_published(void);
 #endif
 
 static unsigned handle_top_level(uintptr_t id)
@@ -177,34 +203,27 @@ static void wake_worker(client_state *client)
     /* EAGAIN means the eventfd already has a pending wake. */
 }
 
-static void publish(client_state *client, zlink_quic_event_type type,
-                    zlink_quic_disconnect_reason reason)
+/* The caller holds client->mutex. */
+static void append_events(client_state *client, event_node *first, event_node *last)
 {
-    pthread_mutex_lock(&client->mutex);
-    event_node *node;
-    if (type == ZLINK_QUIC_CONNECTED) {
-        node = client->connected_event;
-        client->connected_event = NULL;
-    } else {
-        node = client->disconnected_event;
-        client->disconnected_event = NULL;
-        free(client->connected_event);
-        client->connected_event = NULL;
-        client->active = false;
-        client->close_pending = false;
-    }
-    node->event.type = type;
-    node->event.reason = reason;
-    node->event.denied = reason == ZLINK_QUIC_REFUSED;
     if (client->events_tail)
-        client->events_tail->next = node;
+        client->events_tail->next = first;
     else
-        client->events_head = node;
-    client->events_tail = node;
-    pthread_mutex_unlock(&client->mutex);
+        client->events_head = first;
+    client->events_tail = last;
+#ifdef ZLINK_QUIC_CLIENT_TEST
+    zlink_quic_test_event_published();
+#endif
 }
 
+typedef struct packet_reader {
+    uint8_t prefix[PACKET_PREFIX_SIZE];
+    size_t used;
+    event_node *message;
+} packet_reader;
+
 typedef struct connection {
+    client_state *client;
     int fd;
     ngtcp2_conn *quic;
     SSL_CTX *tls_context;
@@ -214,18 +233,232 @@ typedef struct connection {
     struct sockaddr_storage local;
     struct sockaddr_storage remote;
     ngtcp2_path path;
-    bool connected;
+    int64_t stream;
+    uint64_t send_offset;
+    packet_reader reader;
+    uint64_t receive_frame_offset;
+    uint64_t receive_polled;
+    uint64_t receive_initially_queued;
+    uint64_t receive_limit;
+    event_node *received_head;
+    event_node *received_tail;
+    size_t received_bytes;
+    int receive_error;
     uint8_t packet[NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE];
     size_t pending;
 } connection;
+
+typedef struct io_commands {
+    client_phase phase;
+    send_frame *send_next;
+} io_commands;
 
 typedef enum completion {
     COMPLETE_APP_CLOSE = 1,
     COMPLETE_UDP_ERROR,
     COMPLETE_TRUST_ERROR,
     COMPLETE_HANDSHAKE,
-    COMPLETE_LOCAL_ERROR
+    COMPLETE_LOCAL_ERROR,
+    COMPLETE_PACKET_ERROR,
+    COMPLETE_PEER_STREAM_END
 } completion;
+
+static uint64_t packet_size(const uint8_t *prefix)
+{
+    uint16_t header;
+    uint32_t body;
+    memcpy(&header, prefix, sizeof(header));
+    memcpy(&body, prefix + sizeof(header), sizeof(body));
+    return PACKET_PREFIX_SIZE + (uint64_t)ntohs(header) + ntohl(body);
+}
+
+static void encode_token_packet(uint8_t *frame, const uint8_t *data, size_t len)
+{
+    uint32_t body_size = htonl((uint32_t)len);
+    memset(frame, 0, 2);
+    memcpy(frame + 2, &body_size, sizeof(body_size));
+    if (len)
+        memcpy(frame + PACKET_PREFIX_SIZE, data, len);
+}
+
+static void free_event_list(event_node *head)
+{
+    while (head) {
+        event_node *next = head->next;
+        zlink_quic_event_release(&head->event);
+        free(head);
+        head = next;
+    }
+}
+
+/* The caller holds client->mutex. Acknowledgements advance contiguously. */
+static void retire_frames(client_state *client, uint64_t acknowledged)
+{
+    while (client->send_head && client->send_head->end <= acknowledged) {
+        send_frame *frame = client->send_head;
+        client->send_head = frame->next;
+        client->send_bytes -= frame->size;
+        free(frame);
+    }
+    if (!client->send_head)
+        client->send_tail = NULL;
+}
+
+static int acked_stream_data(ngtcp2_conn *quic, int64_t stream, uint64_t offset,
+                             uint64_t len, void *data, void *stream_data)
+{
+    (void)quic;
+    (void)stream;
+    (void)stream_data;
+    connection *io = data;
+    client_state *client = io->client;
+    pthread_mutex_lock(&client->mutex);
+    retire_frames(client, offset + len);
+    pthread_mutex_unlock(&client->mutex);
+    return 0;
+}
+
+/* ngtcp2 delivers contiguous bytes for the only bidi stream. One parser owns
+ * the PACKET boundary across callbacks, independently of UDP packet boundaries. */
+static int read_packets(connection *io, const uint8_t *data, size_t len, bool fin)
+{
+    packet_reader *reader = &io->reader;
+    while (len) {
+        if (!reader->message) {
+            size_t take = PACKET_PREFIX_SIZE - reader->used;
+            if (take > len)
+                take = len;
+            memcpy(reader->prefix + reader->used, data, take);
+            reader->used += take;
+            data += take;
+            len -= take;
+            if (reader->used < PACKET_PREFIX_SIZE)
+                break;
+
+            uint64_t size = packet_size(reader->prefix);
+            if (size > SIZE_MAX)
+                return NGTCP2_ERR_NOMEM;
+
+            reader->message = calloc(1, sizeof(*reader->message));
+            if (!reader->message)
+                return NGTCP2_ERR_NOMEM;
+            zlink_quic_event *event = &reader->message->event;
+            event->type = ZLINK_QUIC_MESSAGE;
+            event->len = (size_t)size;
+            event->data = malloc(event->len);
+            if (!event->data)
+                return NGTCP2_ERR_NOMEM;
+            memcpy(event->data, reader->prefix, PACKET_PREFIX_SIZE);
+        }
+
+        event_node *node = reader->message;
+        size_t take = node->event.len - reader->used;
+        if (take > len)
+            take = len;
+        if (take)
+            memcpy(node->event.data + reader->used, data, take);
+        reader->used += take;
+        data += take;
+        len -= take;
+        if (reader->used == node->event.len) {
+            if (io->received_tail)
+                io->received_tail->next = node;
+            else
+                io->received_head = node;
+            io->received_tail = node;
+            io->received_bytes += node->event.len;
+            io->receive_frame_offset += node->event.len;
+            reader->message = NULL;
+            reader->used = 0;
+        }
+    }
+    if (fin)
+        return reader->used ? COMPLETE_PACKET_ERROR : COMPLETE_PEER_STREAM_END;
+    return 0;
+}
+
+/* The absolute limit covers a queue window beyond the last polled byte.
+ * One frame larger than that window can borrow credit as bytes arrive once
+ * earlier frames have been polled. Cap the advance at the frame boundary
+ * and reconcile it with the full frame's poll credit before granting more. */
+static int extend_receive_credit(connection *io)
+{
+    uint64_t limit = RECEIVE_WINDOW + io->receive_polled;
+    limit = limit > io->receive_initially_queued ? limit - io->receive_initially_queued : 0;
+    if (io->reader.message && io->receive_frame_offset + RECEIVE_WINDOW <= limit) {
+        uint64_t end = io->receive_frame_offset + io->reader.message->event.len;
+        if (end > limit) {
+            limit += io->reader.used;
+            if (limit > end)
+                limit = end;
+        }
+    }
+
+    if (limit <= io->receive_limit)
+        return 0;
+    uint64_t credit = limit - io->receive_limit;
+    int result = ngtcp2_conn_extend_max_stream_offset(io->quic, io->stream, credit);
+    if (result == 0) {
+        ngtcp2_conn_extend_max_offset(io->quic, credit);
+        io->receive_limit = limit;
+    }
+    return result;
+}
+
+static int receive_stream_data(ngtcp2_conn *quic, uint32_t flags, int64_t stream,
+                               uint64_t offset, const uint8_t *data, size_t len,
+                               void *user_data, void *stream_data)
+{
+    (void)quic;
+    (void)offset;
+    (void)stream_data;
+    connection *io = user_data;
+    io->receive_error = stream == io->stream
+        ? read_packets(io, data, len, flags & NGTCP2_STREAM_DATA_FLAG_FIN)
+        : COMPLETE_PACKET_ERROR;
+    if (!io->receive_error)
+        io->receive_error = extend_receive_credit(io);
+    return io->receive_error ? NGTCP2_ERR_CALLBACK_FAILURE : 0;
+}
+
+static int stop_sending(ngtcp2_conn *quic, int64_t stream, uint64_t error,
+                        void *data, void *stream_data)
+{
+    (void)quic;
+    (void)stream;
+    (void)error;
+    (void)stream_data;
+    connection *io = data;
+    io->receive_error = COMPLETE_PEER_STREAM_END;
+    return NGTCP2_ERR_CALLBACK_FAILURE;
+}
+
+static int reset_stream(ngtcp2_conn *quic, int64_t stream, uint64_t final_size,
+                        uint64_t error, void *data, void *stream_data)
+{
+    (void)final_size;
+    return stop_sending(quic, stream, error, data, stream_data);
+}
+
+static void publish_received(connection *io)
+{
+    client_state *client = io->client;
+    pthread_mutex_lock(&client->mutex);
+    if (client->phase == CLIENT_CONNECTING && io->send_offset >= TOKEN_FRAME_SIZE && !io->pending) {
+        client->phase = CLIENT_CONNECTED;
+        event_node *node = client->connected_event;
+        client->connected_event = NULL;
+        node->event.type = ZLINK_QUIC_CONNECTED;
+        append_events(client, node, node);
+    }
+    if (client->phase == CLIENT_CONNECTED && io->received_head) {
+        client->receive_bytes += io->received_bytes;
+        append_events(client, io->received_head, io->received_tail);
+        io->received_head = io->received_tail = NULL;
+        io->received_bytes = 0;
+    }
+    pthread_mutex_unlock(&client->mutex);
+}
 
 static ngtcp2_tstamp timestamp(void)
 {
@@ -353,6 +586,10 @@ static int open_quic(connection *io, ngtcp2_tstamp started)
     static const ngtcp2_callbacks callbacks = {
         .client_initial = ngtcp2_crypto_client_initial_cb,
         .recv_crypto_data = ngtcp2_crypto_recv_crypto_data_cb,
+        .recv_stream_data = receive_stream_data,
+        .acked_stream_data_offset = acked_stream_data,
+        .stream_reset = reset_stream,
+        .recv_stop_sending = stop_sending,
         .encrypt = ngtcp2_crypto_encrypt_cb,
         .decrypt = ngtcp2_crypto_decrypt_cb,
         .hp_mask = ngtcp2_crypto_hp_mask_cb,
@@ -381,6 +618,14 @@ static int open_quic(connection *io, ngtcp2_tstamp started)
     ngtcp2_transport_params_default(&params);
     params.max_idle_timeout = IDLE_SECONDS * NGTCP2_SECONDS;
     params.max_datagram_frame_size = NGTCP2_MAX_UDP_PAYLOAD_SIZE;
+    /* A zero transport window disables ngtcp2's quarter-window batching.
+     * Once the stream opens, advertise the queue window with offset updates.
+     * This lets the final update reach exactly an oversized frame's end. */
+    client_state *client = io->client;
+    pthread_mutex_lock(&client->mutex);
+    io->receive_initially_queued = client->receive_bytes;
+    client->receive_credit = 0;
+    pthread_mutex_unlock(&client->mutex);
     int result = ngtcp2_conn_client_new(&io->quic, &dcid, &scid, &io->path,
                                        NGTCP2_PROTO_VER_V1, &callbacks, &settings, &params,
                                        NULL, io);
@@ -397,11 +642,14 @@ static void free_connection(connection *io)
     ngtcp2_conn_del(io->quic);
     ngtcp2_crypto_ossl_ctx_del(io->crypto);
     SSL_CTX_free(io->tls_context);
+    free_event_list(io->reader.message);
+    free_event_list(io->received_head);
     if (io->fd >= 0)
         close(io->fd);
 }
 
-static zlink_quic_disconnect_reason disconnect_reason(const connection *io, int result)
+static zlink_quic_disconnect_reason disconnect_reason(const connection *io, int result,
+                                                     bool was_connected)
 {
     switch (result) {
     case COMPLETE_APP_CLOSE:
@@ -413,10 +661,14 @@ static zlink_quic_disconnect_reason disconnect_reason(const connection *io, int 
         return ZLINK_QUIC_NETWORK_ERROR;
     case COMPLETE_TRUST_ERROR:
         return ZLINK_QUIC_CERT_VERIFY_FAILED;
+    case COMPLETE_PACKET_ERROR:
+        return ZLINK_QUIC_PROTOCOL_ERROR;
+    case COMPLETE_PEER_STREAM_END:
+        return ZLINK_QUIC_CLOSED_BY_PEER;
     case NGTCP2_ERR_HANDSHAKE_TIMEOUT:
         return ZLINK_QUIC_TIMEOUT;
     case NGTCP2_ERR_IDLE_CLOSE:
-        return io->connected ? ZLINK_QUIC_IDLE_TIMEOUT : ZLINK_QUIC_TIMEOUT;
+        return was_connected ? ZLINK_QUIC_IDLE_TIMEOUT : ZLINK_QUIC_TIMEOUT;
     case COMPLETE_HANDSHAKE: {
         const unsigned char *selected;
         unsigned int length;
@@ -430,7 +682,7 @@ static zlink_quic_disconnect_reason disconnect_reason(const connection *io, int 
         break;
     }
 
-    if (!io->connected) {
+    if (!was_connected) {
         if (io->tls && SSL_get_verify_result(io->tls) != X509_V_OK)
             return ZLINK_QUIC_CERT_VERIFY_FAILED;
         if (io->quic) {
@@ -459,8 +711,10 @@ static int wait_io(client_state *client, struct pollfd *udp, ngtcp2_tstamp expir
 
     struct pollfd fds[] = {{.fd = client->wake, .events = POLLIN}, *udp};
     int result = poll(fds, sizeof(fds) / sizeof(*fds), timeout);
-    if (result == -1 && errno != EINTR)
-        return COMPLETE_UDP_ERROR;
+    if (result == -1) {
+        udp->revents = 0;
+        return errno == EINTR ? 0 : COMPLETE_UDP_ERROR;
+    }
     if (fds[0].revents & POLLIN) {
         uint64_t signal;
         /* On EINTR the eventfd remains readable on the next pass. */
@@ -471,12 +725,20 @@ static int wait_io(client_state *client, struct pollfd *udp, ngtcp2_tstamp expir
     return 0;
 }
 
-static bool close_requested(client_state *client)
+static io_commands take_io_commands(connection *io)
 {
+    client_state *client = io->client;
     pthread_mutex_lock(&client->mutex);
-    bool requested = client->close_pending || client->stopping;
+    io_commands commands = {
+        .phase = client->stopping ? CLIENT_CLOSING : client->phase,
+        .send_next = client->send_next
+    };
+    if (io->stream >= 0) {
+        io->receive_polled += client->receive_credit;
+        client->receive_credit = 0;
+    }
     pthread_mutex_unlock(&client->mutex);
-    return requested;
+    return commands;
 }
 
 static int send_pending(connection *io)
@@ -494,23 +756,39 @@ static int send_pending(connection *io)
     return COMPLETE_UDP_ERROR;
 }
 
-static int transmit(connection *io, client_state *client, int64_t stream,
-                    size_t *offset, ngtcp2_tstamp now, bool *progress)
+static int transmit(connection *io, send_frame *next, ngtcp2_tstamp now, bool *progress)
 {
     *progress = false;
     if (!io->pending) {
-        const bool writing_token = stream >= 0 && *offset < sizeof(client->frame);
-        ngtcp2_vec token = {client->frame + *offset, sizeof(client->frame) - *offset};
+        client_state *client = io->client;
+        send_frame *frame = NULL;
+        ngtcp2_vec bytes = {0};
+        if (io->stream >= 0) {
+            if (io->send_offset < TOKEN_FRAME_SIZE) {
+                bytes.base = client->frame + io->send_offset;
+                bytes.len = TOKEN_FRAME_SIZE - io->send_offset;
+            } else if (next) {
+                frame = next;
+                bytes.len = (size_t)(frame->end - io->send_offset);
+                bytes.base = frame->data + (frame->size - bytes.len);
+            }
+        }
         ngtcp2_ssize consumed = -1;
         ngtcp2_ssize size = ngtcp2_conn_writev_stream(
             io->quic, NULL, NULL, io->packet, sizeof(io->packet), &consumed,
-            NGTCP2_WRITE_STREAM_FLAG_NONE, writing_token ? stream : -1,
-            writing_token ? &token : NULL, writing_token ? 1 : 0, now);
+            NGTCP2_WRITE_STREAM_FLAG_NONE, bytes.len ? io->stream : -1,
+            bytes.len ? &bytes : NULL, bytes.len ? 1 : 0, now);
         if (size == NGTCP2_ERR_STREAM_DATA_BLOCKED)
             size = ngtcp2_conn_write_pkt(io->quic, NULL, NULL, io->packet,
                                         sizeof(io->packet), now);
-        else if (size >= 0 && consumed > 0)
-            *offset += (size_t)consumed;
+        else if (size >= 0 && consumed > 0) {
+            io->send_offset += (uint64_t)consumed;
+            if (frame && io->send_offset == frame->end) {
+                pthread_mutex_lock(&client->mutex);
+                client->send_next = frame->next;
+                pthread_mutex_unlock(&client->mutex);
+            }
+        }
         if (size < 0)
             return (int)size;
         if (size == 0) {
@@ -528,17 +806,27 @@ static int transmit(connection *io, client_state *client, int64_t stream,
     return result;
 }
 
-static int receive_packet(connection *io)
+static int receive_packets(connection *io, short *revents)
 {
     uint8_t packet[NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE];
-    ssize_t received = recv(io->fd, packet, sizeof(packet), 0);
-    if (received == -1 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-        return COMPLETE_UDP_ERROR;
-    if (received <= 0)
-        return 0;
-    ngtcp2_pkt_info info = {0};
-    return ngtcp2_conn_read_pkt(io->quic, &io->path, &info, packet,
-                               (size_t)received, timestamp());
+    for (unsigned i = 0; i < UDP_READ_BATCH; ++i) {
+        ssize_t received = recv(io->fd, packet, sizeof(packet), 0);
+        if (received < 0) {
+            if (errno == EINTR)
+                continue;
+            *revents = 0;
+            return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : COMPLETE_UDP_ERROR;
+        }
+        if (received == 0)
+            continue;
+        ngtcp2_pkt_info info = {0};
+        int result = ngtcp2_conn_read_pkt(io->quic, &io->path, &info, packet,
+                                         (size_t)received, timestamp());
+        if (result)
+            return result == NGTCP2_ERR_CALLBACK_FAILURE && io->receive_error
+                ? io->receive_error : result;
+    }
+    return 0;
 }
 
 static void finish_quic(connection *io, client_state *client, int result,
@@ -558,6 +846,10 @@ static void finish_quic(connection *io, client_state *client, int result,
             ngtcp2_ccerr_set_tls_alert(&error, ngtcp2_conn_get_tls_alert2(io->quic), NULL, 0);
         else if (reason == ZLINK_QUIC_NO_DATAGRAM)
             ngtcp2_ccerr_set_transport_error(&error, NGTCP2_TRANSPORT_PARAMETER_ERROR, NULL, 0);
+        else if (result == COMPLETE_PACKET_ERROR) {
+            static const uint8_t detail[] = "invalid PACKET frame";
+            ngtcp2_ccerr_set_application_error(&error, 0, detail, sizeof(detail) - 1);
+        }
         else if (result < 0)
             ngtcp2_ccerr_set_liberr(&error, result, NULL, 0);
 
@@ -584,11 +876,10 @@ static void finish_quic(connection *io, client_state *client, int result,
 
 static void run_attempt(client_state *client)
 {
-    connection io = {.fd = -1};
-    int64_t stream = -1;
-    size_t offset = 0;
+    connection io = {.client = client, .fd = -1, .stream = -1};
     const ngtcp2_tstamp started = timestamp();
-    int result = close_requested(client) ? COMPLETE_APP_CLOSE : open_udp(&io, client);
+    client_phase phase = take_io_commands(&io).phase;
+    int result = phase == CLIENT_CLOSING ? COMPLETE_APP_CLOSE : open_udp(&io, client);
     if (result == 0)
         result = open_tls(&io, client);
     if (result == 0)
@@ -597,9 +888,19 @@ static void run_attempt(client_state *client)
     zlink_quic_disconnect_reason reason = 0;
     struct pollfd udp = {.fd = io.fd};
     while (result == 0) {
-        if (close_requested(client)) {
+        const io_commands commands = take_io_commands(&io);
+        phase = commands.phase;
+        if (phase == CLIENT_CLOSING) {
             result = COMPLETE_APP_CLOSE;
             break;
+        }
+
+        if (udp.revents & (POLLIN | POLLERR | POLLHUP)) {
+            result = receive_packets(&io, &udp.revents);
+            if (io.received_head && phase == CLIENT_CONNECTED)
+                publish_received(&io);
+            if (result)
+                break;
         }
 
         const ngtcp2_tstamp now = timestamp();
@@ -608,46 +909,58 @@ static void run_attempt(client_state *client)
             if (result)
                 break;
         }
-        if (udp.revents & (POLLIN | POLLERR | POLLHUP)) {
-            result = receive_packet(&io);
-            if (result)
-                break;
-            udp.revents = 0;
-        }
 
-        if (stream == -1 && ngtcp2_conn_get_handshake_completed2(io.quic)) {
-            reason = disconnect_reason(&io, COMPLETE_HANDSHAKE);
+        if (io.stream == -1 && ngtcp2_conn_get_handshake_completed2(io.quic)) {
+            reason = disconnect_reason(&io, COMPLETE_HANDSHAKE, false);
             if (reason) {
                 result = COMPLETE_HANDSHAKE;
                 break;
             }
-            result = ngtcp2_conn_open_bidi_stream(io.quic, &stream, NULL);
+            result = ngtcp2_conn_open_bidi_stream(io.quic, &io.stream, NULL);
             if (result == NGTCP2_ERR_STREAM_ID_BLOCKED)
                 result = 0;
             if (result)
                 break;
         }
 
+        if (io.stream >= 0) {
+            result = extend_receive_credit(&io);
+            if (result)
+                break;
+        }
         bool progress;
-        result = transmit(&io, client, stream, &offset, timestamp(), &progress);
+        result = transmit(&io, commands.send_next, timestamp(), &progress);
+        if (phase == CLIENT_CONNECTING && progress && io.send_offset >= TOKEN_FRAME_SIZE)
+            publish_received(&io);
         if (result)
             break;
-        if (!io.connected && offset == sizeof(client->frame) && !io.pending) {
-            io.connected = true;
-            publish(client, ZLINK_QUIC_CONNECTED, 0);
-        }
-        if (!progress) {
+        if (!progress && !(udp.revents & (POLLIN | POLLERR | POLLHUP))) {
             udp.events = POLLIN | (io.pending ? POLLOUT : 0);
             result = wait_io(client, &udp, ngtcp2_conn_get_expiry2(io.quic));
         }
     }
 
+    pthread_mutex_lock(&client->mutex);
+    client->phase = CLIENT_CLOSING;
+    pthread_mutex_unlock(&client->mutex);
     if (!reason)
-        reason = disconnect_reason(&io, result);
+        reason = disconnect_reason(&io, result, phase == CLIENT_CONNECTED);
     finish_quic(&io, client, result, reason);
     free_connection(&io);
     OPENSSL_cleanse(client->frame, sizeof(client->frame));
-    publish(client, ZLINK_QUIC_DISCONNECTED, reason);
+    pthread_mutex_lock(&client->mutex);
+    retire_frames(client, UINT64_MAX);
+    client->send_next = NULL;
+    event_node *node = client->disconnected_event;
+    client->disconnected_event = NULL;
+    free(client->connected_event);
+    client->connected_event = NULL;
+    node->event.type = ZLINK_QUIC_DISCONNECTED;
+    node->event.reason = reason;
+    node->event.denied = reason == ZLINK_QUIC_REFUSED;
+    client->phase = CLIENT_IDLE;
+    append_events(client, node, node);
+    pthread_mutex_unlock(&client->mutex);
 }
 
 static void *worker(void *data)
@@ -672,12 +985,9 @@ static void *worker(void *data)
 
 static void free_client(client_state *client)
 {
-    while (client->events_head) {
-        event_node *event = client->events_head;
-        client->events_head = event->next;
-        zlink_quic_event_release(&event->event);
-        free(event);
-    }
+    /* The client owns frames still queued when no attempt retired them. */
+    retire_frames(client, UINT64_MAX);
+    free_event_list(client->events_head);
     free(client->host);
     free(client->name);
     free(client->ca_file);
@@ -745,7 +1055,7 @@ int zlink_quic_client_connect(zlink_quic_client *handle, const uint8_t *token, s
     pthread_mutex_lock(&client->mutex);
     if (token_len != ZLINK_QUIC_CONNECT_TOKEN_BYTES || !token) {
         error = EINVAL;
-    } else if (client->active) {
+    } else if (client->phase != CLIENT_IDLE) {
         error = EALREADY;
     } else {
         event_node *connected = calloc(1, sizeof(*connected));
@@ -755,13 +1065,11 @@ int zlink_quic_client_connect(zlink_quic_client *handle, const uint8_t *token, s
             free(disconnected);
             error = ENOMEM;
         } else {
-            /* STREAM PACKET: empty header and a u32 big-endian body length. */
-            uint32_t body_size = htonl(ZLINK_QUIC_CONNECT_TOKEN_BYTES);
-            memcpy(client->frame + 2, &body_size, sizeof(body_size));
-            memcpy(client->frame + PACKET_PREFIX_SIZE, token, token_len);
+            encode_token_packet(client->frame, token, token_len);
             client->connected_event = connected;
             client->disconnected_event = disconnected;
-            client->active = true;
+            client->send_end = TOKEN_FRAME_SIZE;
+            client->phase = CLIENT_CONNECTING;
             client->connect_pending = true;
             wake_worker(client);
         }
@@ -776,6 +1084,58 @@ int zlink_quic_client_connect(zlink_quic_client *handle, const uint8_t *token, s
     return 0;
 }
 
+int zlink_quic_client_send(zlink_quic_client *handle, const uint8_t *data, size_t len)
+{
+    client_state *client = acquire(handle);
+    if (!client)
+        return -1;
+#ifdef ZLINK_QUIC_CLIENT_TEST
+    zlink_quic_test_call_acquired();
+#endif
+
+    int result = 0;
+    int error = 0;
+    pthread_mutex_lock(&client->mutex);
+    if (client->phase != CLIENT_CONNECTED) {
+        error = ENOTCONN;
+    } else if (!data || len < PACKET_PREFIX_SIZE || packet_size(data) != len) {
+        error = EINVAL;
+    } else if (client->send_bytes &&
+               (client->send_bytes >= RELIABLE_SEND_BUDGET ||
+                len > RELIABLE_SEND_BUDGET - client->send_bytes)) {
+        /* One PACKET larger than the budget is accepted when nothing is
+         * pending, so the client adds no frame size limit of its own. */
+        result = ZLINK_QUIC_SEND_BUSY;
+    } else {
+        send_frame *frame = malloc(sizeof(*frame) + len);
+        if (!frame) {
+            error = ENOMEM;
+        } else {
+            frame->next = NULL;
+            frame->size = len;
+            frame->end = client->send_end += len;
+            memcpy(frame->data, data, len);
+            if (client->send_tail)
+                client->send_tail->next = frame;
+            else
+                client->send_head = frame;
+            client->send_tail = frame;
+            client->send_bytes += len;
+            if (!client->send_next) {
+                client->send_next = frame;
+                wake_worker(client);
+            }
+        }
+    }
+    pthread_mutex_unlock(&client->mutex);
+    release(client);
+    if (error) {
+        errno = error;
+        return -1;
+    }
+    return result;
+}
+
 int zlink_quic_client_close(zlink_quic_client *handle)
 {
     client_state *client = acquire(handle);
@@ -783,8 +1143,8 @@ int zlink_quic_client_close(zlink_quic_client *handle)
         return -1;
 
     pthread_mutex_lock(&client->mutex);
-    if (client->active && !client->close_pending) {
-        client->close_pending = true;
+    if (client->phase == CLIENT_CONNECTING || client->phase == CLIENT_CONNECTED) {
+        client->phase = CLIENT_CLOSING;
         wake_worker(client);
     }
     pthread_mutex_unlock(&client->mutex);
@@ -828,15 +1188,16 @@ void zlink_quic_client_destroy(zlink_quic_client **handle)
     *handle = NULL;
 }
 
-size_t zlink_quic_client_poll(zlink_quic_client *handle, zlink_quic_event *events, size_t max_events)
+static size_t poll_events(zlink_quic_client *handle, zlink_quic_event *events,
+                          zlink_quic_packet_event *packets, size_t max_events)
 {
     client_state *client = acquire(handle);
     if (!client)
         return (size_t)-1;
 #ifdef ZLINK_QUIC_CLIENT_TEST
-    zlink_quic_test_poll_acquired();
+    zlink_quic_test_call_acquired();
 #endif
-    if (max_events && !events) {
+    if (max_events && !events && !packets) {
         release(client);
         errno = EINVAL;
         return (size_t)-1;
@@ -844,17 +1205,40 @@ size_t zlink_quic_client_poll(zlink_quic_client *handle, zlink_quic_event *event
 
     pthread_mutex_lock(&client->mutex);
     size_t count = 0;
+    size_t consumed = 0;
     while (count < max_events && client->events_head) {
         event_node *node = client->events_head;
         client->events_head = node->next;
-        events[count++] = node->event;
+        consumed += node->event.len;
+        if (packets)
+            packets[count] = (zlink_quic_packet_event){.event = node->event};
+        else
+            events[count] = node->event;
+        ++count;
         free(node);
     }
     if (!client->events_head)
         client->events_tail = NULL;
+    client->receive_bytes -= consumed;
+    if (consumed && (client->phase == CLIENT_CONNECTED || client->phase == CLIENT_CONNECTING)) {
+        if (!client->receive_credit)
+            wake_worker(client);
+        client->receive_credit += consumed;
+    }
     pthread_mutex_unlock(&client->mutex);
     release(client);
     return count;
+}
+
+size_t zlink_quic_client_poll(zlink_quic_client *handle, zlink_quic_event *events, size_t max_events)
+{
+    return poll_events(handle, events, NULL, max_events);
+}
+
+size_t zlink_quic_client_poll_packet(zlink_quic_client *handle,
+                                     zlink_quic_packet_event *events, size_t max_events)
+{
+    return poll_events(handle, NULL, events, max_events);
 }
 
 void zlink_quic_event_release(zlink_quic_event *event)
@@ -864,3 +1248,49 @@ void zlink_quic_event_release(zlink_quic_event *event)
         memset(event, 0, sizeof(*event));
     }
 }
+
+#ifdef ZLINK_QUIC_CLIENT_TEST
+/* Drive the production queue callbacks without a socket or a timing race. */
+void zlink_quic_test_mark_connected(zlink_quic_client *handle)
+{
+    client_state *client = acquire(handle);
+    pthread_mutex_lock(&client->mutex);
+    client->phase = CLIENT_CONNECTED;
+    client->send_end = TOKEN_FRAME_SIZE;
+    pthread_mutex_unlock(&client->mutex);
+    release(client);
+}
+
+void zlink_quic_test_ack(zlink_quic_client *handle, uint64_t offset, uint64_t len)
+{
+    client_state *client = acquire(handle);
+    connection io = {.client = client};
+    pthread_mutex_lock(&client->mutex);
+    client->send_next = NULL; /* Simulate ngtcp2 having accepted the queued frames. */
+    pthread_mutex_unlock(&client->mutex);
+    acked_stream_data(NULL, 0, TOKEN_FRAME_SIZE + offset, len, &io, NULL);
+    release(client);
+}
+
+int zlink_quic_test_split_receive(zlink_quic_client *handle, const uint8_t *wire, size_t len)
+{
+    client_state *client = acquire(handle);
+    connection io = {.client = client};
+    int result = 0;
+    for (size_t offset = 0; offset < len && !result;) {
+        size_t take = offset ? 997 : 3;
+        if (take > len - offset)
+            take = len - offset;
+        result = read_packets(&io, wire + offset, take, false);
+        offset += take;
+        if (!result && offset < len && io.received_head)
+            result = -1;
+    }
+    if (!result)
+        publish_received(&io);
+    free_event_list(io.reader.message);
+    free_event_list(io.received_head);
+    release(client);
+    return result;
+}
+#endif
