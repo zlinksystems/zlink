@@ -314,15 +314,15 @@ public sealed class ServiceWireV1ProtoTests
     }
 
     [Theory]
-    [InlineData("0a070a016110011802", RelocationObjectIdentity.SelectedCaseOneofCase.Case1)]
-    [InlineData("12070a017310011802", RelocationObjectIdentity.SelectedCaseOneofCase.Case2)]
-    [InlineData("1a080a01741201731801", RelocationObjectIdentity.SelectedCaseOneofCase.Case3)]
+    [InlineData("0a070a016110011802", "Case1")]
+    [InlineData("12070a017310011802", "Case2")]
+    [InlineData("1a080a01741201731801", "Case3")]
     public void V2_relocation_identity_round_trips_each_discriminator(
-        string hex, RelocationObjectIdentity.SelectedCaseOneofCase selectedCase)
+        string hex, string selectedCase)
     {
         var expected = Convert.FromHexString(hex);
         var identity = RelocationObjectIdentity.Parser.ParseFrom(expected);
-        Assert.Equal(selectedCase, identity.SelectedCaseCase);
+        Assert.Equal(selectedCase, identity.SelectedCaseCase.ToString());
         Assert.Null(ServiceWireValidator.Validate(identity));
         Assert.Equal(expected, identity.ToByteArray());
     }
