@@ -5,7 +5,7 @@
 
 #include "runtime/mesh/service_topology_registry.hpp"
 #include "runtime/operations/call_id.hpp"
-#include "runtime/protocol/application_envelope_encoder.hpp"
+#include "runtime/protocol/application_payload.hpp"
 #include "runtime/protocol/operation_reply.hpp"
 
 #include <service_wire_constants.hpp>
@@ -32,7 +32,6 @@ namespace zlink::framework::service::v1
 {
 enum ReplyRelayAckStatus : int;
 enum MeshOperationKind : int;
-class SessionRelocationSealed;
 class FrozenRecordBody;
 }
 
@@ -75,68 +74,6 @@ struct service_wire_header_t
 {
     command kind;
     std::uint8_t flags;
-};
-
-struct application_payload_t
-{
-    using multipart_t = std::vector<zlink::message_t>;
-
-    application_payload_t () = default;
-    application_payload_t (const application_payload_t &other);
-    application_payload_t &operator= (const application_payload_t &other);
-    application_payload_t (application_payload_t &&) noexcept = default;
-    application_payload_t &operator= (application_payload_t &&) noexcept = default;
-    application_payload_t (std::string packet,
-                           std::string content,
-                           std::vector<std::uint8_t> bytes,
-                           std::optional<std::string> flow = {},
-                           std::optional<flow_origin_t> origin = {}) :
-        flow_id (std::move (flow)),
-        flow_origin (origin),
-        _body (byte_payload_t{std::move (packet), std::move (content), std::move (bytes)})
-    {
-    }
-
-    static application_payload_t from_envelope_encoder (application_envelope_encoder_t encode);
-    const application_envelope_encoder_t *envelope_encoder () const noexcept
-    {
-        return std::get_if<application_envelope_encoder_t> (&_body);
-    }
-    static application_payload_t from_parts (const multipart_t &parts);
-    static application_payload_t from_parts (multipart_t &&parts);
-    const multipart_t *parts () const noexcept { return std::get_if<multipart_t> (&_body); }
-    static application_payload_t from_service_frame (
-      std::string packet, std::string content, zlink::message_t frame);
-    const zlink::message_t *service_frame () const noexcept;
-    std::span<const std::uint8_t> payload_view () const;
-    const std::vector<std::uint8_t> &payload_bytes () const;
-    std::vector<std::uint8_t> &payload_bytes ();
-
-    void release_body ()
-    {
-        if (envelope_encoder () || parts ()) {
-            _body = multipart_t{};
-            return;
-        }
-        std::get<byte_payload_t> (_body).bytes = std::vector<std::uint8_t>{};
-    }
-    const std::string &packet_name () const noexcept;
-    const std::string &content_type () const noexcept;
-    std::optional<std::string> flow_id;
-    std::optional<flow_origin_t> flow_origin;
-
-    friend bool operator== (const application_payload_t &, const application_payload_t &);
-
-  private:
-    // The codec owns one body representation and materializes it only on demand.
-    struct byte_payload_t
-    {
-        std::string packet_name;
-        std::string content_type;
-        std::variant<std::vector<std::uint8_t>, zlink::message_t> bytes;
-    };
-    void materialize_envelope () const;
-    mutable std::variant<byte_payload_t, multipart_t, application_envelope_encoder_t> _body;
 };
 
 bool same_application_body (const application_payload_t &left, const application_payload_t &right);
@@ -902,39 +839,6 @@ struct user_spot_close_header_t
 
 /* service-wire-v1.schema.json: actor-join-result enum
  * (accepted=0, rejected=1). */
-enum class actor_join_result_t : std::uint32_t
-{
-    accepted = 0,
-    rejected = 1
-};
-
-/* service-wire-v1.schema.json: spot-ref (spotId text8 + objectGeneration
- * nonzero-u64). Named distinctly from
- * zlink::framework::detail::actor_join_reply_t (contracts/actors/actor.hpp),
- * an unrelated local actor-admission type this struct must not be confused
- * with. */
-struct actor_join_reply_spot_ref_t
-{
-    std::string spot_id;
-    std::uint64_t object_generation = 0;
-
-    friend bool operator== (const actor_join_reply_spot_ref_t &,
-                            const actor_join_reply_spot_ref_t &) = default;
-};
-
-/* service-wire-v1.schema.json: actor-join-reply-tail (reply(20) tail for
- * originalOperationKind actorJoin). Accepted case requires spot,
- * membership_epoch (nonzero) and receive_chunk_limit_bytes (bounded by
- * relocationChunkBytes); rejected case carries an optional spot. */
-struct actor_join_reply_tail_t
-{
-    reply_header_t header;
-    actor_join_result_t join_result = actor_join_result_t::rejected;
-    std::optional<actor_join_reply_spot_ref_t> spot;
-    std::uint64_t membership_epoch = 0;
-    std::uint32_t receive_chunk_limit_bytes = 0;
-};
-
 /* actorJoin(28): correlation, actor-route-fence, bool8 entry, then
  * spot-route-fence.  The optional application payload is carried as a second
  * multipart frame by raw_mesh_node_owner_t, not in this header. */
@@ -952,20 +856,6 @@ struct actor_join_service_record_t
 {
     actor_join_request_t request;
     std::optional<application_payload_t> payload;
-};
-
-using operation_reply_value_t = std::variant<std::monostate,
-                                             reply_header_t,
-                                             stream_bind_reply_t,
-                                             user_spot_create_reply_t,
-                                             actor_create_reply_t,
-                                             user_spot_close_reply_t,
-                                             actor_join_reply_tail_t>;
-
-struct operation_reply_t
-{
-    operation_reply_value_t value;
-    std::optional<application_payload_t> application;
 };
 
 struct client_server_client_admission_t

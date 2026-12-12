@@ -75,7 +75,7 @@ void check_follow_golden ()
           target.target_node_generation, target.authority_owner_generation,
           target.owner_lease_generation};
         const auto encoded = protocol::encode_instance_spot_follow_service_record (
-          source, fence, source.message_follow_hop_count, std::vector<std::uint8_t>{},
+          source, fence, source.message_follow_hop_count, std::nullopt,
           read.packet_name, read.content_type, payload.size ());
         require (encoded == head, "command 55 differs from golden or emits empty metadata");
         return;
