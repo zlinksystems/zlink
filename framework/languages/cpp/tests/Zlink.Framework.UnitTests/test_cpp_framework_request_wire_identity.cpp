@@ -3,6 +3,7 @@
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
+#include "../support/actor_authority_fixture.hpp"
 
 #include <zlink/framework/detail/binary_text_codec.hpp>
 #include <gtest/gtest.h>
@@ -189,8 +190,13 @@ TEST (RequestWireIdentity, CopiesCanMaterializePartsAndReleaseWithoutEncoding)
 
     auto discarded = encode_request (request_header (0), true).take_application_payload ();
     discarded.flow_id = "invalid";
-    EXPECT_THROW (protocol::encode_application_payload (discarded),
-                  protocol::service_wire_error_t);
+    // Raw ServiceRecord multipart body with a ChannelHeader carrying an invalid flow UUID.
+    const auto invalid_flow = fw::tests::from_hex (
+      "00000002000000420801120562656e63681a0c42656e63685061796c6f616422166170706c69636174696f6e2f782d"
+      "70726f746f6275662a063132336162634a07696e76616c6964500300000001ab");
+    const auto decoded = protocol::decode_service_multipart (zlink::message_t::from (invalid_flow));
+    ASSERT_EQ (decoded.size (), 2u);
+    EXPECT_FALSE (messaging::envelope_codec_t{}.decode_header (decoded.front ()));
     EXPECT_NO_THROW (discarded.release_body ());
     ASSERT_NE (discarded.parts (), nullptr);
     EXPECT_TRUE (discarded.parts ()->empty ());
