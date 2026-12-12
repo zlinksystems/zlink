@@ -299,7 +299,7 @@ public sealed class SerialExecutorLayerContractTests
     }
 
     [Fact]
-    public async Task SpotWide_ActorMailboxQueuesLargeAndSmallPayloads()
+    public async Task SpotWide_ActorMailboxQueuesTwoFollowUpTurnsWhileTheFirstRuns()
     {
         using var errorSink = new ZLinkRuntimeErrorSink();
         await using var executor = CreateSpotExecutor(
@@ -310,40 +310,52 @@ public sealed class SerialExecutorLayerContractTests
         var firstStarted = NewSignal();
         var releaseFirst = NewSignal();
 
-        var first = ExecuteActorWithPayloadAsync(
+        var first = ExecuteActorAsync(
             executor,
             "actor-a",
             async () =>
             {
                 firstStarted.TrySetResult();
                 await releaseFirst.Task.ConfigureAwait(false);
-            },
-            payloadBytes: 60
+            }
         );
         await firstStarted.Task.WaitAsync(TestTimeout);
 
-        var large = ExecuteActorWithPayloadAsync(
-            executor,
-            "actor-a",
-            static () => ValueTask.CompletedTask,
-            payloadBytes: 60
-        );
-        var small = ExecuteActorWithPayloadAsync(
-            executor,
-            "actor-a",
-            static () => ValueTask.CompletedTask,
-            payloadBytes: 10
-        );
+        var large = ExecuteActorAsync(executor, "actor-a", static () => ValueTask.CompletedTask);
+        var small = ExecuteActorAsync(executor, "actor-a", static () => ValueTask.CompletedTask);
 
         releaseFirst.TrySetResult();
         await Task.WhenAll(first, large, small).WaitAsync(TestTimeout);
     }
 
     [Fact]
-    public async Task SpotWide_UpperQueueAcceptsSmallAndLargePayloads()
+    public async Task SpotWide_UpperQueueAcceptsAnotherActorWhileTheFirstRuns()
     {
-        await AssertUpperQueueAcceptsSecondActorAsync(payloadBytes: 1);
-        await AssertUpperQueueAcceptsSecondActorAsync(payloadBytes: 10_000);
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        await using var executor = CreateSpotExecutor(
+            errorSink,
+            ZLinkUserSpotExecutionMode.SpotWide,
+            spotLanePolicy: CreatePolicy(),
+            actorLanePolicy: CreatePolicy()
+        );
+        var firstStarted = NewSignal();
+        var releaseFirst = NewSignal();
+
+        var first = ExecuteActorAsync(
+            executor,
+            "actor-a",
+            async () =>
+            {
+                firstStarted.TrySetResult();
+                await releaseFirst.Task.ConfigureAwait(false);
+            }
+        );
+        await firstStarted.Task.WaitAsync(TestTimeout);
+
+        var second = ExecuteActorAsync(executor, "actor-b", static () => ValueTask.CompletedTask);
+
+        releaseFirst.TrySetResult();
+        await Task.WhenAll(first, second).WaitAsync(TestTimeout);
     }
 
     [Fact]
@@ -538,26 +550,6 @@ public sealed class SerialExecutorLayerContractTests
             .AsTask();
     }
 
-    private static Task ExecuteActorWithPayloadAsync(
-        ZLinkSpotSerialExecutor executor,
-        string actorId,
-        Func<ValueTask> operation,
-        long payloadBytes
-    )
-    {
-        return executor
-            .ExecuteActorAsync(
-                actorId,
-                static (_, callback, _) => callback(),
-                operation,
-                payloadBytes,
-                metadataBytes: 0,
-                transferred: false,
-                CancellationToken.None
-            )
-            .AsTask();
-    }
-
     private static Task ExecuteTimerAsync(
         ZLinkSpotSerialExecutor executor,
         string timerName,
@@ -572,41 +564,6 @@ public sealed class SerialExecutorLayerContractTests
                 CancellationToken.None
             )
             .AsTask();
-    }
-
-    private static async Task AssertUpperQueueAcceptsSecondActorAsync(long payloadBytes)
-    {
-        using var errorSink = new ZLinkRuntimeErrorSink();
-        await using var executor = CreateSpotExecutor(
-            errorSink,
-            ZLinkUserSpotExecutionMode.SpotWide,
-            spotLanePolicy: CreatePolicy(),
-            actorLanePolicy: CreatePolicy()
-        );
-        var firstStarted = NewSignal();
-        var releaseFirst = NewSignal();
-
-        var first = ExecuteActorWithPayloadAsync(
-            executor,
-            "actor-a",
-            async () =>
-            {
-                firstStarted.TrySetResult();
-                await releaseFirst.Task.ConfigureAwait(false);
-            },
-            payloadBytes: 1
-        );
-        await firstStarted.Task.WaitAsync(TestTimeout);
-
-        var second = ExecuteActorWithPayloadAsync(
-            executor,
-            "actor-b",
-            static () => ValueTask.CompletedTask,
-            payloadBytes
-        );
-
-        releaseFirst.TrySetResult();
-        await Task.WhenAll(first, second).WaitAsync(TestTimeout);
     }
 
     private static void BusyWait(TimeSpan duration)

@@ -131,6 +131,11 @@ public interface IZLinkSessionSendCall : IZLinkMetadataCall<IZLinkSessionSendCal
     /// is full, the call waits for capacity without a time limit.
     /// </summary>
     ValueTask Async();
+    void Submit()
+    {
+        Zlink.Framework.Runtime.Execution.ZLinkApplicationExecutionContext.EnsureBlockingSubmitAllowed();
+        Async().AsTask().GetAwaiter().GetResult();
+    }
 }
 
 public interface IZLinkSessionReplyCall
@@ -143,4 +148,9 @@ public interface IZLinkSessionReplyCall
     /// must keep the request correlation.
     /// </summary>
     ValueTask Async();
+    void Submit()
+    {
+        Zlink.Framework.Runtime.Execution.ZLinkApplicationExecutionContext.EnsureBlockingSubmitAllowed();
+        Async().AsTask().GetAwaiter().GetResult();
+    }
 }

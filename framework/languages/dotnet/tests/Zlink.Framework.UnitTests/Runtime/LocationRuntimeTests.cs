@@ -54,8 +54,6 @@ public sealed partial class LocationRuntimeTests
                 await turn.YieldFrameworkCallAsync(_ => new ValueTask(completeIo.Task), ct);
                 resumed = true;
             },
-            0,
-            0,
             false,
             out var item,
             executionState: new OutageExecutionRecord(actor)
@@ -2899,8 +2897,6 @@ public sealed partial class LocationRuntimeTests
                     handlers++;
                     return ValueTask.CompletedTask;
                 },
-                0,
-                0,
                 false,
                 out var item,
                 executionState: useRecord ? record : null
