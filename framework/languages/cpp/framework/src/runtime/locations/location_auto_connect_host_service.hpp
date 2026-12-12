@@ -5,6 +5,8 @@
 #include <runtime/locations/location_repository.hpp>
 #include "runtime/channels/channel_runtime_manager.hpp"
 #include "runtime/client_server/client_server_location_runtime.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/fanout/fanout_location_runtime.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
 #include "runtime/locations/location_runtime.hpp"
@@ -22,7 +24,6 @@
 #include <cstdlib>
 #include <exception>
 #include <functional>
-#include <iostream>
 #include <map>
 #include <memory>
 #include <set>
@@ -361,23 +362,28 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         }
     }
 
-    static void trace_failure (std::string_view stage,
-                               std::string_view mesh_name,
-                               std::string_view endpoint,
-                               std::string_view error) noexcept
+    void trace_failure (std::string_view stage,
+                        std::string_view mesh_name,
+                        std::string_view endpoint,
+                        std::string_view error) const noexcept
     {
-        try {
-            const auto *trace = std::getenv ("ZLINK_CPP_AUTO_CONNECT_TRACE");
-            if (trace == nullptr || std::string_view (trace) == "0"
-                || std::string_view (trace).empty ())
-                return;
-            std::cerr << "zlink-cpp-auto-connect-trace stage=" << stage << " mesh=" << mesh_name;
-            if (!endpoint.empty ())
-                std::cerr << " endpoint=" << endpoint;
-            std::cerr << " error=" << error << std::endl;
-        }
-        catch (...) {
-        }
+        const auto *trace = std::getenv ("ZLINK_CPP_AUTO_CONNECT_TRACE");
+        if (trace == nullptr || std::string_view (trace) == "0"
+            || std::string_view (trace).empty ())
+            return;
+        const auto &monitoring = _runtime->monitoring ();
+        const auto registration =
+          monitoring
+            ? detail::diagnostic_event_sink_t::log_registration (monitoring->diagnostics_logger)
+            : 0;
+        detail::format_diagnostic_stderr (
+          [&] (std::ostream &line) {
+              line << "zlink-cpp-auto-connect-trace stage=" << stage << " mesh=" << mesh_name;
+              if (!endpoint.empty ())
+                  line << " endpoint=" << endpoint;
+              line << " error=" << error;
+          },
+          registration);
     }
 
     void add_loop (std::string mesh_name,

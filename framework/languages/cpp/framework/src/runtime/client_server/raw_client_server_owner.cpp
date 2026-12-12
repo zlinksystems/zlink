@@ -2,6 +2,7 @@
 
 #include "runtime/client_server/raw_client_server_owner.hpp"
 #include "runtime/client_server/client_server_failure_mapper.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/application_job_receive_flow.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
@@ -23,7 +24,6 @@
 
 #include <algorithm>
 #include <cstdlib>
-#include <iostream>
 #include <limits>
 #include <random>
 #include <stdexcept>
@@ -90,10 +90,11 @@ void trace_client_server (std::string_view stage, std::string details = {})
 {
     if (!client_server_trace_enabled ())
         return;
-    std::clog << "zlink-cpp-client-server-trace stage=" << stage;
-    if (!details.empty ())
-        std::clog << ' ' << details;
-    std::clog << '\n';
+    detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+        line << "zlink-cpp-client-server-trace stage=" << stage;
+        if (!details.empty ())
+            line << ' ' << details;
+    });
 }
 
 template <typename DetailBuilder>

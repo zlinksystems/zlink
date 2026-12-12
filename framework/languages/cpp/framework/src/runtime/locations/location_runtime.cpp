@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
+#include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 
 namespace zlink::framework::runtime
@@ -245,18 +248,25 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
                     if (const char *trace = std::getenv ("ZLINK_CPP_AUTO_CONNECT_TRACE");
                         trace != nullptr && *trace != '\0') {
                         const auto completed_at = std::chrono::steady_clock::now ();
-                        std::cerr << "zlink owner-lease renew" << " monotonicMs="
-                                  << std::chrono::duration_cast<std::chrono::milliseconds> (
-                                       completed_at.time_since_epoch ())
-                                       .count ()
-                                  << " durationMs="
-                                  << std::chrono::duration_cast<std::chrono::milliseconds> (
-                                       completed_at - started_at)
-                                       .count ()
-                                  << " renewIntervalMs="
-                                  << runtime->_options.owner_lease_renew_interval.count ()
-                                  << " ttlMs=" << runtime->_options.owner_lease_ttl.count ()
-                                  << '\n';
+                        const auto registration =
+                          runtime->_monitoring ? detail::diagnostic_event_sink_t::log_registration (
+                                                   runtime->_monitoring->diagnostics_logger)
+                                               : 0;
+                        detail::format_diagnostic_stderr (
+                          [&] (std::ostream &line) {
+                              line << "zlink owner-lease renew monotonicMs="
+                                   << std::chrono::duration_cast<std::chrono::milliseconds> (
+                                        completed_at.time_since_epoch ())
+                                        .count ()
+                                   << " durationMs="
+                                   << std::chrono::duration_cast<std::chrono::milliseconds> (
+                                        completed_at - started_at)
+                                        .count ()
+                                   << " renewIntervalMs="
+                                   << runtime->_options.owner_lease_renew_interval.count ()
+                                   << " ttlMs=" << runtime->_options.owner_lease_ttl.count ();
+                          },
+                          registration);
                     }
                     co_await heartbeat_accept (attempt, *owner_token, renewed->lease_expires_at,
                                                renewed->store_now, started_at, true);

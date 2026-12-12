@@ -51,6 +51,8 @@ bool process_telemetry_registered_for_tests (std::uint64_t registration) noexcep
 void submit_process_telemetry_log (const std::shared_ptr<logging_configuration_t> &configuration,
                                    std::uint64_t registration,
                                    log_record_t record);
+void submit_application_failure_log (const std::shared_ptr<logging_configuration_t> &configuration,
+                                     log_record_t record);
 std::atomic<std::uint64_t> &telemetry_traced_count () noexcept;
 std::atomic<std::uint64_t> &telemetry_reported_count () noexcept;
 std::atomic<std::uint64_t> &telemetry_failure_count () noexcept;

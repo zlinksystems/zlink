@@ -12,6 +12,7 @@
 #include "runtime/channels/channel_runtime_manager.hpp"
 #include "runtime/channels/route_channel_runtime.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
@@ -56,9 +57,9 @@
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <exception>
 #include <future>
-#include <iostream>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -91,11 +92,16 @@ handoff_pending_key (const zlink::routing_id_t &source_node,
 }
 
 inline void
-report_handoff_terminal_drop (const std::shared_ptr<detail::spot_node_builder_state_t> &,
+report_handoff_terminal_drop (const std::shared_ptr<detail::spot_node_builder_state_t> &state,
                               std::string_view reason)
 {
-    if (std::getenv ("ZLINK_CPP_HANDOFF_TRACE"))
-        std::cerr << "zlink-cpp-handoff-terminal dropped reason=" << reason << '\n';
+    if (std::getenv ("ZLINK_CPP_HANDOFF_TRACE")) {
+        format_diagnostic_stderr (
+          [&] (std::ostream &line) {
+              line << "zlink-cpp-handoff-terminal dropped reason=" << reason;
+          },
+          dispatch_options_access_t::telemetry_registration (state->dispatch));
+    }
 }
 
 inline std::optional<std::string> actor_type_from_authority (runtime::live_location_reader_t &store,

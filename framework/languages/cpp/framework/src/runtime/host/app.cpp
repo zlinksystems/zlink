@@ -8,6 +8,7 @@
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/dispatch/host_capacity_runtime.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/host/app_test_access.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
@@ -19,7 +20,6 @@
 #include <csignal>
 #include <cstdlib>
 #include <exception>
-#include <iostream>
 #include <stdexcept>
 #include <typeinfo>
 
@@ -63,7 +63,7 @@ app_state_t::~app_state_t ()
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
                                && std::string_view (trace_value) != "";
     if (trace_enabled) {
-        std::cerr << "zlink-cpp-host-stop stage=before-app-state-destroy-services" << std::endl;
+        submit_diagnostic_stderr ("zlink-cpp-host-stop stage=before-app-state-destroy-services");
     }
     hosted_services.clear ();
     {
@@ -78,7 +78,7 @@ app_state_t::~app_state_t ()
             context->term ();
     });
     if (trace_enabled) {
-        std::cerr << "zlink-cpp-host-stop stage=after-app-state-destroy-services" << std::endl;
+        submit_diagnostic_stderr ("zlink-cpp-host-stop stage=after-app-state-destroy-services");
     }
 }
 
@@ -132,15 +132,25 @@ void app_state_t::stop_hosted_services (const std::vector<hosted_service_t *> &s
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
                                && std::string_view (trace_value) != "";
-    auto stop_service = [trace_enabled] (hosted_service_t *service) {
+    const auto registration = trace_enabled && framework_options
+                                ? dispatch_options_access_t::telemetry_registration (
+                                    framework_options->configure_dispatch ())
+                                : 0;
+    auto stop_service = [trace_enabled, registration] (hosted_service_t *service) {
         if (trace_enabled) {
-            std::cerr << "zlink-cpp-host-stop stage=before service=" << typeid (*service).name ()
-                      << std::endl;
+            format_diagnostic_stderr (
+              [&] (std::ostream &line) {
+                  line << "zlink-cpp-host-stop stage=before service=" << typeid (*service).name ();
+              },
+              registration);
         }
         service->stop ();
         if (trace_enabled) {
-            std::cerr << "zlink-cpp-host-stop stage=after service=" << typeid (*service).name ()
-                      << std::endl;
+            format_diagnostic_stderr (
+              [&] (std::ostream &line) {
+                  line << "zlink-cpp-host-stop stage=after service=" << typeid (*service).name ();
+              },
+              registration);
         }
     };
     std::vector<hosted_service_t *> request_order (started.rbegin (), started.rend ());
@@ -472,25 +482,13 @@ try {
 catch (const std::exception &error) {
     _state->runtime_state.store (framework_runtime_state_t::error, std::memory_order_release);
     const auto message = std::string ("zlink application failed: ") + error.what ();
-    std::cerr << message << '\n';
-    try {
-        _state->logging.create_logger ("zlink.framework.host").critical (message);
-    }
-    catch (const std::exception &logging_error) {
-        std::cerr << "zlink application failure logging failed: " << logging_error.what () << '\n';
-    }
+    detail::diagnostic_event_sink_t::log_application_failure (_state->logging, message);
     return 1;
 }
 catch (...) {
     _state->runtime_state.store (framework_runtime_state_t::error, std::memory_order_release);
     constexpr std::string_view message = "zlink application failed with an unknown exception";
-    std::cerr << message << '\n';
-    try {
-        _state->logging.create_logger ("zlink.framework.host").critical (std::string (message));
-    }
-    catch (const std::exception &logging_error) {
-        std::cerr << "zlink application failure logging failed: " << logging_error.what () << '\n';
-    }
+    detail::diagnostic_event_sink_t::log_application_failure (_state->logging, message);
     return 1;
 }
 
